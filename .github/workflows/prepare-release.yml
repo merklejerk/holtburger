@@ -75,9 +75,7 @@ jobs:
           node-version: 24.13.1
           cache: npm
           cache-dependency-path: package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.95.0
+      - uses: ./.github/actions/setup-rust
       - uses: Swatinem/rust-cache@v2
       - run: npm ci --omit=dev --no-audit --no-fund
       - name: Populate the registry for offline workspace version updates

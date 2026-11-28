@@ -53,9 +53,8 @@ jobs:
             apps/holtburger-3d/package-lock.json
       - name: Install repository tooling
         run: npm ci --omit=dev --no-audit --no-fund
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
           targets: ${{ matrix.triple }}
       - uses: Swatinem/rust-cache@v2
       # Cache cleanup removes V8's native archive in the target release profile

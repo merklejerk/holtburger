@@ -45,9 +45,7 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: Install repository tooling
         run: npm ci
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.95.0
+      - uses: ./.github/actions/setup-rust
       - id: changes
         if: inputs.commit == ''
         name: Select build inputs without skipping the final status
@@ -87,9 +85,8 @@ jobs:
             apps/holtburger-cli/scripts/src/mage/package-lock.json
       - name: Install repository tooling
         run: npm ci
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       # Cache cleanup removes V8's native archive in target/debug/gn_out while

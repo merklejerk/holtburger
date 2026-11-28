@@ -136,10 +136,8 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: Install repository tooling
         run: npm ci --omit=dev --no-audit --no-fund
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         if: needs.plan.outputs.kind == 'nightly'
-        with:
-          toolchain: 1.95.0
       - uses: Swatinem/rust-cache@v2
         if: needs.plan.outputs.kind == 'nightly'
         with:
@@ -280,10 +278,8 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: Install repository tooling
         run: npm ci --omit=dev --no-audit --no-fund
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         if: needs.plan.outputs.kind == 'nightly'
-        with:
-          toolchain: 1.95.0
       - uses: Swatinem/rust-cache@v2
         if: needs.plan.outputs.kind == 'nightly'
         with:

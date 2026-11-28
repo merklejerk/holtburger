@@ -6,16 +6,24 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::engine::LiveApiEngine;
 use crate::hooks::ApiError;
+use crate::server::wait_for_shutdown;
 use crate::types::{ApiEventTopic, WsClientFrame, WsServerFrame};
 
 const MAX_INFLIGHT_WS_REQUESTS: usize = 32;
 
-pub async fn handle_socket(socket: WebSocket, engine: LiveApiEngine) {
+pub async fn handle_socket(
+    socket: WebSocket,
+    engine: LiveApiEngine,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
     let (mut sender, mut receiver) = socket.split();
     let mut live_rx = engine.event_log().subscribe_live();
     let mut motion_rx = engine.event_log().subscribe_motion();
@@ -30,6 +38,10 @@ pub async fn handle_socket(socket: WebSocket, engine: LiveApiEngine) {
 
     loop {
         tokio::select! {
+            () = wait_for_shutdown(&mut shutdown_rx) => {
+                let _ = sender.send(Message::Close(None)).await;
+                break;
+            }
             _ = inflight.join_next(), if !inflight.is_empty() => {}
             Some(reply) = reply_rx.recv() => {
                 if send_frame(&mut sender, &reply).await.is_err() {

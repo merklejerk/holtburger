@@ -162,9 +162,16 @@ fn ensure_unique<T>(value: &Option<T>, name: &str) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveApiLaunchConfiguration {
+    /// Whether to bind the localhost HTTP/WS listener immediately on startup.
+    #[serde(default = "default_live_api_enabled")]
+    pub enabled: bool,
     /// Localhost TCP port (`0` selects an OS-assigned ephemeral port).
     #[serde(default)]
     pub port: u16,
+}
+
+fn default_live_api_enabled() -> bool {
+    true
 }
 
 /// One launch-only client connection configuration. The password is intentionally redacted from

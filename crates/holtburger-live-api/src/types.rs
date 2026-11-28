@@ -230,7 +230,8 @@ pub enum ItemUseCapabilityView {
     Unavailable,
     /// Public useability explicitly disallows direct use (e.g. a lever-controlled door).
     Unsupported,
-    /// Can be used directly without a second target object.
+    /// Client permits sending direct `use-item` without a target (includes items with `Usable::UNDEF`,
+    /// such as passive crafting ingredients whose server `OnActivate` may be a no-op).
     Direct,
     /// Authored Ust salvage tool.
     SalvageTool,
@@ -276,7 +277,10 @@ pub struct EntityFactsView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WeaponProfileView {
+    /// Raw `DamageType` bitmask from the server weapon profile.
     pub damage_type: u32,
+    /// Decoded kebab-case `DamageType` flag names (e.g. `["fire"]`, `["slash", "pierce"]`, `["base"]`).
+    pub damage_types: Vec<String>,
     pub weapon_time: u32,
     /// Numeric `SkillType` ID from the server weapon profile.
     pub weapon_skill: u32,
@@ -305,6 +309,45 @@ pub struct EntityDetail {
     pub properties: Option<EntityPropertiesView>,
 }
 
+/// Agent-friendly summary of one carried item inside a container (`ContainerView.items`),
+/// spawned by crafting (`ItemUseOutcome.spawnedItems`), or created by splitting (`InventoryOutcome.createdItem`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryItemView {
+    pub guid: Guid,
+    pub name: String,
+    pub wcid: Option<u32>,
+    /// Direct containing inventory/pack GUID.
+    pub container: Guid,
+    pub category: String,
+    pub stack_count: Option<u32>,
+    pub max_stack_size: Option<u32>,
+    pub use_capability: ItemUseCapabilityView,
+}
+
+/// Carried item whose stack count, name, or container changed during a `use-item` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryItemDeltaView {
+    pub guid: Guid,
+    pub name: String,
+    pub wcid: Option<u32>,
+    pub container: Guid,
+    pub previous_stack_count: Option<u32>,
+    pub stack_count: Option<u32>,
+}
+
+/// Carried item consumed or removed from inventory during a `use-item` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedInventoryItemView {
+    pub guid: Guid,
+    pub name: String,
+    pub wcid: Option<u32>,
+    pub container: Guid,
+    pub previous_stack_count: Option<u32>,
+}
+
 /// Carried container and its direct contents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -313,7 +356,21 @@ pub struct ContainerView {
     pub name: Option<String>,
     pub item_capacity: Option<u32>,
     pub pack_capacity: Option<u32>,
-    pub items: Vec<Guid>,
+    pub items: Vec<InventoryItemView>,
+}
+
+/// Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ProjectileSupplyView {
+    /// Equipment or consumption facts are incomplete; never interpret as zero.
+    Pending { appraisal: Option<Guid> },
+    /// No missile weapon is equipped.
+    NotApplicable,
+    /// Server-confirmed remaining equipped ammunition count.
+    Finite { count: u32 },
+    /// Equipped projectile source is confirmed unlimited.
+    Unlimited,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -324,7 +381,7 @@ pub struct InventoryView {
     /// Carried containers plus the currently open world container (`openWorldContainer`), if any.
     pub containers: Vec<ContainerView>,
     pub open_world_container: Option<Guid>,
-    pub projectile_supply: Value,
+    pub projectile_supply: ProjectileSupplyView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -845,7 +902,10 @@ pub struct DrivePulseSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ApiPreviewRequest {
-    /// Checks whether `source` can be used on `target` and estimates lockpick success chance.
+    /// Checks client-known targeting bitmasks, ownership, and location eligibility for using
+    /// `source` on `target` (plus estimated lockpick success chance when applicable).
+    /// Note: Asheron's Call crafting recipes are server-authoritative, so `eligible: true` does
+    /// not confirm that a crafting recipe exists for the pair.
     #[serde(rename_all = "camelCase")]
     ItemUseTarget { source: Guid, target: Guid },
     /// Previews salvaging `items` with `tool` (or the first carried Ust if omitted).
@@ -904,20 +964,91 @@ pub enum ApiPreviewRequest {
 }
 
 /// Result of `ApiPreviewRequest::ItemUseTarget`.
+///
+/// Reflects client-side targeting bitmask, ownership, and location checks (plus lockpick chance).
+/// Because Asheron's Call crafting recipes are server-authoritative, `eligible: true` means the
+/// client permits sending `use-item` — not that a crafting recipe exists for the pair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemUseTargetPreview {
     pub eligible: bool,
+    /// Client-side reason why targeting is rejected when `eligible == false`; omitted when eligible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub lockpick_success_percent: Option<f64>,
+}
+
+/// One estimated salvage bag produced by `ApiPreviewRequest::Salvage`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SalvagePreviewBagView {
+    pub material_type: String,
+    pub units: u32,
+    pub workmanship: f64,
 }
 
 /// Result of `ApiPreviewRequest::Salvage`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SalvagePreview {
-    Ready { tool: Guid, bags: Value },
-    PendingDetails { tool: Guid, items: Vec<Guid> },
+    Ready {
+        tool: Guid,
+        bags: Vec<SalvagePreviewBagView>,
+    },
+    PendingDetails {
+        tool: Guid,
+        items: Vec<Guid>,
+    },
+    Rejected {
+        reason: String,
+    },
+}
+
+/// Quoted single buy or sell line inside `VendorDraftQuoteView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorLineQuoteView {
+    pub item: Guid,
+    pub amount: u32,
+    pub total: u32,
+    pub merge_key: Option<u32>,
+}
+
+/// Projected balance of one currency affected by a vendor trade draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorCurrencyQuoteView {
+    pub wcid: u32,
+    pub name: String,
+    pub current: u32,
+    pub projected: i64,
+}
+
+/// Complete price and affordability breakdown for a valid vendor trade draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorDraftQuoteView {
+    pub buys: Vec<VendorLineQuoteView>,
+    pub sells: Vec<VendorLineQuoteView>,
+    pub currencies: Vec<VendorCurrencyQuoteView>,
+    pub affordable: bool,
+}
+
+/// Evaluation verdict for `VendorPreviewView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum VendorPreviewOutcomeView {
+    Ready { quote: VendorDraftQuoteView },
     Rejected { reason: String },
+}
+
+/// Result of `ApiPreviewRequest::Vendor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorPreviewView {
+    pub sequence: u32,
+    pub vendor: Guid,
+    pub outcome: VendorPreviewOutcomeView,
 }
 
 /// One ray result within `RaycastPreview`.
@@ -1036,21 +1167,21 @@ pub struct JumpToPreview {
 pub enum ApiPreviewResponse {
     ItemUseTarget(ItemUseTargetPreview),
     Salvage(SalvagePreview),
+    Vendor(VendorPreviewView),
     SpellInspection(SpellInspectionPreview),
     Raycast(RaycastPreview),
     SphereSweep(SphereSweepPreview),
     OutdoorCoords(OutdoorCoordsPreview),
     JumpTo(JumpToPreview),
-    /// Vendor buy/sell preview object.
-    Dynamic(Value),
 }
 
 /// Optional waiting behavior for `POST /v1/command` and WS `command` frames.
 ///
 /// Commands with async runtime/server settlement under `until = "settled"` are `select-character`,
-/// `logout`, `set-combat-mode`, `inventory`, `use-entity`, `use-item`, `request-appraisal`, `steer`
-/// (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`;
-/// other commands return `settled: false` immediately upon admission (`outcome: null`).
+/// `logout`, `set-combat-mode`, `inventory`, `auto-merge-container`, `use-entity`, `use-item`,
+/// `request-appraisal`, `steer` (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`,
+/// `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon
+/// admission (`outcome: null`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitPolicy {
@@ -1328,6 +1459,32 @@ pub struct BusyOperationOutcome {
     pub teleported: Option<bool>,
 }
 
+/// Subject classification of a flattened `ObjectInspectionView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum InspectionSubjectKind {
+    Item,
+    Creature,
+}
+
+/// Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`.
+///
+/// Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places
+/// `kind` alongside a single `details` object and enriches `weapon.damageTypes` and
+/// `artwork.itemTypes` with decoded kebab-case flag names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectInspectionView {
+    pub guid: Guid,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
+    pub kind: InspectionSubjectKind,
+    pub details: Value,
+}
+
 /// Settlement outcome of `request-appraisal`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1338,7 +1495,132 @@ pub struct AppraisalOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inspection: Option<Value>,
+    pub inspection: Option<ObjectInspectionView>,
+}
+
+/// Terminal `UseDone` status for a guarded `use-item` command.
+///
+/// Note: in Asheron's Call, crafting recipe mismatches and failed skill rolls complete with
+/// `weenieError: null` and communicate their result via crafting chat messages and item spawns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ItemUseCompletionView {
+    /// Server returned `UseDone`.
+    Completed {
+        /// Protocol refusal variant name when `UseDone` carried a non-`None` `WeenieError`; omitted when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weenie_error: Option<String>,
+        /// Human-readable error message when `weenieError` is present; omitted otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
+    },
+    /// Timed out waiting for `UseDone`; server outcome remains unknown.
+    TimedOut,
+    /// Local operation ownership was retired without a completion.
+    Aborted,
+}
+
+/// Settlement outcome of `use-item` when `wait.until = "settled"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemUseOutcome {
+    pub sequence: u32,
+    pub completion: ItemUseCompletionView,
+    /// Crafting, salvaging, and system messages observed while this `use-item` was in flight.
+    #[serde(default)]
+    pub messages: Vec<String>,
+    /// Carried items newly added to inventory during this `use-item` (after draining any
+    /// `CreateObject` packets trailing `UseDone` on `SmartboxQueue`).
+    #[serde(default)]
+    pub spawned_items: Vec<InventoryItemView>,
+    /// Carried items whose stack count, name, or container actually changed during this `use-item`
+    /// (excluding untouched siblings whose container slot index merely shifted).
+    #[serde(default)]
+    pub updated_items: Vec<InventoryItemDeltaView>,
+    /// Carried items consumed or removed from inventory during this `use-item`.
+    #[serde(default)]
+    pub removed_items: Vec<RemovedInventoryItemView>,
+}
+
+/// Typed dispatch outcome emitted by `ApiEvent::SalvageSubmitted`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SalvageSubmitOutcomeView {
+    Rejected { reason: String },
+    Changed { evaluation: SalvagePreview },
+    Dispatched,
+}
+
+/// Phase at which a vendor trade failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum VendorTradePhaseView {
+    Selling,
+    Buying,
+}
+
+/// Terminal phase verdict on `VendorTradeResultView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum VendorTradeOutcomeView {
+    Completed,
+    Failed {
+        phase: VendorTradePhaseView,
+        message: String,
+    },
+}
+
+/// Typed settlement result of `vendor-trade` / `ApiEvent::VendorTradeFinished`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorTradeResultView {
+    pub sequence: u32,
+    pub vendor: Guid,
+    pub sold: Vec<Guid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sale_issue: Option<String>,
+    pub outcome: VendorTradeOutcomeView,
+}
+
+/// Terminal status of `auto-merge-container` / `ApiEvent::AutoMergeFinished`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoMergeStatus {
+    Completed,
+    Rejected,
+    Stopped,
+}
+
+/// Settlement outcome of `auto-merge-container`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMergeOutcome {
+    pub status: AutoMergeStatus,
+    pub slots_freed: u32,
+    /// Present when `status == "completed"`; distinguishes a no-op from transfers freeing zero slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<bool>,
+    /// Present when `status` is `"rejected"` or `"stopped"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Surviving stacks whose quantity changed during this merge (`settled` command response).
+    #[serde(default)]
+    pub updated_items: Vec<InventoryItemDeltaView>,
+    /// Merged source stacks removed from inventory during this merge (`settled` command response).
+    #[serde(default)]
+    pub removed_items: Vec<RemovedInventoryItemView>,
 }
 
 /// Settlement outcome of `select-character` or `logout`.
@@ -1360,30 +1642,37 @@ pub struct CombatModeOutcome {
     pub matched: bool,
 }
 
-/// Settlement outcome of `inventory` moves/equips/drops/pickups.
+/// Settlement outcome of `inventory` moves/equips/drops/pickups/splits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InventoryOutcome {
     pub item: Guid,
     /// `"updated"`, `"despawned"`, `"already-in-target"`, or `"rejected"`.
     pub settled_by: String,
+    /// Remaining stack count on `item` after a `split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_stack_count: Option<u32>,
+    /// Newly created stack summary (including container GUID and stack count) when `inventory` performed a `split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_item: Option<InventoryItemView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-/// Typed settlement outcome carried by `CommandResponse.outcome` when `wait.until = "settled"`.
+/// Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait.until = "settled"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum CommandOutcome {
     Busy(BusyOperationOutcome),
     Appraisal(AppraisalOutcome),
+    ItemUse(ItemUseOutcome),
+    VendorTrade(VendorTradeResultView),
+    AutoMerge(AutoMergeOutcome),
     Navigation(LocalNavigationFinished),
     Jump(TargetedJumpFinished),
     Lifecycle(LifecycleOutcome),
     CombatMode(CombatModeOutcome),
     Inventory(InventoryOutcome),
-    /// Item-use or vendor-trade outcome payload.
-    Dynamic(Value),
 }
 
 /// Response returned by `POST /v1/command` and WS `command` requests.
@@ -1471,6 +1760,7 @@ pub enum ApiEventTopic {
     Combat,
     Magic,
     Crafting,
+    Inventory,
     Trade,
     Vendor,
     Chat,
@@ -1499,6 +1789,7 @@ impl ApiEventTopic {
             "combat" => Some(Self::Combat),
             "magic" => Some(Self::Magic),
             "crafting" => Some(Self::Crafting),
+            "inventory" => Some(Self::Inventory),
             "trade" => Some(Self::Trade),
             "vendor" => Some(Self::Vendor),
             "chat" => Some(Self::Chat),
@@ -1646,7 +1937,7 @@ pub enum ApiEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        inspection: Option<Value>,
+        inspection: Option<ObjectInspectionView>,
     },
     #[serde(rename_all = "camelCase")]
     CombatModeUpdated {
@@ -1668,12 +1959,16 @@ pub enum ApiEvent {
     #[serde(rename_all = "camelCase")]
     ItemUseFinished {
         sequence: u32,
-        outcome: Value,
+        outcome: ItemUseCompletionView,
     },
     #[serde(rename_all = "camelCase")]
     SalvageSubmitted {
         sequence: u32,
-        outcome: Value,
+        outcome: SalvageSubmitOutcomeView,
+    },
+    #[serde(rename_all = "camelCase")]
+    AutoMergeFinished {
+        outcome: AutoMergeOutcome,
     },
     #[serde(rename_all = "camelCase")]
     TradeUpdated {
@@ -1685,8 +1980,7 @@ pub enum ApiEvent {
     },
     #[serde(rename_all = "camelCase")]
     VendorTradeFinished {
-        sequence: u32,
-        result: Value,
+        result: VendorTradeResultView,
     },
     #[serde(rename_all = "camelCase")]
     Chat {

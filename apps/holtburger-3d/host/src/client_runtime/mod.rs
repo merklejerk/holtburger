@@ -10,8 +10,9 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use holtburger_core::ClientCommand;
 use holtburger_core::client::inventory_storage::{InventoryInsertion, InventoryPlacementPolicy};
+use holtburger_live_api::engine::{LiveApiEngine, LiveApiEngineConfig};
 use holtburger_live_api::hooks::StaticReferenceCatalogs;
-use holtburger_live_api::server::{LiveApiServerConfig, LiveApiServerHandle, start_server};
+use holtburger_live_api::server::{LiveApiServerBindConfig, LiveApiServerHandle, attach_server};
 use holtburger_world::spell::SpellCatalog;
 
 use crate::client_api::{
@@ -42,7 +43,13 @@ pub(super) struct ClientHostState {
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     frontend_mirror: H3dFrontendMirror,
     screenshots: H3dScreenshotBroker,
+    /// Always-mounted transport-free Live API engine shared across the localhost server and
+    /// future in-process extensions.
+    pub(super) live_api_engine: Arc<std::sync::Mutex<Option<LiveApiEngine>>>,
+    /// Optional localhost HTTP/WS server handle attached to `live_api_engine`.
     pub(super) live_api: Arc<std::sync::Mutex<Option<LiveApiServerHandle>>>,
+    /// Default bind port used by `/api on` when no explicit port is provided (`0` = ephemeral).
+    live_api_default_port: u16,
 }
 
 /// Client composition root. Its supervisor owns authority and forwarding for one launch.
@@ -74,7 +81,9 @@ impl ClientHostRuntime {
                 shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 frontend_mirror: H3dFrontendMirror::default(),
                 screenshots: H3dScreenshotBroker::default(),
+                live_api_engine: Arc::new(std::sync::Mutex::new(None)),
                 live_api: Arc::new(std::sync::Mutex::new(None)),
+                live_api_default_port: 0,
             }),
         }
     }
@@ -186,26 +195,32 @@ impl ClientHostRuntime {
             let state = self.state.lock().await;
             (state.frontend_mirror.clone(), state.screenshots.clone())
         };
-        let live_api_server = if let Some(api_cfg) = startup.live_api {
-            let catalogs = StaticReferenceCatalogs {
-                spells: Arc::new(SpellCatalog::from(bootstrap.spell_table.as_ref().clone())),
-                skills: Arc::clone(&bootstrap.skill_table),
-            };
-            let server = match start_server(
-                handle.clone(),
-                LiveApiServerConfig {
-                    client_kind: "h3d",
+        let catalogs = StaticReferenceCatalogs {
+            spells: Arc::new(SpellCatalog::from(bootstrap.spell_table.as_ref().clone())),
+            skills: Arc::clone(&bootstrap.skill_table),
+        };
+        let live_api_engine = LiveApiEngine::start(
+            handle.clone(),
+            LiveApiEngineConfig {
+                client_kind: "h3d",
+                catalogs: Some(catalogs),
+                ui: Some(Arc::new(H3dUiHook::new(
+                    frontend_mirror.clone(),
+                    Arc::clone(&self.event_sink),
+                ))),
+                hud: Some(Arc::new(H3dHudHook::new(
+                    frontend_mirror,
+                    Arc::clone(&self.event_sink),
+                    screenshots,
+                ))),
+            },
+        );
+        let live_api_default_port = startup.live_api.map_or(0, |cfg| cfg.port);
+        let live_api_server = if let Some(api_cfg) = startup.live_api.filter(|cfg| cfg.enabled) {
+            let server = match attach_server(
+                live_api_engine.clone(),
+                LiveApiServerBindConfig {
                     port: api_cfg.port,
-                    catalogs: Some(catalogs),
-                    ui: Some(Arc::new(H3dUiHook::new(
-                        frontend_mirror.clone(),
-                        Arc::clone(&self.event_sink),
-                    ))),
-                    hud: Some(Arc::new(H3dHudHook::new(
-                        frontend_mirror,
-                        Arc::clone(&self.event_sink),
-                        screenshots,
-                    ))),
                     discovery_dir: None,
                     write_discovery: true,
                 },
@@ -214,6 +229,7 @@ impl ClientHostRuntime {
             {
                 Ok(server) => server,
                 Err(error) => {
+                    drop(live_api_engine);
                     self.event_sink.publish_client_event(client_exit_requested(
                         holtburger_core::ClientExitCause::StartupFailure,
                         format!("{error:#}"),
@@ -234,6 +250,7 @@ impl ClientHostRuntime {
             let mut state = self.state.lock().await;
             if !state.accepting {
                 drop(live_api_server);
+                drop(live_api_engine);
                 self.event_sink.publish_client_event(client_exit_requested(
                     holtburger_core::ClientExitCause::ExplicitDisconnect,
                     "Disconnected during startup.",
@@ -250,23 +267,35 @@ impl ClientHostRuntime {
                 shutdown_requested,
                 self.performance.clone(),
             );
+            state.live_api_default_port = live_api_default_port;
+            *state
+                .live_api_engine
+                .lock()
+                .expect("live_api_engine mutex poisoned") = Some(live_api_engine);
             if let Some(server) = live_api_server {
                 *state.live_api.lock().expect("live_api mutex poisoned") = Some(server);
             }
             let cleanup_live_api = Arc::clone(&state.live_api);
+            let cleanup_live_api_engine = Arc::clone(&state.live_api_engine);
             let cleanup_screenshots = state.screenshots.clone();
             state.task = Some(tokio::spawn(async move {
                 if let Err(error) = supervisor.await {
                     log::error!("client supervisor stopped: {error:#}");
                 }
-                // Retire the Live API listener, discovery file, and pending screenshots even when
-                // the game session ends naturally via server disconnect rather than explicit retire.
+                // Retire the Live API listener, engine, discovery file, and pending screenshots
+                // even when the game session ends naturally via server disconnect rather than
+                // explicit retire.
                 let live_api = cleanup_live_api
                     .lock()
                     .expect("live_api mutex poisoned")
                     .take();
+                let live_api_engine = cleanup_live_api_engine
+                    .lock()
+                    .expect("live_api_engine mutex poisoned")
+                    .take();
                 cleanup_screenshots.cancel_all();
                 drop(live_api);
+                drop(live_api_engine);
             }));
             state.handle = Some(handle.clone());
             state.camera_input = Some(camera_input);
@@ -328,13 +357,13 @@ impl ClientHostRuntime {
     pub async fn report_selected_entity(&self, guid: Option<holtburger_common::Guid>) {
         let state = self.state.lock().await;
         if state.frontend_mirror.set_selection(guid)
-            && let Some(server) = state
-                .live_api
+            && let Some(engine) = state
+                .live_api_engine
                 .lock()
-                .expect("live_api mutex poisoned")
+                .expect("live_api_engine mutex poisoned")
                 .as_ref()
         {
-            server.engine().notify_selection_changed(guid);
+            engine.notify_selection_changed(guid);
         }
     }
 
@@ -347,13 +376,13 @@ impl ClientHostRuntime {
             waypoint.and_then(|wp| waypoint_from_scene_point(wp.scene_x, wp.scene_z, &wp.label));
         let state = self.state.lock().await;
         if state.frontend_mirror.set_waypoint(projected.clone())
-            && let Some(server) = state
-                .live_api
+            && let Some(engine) = state
+                .live_api_engine
                 .lock()
-                .expect("live_api mutex poisoned")
+                .expect("live_api_engine mutex poisoned")
                 .as_ref()
         {
-            server.engine().notify_waypoint_changed(projected);
+            engine.notify_waypoint_changed(projected);
         }
     }
 
@@ -367,6 +396,127 @@ impl ClientHostRuntime {
     ) {
         let screenshots = self.state.lock().await.screenshots.clone();
         screenshots.resolve(request_id, content_type, base64_data, error);
+    }
+
+    /// Enables or disables the localhost Live API HTTP/WS server for the current session without
+    /// altering persisted settings or stopping the always-mounted `LiveApiEngine`.
+    pub async fn set_api_enabled(
+        &self,
+        enabled: bool,
+        port: Option<u16>,
+    ) -> Result<ClientApiStateWire> {
+        if let Some(0) = port {
+            bail!("Port must be an integer between 1 and 65535.");
+        }
+        if enabled {
+            let (engine, handle, default_port) = {
+                let state = self.state.lock().await;
+                if !state.accepting {
+                    bail!("client host is shutting down");
+                }
+                let handle = state
+                    .handle
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("client has not been started"))?;
+                if let Some(existing) = state
+                    .live_api
+                    .lock()
+                    .expect("live_api mutex poisoned")
+                    .as_ref()
+                {
+                    if let Some(requested) = port
+                        && requested != existing.addr().port()
+                    {
+                        bail!(
+                            "Live API is already active ({}). Run /api off first to change ports.",
+                            existing.base_url()
+                        );
+                    }
+                    return Ok(ClientApiStateWire {
+                        active: true,
+                        paused: handle.is_automation_paused(),
+                        endpoint: Some(existing.base_url()),
+                    });
+                }
+                let engine = state
+                    .live_api_engine
+                    .lock()
+                    .expect("live_api_engine mutex poisoned")
+                    .clone()
+                    .ok_or_else(|| anyhow::anyhow!("Live API engine is unavailable"))?;
+                (engine, handle, state.live_api_default_port)
+            };
+
+            let server = attach_server(
+                engine,
+                LiveApiServerBindConfig {
+                    port: port.unwrap_or(default_port),
+                    discovery_dir: None,
+                    write_discovery: true,
+                },
+            )
+            .await?;
+
+            let api_state = {
+                let state = self.state.lock().await;
+                if !state.accepting {
+                    drop(server);
+                    bail!("client host is shutting down");
+                }
+                let mut guard = state.live_api.lock().expect("live_api mutex poisoned");
+                if let Some(existing) = guard.as_ref() {
+                    drop(server);
+                    ClientApiStateWire {
+                        active: true,
+                        paused: handle.is_automation_paused(),
+                        endpoint: Some(existing.base_url()),
+                    }
+                } else {
+                    let endpoint = server.base_url();
+                    *guard = Some(server);
+                    ClientApiStateWire {
+                        active: true,
+                        paused: handle.is_automation_paused(),
+                        endpoint: Some(endpoint),
+                    }
+                }
+            };
+            let _ = self
+                .event_sink
+                .publish_client_event(ClientHostEvent::ApiState(api_state.clone()));
+            Ok(api_state)
+        } else {
+            let (live_api, screenshots, api_state) = {
+                let state = self.state.lock().await;
+                if !state.accepting {
+                    bail!("client host is shutting down");
+                }
+                let paused = state
+                    .handle
+                    .as_ref()
+                    .is_some_and(holtburger_core::ClientRuntimeHandle::is_automation_paused);
+                let live_api = state
+                    .live_api
+                    .lock()
+                    .expect("live_api mutex poisoned")
+                    .take();
+                (
+                    live_api,
+                    state.screenshots.clone(),
+                    ClientApiStateWire {
+                        active: false,
+                        paused,
+                        endpoint: None,
+                    },
+                )
+            };
+            screenshots.cancel_all();
+            drop(live_api);
+            let _ = self
+                .event_sink
+                .publish_client_event(ClientHostEvent::ApiState(api_state.clone()));
+            Ok(api_state)
+        }
     }
 
     /// Pauses or resumes Live API automation, immediately cancelling active automation actions.
@@ -416,7 +566,7 @@ impl ClientHostRuntime {
         let live_api = state.live_api.lock().expect("live_api mutex poisoned");
         let server = live_api
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Live API is not active for this launch"))?;
+            .ok_or_else(|| anyhow::anyhow!("Live API is not active"))?;
         server.engine().emit_user_message(trimmed.to_string());
         Ok(())
     }
@@ -541,7 +691,7 @@ impl ClientHostRuntime {
     }
 
     async fn retire(&self, host_shutdown: bool) -> Result<()> {
-        let (handle, task, live_api, screenshots, frontend_mirror) = {
+        let (handle, task, live_api, live_api_engine, screenshots, frontend_mirror) = {
             let mut state = self.state.lock().await;
             state.accepting = false;
             state
@@ -556,6 +706,11 @@ impl ClientHostRuntime {
                     .lock()
                     .expect("live_api mutex poisoned")
                     .take(),
+                state
+                    .live_api_engine
+                    .lock()
+                    .expect("live_api_engine mutex poisoned")
+                    .take(),
                 state.screenshots.clone(),
                 state.frontend_mirror.clone(),
             )
@@ -563,6 +718,7 @@ impl ClientHostRuntime {
         frontend_mirror.clear();
         screenshots.cancel_all();
         drop(live_api);
+        drop(live_api_engine);
         self.stop_startup.notify_one();
         if let Some(handle) = handle {
             // A closed channel already means the authority finished; still join its forwarder.

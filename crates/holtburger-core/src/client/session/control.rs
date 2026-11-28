@@ -288,12 +288,6 @@ impl<'a> ClientReadContext<'a> {
         self.runtime.active_spell_cast_target()
     }
 
-    /// Evaluates targeted item-use eligibility and estimated lockpick % without mutating state.
-    pub fn evaluate_item_use_target(&self, source: Guid, target: Guid) -> (bool, Option<f64>) {
-        self.runtime
-            .evaluate_item_use_target_readonly(source, target)
-    }
-
     /// Evaluates historical death locations synchronously without sending a command round-trip.
     pub fn query_death_locations(&self, query: DeathLocationQuery) -> DeathLocationResult {
         self.runtime.evaluate_death_locations_readonly(query)

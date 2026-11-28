@@ -87,7 +87,7 @@ mod tests {
     use super::*;
     use crate::pages::game::GameState;
     use crate::state::NetStats;
-    use crate::types::{Page, RedrawPriority};
+    use crate::types::Page;
     use holtburger_common::Guid;
     use holtburger_core::ClientState;
     use holtburger_core::client::types::ClientCommand;
@@ -229,8 +229,7 @@ mod tests {
                     account: "account".to_string(),
                 }],
             }],
-            commands: vec![],
-            redraw_priority: RedrawPriority::None,
+            ..UpdateResult::default()
         });
 
         match &app_state.page {

@@ -15,7 +15,22 @@ export interface ClientApiLocalHudControls {
 	readonly setAudioMuted: (muted: boolean) => void;
 }
 
-/** Handle `/api [status|pause|resume|clear|mute [on|off]|prompt|say MESSAGE]` and `/bot MESSAGE` locally. */
+const LIVE_API_INACTIVE_ERROR =
+	"Live API is not active (run /api on or enable in Settings -> Live API).";
+
+function parseEndpointPort(endpoint: string | null): number | null {
+	if (endpoint === null) return null;
+	try {
+		const parsed = Number(new URL(endpoint).port);
+		return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65_535
+			? parsed
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/** Handle `/api [status|on [port]|off|pause|resume|clear|mute [on|off]|prompt|say MESSAGE]` and `/bot MESSAGE` locally. */
 export async function runClientApiCommand(
 	message: string,
 	readApiState: () => ClientApiState | null,
@@ -25,6 +40,7 @@ export async function runClientApiCommand(
 	copyText: (text: string) => Promise<void> = (text) =>
 		navigator.clipboard.writeText(text),
 	hudControls?: ClientApiLocalHudControls,
+	setApiEnabled?: (enabled: boolean, port?: number) => Promise<ClientApiState>,
 ): Promise<boolean> {
 	const trimmed = message.trim();
 	const botMatch = /^[/@]bot(?:\s+([\s\S]*))?$/i.exec(trimmed);
@@ -43,7 +59,7 @@ export async function runClientApiCommand(
 		if (state === null || !state.active) {
 			appendMessage({
 				kind: "error",
-				message: "Live API is not active for this launch.",
+				message: LIVE_API_INACTIVE_ERROR,
 			});
 			return;
 		}
@@ -63,14 +79,108 @@ export async function runClientApiCommand(
 		return true;
 	}
 
+	const onMatch = /^on(?:\s+([\s\S]*))?$/i.exec(rawArg);
+	if (onMatch !== null) {
+		if (setApiEnabled === undefined) {
+			appendMessage({
+				kind: "error",
+				message: "Live API toggle is unavailable in this session.",
+			});
+			return true;
+		}
+		const portArg = (onMatch[1] ?? "").trim();
+		let port: number | undefined;
+		if (portArg !== "") {
+			if (!/^\d+$/.test(portArg)) {
+				appendMessage({
+					kind: "error",
+					message: "Port must be an integer between 1 and 65535.",
+				});
+				return true;
+			}
+			const parsed = Number(portArg);
+			if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65_535) {
+				appendMessage({
+					kind: "error",
+					message: "Port must be an integer between 1 and 65535.",
+				});
+				return true;
+			}
+			port = parsed;
+		}
+		if (state !== null && state.active) {
+			const currentPort = parseEndpointPort(state.endpoint);
+			const endpointNote =
+				state.endpoint === null ? "" : ` (${state.endpoint})`;
+			if (port !== undefined && currentPort !== port) {
+				appendMessage({
+					kind: "system",
+					message: `Live API is already active${endpointNote}. Run /api off first to change ports.`,
+				});
+			} else {
+				appendMessage({
+					kind: "system",
+					message: `Live API is already active${endpointNote}.`,
+				});
+			}
+			return true;
+		}
+		try {
+			const next = await setApiEnabled(true, port);
+			appendMessage({
+				kind: "system",
+				message:
+					next.endpoint === null
+						? "Live API started."
+						: `Live API listening on ${next.endpoint}.`,
+			});
+		} catch (error) {
+			appendMessage({
+				kind: "error",
+				message: `Failed to start Live API: ${error instanceof Error ? error.message : String(error)}`,
+			});
+		}
+		return true;
+	}
+
 	const subcommand = rawArg.toLowerCase();
+
+	if (subcommand === "off") {
+		if (setApiEnabled === undefined) {
+			appendMessage({
+				kind: "error",
+				message: "Live API toggle is unavailable in this session.",
+			});
+			return true;
+		}
+		if (state === null || !state.active) {
+			appendMessage({
+				kind: "system",
+				message: "Live API is already inactive.",
+			});
+			return true;
+		}
+		try {
+			await setApiEnabled(false);
+			appendMessage({
+				kind: "system",
+				message: "Live API stopped.",
+			});
+		} catch (error) {
+			appendMessage({
+				kind: "error",
+				message: `Failed to stop Live API: ${error instanceof Error ? error.message : String(error)}`,
+			});
+		}
+		return true;
+	}
 
 	if (subcommand === "" || subcommand === "status") {
 		if (state === null || !state.active) {
 			appendMessage({
 				kind: "system",
 				message:
-					"Live API: Inactive (enable in Settings -> Live API or launch with --api).",
+					"Live API: Inactive (run /api on, enable in Settings -> Live API, or launch with --api).",
 			});
 			return true;
 		}
@@ -88,7 +198,7 @@ export async function runClientApiCommand(
 		if (state === null || !state.active) {
 			appendMessage({
 				kind: "error",
-				message: "Live API is not active for this launch.",
+				message: LIVE_API_INACTIVE_ERROR,
 			});
 			return true;
 		}
@@ -107,7 +217,7 @@ export async function runClientApiCommand(
 		if (state === null || !state.active) {
 			appendMessage({
 				kind: "error",
-				message: "Live API is not active for this launch.",
+				message: LIVE_API_INACTIVE_ERROR,
 			});
 			return true;
 		}
@@ -138,7 +248,7 @@ export async function runClientApiCommand(
 		if (state === null || !state.active || state.endpoint === null) {
 			appendMessage({
 				kind: "error",
-				message: "Live API is not active for this launch.",
+				message: LIVE_API_INACTIVE_ERROR,
 			});
 			return true;
 		}
@@ -160,7 +270,7 @@ export async function runClientApiCommand(
 		if (state === null || !state.active) {
 			appendMessage({
 				kind: "error",
-				message: "Live API is not active for this launch.",
+				message: LIVE_API_INACTIVE_ERROR,
 			});
 			return true;
 		}

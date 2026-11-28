@@ -418,11 +418,19 @@ impl RedrawPriority {
     }
 }
 
+/// Runtime request to bind or stop the TUI's localhost Live API HTTP/WS server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveApiServerToggle {
+    Enable { port: Option<u16> },
+    Disable,
+}
+
 #[derive(Debug, Default)]
 pub struct UpdateResult {
     pub commands: Vec<ClientCommand>,
     pub actions: Vec<AppAction>,
     pub redraw_priority: RedrawPriority,
+    pub live_api_server_toggle: Option<LiveApiServerToggle>,
 }
 
 impl UpdateResult {
@@ -451,25 +459,22 @@ impl UpdateResult {
 
     pub fn redraw() -> Self {
         Self {
-            commands: Vec::new(),
-            actions: Vec::new(),
             redraw_priority: RedrawPriority::Immediate,
+            ..Self::default()
         }
     }
 
     pub fn motion_redraw() -> Self {
         Self {
-            commands: Vec::new(),
-            actions: Vec::new(),
             redraw_priority: RedrawPriority::Motion,
+            ..Self::default()
         }
     }
 
     pub fn commands(commands: Vec<ClientCommand>) -> Self {
         Self {
             commands,
-            actions: Vec::new(),
-            redraw_priority: RedrawPriority::None,
+            ..Self::default()
         }
     }
 
@@ -489,6 +494,9 @@ impl UpdateResult {
         let other_redraw = other.effective_redraw_priority();
         self.commands.extend(other.commands);
         self.actions.extend(other.actions);
+        if other.live_api_server_toggle.is_some() {
+            self.live_api_server_toggle = other.live_api_server_toggle;
+        }
         self.request_redraw(other_redraw);
     }
 }

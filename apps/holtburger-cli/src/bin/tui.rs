@@ -5,7 +5,9 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use holtburger_cli::live_api::{TuiLiveApiEvent, mount_tui_live_api};
+use holtburger_cli::live_api::{
+    TuiLiveApiEnableOutcome, TuiLiveApiEvent, TuiLiveApiMount, mount_tui_live_api,
+};
 use holtburger_cli::pages;
 use holtburger_cli::scripting::ScriptDirectories;
 use holtburger_cli::state::{AppState, NetStats, QueuedScriptStartup};
@@ -369,6 +371,60 @@ fn live_api_server_port_from_args(args: &Args) -> Option<u16> {
         return None;
     }
     Some(args.api_port.unwrap_or(0))
+}
+
+async fn apply_live_api_toggle(
+    live_api: &mut TuiLiveApiMount,
+    app_state: &mut AppState,
+    pending_redraw: &mut PendingRedraw,
+    toggle: holtburger_cli::types::LiveApiServerToggle,
+) {
+    match toggle {
+        holtburger_cli::types::LiveApiServerToggle::Enable { port } => {
+            match live_api.enable_server(port).await {
+                Ok(TuiLiveApiEnableOutcome::Started { endpoint }) => {
+                    log::info!("Live API listening on {endpoint}");
+                    app_state.set_live_api_endpoint(Some(endpoint.clone()));
+                    app_state.log(
+                        ChatMessageTags::system(),
+                        format!("Live API listening on {endpoint}."),
+                    );
+                }
+                Ok(TuiLiveApiEnableOutcome::AlreadyActive {
+                    endpoint,
+                    requested_different_port,
+                }) => {
+                    let message = if requested_different_port {
+                        format!(
+                            "Live API is already active ({endpoint}). Run /api off first to change ports."
+                        )
+                    } else {
+                        format!("Live API is already active ({endpoint}).")
+                    };
+                    app_state.log(ChatMessageTags::system(), message);
+                }
+                Err(error) => {
+                    app_state.log(
+                        ChatMessageTags::error(),
+                        format!("Failed to start Live API: {error:#}"),
+                    );
+                }
+            }
+        }
+        holtburger_cli::types::LiveApiServerToggle::Disable => {
+            if live_api.disable_server() {
+                log::info!("Live API stopped");
+                app_state.set_live_api_endpoint(None);
+                app_state.log(ChatMessageTags::system(), "Live API stopped.".to_string());
+            } else {
+                app_state.log(
+                    ChatMessageTags::system(),
+                    "Live API is already inactive.".to_string(),
+                );
+            }
+        }
+    }
+    pending_redraw.request(RedrawPriority::Immediate);
 }
 
 fn is_retryable_pre_world_character_error(error: CharacterError) -> bool {
@@ -965,23 +1021,35 @@ async fn run() -> Result<()> {
     };
     let mut requested_initial_view_state = false;
 
-    let update_state = |res: UpdateResult,
-                        pending_redraw: &mut PendingRedraw,
-                        runtime_handle: &holtburger_core::ClientRuntimeHandle,
-                        should_quit: &mut bool| {
-        pending_redraw.request(res.effective_redraw_priority());
-        for cmd in res.commands {
-            if let ClientCommand::Quit = cmd {
-                *should_quit = true;
+    let update_state =
+        |res: UpdateResult,
+         pending_redraw: &mut PendingRedraw,
+         runtime_handle: &holtburger_core::ClientRuntimeHandle,
+         should_quit: &mut bool,
+         pending_api_toggle: &mut Option<holtburger_cli::types::LiveApiServerToggle>| {
+            pending_redraw.request(res.effective_redraw_priority());
+            if let Some(toggle) = res.live_api_server_toggle {
+                *pending_api_toggle = Some(toggle);
             }
-            let _ = runtime_handle.send_user(cmd);
-        }
-    };
+            for cmd in res.commands {
+                if let ClientCommand::Quit = cmd {
+                    *should_quit = true;
+                }
+                let _ = runtime_handle.send_user(cmd);
+            }
+        };
 
     for event in initial_events {
         let res = app_state.handle_app_event(AppEvent::ReceivedViewEvent(Box::new(event)));
         let mut should_quit = false;
-        update_state(res, &mut pending_redraw, &runtime_handle, &mut should_quit);
+        let mut pending_api_toggle = None;
+        update_state(
+            res,
+            &mut pending_redraw,
+            &runtime_handle,
+            &mut should_quit,
+            &mut pending_api_toggle,
+        );
         if should_quit {
             break;
         }
@@ -989,6 +1057,7 @@ async fn run() -> Result<()> {
 
     loop {
         let mut should_quit = false;
+        let mut pending_api_toggle = None;
 
         if client_task_handle
             .as_ref()
@@ -1046,7 +1115,13 @@ async fn run() -> Result<()> {
                         };
                         let mut res = app_state.reduce_app_action(action);
                         app_state.drain_actions(&mut res);
-                        update_state(res, &mut pending_redraw, &runtime_handle, &mut should_quit);
+                        update_state(
+                            res,
+                            &mut pending_redraw,
+                            &runtime_handle,
+                            &mut should_quit,
+                            &mut pending_api_toggle,
+                        );
                     }
                 }
             }
@@ -1060,7 +1135,13 @@ async fn run() -> Result<()> {
 
                     let res =
                         app_state.handle_app_event(AppEvent::ReceivedViewEvent(Box::new(event)));
-                    update_state(res, &mut pending_redraw, &runtime_handle, &mut should_quit);
+                    update_state(
+                        res,
+                        &mut pending_redraw,
+                        &runtime_handle,
+                        &mut should_quit,
+                        &mut pending_api_toggle,
+                    );
                     should_quit |= app_state.has_pending_exit();
                 }
                 Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
@@ -1075,6 +1156,7 @@ async fn run() -> Result<()> {
                         &mut pending_redraw,
                         &runtime_handle,
                         &mut should_quit,
+                        &mut pending_api_toggle,
                     );
                     if !requested_initial_view_state {
                         requested_initial_view_state = true;
@@ -1106,15 +1188,30 @@ async fn run() -> Result<()> {
                         }
 
                         let res = app_state.handle_app_event(AppEvent::KeyPress(key));
-                        update_state(res, &mut pending_redraw, &runtime_handle, &mut should_quit);
+                        update_state(
+                            res,
+                            &mut pending_redraw,
+                            &runtime_handle,
+                            &mut should_quit,
+                            &mut pending_api_toggle,
+                        );
                     }
                     Event::Mouse(mouse) => {
                         let res = app_state.handle_app_event(AppEvent::Mouse(mouse));
-                        update_state(res, &mut pending_redraw, &runtime_handle, &mut should_quit);
+                        update_state(
+                            res,
+                            &mut pending_redraw,
+                            &runtime_handle,
+                            &mut should_quit,
+                            &mut pending_api_toggle,
+                        );
                     }
                     _ => {}
                 }
             }
+        }
+        if let Some(toggle) = pending_api_toggle.take() {
+            apply_live_api_toggle(&mut live_api, &mut app_state, &mut pending_redraw, toggle).await;
         }
         if should_quit {
             break;
@@ -1124,7 +1221,13 @@ async fn run() -> Result<()> {
         let elapsed = last_tick.elapsed().as_secs_f64();
         if last_tick.elapsed() >= tick_rate {
             let res = app_state.handle_app_event(AppEvent::Tick(elapsed));
-            update_state(res, &mut pending_redraw, &runtime_handle, &mut should_quit);
+            update_state(
+                res,
+                &mut pending_redraw,
+                &runtime_handle,
+                &mut should_quit,
+                &mut pending_api_toggle,
+            );
             should_quit |= app_state.has_pending_exit();
             last_tick = Instant::now();
         }

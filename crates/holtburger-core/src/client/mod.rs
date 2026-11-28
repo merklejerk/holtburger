@@ -279,6 +279,8 @@ pub(in crate::client) struct CharacterSessionState {
     /// Authority-retained salvage review bound to a monotonic preview revision.
     pub(in crate::client) salvage_approval: salvage::SalvageApproval,
     pub(in crate::client) active_busy_operation: Option<PendingBusyOperation>,
+    /// Last published spell cast target, used to suppress redundant `None -> None` events on non-spell busy work.
+    pub(in crate::client) published_spell_cast_target: Option<Guid>,
     /// Direct-use evidence outlives admission because sound and UseDone arrive independently.
     pub(in crate::client) lock_use: Option<lock_feedback::LockUse>,
     /// Close acknowledgements outstanding after local access has been revoked.
@@ -946,12 +948,16 @@ impl ClientRuntime {
         }
     }
 
-    fn emit_busy_state_updated(&self) {
-        let _ = self
-            .client_view_event_tx
-            .send(ClientViewEvent::SpellCastTargetUpdated {
-                target: self.active_spell_cast_target(),
-            });
+    fn emit_busy_state_updated(&mut self) {
+        let spell_target = self.active_spell_cast_target();
+        if spell_target != self.character.published_spell_cast_target {
+            self.character.published_spell_cast_target = spell_target;
+            let _ = self
+                .client_view_event_tx
+                .send(ClientViewEvent::SpellCastTargetUpdated {
+                    target: spell_target,
+                });
+        }
         let _ = self
             .client_view_event_tx
             .send(ClientViewEvent::BusyStateUpdated {

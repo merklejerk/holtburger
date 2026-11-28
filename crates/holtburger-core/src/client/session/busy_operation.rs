@@ -181,7 +181,7 @@ impl ClientRuntime {
 
     /// One publication path for terminal operations; modules publish their own receipts first.
     pub(in crate::client) fn publish_busy_completion(
-        &self,
+        &mut self,
         kind: BusyOperationKind,
         result: BusyOperationResult,
     ) {
@@ -360,7 +360,11 @@ mod tests {
                             }
                         })
                         .collect();
-                    assert_eq!(targets, vec![expected, None], "{ending}");
+                    let expected_events = match expected {
+                        Some(guid) => vec![Some(guid), None],
+                        None => Vec::new(),
+                    };
+                    assert_eq!(targets, expected_events, "{ending}");
                 }
             }
         }

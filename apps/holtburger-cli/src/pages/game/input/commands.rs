@@ -308,7 +308,7 @@ impl GameState {
         );
         self.chat.log(
             ChatMessageTags::system(),
-            "Live API: /api [status|pause|resume|prompt|say MESSAGE] (alias: /bot MESSAGE)"
+            "Live API: /api [status|on [PORT]|off|pause|resume|prompt|say MESSAGE] (alias: /bot MESSAGE)"
                 .to_string(),
         );
         self.chat.log(
@@ -487,8 +487,8 @@ impl GameState {
                     .to_string(),
             ],
             "api" => vec![
-                "Usage: /api [status|pause|resume|prompt|say MESSAGE]".to_string(),
-                "Show the localhost Live API status and endpoint, pause/resume automation, print an AI agent starter prompt, or send a local message (/api say or /bot) to connected Live API clients."
+                "Usage: /api [status|on [PORT]|off|pause|resume|prompt|say MESSAGE]".to_string(),
+                "Show or toggle the localhost Live API HTTP/WS server (session-only), pause/resume automation, print an AI agent starter prompt, or send a local message (/api say or /bot) to connected Live API clients."
                     .to_string(),
             ],
             "bot" => vec![
@@ -529,7 +529,7 @@ impl GameState {
         if self.script.live_api_endpoint.is_none() {
             self.chat.log(
                 ChatMessageTags::error(),
-                "Live API is not active for this launch (launch with --api).".to_string(),
+                "Live API is not active (run /api on or launch with --api).".to_string(),
             );
             return;
         }
@@ -565,11 +565,36 @@ impl GameState {
                         if paused { "Paused" } else { "Active" }
                     ),
                     None => format!(
-                        "Live API: Inactive (launch with --api); automation is {}",
+                        "Live API: Inactive (run /api on or launch with --api); automation is {}",
                         if paused { "paused" } else { "active" }
                     ),
                 };
                 self.chat.log(ChatMessageTags::system(), server);
+            }
+            "on" => {
+                let port_arg = rest.trim();
+                if port_arg.is_empty() {
+                    result.live_api_server_toggle =
+                        Some(crate::types::LiveApiServerToggle::Enable { port: None });
+                } else {
+                    match port_arg.parse::<u16>() {
+                        Ok(port) if port >= 1 => {
+                            result.live_api_server_toggle =
+                                Some(crate::types::LiveApiServerToggle::Enable {
+                                    port: Some(port),
+                                });
+                        }
+                        _ => {
+                            self.chat.log(
+                                ChatMessageTags::error(),
+                                "Port must be an integer between 1 and 65535.".to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            "off" if rest.trim().is_empty() => {
+                result.live_api_server_toggle = Some(crate::types::LiveApiServerToggle::Disable);
             }
             "pause" if rest.trim().is_empty() => {
                 if paused {
@@ -614,7 +639,7 @@ impl GameState {
                 } else {
                     self.chat.log(
                         ChatMessageTags::error(),
-                        "Live API is not active for this launch (launch with --api).".to_string(),
+                        "Live API is not active (run /api on or launch with --api).".to_string(),
                     );
                 }
             }
@@ -624,7 +649,8 @@ impl GameState {
             _ => {
                 self.chat.log(
                     ChatMessageTags::system(),
-                    "Usage: /api [status|pause|resume|prompt|say MESSAGE]".to_string(),
+                    "Usage: /api [status|on [PORT]|off|pause|resume|prompt|say MESSAGE]"
+                        .to_string(),
                 );
             }
         }
@@ -1159,12 +1185,39 @@ mod tests {
 
         let bad = state.handle_prefixed_command("/api bogus");
         assert!(bad.commands.is_empty());
+        assert!(state.chat.messages.iter().any(|m| {
+            m.text == "Usage: /api [status|on [PORT]|off|pause|resume|prompt|say MESSAGE]"
+        }));
+
+        let enable_default = state.handle_prefixed_command("/api on");
+        assert_eq!(
+            enable_default.live_api_server_toggle,
+            Some(crate::types::LiveApiServerToggle::Enable { port: None })
+        );
+
+        let enable_port = state.handle_prefixed_command("/api on 17440");
+        assert_eq!(
+            enable_port.live_api_server_toggle,
+            Some(crate::types::LiveApiServerToggle::Enable { port: Some(17440) })
+        );
+
+        let enable_zero = state.handle_prefixed_command("/api on 0");
+        assert_eq!(enable_zero.live_api_server_toggle, None);
         assert!(
             state
                 .chat
                 .messages
                 .iter()
-                .any(|m| { m.text == "Usage: /api [status|pause|resume|prompt|say MESSAGE]" })
+                .any(|m| { m.text == "Port must be an integer between 1 and 65535." })
+        );
+
+        let enable_bad_port = state.handle_prefixed_command("/api on abc");
+        assert_eq!(enable_bad_port.live_api_server_toggle, None);
+
+        let disable = state.handle_prefixed_command("/api off");
+        assert_eq!(
+            disable.live_api_server_toggle,
+            Some(crate::types::LiveApiServerToggle::Disable)
         );
 
         let say = state.handle_prefixed_command("/api say Switch to Fire Wand");

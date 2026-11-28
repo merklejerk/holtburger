@@ -437,6 +437,15 @@ pub async fn dispatch_client(
             runtime.report_navigation_waypoint(waypoint).await;
             Ok(HostResponse::Unit)
         }
+        SetClientApiEnabled { enabled, port } => {
+            let state = runtime
+                .set_api_enabled(enabled, port)
+                .await
+                .map_err(application_error)?;
+            serde_json::to_value(state)
+                .map(HostResponse::Json)
+                .map_err(application_error)
+        }
         SetClientAutomationPaused { paused } => {
             unit_result(runtime.set_automation_paused(paused).await).await
         }

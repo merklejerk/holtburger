@@ -666,6 +666,12 @@ pub enum ClientHostCommand {
         #[serde(default)]
         waypoint: Option<ClientNavigationWaypointReport>,
     },
+    /// Enables or disables the localhost Live API HTTP/WS server for the current session.
+    SetClientApiEnabled {
+        enabled: bool,
+        #[serde(default)]
+        port: Option<u16>,
+    },
     /// Pauses or resumes Live API automation from the h3d HUD safety pill.
     SetClientAutomationPaused {
         paused: bool,
@@ -766,6 +772,7 @@ pub const CLIENT_COMMAND_NAMES: &[&str] = &[
     "stop_client_camera",
     "report_client_selected_entity",
     "report_client_navigation_waypoint",
+    "set_client_api_enabled",
     "set_client_automation_paused",
     "send_client_api_message",
     "submit_client_api_screenshot",

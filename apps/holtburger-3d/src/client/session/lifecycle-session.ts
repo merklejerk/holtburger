@@ -374,6 +374,7 @@ type ClientCommandName = Extract<
 	| "stop_client_camera"
 	| "report_client_selected_entity"
 	| "report_client_navigation_waypoint"
+	| "set_client_api_enabled"
 	| "set_client_automation_paused"
 	| "send_client_api_message"
 	| "submit_client_api_screenshot"
@@ -1611,6 +1612,18 @@ export class ClientLifecycleSession {
 		await this.#transport.invoke("report_client_navigation_waypoint", {
 			waypoint,
 		});
+	}
+
+	/** Enables or disables the localhost Live API HTTP/WS server for the current session. */
+	async setApiEnabled(
+		enabled: boolean,
+		port?: number,
+	): Promise<ClientApiState> {
+		const payload = await this.#transport.invoke("set_client_api_enabled", {
+			enabled,
+			...(port === undefined ? {} : { port }),
+		});
+		return decodeClientApiState(payload);
 	}
 
 	/** Pauses or resumes Live API automation via the client host safety gate. */

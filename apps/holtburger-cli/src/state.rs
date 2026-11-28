@@ -115,6 +115,14 @@ impl AppState {
         }
     }
 
+    /// Updates the active localhost Live API endpoint across both `AppState` and any live `GameState`.
+    pub fn set_live_api_endpoint(&mut self, endpoint: Option<String>) {
+        self.live_api_endpoint = endpoint.clone();
+        if let Some(game) = self.game_option_mut() {
+            game.script.live_api_endpoint = endpoint;
+        }
+    }
+
     pub fn clear_disconnect_reason(&mut self) {
         self.disconnect_reason = None;
     }

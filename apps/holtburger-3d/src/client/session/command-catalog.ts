@@ -185,12 +185,14 @@ export const LOCAL_COMMANDS = {
 	api: {
 		...invocation(
 			["api"],
-			"[status|pause|resume|clear|mute [on|off]|prompt|say <message>]",
+			"[status|on [port]|off|pause|resume|clear|mute [on|off]|prompt|say <message>]",
 		),
 		description:
-			"Inspect, pause/resume, clear overlays, mute chimes, message, or copy an agent prompt for the Live API.",
+			"Toggle, inspect, pause/resume, clear overlays, mute chimes, message, or copy an agent prompt for the Live API.",
 		details: [
 			"/api or /api status shows whether the localhost Live API is active, its endpoint, pause state, and audio mute state.",
+			"/api on [port] starts the localhost Live API HTTP/WS server for this session (defaulting to your configured port or an ephemeral port).",
+			"/api off stops the localhost Live API HTTP/WS server for this session without changing saved settings.",
 			"/api pause immediately stops active automation steering/combat and blocks further automation commands while keeping passive HUD feedback active.",
 			"/api resume re-enables automation commands.",
 			"/api clear clears all active Live API 3D world markers and entity callouts.",

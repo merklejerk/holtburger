@@ -479,6 +479,18 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "CombatFeedbackDetail",
         "EntityFactsView",
         "WeaponProfileView",
+        "InventoryItemView",
+        "InventoryItemDeltaView",
+        "RemovedInventoryItemView",
+        "ProjectileSupplyView",
+        "ItemUseCompletionView",
+        "ItemUseOutcome",
+        "AutoMergeOutcome",
+        "ObjectInspectionView",
+        "SalvagePreviewBagView",
+        "SalvageSubmitOutcomeView",
+        "VendorPreviewView",
+        "VendorTradeResultView",
         "FellowshipView",
         "AllegianceView",
         "SpellInspectionPreview",
@@ -1717,6 +1729,671 @@ async fn entity_and_self_views_expose_runtime_body_and_authoritative_positions()
 
     let item_summary = entities.iter().find(|e| e.guid == bag_item_guid).unwrap();
     assert_eq!(item_summary.body_position, None);
+
+    let _ = shutdown_tx.send(());
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn attach_detach_reattach_preserves_engine_and_disconnects_ws() {
+    use holtburger_live_api::{LiveApiServerBindConfig, attach_server};
+
+    let mut client =
+        ClientRuntime::synthetic_in_world("toggle_account", Some("ToggleWorld".into()));
+    let player_guid = Guid(0x5000_0001);
+    client.world_mut().seed_local_player_entity(
+        player_guid,
+        "ToggleHero",
+        WorldPosition::default(),
+    );
+
+    let handle = client.create_handle();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let task = tokio::spawn(client.run_synthetic(shutdown_rx));
+
+    let engine = LiveApiEngine::start(
+        handle,
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+    let initial_msg = engine.emit_user_message("before attach".into());
+    assert!(initial_msg.seq >= 1);
+
+    let discovery_dir = tempdir().unwrap();
+    let server = attach_server(
+        engine.clone(),
+        LiveApiServerBindConfig {
+            port: 0,
+            discovery_dir: Some(discovery_dir.path().to_path_buf()),
+            write_discovery: true,
+        },
+    )
+    .await
+    .expect("first attach_server should succeed");
+    let port = server.addr().port();
+    let discovery_path = server
+        .discovery_path()
+        .expect("discovery file written")
+        .to_path_buf();
+
+    // Mid-session attach hydrates discovery metadata immediately.
+    let mut hydrated = false;
+    for _ in 0..40 {
+        if let Ok(raw) = std::fs::read_to_string(&discovery_path)
+            && let Ok(json) = serde_json::from_str::<Value>(&raw)
+            && json["account"] == "toggle_account"
+            && json["world"] == "ToggleWorld"
+            && json["character"] == "ToggleHero"
+        {
+            hydrated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        hydrated,
+        "discovery metadata should hydrate on mid-session attach"
+    );
+
+    // Connect a WebSocket client while attached.
+    let (mut ws, _) = tokio_tungstenite::connect_async(server.ws_url())
+        .await
+        .expect("ws connect should succeed");
+
+    // Dropping the server handle must delete discovery AND force-close the active WS connection.
+    drop(server);
+    assert!(
+        !discovery_path.exists(),
+        "discovery file must be removed when server detaches"
+    );
+
+    let ws_closed = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match ws.next().await {
+                None | Some(Ok(WsMessage::Close(_))) | Some(Err(_)) => break true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await
+    .expect("active WebSocket client must be closed on server detach");
+    assert!(ws_closed);
+
+    // Engine remains alive and preserves event sequence across detach/reattach.
+    let while_detached = engine.emit_user_message("while detached".into());
+    assert!(while_detached.seq > initial_msg.seq);
+
+    // Reattaching on the exact same port works immediately after detach.
+    let mut reattached = None;
+    for _ in 0..20 {
+        match attach_server(
+            engine.clone(),
+            LiveApiServerBindConfig {
+                port,
+                discovery_dir: Some(discovery_dir.path().to_path_buf()),
+                write_discovery: true,
+            },
+        )
+        .await
+        {
+            Ok(handle) => {
+                reattached = Some(handle);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+    let server2 = reattached.expect("reattaching on the same port should succeed");
+    let http = reqwest::Client::new();
+    let info: holtburger_live_api::ApiInfo = http
+        .get(format!("{}/v1/info", server2.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(info.latest_event_seq >= while_detached.seq);
+
+    drop(server2);
+    let _ = shutdown_tx.send(());
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
+    use holtburger_common::properties::{
+        DamageType, InventoryEntryKind, PropertyInstanceId, Usable,
+        WorldObjectPropertyAccessorsMut as _,
+    };
+    use holtburger_core::client::container_auto_merge::{
+        AutoMergeOutcome as CoreAutoMergeOutcome, AutoMergeResult,
+    };
+    use holtburger_core::client::inventory_plan::{InventoryIntent, InventoryTarget};
+    use holtburger_core::client::item_use::{ItemUseCompletion, ItemUseFinished};
+    use holtburger_live_api::types::{
+        AppraisalStatus, AutoMergeStatus, CommandOutcome, InspectionSubjectKind,
+        ItemUseCapabilityView, ItemUseCompletionView,
+    };
+    use holtburger_protocol::errors::WeenieError;
+    use holtburger_protocol::messages::object::types::WeaponProfile;
+    use holtburger_protocol::messages::{
+        ChatMessageType, ChatMessageTypeId, GameEvent, GameEventMessage, GameMessage,
+        InventoryPutObjInContainerEventData, ViewContentsEventData,
+    };
+    use holtburger_world::inspection::{
+        InspectionContext, ObjectInspection, ObjectInspectionOutcome, ObjectInspectionResult,
+    };
+
+    let mut client = ClientRuntime::synthetic_in_world("craft_account", Some("ACEmulator".into()));
+    let player_guid = Guid(0x5000_0001);
+    let alembic_guid = Guid(0x8000_1001);
+    let turpeth_guid = Guid(0x8000_1002);
+    let removed_tombstone_guid = Guid(0x8000_1003);
+    let arrow_guid = Guid(0x8000_1004);
+    let arrowheads_guid = Guid(0x8000_1005);
+    let split_stack_guid = Guid(0x8000_1006);
+
+    let place_in_player = |world: &mut holtburger_world::WorldState, item_guid: Guid, slot: u32| {
+        let _ = world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player_guid,
+            sequence: slot,
+            event: GameEvent::InventoryPutObjInContainer(Box::new(
+                InventoryPutObjInContainerEventData {
+                    item_guid,
+                    container_guid: player_guid,
+                    slot,
+                    container_type: InventoryEntryKind::Item,
+                },
+            )),
+        })));
+        let _ = world.handle_message(&GameMessage::PublicUpdatePropertyInstanceId(Box::new(
+            holtburger_protocol::messages::PublicUpdatePropertyInstanceIdData {
+                sequence: slot as u8,
+                property: PropertyInstanceId::Container as u32,
+                guid: item_guid,
+                value: player_guid,
+            },
+        )));
+    };
+
+    {
+        let world = client.world_mut();
+        world.player.guid = player_guid;
+        let mut player = Entity::new(player_guid, "+DemoGuy".into(), WorldPosition::default());
+        player.flags = ObjectDescriptionFlag::PLAYER;
+        player.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        player.set_int_prop(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(player);
+        let _ = world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player_guid,
+            sequence: 0,
+            event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+                container: player_guid,
+                items: Vec::new(),
+            })),
+        })));
+
+        let mut alembic = Entity::new(alembic_guid, "Alembic".into(), WorldPosition::default());
+        alembic.wcid = Some(4747);
+        alembic.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::CRAFT_ALCHEMY_INTERMEDIATE.bits() as i32,
+        );
+        alembic.set_int_prop(
+            PropertyInt::ItemUseable,
+            Usable::SOURCE_CONTAINED_TARGET_CONTAINED.bits() as i32,
+        );
+        alembic.set_int_prop(
+            PropertyInt::TargetType,
+            ItemType::SPELL_COMPONENTS.bits() as i32,
+        );
+        world.entities.insert(alembic);
+        place_in_player(world, alembic_guid, 0);
+
+        let mut turpeth = Entity::new(turpeth_guid, "Turpeth".into(), WorldPosition::default());
+        turpeth.wcid = Some(762);
+        turpeth.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::SPELL_COMPONENTS.bits() as i32,
+        );
+        turpeth.set_int_prop(PropertyInt::ItemUseable, Usable::NO.bits() as i32);
+        turpeth.set_int_prop(PropertyInt::StackSize, 5);
+        turpeth.set_int_prop(PropertyInt::MaxStackSize, 100);
+        world.entities.insert(turpeth);
+        place_in_player(world, turpeth_guid, 1);
+
+        let mut removed_tombstone = Entity::new(
+            removed_tombstone_guid,
+            "Consumed Infusion".into(),
+            WorldPosition::default(),
+        );
+        removed_tombstone.wcid = Some(4749);
+        removed_tombstone.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::CRAFT_ALCHEMY_INTERMEDIATE.bits() as i32,
+        );
+        removed_tombstone.set_int_prop(PropertyInt::StackSize, 1);
+        removed_tombstone.set_int_prop(PropertyInt::MaxStackSize, 100);
+        world.entities.insert(removed_tombstone);
+        place_in_player(world, removed_tombstone_guid, 2);
+        // Simulate InventoryRemoveObject: entity remains in raw world.entities as a 25s tombstone,
+        // but must immediately disappear from Live API visible reads (/v1/entities, /v1/entities/{guid}).
+        let _ = world.handle_message(&GameMessage::InventoryRemoveObject(Box::new(
+            holtburger_protocol::messages::InventoryRemoveObjectData {
+                object_guid: removed_tombstone_guid,
+            },
+        )));
+
+        let mut arrow = Entity::new(
+            arrow_guid,
+            "Greater Fire Arrow".into(),
+            WorldPosition::default(),
+        );
+        arrow.wcid = Some(5305);
+        arrow.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::MISSILE_WEAPON.bits() as i32,
+        );
+        arrow.set_int_prop(PropertyInt::StackSize, 100);
+        arrow.set_int_prop(PropertyInt::MaxStackSize, 1000);
+        arrow.weapon_profile = Some(WeaponProfile {
+            damage_type: DamageType::FIRE.bits(),
+            weapon_time: 0,
+            weapon_skill: 47,
+            damage: 25,
+            damage_variance: 0.25,
+            damage_mod: 1.0,
+            weapon_length: 0.0,
+            max_velocity: 0.0,
+            weapon_offense: 1.0,
+            max_velocity_estimated: 0,
+        });
+        world.entities.insert(arrow);
+        place_in_player(world, arrow_guid, 3);
+
+        let mut arrowheads = Entity::new(
+            arrowheads_guid,
+            "Bundle of Arrowheads".into(),
+            WorldPosition::default(),
+        );
+        arrowheads.wcid = Some(4586);
+        arrowheads.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::CRAFT_FLETCHING_INTERMEDIATE.bits() as i32,
+        );
+        arrowheads.set_int_prop(PropertyInt::StackSize, 10);
+        arrowheads.set_int_prop(PropertyInt::MaxStackSize, 100);
+        world.entities.insert(arrowheads);
+        place_in_player(world, arrowheads_guid, 4);
+
+        let mut split_stack = Entity::new(
+            split_stack_guid,
+            "Bundle of Arrowheads".into(),
+            WorldPosition::default(),
+        );
+        split_stack.wcid = Some(4586);
+        split_stack.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::CRAFT_FLETCHING_INTERMEDIATE.bits() as i32,
+        );
+        split_stack.set_int_prop(PropertyInt::StackSize, 5);
+        split_stack.set_int_prop(PropertyInt::MaxStackSize, 100);
+        world.entities.insert(split_stack);
+        place_in_player(world, split_stack_guid, 5);
+    }
+
+    let (inspection, arrowheads_facts) = {
+        let world = client.world_mut();
+        let inspection = ObjectInspection::from_entity(
+            world.entities.get(arrow_guid).unwrap(),
+            InspectionContext::new(&world.character_titles),
+        )
+        .expect("build arrow inspection");
+        let facts = world
+            .client_entity_facts(arrowheads_guid)
+            .unwrap()
+            .expect("arrowheads facts");
+        (inspection, facts)
+    };
+
+    let handle = client.create_handle();
+    let event_tx = client.view_event_sender();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let task = tokio::spawn(client.run_synthetic(shutdown_rx));
+
+    let engine = LiveApiEngine::start(
+        handle,
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+
+    // 1. GET /v1/inventory returns rich InventoryItemView summaries (no N+1 lookups).
+    let inv = engine.inventory().await.unwrap();
+    let main_pack = inv
+        .containers
+        .iter()
+        .find(|c| c.guid == player_guid)
+        .expect("player main container");
+    let turpeth_item = main_pack
+        .items
+        .iter()
+        .find(|i| i.guid == turpeth_guid)
+        .expect("turpeth summary in inventory");
+    assert_eq!(turpeth_item.name, "Turpeth");
+    assert_eq!(turpeth_item.wcid, Some(762));
+    assert_eq!(turpeth_item.container, player_guid);
+    assert_eq!(turpeth_item.stack_count, Some(5));
+    assert_eq!(turpeth_item.max_stack_size, Some(100));
+    assert_eq!(
+        turpeth_item.use_capability,
+        ItemUseCapabilityView::Unsupported
+    );
+
+    // 1b. Consumed InventoryRemoveObject tombstones must never leak into /v1/entities or /v1/entities/{guid}.
+    let visible_entities = engine
+        .entities(holtburger_live_api::types::EntityFilter::default())
+        .await
+        .unwrap();
+    assert!(
+        visible_entities
+            .iter()
+            .all(|e| e.guid != removed_tombstone_guid),
+        "25s InventoryRemoveObject tombstone must not appear in GET /v1/entities"
+    );
+    let tombstone_err = engine
+        .entity_detail(removed_tombstone_guid, false)
+        .await
+        .unwrap_err();
+    assert_eq!(tombstone_err.code, ApiErrorCode::NotFound);
+
+    // 2. POST /v1/preview item-use-target surfaces rejection reasons cleanly.
+    let bad_guid_preview = engine
+        .preview(ApiPreviewRequest::ItemUseTarget {
+            source: Guid(999_999_999),
+            target: turpeth_guid,
+        })
+        .await
+        .unwrap();
+    let ApiPreviewResponse::ItemUseTarget(bad_guid) = bad_guid_preview else {
+        panic!("expected ItemUseTarget preview");
+    };
+    assert!(!bad_guid.eligible);
+    assert_eq!(
+        bad_guid.reason.as_deref(),
+        Some("Source item is unavailable.")
+    );
+
+    let ok_preview = engine
+        .preview(ApiPreviewRequest::ItemUseTarget {
+            source: alembic_guid,
+            target: turpeth_guid,
+        })
+        .await
+        .unwrap();
+    let ApiPreviewResponse::ItemUseTarget(ok_target) = ok_preview else {
+        panic!("expected ItemUseTarget preview");
+    };
+    assert!(ok_target.eligible);
+    assert_eq!(ok_target.reason, None);
+
+    // 3. WeaponProfileView decodes damageTypes alongside raw damageType.
+    let arrow_detail = engine.entity_detail(arrow_guid, false).await.unwrap();
+    let wp = arrow_detail.weapon_profile.expect("arrow weaponProfile");
+    assert_eq!(wp.damage_type, DamageType::FIRE.bits());
+    assert_eq!(wp.damage_types, vec!["fire".to_string()]);
+
+    // 4. AppraisalCompleted flattens details (no details.details) & decodes damageTypes/itemTypes.
+    let seq_before = engine.event_log().latest_seq();
+    let _ = event_tx.send(ClientViewEvent::ObjectInspectionResult(
+        ObjectInspectionResult {
+            guid: arrow_guid,
+            outcome: ObjectInspectionOutcome::Ready {
+                inspection: Box::new(inspection),
+            },
+        },
+    ));
+    let page = engine.event_log().poll(seq_before, None, 10, 500).await;
+    let ready_inspection = page
+        .events
+        .iter()
+        .find_map(|env| match &env.event {
+            ApiEvent::AppraisalCompleted {
+                guid,
+                status: AppraisalStatus::Ready,
+                inspection: Some(view),
+                ..
+            } if *guid == arrow_guid => Some(view.clone()),
+            _ => None,
+        })
+        .expect("ready AppraisalCompleted event");
+    assert_eq!(ready_inspection.kind, InspectionSubjectKind::Item);
+    assert!(
+        ready_inspection.details.get("details").is_none(),
+        "flattened inspection must not double-nest details.details"
+    );
+    assert_eq!(
+        ready_inspection.details["weapon"]["damageTypes"],
+        serde_json::json!(["fire"])
+    );
+    assert_eq!(
+        ready_inspection.details["artwork"]["itemTypes"],
+        serde_json::json!(["missile-weapon"])
+    );
+
+    // 5. inventory split settles and reports createdItem (run before UseItem since synthetic
+    //    UseItem leaves active_busy_operation armed without a real UseDone wire packet).
+    let tx_split = event_tx.clone();
+    let split_entity = Entity::new(
+        split_stack_guid,
+        "Bundle of Arrowheads".into(),
+        WorldPosition::default(),
+    );
+    let split_handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = tx_split.send(ClientViewEvent::EntitySpawned {
+            entity: Box::new(split_entity),
+        });
+        let mut updated_arrowheads = arrowheads_facts;
+        if let holtburger_world::entity_facts::EntityDescription::Known {
+            ref mut stack_count,
+            ..
+        } = updated_arrowheads.description
+        {
+            *stack_count = Some(5);
+        }
+        let _ = tx_split.send(ClientViewEvent::EntityFactsChanged(
+            holtburger_core::client::entity_facts::ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: vec![updated_arrowheads],
+                removed: Vec::new(),
+            },
+        ));
+    });
+    let split_resp = engine
+        .execute(
+            ApiCommand::Inventory {
+                intent: InventoryIntent {
+                    item: arrowheads_guid,
+                    target: InventoryTarget::Split {
+                        amount: 5,
+                        container: Some(player_guid),
+                    },
+                },
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: 2_000,
+            },
+        )
+        .await
+        .unwrap();
+    split_handle.await.unwrap();
+    assert!(split_resp.settled);
+    let Some(CommandOutcome::Inventory(ref split_outcome)) = split_resp.outcome else {
+        panic!("expected Inventory outcome, got {:?}", split_resp.outcome);
+    };
+    assert_eq!(
+        serde_json::to_value(split_resp.outcome.as_ref().unwrap()).unwrap()["kind"],
+        "inventory"
+    );
+    assert_eq!(split_outcome.item, arrowheads_guid);
+    assert_eq!(
+        split_outcome.settled_by, "updated",
+        "unexpected split rejection: {:?}",
+        split_outcome.error
+    );
+    assert_eq!(split_outcome.source_stack_count, Some(10));
+    let created = split_outcome
+        .created_item
+        .as_ref()
+        .expect("split createdItem view");
+    assert_eq!(created.guid, split_stack_guid);
+    assert_eq!(created.container, player_guid);
+    assert_eq!(created.stack_count, Some(5));
+
+    // 6. auto-merge-container settles with AutoMergeOutcome and emits on ApiEventTopic::Inventory.
+    let seq_before_merge = engine.event_log().latest_seq();
+    let tx_merge = event_tx.clone();
+    let merge_handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = tx_merge.send(ClientViewEvent::AutoMergeFinished(AutoMergeResult {
+            slots_freed: 1,
+            outcome: CoreAutoMergeOutcome::Completed { changed: true },
+        }));
+    });
+    let merge_resp = engine
+        .execute(
+            ApiCommand::AutoMergeContainer {
+                container: player_guid,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: 2_000,
+            },
+        )
+        .await
+        .unwrap();
+    merge_handle.await.unwrap();
+    assert!(merge_resp.settled);
+    let Some(CommandOutcome::AutoMerge(ref merge_outcome)) = merge_resp.outcome else {
+        panic!("expected AutoMerge outcome, got {:?}", merge_resp.outcome);
+    };
+    assert_eq!(
+        serde_json::to_value(merge_resp.outcome.as_ref().unwrap()).unwrap()["kind"],
+        "auto-merge"
+    );
+    assert_eq!(merge_outcome.status, AutoMergeStatus::Completed);
+    assert_eq!(merge_outcome.slots_freed, 1);
+    assert_eq!(merge_outcome.changed, Some(true));
+    assert_eq!(merge_outcome.reason, None);
+
+    let merge_page = engine.event_log().read_since(seq_before_merge, None, 10);
+    assert!(merge_page.events.iter().any(|env| {
+        env.topic == ApiEventTopic::Inventory
+            && matches!(env.event, ApiEvent::AutoMergeFinished { .. })
+    }));
+
+    // 7. ChatMessageType::Craft maps to channel "craft", use-item settles with discriminated
+    //    `kind: "item-use"` + null weenieError on None + craft messages, and does not emit
+    //    spurious SpellCastTargetUpdated events.
+    let tx_use = event_tx.clone();
+    let use_handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = tx_use.send(ClientViewEvent::ServerMessage {
+            message: "You make a fire infusion.".into(),
+            chat_type: ChatMessageTypeId::from(ChatMessageType::Craft),
+            combat_outcome: None,
+        });
+        let _ = tx_use.send(ClientViewEvent::ItemUseFinished(ItemUseFinished {
+            sequence: 1,
+            outcome: ItemUseCompletion::Completed {
+                error: WeenieError::None,
+                message: "None.".into(),
+            },
+        }));
+    });
+    let seq_before_use = engine.event_log().latest_seq();
+    let use_resp = engine
+        .execute(
+            ApiCommand::UseItem {
+                source: alembic_guid,
+                target: Some(turpeth_guid),
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: 2_000,
+            },
+        )
+        .await
+        .unwrap();
+    use_handle.await.unwrap();
+    assert!(use_resp.settled);
+    let Some(CommandOutcome::ItemUse(ref item_use)) = use_resp.outcome else {
+        panic!("expected ItemUse outcome, got {:?}", use_resp.outcome);
+    };
+    let item_use_json = serde_json::to_value(use_resp.outcome.as_ref().unwrap()).unwrap();
+    assert_eq!(item_use_json["kind"], "item-use");
+    assert_eq!(item_use_json["spawnedItems"], serde_json::json!([]));
+    assert_eq!(item_use_json["updatedItems"], serde_json::json!([]));
+    assert_eq!(item_use_json["removedItems"], serde_json::json!([]));
+    assert_eq!(
+        item_use.completion,
+        ItemUseCompletionView::Completed {
+            weenie_error: None,
+            error_message: None,
+        }
+    );
+    assert_eq!(item_use.messages, vec!["You make a fire infusion."]);
+    assert!(item_use.updated_items.is_empty());
+    assert!(item_use.removed_items.is_empty());
+
+    let craft_page = engine.event_log().read_since(seq_before_use, None, 20);
+    assert!(craft_page.events.iter().any(|env| matches!(
+        &env.event,
+        ApiEvent::Chat { channel, message, .. }
+            if channel == "craft" && message == "You make a fire infusion."
+    )));
+    assert!(
+        !craft_page
+            .events
+            .iter()
+            .any(|env| matches!(env.event, ApiEvent::SpellCastTargetUpdated { .. })),
+        "non-spell crafting use-item must not emit spurious SpellCastTargetUpdated events"
+    );
+
+    // Non-None WeenieError projects cleanly without stringifying None.
+    let seq_before_err = engine.event_log().latest_seq();
+    let _ = event_tx.send(ClientViewEvent::ItemUseFinished(ItemUseFinished {
+        sequence: 99,
+        outcome: ItemUseCompletion::Completed {
+            error: WeenieError::YoureTooBusy,
+            message: "You're too busy!".into(),
+        },
+    }));
+    let err_page = engine.event_log().poll(seq_before_err, None, 10, 500).await;
+    assert!(err_page.events.iter().any(|env| matches!(
+        &env.event,
+        ApiEvent::ItemUseFinished {
+            sequence: 99,
+            outcome: ItemUseCompletionView::Completed {
+                weenie_error: Some(err),
+                error_message: Some(msg),
+            },
+        } if err == "YoureTooBusy" && msg == "You're too busy!"
+    )));
 
     let _ = shutdown_tx.send(());
     let _ = task.await;

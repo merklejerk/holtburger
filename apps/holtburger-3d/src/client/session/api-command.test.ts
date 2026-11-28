@@ -92,7 +92,7 @@ describe("runClientApiCommand", () => {
 			(m) => messages.push(m),
 		);
 		expect(messages.at(-1)?.message).toBe(
-			"Usage: /api [status|pause|resume|clear|mute [on|off]|prompt|say <message>]",
+			"Usage: /api [status|on [port]|off|pause|resume|clear|mute [on|off]|prompt|say <message>]",
 		);
 	});
 
@@ -191,7 +191,8 @@ describe("runClientApiCommand", () => {
 		);
 		expect(messages.at(-1)).toEqual({
 			kind: "error",
-			message: "Live API is not active for this launch.",
+			message:
+				"Live API is not active (run /api on or enable in Settings -> Live API).",
 		});
 	});
 
@@ -276,5 +277,106 @@ describe("runClientApiCommand", () => {
 		);
 		expect(muted).toBe(false);
 		expect(messages.at(-1)?.message).toBe("Live API audio cues unmuted.");
+	});
+
+	it("toggles the localhost Live API on and off at runtime with optional port", async () => {
+		const messages: ClientChatMessage[] = [];
+		let state: ClientApiState | null = null;
+		const setApiEnabled = vi.fn(async (enabled: boolean, port?: number) => {
+			state = enabled
+				? {
+						active: true,
+						paused: false,
+						endpoint: `http://127.0.0.1:${port ?? 43123}`,
+					}
+				: { active: false, paused: false, endpoint: null };
+			return state;
+		});
+
+		await runClientApiCommand(
+			"/api off",
+			() => state,
+			async () => {},
+			noopSend,
+			(m) => messages.push(m),
+			undefined,
+			undefined,
+			setApiEnabled,
+		);
+		expect(setApiEnabled).not.toHaveBeenCalled();
+		expect(messages.at(-1)?.message).toBe("Live API is already inactive.");
+
+		await runClientApiCommand(
+			"/api on 0",
+			() => state,
+			async () => {},
+			noopSend,
+			(m) => messages.push(m),
+			undefined,
+			undefined,
+			setApiEnabled,
+		);
+		expect(setApiEnabled).not.toHaveBeenCalled();
+		expect(messages.at(-1)).toEqual({
+			kind: "error",
+			message: "Port must be an integer between 1 and 65535.",
+		});
+
+		await runClientApiCommand(
+			"/api on",
+			() => state,
+			async () => {},
+			noopSend,
+			(m) => messages.push(m),
+			undefined,
+			undefined,
+			setApiEnabled,
+		);
+		expect(setApiEnabled).toHaveBeenCalledWith(true, undefined);
+		expect(messages.at(-1)?.message).toBe(
+			"Live API listening on http://127.0.0.1:43123.",
+		);
+
+		await runClientApiCommand(
+			"/api on 17440",
+			() => state,
+			async () => {},
+			noopSend,
+			(m) => messages.push(m),
+			undefined,
+			undefined,
+			setApiEnabled,
+		);
+		expect(messages.at(-1)?.message).toBe(
+			"Live API is already active (http://127.0.0.1:43123). Run /api off first to change ports.",
+		);
+
+		await runClientApiCommand(
+			"/api off",
+			() => state,
+			async () => {},
+			noopSend,
+			(m) => messages.push(m),
+			undefined,
+			undefined,
+			setApiEnabled,
+		);
+		expect(setApiEnabled).toHaveBeenCalledWith(false);
+		expect(messages.at(-1)?.message).toBe("Live API stopped.");
+
+		await runClientApiCommand(
+			"/api on 17440",
+			() => state,
+			async () => {},
+			noopSend,
+			(m) => messages.push(m),
+			undefined,
+			undefined,
+			setApiEnabled,
+		);
+		expect(setApiEnabled).toHaveBeenCalledWith(true, 17440);
+		expect(messages.at(-1)?.message).toBe(
+			"Live API listening on http://127.0.0.1:17440.",
+		);
 	});
 });

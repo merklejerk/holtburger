@@ -24,7 +24,7 @@ use holtburger_core::{
     TargetedJumpRequest, TargetedJumpTarget, solve_targeted_jump,
 };
 use holtburger_protocol::messages::combat::{AttackHeight, CombatMode};
-use holtburger_world::crafting::salvage::{SalvageEvaluation, find_salvage_tool};
+use holtburger_world::crafting::salvage::find_salvage_tool;
 use holtburger_world::entity::Entity;
 use holtburger_world::entity_facts::{
     ClientEntityFacts, EntityDescription, EntityStorageLocation, StorageCoverage,
@@ -41,8 +41,9 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::event_log::{
-    EventLog, ingest_client_view_event, project_confirmation, project_lifecycle, project_trade,
-    project_vendor,
+    EventLog, decode_damage_types, ingest_client_view_event, project_confirmation,
+    project_lifecycle, project_salvage_evaluation, project_trade, project_vendor,
+    project_vendor_preview_result,
 };
 use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudScreenshotRequest,
@@ -58,16 +59,16 @@ use crate::types::{
     CorpseConsentCommandSpec, DEFAULT_SPHERE_SWEEP_RADIUS, DeathLocationsView, EntityDetail,
     EntityFactsView, EntityFilter, EntityPropertiesView, EntitySummary, EquipmentView,
     EquippedItemView, EventsPage, FellowshipCommandSpec, FellowshipMemberView, FellowshipView,
-    FriendView, FriendsCommandSpec, InventoryOutcome, InventoryView, ItemUseCapabilityView,
-    ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION, LifecycleOutcome, LifecyclePhaseView,
-    LockToolView, MAX_DRIVE_PULSE_MS, MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview,
-    OutdoorCoordsView, RaycastHitView, RaycastPreview, RaycastSpec, RestPostureSpec,
-    SalvagePreview, SelectionView, SelfView, SkillDefinitionView, SocialView,
+    FriendView, FriendsCommandSpec, InventoryItemDeltaView, InventoryItemView, InventoryOutcome,
+    InventoryView, ItemUseCapabilityView, ItemUseOutcome, ItemUseTargetPreview, JumpToPreview,
+    LIVE_API_VERSION, LifecycleOutcome, LifecyclePhaseView, LockToolView, MAX_DRIVE_PULSE_MS,
+    MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview, OutdoorCoordsView,
+    ProjectileSupplyView, RaycastHitView, RaycastPreview, RaycastSpec, RemovedInventoryItemView,
+    RestPostureSpec, SelectionView, SelfView, SkillDefinitionView, SocialView,
     SpellCastReadinessView, SpellCastingRouteView, SpellDefinitionView, SpellFormulaPreview,
     SpellInspectionPreview, SpellbookView, SphereSweepPreview, SquelchCharacterView,
     SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView, VendorTradeSpec, VendorView,
-    WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView, camelize_json,
-    to_camel_json,
+    WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView, to_camel_json,
 };
 
 /// Live metadata snapshot pushed whenever lifecycle, world, or character changes (e.g., for discovery).
@@ -126,46 +127,14 @@ pub(crate) fn snapshot_discovery_metadata(
 impl LiveApiEngine {
     /// Creates a new `LiveApiEngine` and starts its background `ClientViewEvent` ingestion task.
     pub fn start(handle: ClientRuntimeHandle, config: LiveApiEngineConfig) -> Self {
-        Self::start_with_metadata_hook(handle, config, None)
-    }
-
-    /// Creates a `LiveApiEngine` with an optional callback fired on lifecycle/world/character edges.
-    pub fn start_with_metadata_hook(
-        handle: ClientRuntimeHandle,
-        config: LiveApiEngineConfig,
-        on_metadata_changed: Option<Arc<dyn Fn(DiscoveryMetadataSnapshot) + Send + Sync>>,
-    ) -> Self {
         let event_log = EventLog::new();
         let mut rx = handle.subscribe();
         let pump_log = event_log.clone();
-        let pump_handle = handle.clone();
 
         let task = tokio::spawn(async move {
-            // Hydrate initial discovery metadata asynchronously so callers like h3d can bind the
-            // Live API server before spawning the ClientRuntime task without deadlocking.
-            if let Some(callback) = &on_metadata_changed
-                && let Ok(meta) = pump_handle.read(snapshot_discovery_metadata).await
-            {
-                callback(meta);
-            }
             loop {
                 match rx.recv().await {
-                    Ok(event) => {
-                        let metadata_edge = matches!(
-                            event,
-                            holtburger_core::ClientViewEvent::LifecycleChanged(_)
-                                | holtburger_core::ClientViewEvent::WorldNameUpdated(_)
-                                | holtburger_core::ClientViewEvent::PlayerEntered { .. }
-                                | holtburger_core::ClientViewEvent::LocalPlayerEstablished { .. }
-                        );
-                        ingest_client_view_event(&pump_log, &event);
-                        if metadata_edge
-                            && let Some(callback) = &on_metadata_changed
-                            && let Ok(meta) = pump_handle.read(snapshot_discovery_metadata).await
-                        {
-                            callback(meta);
-                        }
-                    }
+                    Ok(event) => ingest_client_view_event(&pump_log, &event),
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -489,7 +458,7 @@ impl LiveApiEngine {
                 let name_needle = filter.name.as_ref().map(|n| n.to_ascii_lowercase());
 
                 let mut out = Vec::new();
-                for entity in world.entities.iter() {
+                for entity in world.iter_visible_entities() {
                     let facts = world.client_entity_facts(entity.guid).ok().flatten();
                     let body_position = entity_body_pose(world, entity.guid);
                     let summary =
@@ -547,7 +516,7 @@ impl LiveApiEngine {
             .handle
             .read(move |ctx| {
                 let world = ctx.world();
-                let entity = world.entities.get(guid)?;
+                let entity = world.get_visible_entity(guid)?;
                 let facts = world
                     .client_entity_facts_with_host_origin(guid, host_origin)
                     .ok()
@@ -582,7 +551,7 @@ impl LiveApiEngine {
                 let player_guid = world.player.guid;
                 let summary = world.player_entity_summary();
                 let world_container = world.world_container();
-                let mut container_items: BTreeMap<Guid, Vec<Guid>> = BTreeMap::new();
+                let mut container_items: BTreeMap<Guid, Vec<InventoryItemView>> = BTreeMap::new();
                 if !player_guid.is_null() {
                     container_items.entry(player_guid).or_default();
                 }
@@ -592,14 +561,14 @@ impl LiveApiEngine {
                     owned_containers.push(player_guid);
                 }
 
-                for entity in world.entities.iter() {
+                for entity in world.iter_visible_entities() {
                     if let Ok(Some(facts)) = world.client_entity_facts(entity.guid) {
                         if let EntityStorageLocation::Contained { parent_guid, .. } = facts.location
                         {
                             container_items
                                 .entry(parent_guid)
                                 .or_default()
-                                .push(entity.guid);
+                                .push(build_inventory_item_view(entity, parent_guid, Some(&facts)));
                         }
                         if facts.owned_by_player
                             && matches!(facts.storage, StorageCoverage::Container { .. })
@@ -618,7 +587,7 @@ impl LiveApiEngine {
                 let containers = owned_containers
                     .into_iter()
                     .map(|guid| {
-                        let entity = world.entities.get(guid);
+                        let entity = world.get_visible_entity(guid);
                         let (item_capacity, pack_capacity) = world
                             .client_entity_facts(guid)
                             .ok()
@@ -631,12 +600,14 @@ impl LiveApiEngine {
                                 } => (item_capacity, pack_capacity),
                                 StorageCoverage::NotEstablished => (None, None),
                             });
+                        let mut items = container_items.remove(&guid).unwrap_or_default();
+                        items.sort_by_key(|item| item.guid);
                         ContainerView {
                             guid,
                             name: entity.map(|e| e.name().to_string()),
                             item_capacity,
                             pack_capacity,
-                            items: container_items.remove(&guid).unwrap_or_default(),
+                            items,
                         }
                     })
                     .collect();
@@ -646,8 +617,7 @@ impl LiveApiEngine {
                     burden: summary.burden,
                     containers,
                     open_world_container: world_container.root(),
-                    projectile_supply: to_camel_json(world.projectile_supply())
-                        .unwrap_or(Value::Null),
+                    projectile_supply: project_projectile_supply(world.projectile_supply()),
                 }
             })
             .await
@@ -661,7 +631,7 @@ impl LiveApiEngine {
                 let world = ctx.world();
                 let player_guid = world.player.guid;
                 let mut items = Vec::new();
-                for entity in world.entities.iter() {
+                for entity in world.iter_visible_entities() {
                     if let Ok(Some(facts)) = world.client_entity_facts(entity.guid)
                         && let EntityStorageLocation::Equipped { wearer_guid, mask } =
                             facts.location
@@ -910,16 +880,38 @@ impl LiveApiEngine {
     pub async fn preview(&self, request: ApiPreviewRequest) -> ApiResult<ApiPreviewResponse> {
         match request {
             ApiPreviewRequest::ItemUseTarget { source, target } => {
-                let (eligible, lockpick_success_percent) = self
+                let preview = self
                     .inner
                     .handle
-                    .read(move |ctx| ctx.evaluate_item_use_target(source, target))
+                    .read(move |ctx| {
+                        if !matches!(ctx.lifecycle(), ClientLifecycleState::InWorld) {
+                            return ItemUseTargetPreview {
+                                eligible: false,
+                                reason: Some("Character is not in the world.".into()),
+                                lockpick_success_percent: None,
+                            };
+                        }
+                        match evaluate_item_use(
+                            ctx.world(),
+                            &ItemUseIntent::Targeted { source, target },
+                        ) {
+                            Ok(_) => ItemUseTargetPreview {
+                                eligible: true,
+                                reason: None,
+                                lockpick_success_percent: ctx
+                                    .world()
+                                    .estimate_lockpick_success_percent(source, target),
+                            },
+                            Err(reason) => ItemUseTargetPreview {
+                                eligible: false,
+                                reason: Some(reason),
+                                lockpick_success_percent: None,
+                            },
+                        }
+                    })
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))?;
-                Ok(ApiPreviewResponse::ItemUseTarget(ItemUseTargetPreview {
-                    eligible,
-                    lockpick_success_percent,
-                }))
+                Ok(ApiPreviewResponse::ItemUseTarget(preview))
             }
             ApiPreviewRequest::Salvage { tool, items } => {
                 let selection = match tool {
@@ -947,9 +939,9 @@ impl LiveApiEngine {
                     .read(move |ctx| ctx.preview_vendor_trade(req))
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))?;
-                to_json(result)
-                    .map(camelize_json)
-                    .map(ApiPreviewResponse::Dynamic)
+                Ok(ApiPreviewResponse::Vendor(project_vendor_preview_result(
+                    &result,
+                )))
             }
             ApiPreviewRequest::SpellInspection { spell_id } => {
                 let catalog_base_mana = self
@@ -968,7 +960,7 @@ impl LiveApiEngine {
                         let player_guid = world.player.guid;
                         let known = ctx.known_spells().map(|ids| ids.contains(&spell_id));
                         let has_caster_equipped = !player_guid.is_null()
-                            && world.entities.iter().any(|entity| {
+                            && world.iter_visible_entities().any(|entity| {
                                 world.equipment_mask(entity.guid).is_some_and(|mask| {
                                     mask.intersects(EquipMask::CASTER)
                                         && entity.wielder_id() == Some(player_guid)
@@ -1296,7 +1288,7 @@ impl LiveApiEngine {
                                     "cannot select an entity while not in-world",
                                 ));
                             }
-                            if ctx.world().entities.get(target).is_none() {
+                            if ctx.world().get_visible_entity(target).is_none() {
                                 return Err(ApiError::not_found(format!(
                                     "entity {} not found in world state",
                                     target.0
@@ -1536,6 +1528,46 @@ impl LiveApiEngine {
         waiter_kind: Option<SettlementMatcher>,
         wait: WaitPolicy,
     ) -> ApiResult<CommandResponse> {
+        let needs_spawn_drain = wait.until == WaitUntil::Settled
+            && matches!(
+                waiter_kind,
+                Some(
+                    SettlementMatcher::ItemUse
+                        | SettlementMatcher::Inventory { is_split: true, .. }
+                )
+            );
+        let needs_carried_diff = needs_spawn_drain
+            || (wait.until == WaitUntil::Settled
+                && matches!(waiter_kind, Some(SettlementMatcher::AutoMerge)));
+        let split_source = match waiter_kind {
+            Some(SettlementMatcher::Inventory {
+                item,
+                is_split: true,
+            }) => Some(item),
+            _ => None,
+        };
+        let (pre_existing_pending, before_carried, split_source_wcid) = if needs_carried_diff {
+            self.inner
+                .handle
+                .read(move |ctx| {
+                    let world = ctx.world();
+                    let pending = if needs_spawn_drain {
+                        pending_carried_entity_guids(world)
+                    } else {
+                        HashSet::new()
+                    };
+                    let carried = snapshot_carried_items(world);
+                    let wcid = split_source
+                        .and_then(|guid| world.get_visible_entity(guid))
+                        .and_then(|entity| entity.wcid);
+                    (pending, carried, wcid)
+                })
+                .await
+                .map_err(|e| ApiError::runtime(e.to_string()))?
+        } else {
+            (HashSet::new(), BTreeMap::new(), None)
+        };
+
         // Subscribe BEFORE enqueueing the command so fast synchronous completions cannot race.
         let mut live_rx = (wait.until == WaitUntil::Settled && waiter_kind.is_some())
             .then(|| self.inner.event_log.subscribe_live());
@@ -1567,6 +1599,7 @@ impl LiveApiEngine {
         let timeout = Duration::from_millis(u64::from(wait.timeout_ms.min(MAX_WAIT_TIMEOUT_MS)));
         let deadline = tokio::time::Instant::now() + timeout;
         let rx = live_rx.as_mut().expect("subscribed before send");
+        let mut trace = SettlementTrace::default();
 
         loop {
             let now = tokio::time::Instant::now();
@@ -1583,15 +1616,78 @@ impl LiveApiEngine {
             let remaining = deadline.saturating_duration_since(now);
             match tokio::time::timeout(remaining, rx.recv()).await {
                 Ok(Ok(envelope)) => {
-                    if let Some(outcome) = match_settlement(&matcher, correlation_id, &envelope) {
+                    if let Some(mut outcome) = match_settlement(&matcher, correlation_id, &envelope)
+                    {
+                        let mut latest_seq = envelope.seq;
+                        match (&matcher, &mut outcome) {
+                            (SettlementMatcher::ItemUse, CommandOutcome::ItemUse(item_use)) => {
+                                latest_seq = self
+                                    .drain_pending_carried_spawns(
+                                        rx,
+                                        deadline,
+                                        &pre_existing_pending,
+                                        &mut trace,
+                                        latest_seq,
+                                    )
+                                    .await?;
+                                self.finalize_item_use_outcome(item_use, &before_carried, &trace)
+                                    .await?;
+                            }
+                            (
+                                SettlementMatcher::Inventory {
+                                    item,
+                                    is_split: true,
+                                },
+                                CommandOutcome::Inventory(inv),
+                            ) if inv.settled_by == "updated" => {
+                                latest_seq = self
+                                    .drain_pending_carried_spawns(
+                                        rx,
+                                        deadline,
+                                        &pre_existing_pending,
+                                        &mut trace,
+                                        latest_seq,
+                                    )
+                                    .await?;
+                                let (source_stack, created) = self
+                                    .resolve_split_outcome(
+                                        *item,
+                                        split_source_wcid,
+                                        &before_carried,
+                                        &trace,
+                                    )
+                                    .await?;
+                                inv.source_stack_count = source_stack;
+                                inv.created_item = created;
+                            }
+                            (
+                                SettlementMatcher::AutoMerge,
+                                CommandOutcome::AutoMerge(auto_merge),
+                            ) => {
+                                let after_carried = self
+                                    .inner
+                                    .handle
+                                    .read(|ctx| snapshot_carried_items(ctx.world()))
+                                    .await
+                                    .map_err(|e| ApiError::runtime(e.to_string()))?;
+                                let (_, updated, removed) =
+                                    diff_carried_items(&before_carried, &after_carried);
+                                auto_merge.updated_items = updated;
+                                auto_merge.removed_items = removed;
+                            }
+                            _ => {}
+                        }
                         return Ok(CommandResponse {
                             accepted: true,
                             correlation_id,
                             settled: true,
                             timed_out: false,
                             outcome: Some(outcome),
-                            latest_event_seq: envelope.seq,
+                            latest_event_seq: latest_seq,
                         });
+                    }
+                    if needs_spawn_drain {
+                        trace.observe(&envelope.event);
                     }
                 }
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
@@ -1607,6 +1703,150 @@ impl LiveApiEngine {
                 }
             }
         }
+    }
+
+    async fn read_new_pending_carried_guids(
+        &self,
+        pre_existing_pending: &HashSet<Guid>,
+    ) -> ApiResult<HashSet<Guid>> {
+        let pre_existing = pre_existing_pending.clone();
+        self.inner
+            .handle
+            .read(move |ctx| {
+                pending_carried_entity_guids(ctx.world())
+                    .into_iter()
+                    .filter(|guid| !pre_existing.contains(guid))
+                    .collect()
+            })
+            .await
+            .map_err(|e| ApiError::runtime(e.to_string()))
+    }
+
+    /// Waits briefly for carried items already placed on `UIQueue` (`InventoryPutObjInContainer`)
+    /// whose `CreateObject` arrives on `SmartboxQueue` right after `UseDone` or `SetStackSize`.
+    async fn drain_pending_carried_spawns(
+        &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        pre_existing_pending: &HashSet<Guid>,
+        trace: &mut SettlementTrace,
+        mut latest_seq: u64,
+    ) -> ApiResult<u64> {
+        while let Ok(env) = rx.try_recv() {
+            latest_seq = latest_seq.max(env.seq);
+            trace.observe(&env.event);
+        }
+
+        let mut pending = self
+            .read_new_pending_carried_guids(pre_existing_pending)
+            .await?;
+
+        // Catch any EntitySpawned/Chat emitted while the world read was executing.
+        while let Ok(env) = rx.try_recv() {
+            latest_seq = latest_seq.max(env.seq);
+            trace.observe(&env.event);
+        }
+
+        for guid in &trace.spawned_guids {
+            pending.remove(guid);
+        }
+        for guid in &trace.despawned_guids {
+            pending.remove(guid);
+        }
+
+        if pending.is_empty() {
+            return Ok(latest_seq);
+        }
+
+        let drain_deadline =
+            command_deadline.min(tokio::time::Instant::now() + PENDING_SPAWN_DRAIN_CAP);
+        while !pending.is_empty() {
+            let now = tokio::time::Instant::now();
+            if now >= drain_deadline {
+                break;
+            }
+            let remaining = drain_deadline.saturating_duration_since(now);
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Ok(Ok(env)) => {
+                    latest_seq = latest_seq.max(env.seq);
+                    if let ApiEvent::EntitySpawned { guid, .. }
+                    | ApiEvent::EntityDespawned { guid } = &env.event
+                    {
+                        pending.remove(guid);
+                    }
+                    trace.observe(&env.event);
+                }
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
+                    pending = self
+                        .read_new_pending_carried_guids(pre_existing_pending)
+                        .await?;
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => break,
+            }
+        }
+        Ok(latest_seq)
+    }
+
+    async fn finalize_item_use_outcome(
+        &self,
+        outcome: &mut ItemUseOutcome,
+        before_carried: &BTreeMap<Guid, InventoryItemView>,
+        trace: &SettlementTrace,
+    ) -> ApiResult<()> {
+        let after_carried = self
+            .inner
+            .handle
+            .read(|ctx| snapshot_carried_items(ctx.world()))
+            .await
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+
+        let (spawned_items, updated_items, removed_items) =
+            diff_carried_items(before_carried, &after_carried);
+
+        outcome.messages = trace.messages.clone();
+        outcome.spawned_items = spawned_items;
+        outcome.updated_items = updated_items;
+        outcome.removed_items = removed_items;
+        Ok(())
+    }
+
+    async fn resolve_split_outcome(
+        &self,
+        source_item: Guid,
+        source_wcid: Option<u32>,
+        before_carried: &BTreeMap<Guid, InventoryItemView>,
+        trace: &SettlementTrace,
+    ) -> ApiResult<(Option<u32>, Option<InventoryItemView>)> {
+        let after_carried = self
+            .inner
+            .handle
+            .read(|ctx| snapshot_carried_items(ctx.world()))
+            .await
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+
+        let source_stack = after_carried
+            .get(&source_item)
+            .and_then(|item| item.stack_count);
+        let mut candidates: Vec<&InventoryItemView> = after_carried
+            .values()
+            .filter(|item| item.guid != source_item && !before_carried.contains_key(&item.guid))
+            .collect();
+        if candidates.is_empty() {
+            candidates = trace
+                .spawned_guids
+                .iter()
+                .filter(|&&guid| guid != source_item)
+                .filter_map(|guid| after_carried.get(guid))
+                .collect();
+        }
+        let created = if let Some(wcid) = source_wcid
+            && let Some(matched) = candidates.iter().find(|item| item.wcid == Some(wcid))
+        {
+            Some((*matched).clone())
+        } else {
+            candidates.first().map(|item| (*item).clone())
+        };
+        Ok((source_stack, created))
     }
 
     async fn precheck_settling_command(
@@ -1670,7 +1910,7 @@ impl LiveApiEngine {
                             return (false, false, false);
                         }
                         let world = ctx.world();
-                        if world.entities.get(item_guid).is_none() {
+                        if world.get_visible_entity(item_guid).is_none() {
                             return (true, false, false);
                         }
                         let already = match target {
@@ -1715,6 +1955,8 @@ impl LiveApiEngine {
                         outcome: Some(CommandOutcome::Inventory(InventoryOutcome {
                             item: item_guid,
                             settled_by: "already-in-target".into(),
+                            source_stack_count: None,
+                            created_item: None,
                             error: None,
                         })),
                         latest_event_seq: self.inner.event_log.latest_seq(),
@@ -2005,6 +2247,135 @@ impl LiveApiEngine {
     }
 }
 
+const PENDING_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(750);
+
+#[derive(Default)]
+struct SettlementTrace {
+    messages: Vec<String>,
+    spawned_guids: Vec<Guid>,
+    despawned_guids: Vec<Guid>,
+}
+
+impl SettlementTrace {
+    fn observe(&mut self, event: &ApiEvent) {
+        match event {
+            ApiEvent::Chat {
+                channel,
+                speaker: None,
+                message,
+            } if matches!(channel.as_str(), "craft" | "salvaging" | "system") => {
+                self.messages.push(message.clone());
+            }
+            ApiEvent::EntitySpawned { guid, .. } if !self.spawned_guids.contains(guid) => {
+                self.spawned_guids.push(*guid);
+            }
+            ApiEvent::EntityDespawned { guid } if !self.despawned_guids.contains(guid) => {
+                self.despawned_guids.push(*guid);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Snapshots every currently visible player-owned contained item for exact before/after diffs.
+fn snapshot_carried_items(
+    world: &holtburger_world::WorldState,
+) -> BTreeMap<Guid, InventoryItemView> {
+    let mut carried = BTreeMap::new();
+    for entity in world.iter_visible_entities() {
+        if let Ok(Some(facts)) = world.client_entity_facts(entity.guid)
+            && facts.owned_by_player
+            && let EntityStorageLocation::Contained { parent_guid, .. } = facts.location
+        {
+            carried.insert(
+                entity.guid,
+                build_inventory_item_view(entity, parent_guid, Some(&facts)),
+            );
+        }
+    }
+    carried
+}
+
+/// Computes exact semantic carried-item diffs between two snapshots (immune to slot-shift churn
+/// and 25-second `ObjectDelete` retention cache delays).
+fn diff_carried_items(
+    before: &BTreeMap<Guid, InventoryItemView>,
+    after: &BTreeMap<Guid, InventoryItemView>,
+) -> (
+    Vec<InventoryItemView>,
+    Vec<InventoryItemDeltaView>,
+    Vec<RemovedInventoryItemView>,
+) {
+    let mut spawned = Vec::new();
+    let mut updated = Vec::new();
+    let mut removed = Vec::new();
+
+    for (guid, after_item) in after {
+        match before.get(guid) {
+            None => spawned.push(after_item.clone()),
+            Some(before_item)
+                if before_item.stack_count != after_item.stack_count
+                    || before_item.name != after_item.name
+                    || before_item.container != after_item.container =>
+            {
+                updated.push(InventoryItemDeltaView {
+                    guid: *guid,
+                    name: after_item.name.clone(),
+                    wcid: after_item.wcid,
+                    container: after_item.container,
+                    previous_stack_count: before_item.stack_count,
+                    stack_count: after_item.stack_count,
+                });
+            }
+            Some(_) => {}
+        }
+    }
+
+    for (guid, before_item) in before {
+        if !after.contains_key(guid) {
+            removed.push(RemovedInventoryItemView {
+                guid: *guid,
+                name: before_item.name.clone(),
+                wcid: before_item.wcid,
+                container: before_item.container,
+                previous_stack_count: before_item.stack_count,
+            });
+        }
+    }
+
+    (spawned, updated, removed)
+}
+
+/// Carried item GUIDs announced in `world.storage` (`InventoryPutObjInContainer`) whose
+/// `CreateObject` entity description has not arrived yet.
+fn pending_carried_entity_guids(world: &holtburger_world::WorldState) -> HashSet<Guid> {
+    let player_guid = world.player.guid;
+    if player_guid.is_null() {
+        return HashSet::new();
+    }
+    let mut pending = HashSet::new();
+    let mut visited = HashSet::from([player_guid]);
+    let mut queue = vec![player_guid];
+    while let Some(container) = queue.pop() {
+        for (guid, slot) in world.container_contents(container) {
+            if world.get_visible_entity(guid).is_none() {
+                pending.insert(guid);
+            }
+            if matches!(
+                slot,
+                StorageSlot::Pack {
+                    kind: PackEntryKind::Container,
+                    ..
+                }
+            ) && visited.insert(guid)
+            {
+                queue.push(guid);
+            }
+        }
+    }
+    pending
+}
+
 enum SettlementMatcher {
     Busy(BusyOperationKind),
     ItemUse,
@@ -2013,7 +2384,8 @@ enum SettlementMatcher {
     Jump,
     VendorTrade,
     CombatMode { expected: &'static str },
-    Inventory { item: Guid },
+    Inventory { item: Guid, is_split: bool },
+    AutoMerge,
     SelectCharacter,
     Logout,
 }
@@ -2040,9 +2412,14 @@ fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatcher> {
         ApiCommand::SetCombatMode { mode } => Some(SettlementMatcher::CombatMode {
             expected: format_combat_mode(combat_mode_spec_to_core(*mode)),
         }),
-        ApiCommand::Inventory { intent } => {
-            Some(SettlementMatcher::Inventory { item: intent.item })
-        }
+        ApiCommand::Inventory { intent } => Some(SettlementMatcher::Inventory {
+            item: intent.item,
+            is_split: matches!(
+                intent.target,
+                holtburger_core::client::inventory_plan::InventoryTarget::Split { .. }
+            ),
+        }),
+        ApiCommand::AutoMergeContainer { .. } => Some(SettlementMatcher::AutoMerge),
         ApiCommand::SelectCharacter { .. } => Some(SettlementMatcher::SelectCharacter),
         ApiCommand::Logout => Some(SettlementMatcher::Logout),
         _ => None,
@@ -2101,7 +2478,14 @@ fn match_settlement(
         (SettlementMatcher::ItemUse, ApiEvent::ItemUseFinished { sequence, outcome })
             if correlation_id == Some(u64::from(*sequence)) =>
         {
-            Some(CommandOutcome::Dynamic(outcome.clone()))
+            Some(CommandOutcome::ItemUse(ItemUseOutcome {
+                sequence: *sequence,
+                completion: outcome.clone(),
+                messages: Vec::new(),
+                spawned_items: Vec::new(),
+                updated_items: Vec::new(),
+                removed_items: Vec::new(),
+            }))
         }
         (
             SettlementMatcher::Appraisal { guid, facts_only },
@@ -2131,10 +2515,10 @@ fn match_settlement(
         {
             Some(CommandOutcome::Jump(*finished))
         }
-        (SettlementMatcher::VendorTrade, ApiEvent::VendorTradeFinished { sequence, result })
-            if correlation_id == Some(u64::from(*sequence)) =>
+        (SettlementMatcher::VendorTrade, ApiEvent::VendorTradeFinished { result })
+            if correlation_id == Some(u64::from(result.sequence)) =>
         {
-            Some(CommandOutcome::Dynamic(result.clone()))
+            Some(CommandOutcome::VendorTrade(result.clone()))
         }
         (SettlementMatcher::CombatMode { expected }, ApiEvent::CombatModeUpdated { mode })
             if mode == expected || mode == "peace" =>
@@ -2145,32 +2529,41 @@ fn match_settlement(
             }))
         }
         (
-            SettlementMatcher::Inventory { item },
+            SettlementMatcher::Inventory { item, .. },
             ApiEvent::EntityFactsChanged { upserted, removed },
         ) if upserted.contains(item) || removed.contains(item) => {
             Some(CommandOutcome::Inventory(InventoryOutcome {
                 item: *item,
                 settled_by: "updated".into(),
+                source_stack_count: None,
+                created_item: None,
                 error: None,
             }))
         }
-        (SettlementMatcher::Inventory { item }, ApiEvent::EntityDespawned { guid })
+        (SettlementMatcher::Inventory { item, .. }, ApiEvent::EntityDespawned { guid })
             if guid == item =>
         {
             Some(CommandOutcome::Inventory(InventoryOutcome {
                 item: *item,
                 settled_by: "despawned".into(),
+                source_stack_count: None,
+                created_item: None,
                 error: None,
             }))
         }
-        (SettlementMatcher::Inventory { item }, ApiEvent::ErrorNotice { source, message })
+        (SettlementMatcher::Inventory { item, .. }, ApiEvent::ErrorNotice { source, message })
             if source != "chat" =>
         {
             Some(CommandOutcome::Inventory(InventoryOutcome {
                 item: *item,
                 settled_by: "rejected".into(),
+                source_stack_count: None,
+                created_item: None,
                 error: Some(message.clone()),
             }))
+        }
+        (SettlementMatcher::AutoMerge, ApiEvent::AutoMergeFinished { outcome }) => {
+            Some(CommandOutcome::AutoMerge(outcome.clone()))
         }
         (
             SettlementMatcher::SelectCharacter,
@@ -2308,6 +2701,7 @@ fn project_weapon_profile(
         .map(|s| format!("{s:?}"));
     WeaponProfileView {
         damage_type: profile.damage_type,
+        damage_types: decode_damage_types(profile.damage_type),
         weapon_time: profile.weapon_time,
         weapon_skill: profile.weapon_skill,
         weapon_skill_name,
@@ -2518,11 +2912,10 @@ fn spell_view(id: u32, info: &holtburger_world::spell::SpellInfo) -> SpellDefini
     }
 }
 
-fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -> EntityFactsView {
-    use holtburger_common::properties::{PropertyBool, WorldObjectPropertyAccessors as _};
-    let use_capability = match &facts.description {
-        EntityDescription::Pending => ItemUseCapabilityView::Unavailable,
-        EntityDescription::Known { use_capability, .. } => match use_capability {
+fn project_use_capability(facts: Option<&ClientEntityFacts>) -> ItemUseCapabilityView {
+    match facts.map(|f| &f.description) {
+        None | Some(EntityDescription::Pending) => ItemUseCapabilityView::Unavailable,
+        Some(EntityDescription::Known { use_capability, .. }) => match use_capability {
             holtburger_world::item_use::ItemUseCapability::Unavailable => {
                 ItemUseCapabilityView::Unavailable
             }
@@ -2537,7 +2930,59 @@ fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -> EntityFac
                 ItemUseCapabilityView::Targeted
             }
         },
-    };
+    }
+}
+
+fn project_projectile_supply(
+    supply: holtburger_world::projectile_supply::ProjectileSupply,
+) -> ProjectileSupplyView {
+    match supply {
+        holtburger_world::projectile_supply::ProjectileSupply::Pending { appraisal } => {
+            ProjectileSupplyView::Pending { appraisal }
+        }
+        holtburger_world::projectile_supply::ProjectileSupply::NotApplicable => {
+            ProjectileSupplyView::NotApplicable
+        }
+        holtburger_world::projectile_supply::ProjectileSupply::Finite { count } => {
+            ProjectileSupplyView::Finite { count }
+        }
+        holtburger_world::projectile_supply::ProjectileSupply::Unlimited => {
+            ProjectileSupplyView::Unlimited
+        }
+    }
+}
+
+fn build_inventory_item_view(
+    entity: &Entity,
+    container: Guid,
+    facts: Option<&ClientEntityFacts>,
+) -> InventoryItemView {
+    let class = holtburger_world::entity_classification::classify_entity(entity);
+    let category = serde_json::to_value(class)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into());
+    let stack_count = facts
+        .and_then(|f| match &f.description {
+            EntityDescription::Known { stack_count, .. } => *stack_count,
+            EntityDescription::Pending => None,
+        })
+        .or_else(|| entity.is_stackable().then(|| entity.stack_size()));
+    InventoryItemView {
+        guid: entity.guid,
+        name: entity.name().to_string(),
+        wcid: entity.wcid,
+        container,
+        category,
+        stack_count,
+        max_stack_size: entity.max_stack_size(),
+        use_capability: project_use_capability(facts),
+    }
+}
+
+fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -> EntityFactsView {
+    use holtburger_common::properties::{PropertyBool, WorldObjectPropertyAccessors as _};
+    let use_capability = project_use_capability(Some(facts));
     let lock_tool = facts.lock_tool.as_ref().map(|tool| match tool {
         holtburger_world::entity_facts::LockToolFacts::Key => LockToolView::Key,
         holtburger_world::entity_facts::LockToolFacts::Lockpick { bonus } => {
@@ -2775,18 +3220,119 @@ fn project_outdoor_coords(
     }
 }
 
-fn project_salvage_evaluation(eval: &SalvageEvaluation) -> SalvagePreview {
-    match eval {
-        SalvageEvaluation::Ready { review, bags } => SalvagePreview::Ready {
-            tool: review.tool.guid,
-            bags: to_camel_json(bags).unwrap_or(Value::Null),
-        },
-        SalvageEvaluation::PendingDetails { tool, items } => SalvagePreview::PendingDetails {
-            tool: tool.guid,
-            items: items.clone(),
-        },
-        SalvageEvaluation::Rejected { reason } => SalvagePreview::Rejected {
-            reason: reason.clone(),
-        },
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use holtburger_common::position::WorldPosition;
+    use holtburger_common::properties::InventoryEntryKind;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, InventoryPutObjInContainerEventData,
+    };
+
+    #[test]
+    fn pending_carried_entity_guids_traverses_nested_packs_and_excludes_hydrated() {
+        let mut world = holtburger_world::WorldState::synthetic();
+        let player = Guid(0x5000_0001);
+        let pack = Guid(0x8000_0010);
+        let hydrated = Guid(0x8000_0020);
+        let pending_main = Guid(0x8000_0021);
+        let pending_nested = Guid(0x8000_0022);
+        world.player.guid = player;
+        world
+            .entities
+            .insert(Entity::new(player, "Hero".into(), WorldPosition::default()));
+        world
+            .entities
+            .insert(Entity::new(pack, "Pack".into(), WorldPosition::default()));
+        world.entities.insert(Entity::new(
+            hydrated,
+            "Alembic".into(),
+            WorldPosition::default(),
+        ));
+
+        let place = |world: &mut holtburger_world::WorldState,
+                     item_guid: Guid,
+                     container_guid: Guid,
+                     container_type: InventoryEntryKind,
+                     slot: u32| {
+            let msg = GameMessage::GameEvent(Box::new(GameEventMessage {
+                target: player,
+                sequence: 1,
+                event: GameEvent::InventoryPutObjInContainer(Box::new(
+                    InventoryPutObjInContainerEventData {
+                        item_guid,
+                        container_guid,
+                        slot,
+                        container_type,
+                    },
+                )),
+            }));
+            let _ = world.handle_message(&msg);
+        };
+
+        place(&mut world, pack, player, InventoryEntryKind::Container, 0);
+        place(&mut world, hydrated, player, InventoryEntryKind::Item, 0);
+        place(
+            &mut world,
+            pending_main,
+            player,
+            InventoryEntryKind::Item,
+            1,
+        );
+        place(
+            &mut world,
+            pending_nested,
+            pack,
+            InventoryEntryKind::Item,
+            0,
+        );
+
+        let pending = pending_carried_entity_guids(&world);
+        assert!(pending.contains(&pending_main));
+        assert!(pending.contains(&pending_nested));
+        assert!(!pending.contains(&hydrated));
+        assert!(!pending.contains(&pack));
+        assert_eq!(pending.len(), 2);
+    }
+
+    #[test]
+    fn diff_carried_items_ignores_unchanged_siblings_and_reports_exact_deltas() {
+        let pack = Guid(0x5000_0001);
+        let mk = |guid: u32, name: &str, wcid: u32, stack: Option<u32>| InventoryItemView {
+            guid: Guid(guid),
+            name: name.into(),
+            wcid: Some(wcid),
+            container: pack,
+            category: "item".into(),
+            stack_count: stack,
+            max_stack_size: stack.map(|_| 100),
+            use_capability: ItemUseCapabilityView::Targeted,
+        };
+
+        let mut before = BTreeMap::new();
+        before.insert(Guid(1), mk(1, "Pyreal", 273, Some(1000)));
+        before.insert(Guid(2), mk(2, "Brimstone", 753, Some(4)));
+        before.insert(Guid(3), mk(3, "Acid Infusion", 5322, Some(1)));
+
+        let mut after = BTreeMap::new();
+        after.insert(Guid(1), mk(1, "Pyreal", 273, Some(1000))); // unchanged sibling
+        after.insert(Guid(2), mk(2, "Brimstone", 753, Some(3))); // stack decremented
+        after.insert(Guid(4), mk(4, "Acid Oil", 5330, Some(1))); // newly spawned
+        // Guid(3) consumed/removed
+
+        let (spawned, updated, removed) = diff_carried_items(&before, &after);
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].guid, Guid(4));
+        assert_eq!(spawned[0].container, pack);
+
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].guid, Guid(2));
+        assert_eq!(updated[0].previous_stack_count, Some(4));
+        assert_eq!(updated[0].stack_count, Some(3));
+
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].guid, Guid(3));
+        assert_eq!(removed[0].name, "Acid Infusion");
+        assert_eq!(removed[0].previous_stack_count, Some(1));
     }
 }

@@ -457,7 +457,7 @@ export async function installClientSession(
 			);
 			const startup: ClientLaunchConfiguration = {
 				...rawStartup,
-				...(liveApi === undefined ? {} : { liveApi }),
+				liveApi,
 			};
 			const content = createContentStartup({
 				window,

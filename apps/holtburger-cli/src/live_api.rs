@@ -7,8 +7,8 @@ use anyhow::Result;
 use holtburger_common::Guid;
 use holtburger_core::ClientRuntimeHandle;
 use holtburger_live_api::{
-    ApiResult, ClientUiHook, LiveApiEngine, LiveApiEngineConfig, LiveApiServerConfig,
-    LiveApiServerHandle, StaticReferenceCatalogs, UiPrintRequest, UiPrintStyle, start_server,
+    ApiResult, ClientUiHook, LiveApiEngine, LiveApiEngineConfig, LiveApiServerBindConfig,
+    LiveApiServerHandle, StaticReferenceCatalogs, UiPrintRequest, UiPrintStyle, attach_server,
 };
 use tokio::sync::mpsc;
 
@@ -102,12 +102,26 @@ pub fn chat_tags_for_print_style(style: UiPrintStyle) -> ChatMessageTags {
     }
 }
 
+/// Result of attempting to enable the TUI localhost Live API server at runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuiLiveApiEnableOutcome {
+    Started {
+        endpoint: String,
+    },
+    AlreadyActive {
+        endpoint: String,
+        requested_different_port: bool,
+    },
+}
+
 /// Mounted Live API resources owned by the TUI process for the lifetime of the runtime session.
 pub struct TuiLiveApiMount {
     /// Shared Live API engine used by in-process V8 scripts and (when enabled) the HTTP/WS server.
     pub script_engine: LiveApiEngine,
-    /// Optional localhost HTTP/WS/OpenAPI server handle when `--api` is enabled.
+    /// Optional localhost HTTP/WS/OpenAPI server handle when `--api` or `/api on` is active.
     pub server: Option<LiveApiServerHandle>,
+    /// Default bind port used by `/api on` when no explicit port is provided (`0` = ephemeral).
+    pub default_port: u16,
     pub selection: Arc<TuiSelectionState>,
     pub event_rx: mpsc::UnboundedReceiver<TuiLiveApiEvent>,
 }
@@ -120,10 +134,44 @@ impl TuiLiveApiMount {
         }
         self.script_engine.notify_selection_changed(guid);
     }
+
+    /// Attaches the localhost HTTP/WS server to the always-mounted `LiveApiEngine`.
+    pub async fn enable_server(
+        &mut self,
+        port_override: Option<u16>,
+    ) -> Result<TuiLiveApiEnableOutcome> {
+        if let Some(existing) = &self.server {
+            let requested_different_port =
+                port_override.is_some_and(|port| port != existing.addr().port());
+            return Ok(TuiLiveApiEnableOutcome::AlreadyActive {
+                endpoint: existing.base_url(),
+                requested_different_port,
+            });
+        }
+        let port = port_override.unwrap_or(self.default_port);
+        let server = attach_server(
+            self.script_engine.clone(),
+            LiveApiServerBindConfig {
+                port,
+                discovery_dir: None,
+                write_discovery: true,
+            },
+        )
+        .await?;
+        let endpoint = server.base_url();
+        self.server = Some(server);
+        Ok(TuiLiveApiEnableOutcome::Started { endpoint })
+    }
+
+    /// Detaches and stops the localhost HTTP/WS server while keeping `script_engine` alive.
+    /// Returns `true` when an active server was stopped.
+    pub fn disable_server(&mut self) -> bool {
+        self.server.take().is_some()
+    }
 }
 
 /// Mounts the TUI's transport-free `LiveApiEngine` (always enabled for `/run` scripts) and
-/// optionally starts the localhost REST/WS server when `server_port` is `Some` (`0` = ephemeral).
+/// optionally attaches the localhost REST/WS server when `server_port` is `Some` (`0` = ephemeral).
 pub async fn mount_tui_live_api(
     runtime: ClientRuntimeHandle,
     catalogs: StaticReferenceCatalogs,
@@ -133,42 +181,34 @@ pub async fn mount_tui_live_api(
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let ui_hook: Arc<dyn ClientUiHook> = Arc::new(TuiUiHook::new(Arc::clone(&selection), event_tx));
 
-    let (server, script_engine) = match server_port {
-        Some(port) => {
-            let server = start_server(
-                runtime,
-                LiveApiServerConfig {
-                    client_kind: "holtburger-cli",
+    let script_engine = LiveApiEngine::start(
+        runtime,
+        LiveApiEngineConfig {
+            client_kind: "holtburger-cli",
+            catalogs: Some(catalogs),
+            ui: Some(ui_hook),
+            hud: None,
+        },
+    );
+    let server = match server_port {
+        Some(port) => Some(
+            attach_server(
+                script_engine.clone(),
+                LiveApiServerBindConfig {
                     port,
-                    catalogs: Some(catalogs),
-                    ui: Some(ui_hook),
-                    hud: None,
                     discovery_dir: None,
                     write_discovery: true,
                 },
             )
-            .await?;
-
-            let script_engine = server.engine().clone();
-            (Some(server), script_engine)
-        }
-        None => {
-            let script_engine = LiveApiEngine::start(
-                runtime,
-                LiveApiEngineConfig {
-                    client_kind: "holtburger-cli",
-                    catalogs: Some(catalogs),
-                    ui: Some(ui_hook),
-                    hud: None,
-                },
-            );
-            (None, script_engine)
-        }
+            .await?,
+        ),
+        None => None,
     };
 
     Ok(TuiLiveApiMount {
         script_engine,
         server,
+        default_port: server_port.unwrap_or(0),
         selection,
         event_rx,
     })

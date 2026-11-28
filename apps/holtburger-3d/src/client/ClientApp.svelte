@@ -1644,7 +1644,13 @@
 				inputGate.cancel("reset");
 				return;
 			case "api-state":
-				apiState = event.state.active ? event.state : null;
+				if (event.state.active) {
+					apiState = event.state;
+				} else {
+					apiState = null;
+					rejectPendingScreenshots("Live API was stopped.");
+					gameplayPresentation?.clearApiWorldMarkers(null, performance.now());
+				}
 				return;
 			case "api-hud":
 				handleApiHudEvent(event.hud);
@@ -2012,6 +2018,7 @@
 						apiAudioMuted = muted;
 					},
 				},
+				(enabled, port) => currentSession.setApiEnabled(enabled, port),
 			)) ||
 			runClientScanCommand(
 				message,

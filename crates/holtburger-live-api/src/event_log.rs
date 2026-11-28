@@ -5,18 +5,37 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use holtburger_common::Guid;
-use holtburger_common::properties::WorldObjectExt as _;
+use holtburger_common::properties::{DamageType, ItemType, WorldObjectExt as _};
 use holtburger_core::ClientViewEvent;
+use holtburger_core::client::container_auto_merge::{
+    AutoMergeOutcome as CoreAutoMergeOutcome, AutoMergeResult,
+};
+use holtburger_core::client::item_use::ItemUseCompletion;
+use holtburger_core::client::salvage::{SalvagePreviewEvaluation, SalvageSubmitOutcome};
 use holtburger_core::client::types::{
     BusyOperationResult, ChatSpeaker, ClientLifecycleState, CombatFeedback,
 };
+use holtburger_core::client::vendor_transaction::{
+    VendorPreviewOutcome, VendorPreviewResult, VendorTradeOutcome, VendorTradePhase,
+    VendorTradeResult,
+};
+use holtburger_protocol::messages::ChatMessageType;
+use holtburger_world::crafting::salvage::{SalvageEvaluation, SalvagePreviewBag};
+use holtburger_world::entity_facts::{ClientEntityFacts, EntityStorageLocation};
+use holtburger_world::inspection::{ObjectInspection, ObjectInspectionDetails};
+use holtburger_world::state::storage::StorageSlot;
+use holtburger_world::vendor::VendorDraftQuote;
 use tokio::sync::{Notify, broadcast};
 
 use crate::types::{
-    ApiEvent, ApiEventEnvelope, ApiEventTopic, AppraisalStatus, CombatFeedbackDetail,
-    ConfirmationView, EventSpeaker, EventsPage, LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS,
-    MotionEventFrame, TradeSessionView, TradeSideView, TradeView, VendorItemView,
-    VendorValueLimitsView, VendorView, to_camel_json,
+    ApiEvent, ApiEventEnvelope, ApiEventTopic, AppraisalStatus, AutoMergeOutcome, AutoMergeStatus,
+    CombatFeedbackDetail, ConfirmationView, EventSpeaker, EventsPage, InspectionSubjectKind,
+    ItemUseCompletionView, LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS, MotionEventFrame,
+    ObjectInspectionView, SalvagePreview, SalvagePreviewBagView, SalvageSubmitOutcomeView,
+    TradeSessionView, TradeSideView, TradeView, VendorCurrencyQuoteView, VendorDraftQuoteView,
+    VendorItemView, VendorLineQuoteView, VendorPreviewOutcomeView, VendorPreviewView,
+    VendorTradeOutcomeView, VendorTradePhaseView, VendorTradeResultView, VendorValueLimitsView,
+    VendorView, to_camel_json,
 };
 
 pub const EVENT_LOG_CAPACITY: usize = 2_048;
@@ -28,6 +47,28 @@ struct RingState {
     buffer: VecDeque<ApiEventEnvelope>,
     /// Last emitted health fraction per entity GUID to suppress redundant unchanged poll events.
     last_health: HashMap<Guid, u32>,
+    /// Slot-index-normalized entity facts used to suppress pure container-slot-shift churn.
+    last_facts: HashMap<Guid, ClientEntityFacts>,
+    /// Entities currently live on the Live API surface (spawned / present in entity facts).
+    live_entities: HashSet<Guid>,
+    /// Entities already emitted as `EntityDespawned` upon immediate semantic removal
+    /// (`InventoryRemoveObject` -> `EntityFactsChanged { removed }`), so the delayed
+    /// `ACE_DESTRUCTION_TIMEOUT_SECS` retention-cache eviction does not emit a stale duplicate.
+    /// Entries self-evict when the prune timer fires `EntityDespawned` (or on portal/logout reset).
+    semantically_removed: HashSet<Guid>,
+}
+
+/// Zeroes UI container slot indices so sibling slot-0 shifts do not emit spurious Live API fact updates.
+fn normalize_facts_for_live_api(record: &ClientEntityFacts) -> ClientEntityFacts {
+    let mut normalized = record.clone();
+    if let EntityStorageLocation::Contained { slot, .. } = &mut normalized.location {
+        match slot {
+            StorageSlot::Item { index } => *index = 0,
+            StorageSlot::Pack { index, .. } => *index = 0,
+            StorageSlot::Pending => {}
+        }
+    }
+    normalized
 }
 
 /// Thread-safe semantic event store supporting both REST cursor long-polling and live WS fan-out.
@@ -55,6 +96,9 @@ impl EventLog {
                 dropped_before: None,
                 buffer: VecDeque::with_capacity(EVENT_LOG_CAPACITY),
                 last_health: HashMap::new(),
+                last_facts: HashMap::new(),
+                live_entities: HashSet::new(),
+                semantically_removed: HashSet::new(),
             })),
             notify: Arc::new(Notify::new()),
             live_tx,
@@ -109,13 +153,53 @@ impl EventLog {
         );
     }
 
-    /// Clears cached health deduplication state when an entity spawns or despawns.
-    pub fn clear_entity_health_cache(&self, guid: Guid) {
-        self.state
-            .lock()
-            .expect("event log mutex poisoned")
-            .last_health
-            .remove(&guid);
+    /// Records an entity spawn/replacement, resetting cached health and semantic-removal tracking.
+    fn note_entity_spawned(&self, guid: Guid) {
+        let mut guard = self.state.lock().expect("event log mutex poisoned");
+        guard.last_health.remove(&guid);
+        guard.semantically_removed.remove(&guid);
+        guard.live_entities.insert(guid);
+    }
+
+    /// Returns `true` when `EntityDespawned` should be emitted now (suppressing delayed retention
+    /// cache eviction for items already semantically removed via `InventoryRemoveObject`).
+    fn take_wire_despawn_emission(&self, guid: Guid) -> bool {
+        let mut guard = self.state.lock().expect("event log mutex poisoned");
+        guard.last_health.remove(&guid);
+        guard.last_facts.remove(&guid);
+        guard.live_entities.remove(&guid);
+        !guard.semantically_removed.remove(&guid)
+    }
+
+    /// Filters `EntityFactsChanged` upserts to drop pure container slot-index shifts and returns
+    /// `(changed_upserts, immediate_semantic_despawns)`.
+    fn filter_entity_facts_delta(
+        &self,
+        upserts: &[ClientEntityFacts],
+        removed: &[Guid],
+    ) -> (Vec<Guid>, Vec<Guid>) {
+        let mut guard = self.state.lock().expect("event log mutex poisoned");
+        let mut changed_upserts = Vec::new();
+        for record in upserts {
+            let guid = record.guid;
+            guard.semantically_removed.remove(&guid);
+            guard.live_entities.insert(guid);
+            let normalized = normalize_facts_for_live_api(record);
+            if guard.last_facts.get(&guid) != Some(&normalized) {
+                guard.last_facts.insert(guid, normalized);
+                changed_upserts.push(guid);
+            }
+        }
+        let mut immediate_despawns = Vec::new();
+        for &guid in removed {
+            guard.last_health.remove(&guid);
+            guard.last_facts.remove(&guid);
+            if guard.live_entities.remove(&guid) {
+                guard.semantically_removed.insert(guid);
+                immediate_despawns.push(guid);
+            }
+        }
+        (changed_upserts, immediate_despawns)
     }
 
     pub fn push_motion(
@@ -137,12 +221,12 @@ impl EventLog {
         self.live_tx.subscribe()
     }
 
-    pub fn clear_all_entity_health_cache(&self) {
-        self.state
-            .lock()
-            .expect("event log mutex poisoned")
-            .last_health
-            .clear();
+    fn clear_entity_caches(&self) {
+        let mut guard = self.state.lock().expect("event log mutex poisoned");
+        guard.last_health.clear();
+        guard.last_facts.clear();
+        guard.live_entities.clear();
+        guard.semantically_removed.clear();
     }
 
     pub fn subscribe_motion(&self) -> broadcast::Receiver<MotionEventFrame> {
@@ -408,6 +492,235 @@ pub(crate) fn project_vendor(vendor: &holtburger_world::vendor::VendorState) -> 
     }
 }
 
+pub(crate) fn decode_damage_types(bits: u32) -> Vec<String> {
+    DamageType::from_bits_truncate(bits)
+        .iter_names()
+        .map(|(name, _)| name.to_ascii_lowercase().replace('_', "-"))
+        .collect()
+}
+
+pub(crate) fn decode_item_types(bits: u32) -> Vec<String> {
+    ItemType::from_bits_truncate(bits)
+        .iter_names()
+        .map(|(name, _)| name.to_ascii_lowercase().replace('_', "-"))
+        .collect()
+}
+
+pub(crate) fn project_object_inspection(inspection: &ObjectInspection) -> ObjectInspectionView {
+    let (kind, mut details) = match &inspection.details {
+        ObjectInspectionDetails::Item(item) => {
+            let mut value = to_camel_json(item).unwrap_or(serde_json::Value::Null);
+            if let Some(root) = value.as_object_mut() {
+                if let Some(weapon_info) = &item.weapon
+                    && let Some(weapon_obj) = root.get_mut("weapon").and_then(|v| v.as_object_mut())
+                {
+                    weapon_obj.insert(
+                        "damageTypes".into(),
+                        serde_json::json!(decode_damage_types(weapon_info.damage_type.bits())),
+                    );
+                }
+                if let Some(artwork_obj) = root.get_mut("artwork").and_then(|v| v.as_object_mut()) {
+                    artwork_obj.insert(
+                        "itemTypes".into(),
+                        serde_json::json!(decode_item_types(item.artwork.item_type)),
+                    );
+                }
+            }
+            (InspectionSubjectKind::Item, value)
+        }
+        ObjectInspectionDetails::Creature(creature) => (
+            InspectionSubjectKind::Creature,
+            to_camel_json(creature).unwrap_or(serde_json::Value::Null),
+        ),
+    };
+    if details.is_null() {
+        details = serde_json::json!({});
+    }
+    ObjectInspectionView {
+        guid: inspection.guid,
+        name: inspection.name.clone(),
+        description: inspection.description.clone(),
+        level: inspection.level,
+        kind,
+        details,
+    }
+}
+
+pub(crate) fn project_item_use_completion(completion: &ItemUseCompletion) -> ItemUseCompletionView {
+    match completion {
+        ItemUseCompletion::Completed { error, message } => {
+            if *error == holtburger_protocol::errors::WeenieError::None {
+                ItemUseCompletionView::Completed {
+                    weenie_error: None,
+                    error_message: None,
+                }
+            } else {
+                ItemUseCompletionView::Completed {
+                    weenie_error: Some(format!("{error:?}")),
+                    error_message: Some(message.clone()),
+                }
+            }
+        }
+        ItemUseCompletion::TimedOut => ItemUseCompletionView::TimedOut,
+        ItemUseCompletion::Aborted => ItemUseCompletionView::Aborted,
+    }
+}
+
+fn project_salvage_bags(bags: &[SalvagePreviewBag]) -> Vec<SalvagePreviewBagView> {
+    bags.iter()
+        .map(|bag| SalvagePreviewBagView {
+            material_type: bag.material_type.to_string(),
+            units: bag.units,
+            workmanship: bag.workmanship,
+        })
+        .collect()
+}
+
+pub(crate) fn project_salvage_evaluation(eval: &SalvageEvaluation) -> SalvagePreview {
+    match eval {
+        SalvageEvaluation::Ready { review, bags } => SalvagePreview::Ready {
+            tool: review.tool.guid,
+            bags: project_salvage_bags(bags),
+        },
+        SalvageEvaluation::PendingDetails { tool, items } => SalvagePreview::PendingDetails {
+            tool: tool.guid,
+            items: items.clone(),
+        },
+        SalvageEvaluation::Rejected { reason } => SalvagePreview::Rejected {
+            reason: reason.clone(),
+        },
+    }
+}
+
+fn project_salvage_preview_evaluation(eval: &SalvagePreviewEvaluation) -> SalvagePreview {
+    match eval {
+        SalvagePreviewEvaluation::Ready { tool, bags, .. } => SalvagePreview::Ready {
+            tool: *tool,
+            bags: project_salvage_bags(bags),
+        },
+        SalvagePreviewEvaluation::PendingDetails { tool, items } => {
+            SalvagePreview::PendingDetails {
+                tool: *tool,
+                items: items.clone(),
+            }
+        }
+        SalvagePreviewEvaluation::Rejected { reason } => SalvagePreview::Rejected {
+            reason: reason.clone(),
+        },
+    }
+}
+
+fn project_salvage_submit_outcome(outcome: &SalvageSubmitOutcome) -> SalvageSubmitOutcomeView {
+    match outcome {
+        SalvageSubmitOutcome::Rejected { reason } => SalvageSubmitOutcomeView::Rejected {
+            reason: reason.clone(),
+        },
+        SalvageSubmitOutcome::Changed { evaluation } => SalvageSubmitOutcomeView::Changed {
+            evaluation: project_salvage_preview_evaluation(evaluation),
+        },
+        SalvageSubmitOutcome::Dispatched => SalvageSubmitOutcomeView::Dispatched,
+    }
+}
+
+fn project_vendor_draft_quote(quote: &VendorDraftQuote) -> VendorDraftQuoteView {
+    VendorDraftQuoteView {
+        buys: quote
+            .buys
+            .iter()
+            .map(|line| VendorLineQuoteView {
+                item: line.item,
+                amount: line.amount,
+                total: line.total,
+                merge_key: line.merge_key,
+            })
+            .collect(),
+        sells: quote
+            .sells
+            .iter()
+            .map(|line| VendorLineQuoteView {
+                item: line.item,
+                amount: line.amount,
+                total: line.total,
+                merge_key: line.merge_key,
+            })
+            .collect(),
+        currencies: quote
+            .currencies
+            .iter()
+            .map(|c| VendorCurrencyQuoteView {
+                wcid: c.wcid,
+                name: c.name.clone(),
+                current: c.current,
+                projected: c.projected,
+            })
+            .collect(),
+        affordable: quote.affordable,
+    }
+}
+
+pub(crate) fn project_vendor_preview_result(result: &VendorPreviewResult) -> VendorPreviewView {
+    VendorPreviewView {
+        sequence: result.sequence,
+        vendor: result.vendor,
+        outcome: match &result.outcome {
+            VendorPreviewOutcome::Ready { quote } => VendorPreviewOutcomeView::Ready {
+                quote: project_vendor_draft_quote(quote),
+            },
+            VendorPreviewOutcome::Rejected { reason } => VendorPreviewOutcomeView::Rejected {
+                reason: reason.clone(),
+            },
+        },
+    }
+}
+
+pub(crate) fn project_vendor_trade_result(result: &VendorTradeResult) -> VendorTradeResultView {
+    VendorTradeResultView {
+        sequence: result.sequence,
+        vendor: result.vendor,
+        sold: result.sold.clone(),
+        sale_issue: result.sale_issue.clone(),
+        outcome: match &result.outcome {
+            VendorTradeOutcome::Completed => VendorTradeOutcomeView::Completed,
+            VendorTradeOutcome::Failed { phase, message } => VendorTradeOutcomeView::Failed {
+                phase: match phase {
+                    VendorTradePhase::Selling => VendorTradePhaseView::Selling,
+                    VendorTradePhase::Buying => VendorTradePhaseView::Buying,
+                },
+                message: message.clone(),
+            },
+        },
+    }
+}
+
+pub(crate) fn project_auto_merge_result(result: &AutoMergeResult) -> AutoMergeOutcome {
+    match &result.outcome {
+        CoreAutoMergeOutcome::Completed { changed } => AutoMergeOutcome {
+            status: AutoMergeStatus::Completed,
+            slots_freed: result.slots_freed,
+            changed: Some(*changed),
+            reason: None,
+            updated_items: Vec::new(),
+            removed_items: Vec::new(),
+        },
+        CoreAutoMergeOutcome::Rejected(reason) => AutoMergeOutcome {
+            status: AutoMergeStatus::Rejected,
+            slots_freed: result.slots_freed,
+            changed: None,
+            reason: Some(reason.clone()),
+            updated_items: Vec::new(),
+            removed_items: Vec::new(),
+        },
+        CoreAutoMergeOutcome::Stopped(reason) => AutoMergeOutcome {
+            status: AutoMergeStatus::Stopped,
+            slots_freed: result.slots_freed,
+            changed: None,
+            reason: Some(reason.clone()),
+            updated_items: Vec::new(),
+            removed_items: Vec::new(),
+        },
+    }
+}
+
 /// Projects a `ClientViewEvent` into the semantic ring buffer or live motion feed.
 pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
     match event {
@@ -422,7 +735,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     | ClientLifecycleState::CharacterSelection { .. }
                     | ClientLifecycleState::Exiting { .. }
             ) {
-                log.clear_all_entity_health_cache();
+                log.clear_entity_caches();
             }
             log.push(
                 ApiEventTopic::Lifecycle,
@@ -518,7 +831,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             );
         }
         ClientViewEvent::EntitySpawned { entity } | ClientViewEvent::EntityReplaced { entity } => {
-            log.clear_entity_health_cache(entity.guid);
+            log.note_entity_spawned(entity.guid);
             log.push(
                 ApiEventTopic::EntitiesLifecycle,
                 ApiEvent::EntitySpawned {
@@ -529,14 +842,22 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             );
         }
         ClientViewEvent::EntityDespawned { guid } => {
-            log.clear_entity_health_cache(*guid);
-            log.push(
-                ApiEventTopic::EntitiesLifecycle,
-                ApiEvent::EntityDespawned { guid: *guid },
-            );
+            if log.take_wire_despawn_emission(*guid) {
+                log.push(
+                    ApiEventTopic::EntitiesLifecycle,
+                    ApiEvent::EntityDespawned { guid: *guid },
+                );
+            }
         }
         ClientViewEvent::EntityFactsChanged(delta) => {
-            let upserted: Vec<_> = delta.upserts.iter().map(|e| e.guid).collect();
+            let (upserted, immediate_despawns) =
+                log.filter_entity_facts_delta(&delta.upserts, &delta.removed);
+            for guid in immediate_despawns {
+                log.push(
+                    ApiEventTopic::EntitiesLifecycle,
+                    ApiEvent::EntityDespawned { guid },
+                );
+            }
             let removed = delta.removed.clone();
             if !upserted.is_empty() || !removed.is_empty() {
                 log.push(
@@ -566,9 +887,11 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
         }
         ClientViewEvent::ObjectInspectionResult(result) => {
             let (status, reason, inspection) = match &result.outcome {
-                holtburger_world::inspection::ObjectInspectionOutcome::Ready { inspection } => {
-                    (AppraisalStatus::Ready, None, to_camel_json(inspection))
-                }
+                holtburger_world::inspection::ObjectInspectionOutcome::Ready { inspection } => (
+                    AppraisalStatus::Ready,
+                    None,
+                    Some(project_object_inspection(inspection)),
+                ),
                 holtburger_world::inspection::ObjectInspectionOutcome::Rejected => {
                     (AppraisalStatus::Rejected, None, None)
                 }
@@ -626,7 +949,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEventTopic::Crafting,
                 ApiEvent::ItemUseFinished {
                     sequence: finished.sequence,
-                    outcome: to_camel_json(&finished.outcome).unwrap_or(serde_json::Value::Null),
+                    outcome: project_item_use_completion(&finished.outcome),
                 },
             );
         }
@@ -635,7 +958,15 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEventTopic::Crafting,
                 ApiEvent::SalvageSubmitted {
                     sequence: submitted.sequence,
-                    outcome: to_camel_json(&submitted.outcome).unwrap_or(serde_json::Value::Null),
+                    outcome: project_salvage_submit_outcome(&submitted.outcome),
+                },
+            );
+        }
+        ClientViewEvent::AutoMergeFinished(result) => {
+            log.push(
+                ApiEventTopic::Inventory,
+                ApiEvent::AutoMergeFinished {
+                    outcome: project_auto_merge_result(result),
                 },
             );
         }
@@ -667,8 +998,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             log.push(
                 ApiEventTopic::Vendor,
                 ApiEvent::VendorTradeFinished {
-                    sequence: result.sequence,
-                    result: to_camel_json(result).unwrap_or(serde_json::Value::Null),
+                    result: project_vendor_trade_result(result),
                 },
             );
         }
@@ -729,9 +1059,33 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 },
             );
         }
-        ClientViewEvent::ServerMessage { message, .. }
-        | ClientViewEvent::TransientString { message }
-        | ClientViewEvent::PopupString { message } => {
+        ClientViewEvent::ServerMessage {
+            message, chat_type, ..
+        } => {
+            let channel = match chat_type.known() {
+                Some(ChatMessageType::Craft) => "craft",
+                Some(ChatMessageType::Salvaging) => "salvaging",
+                Some(
+                    ChatMessageType::Combat
+                    | ChatMessageType::CombatEnemy
+                    | ChatMessageType::CombatSelf,
+                ) => "combat",
+                Some(ChatMessageType::Magic | ChatMessageType::Spellcasting) => "magic",
+                Some(ChatMessageType::Advancement) => "advancement",
+                Some(ChatMessageType::Appraisal) => "appraisal",
+                Some(ChatMessageType::Recall) => "recall",
+                _ => "system",
+            };
+            log.push(
+                ApiEventTopic::Chat,
+                ApiEvent::Chat {
+                    channel: channel.into(),
+                    speaker: None,
+                    message: message.clone(),
+                },
+            );
+        }
+        ClientViewEvent::TransientString { message } | ClientViewEvent::PopupString { message } => {
             log.push(
                 ApiEventTopic::Chat,
                 ApiEvent::Chat {
@@ -821,5 +1175,105 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             );
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use holtburger_common::position::WorldPosition;
+    use holtburger_core::client::entity_facts::ClientEntityDelta;
+    use holtburger_world::entity::Entity;
+
+    fn make_contained_facts(guid: Guid, parent: Guid, slot_index: u32) -> ClientEntityFacts {
+        let mut world = holtburger_world::WorldState::synthetic();
+        world.player.guid = parent;
+        world
+            .entities
+            .insert(Entity::new(parent, "Hero".into(), WorldPosition::default()));
+        world
+            .entities
+            .insert(Entity::new(guid, "Item".into(), WorldPosition::default()));
+        let mut facts = world.client_entity_facts(guid).unwrap().unwrap();
+        facts.owned_by_player = true;
+        facts.location = EntityStorageLocation::Contained {
+            parent_guid: parent,
+            slot: StorageSlot::Item { index: slot_index },
+        };
+        facts
+    }
+
+    #[test]
+    fn slot_index_shift_suppresses_facts_churn_and_semantic_removal_dedupes_delayed_despawn() {
+        let log = EventLog::new();
+        let player = Guid(0x5000_0001);
+        let item = Guid(0x8000_0010);
+        let sibling = Guid(0x8000_0011);
+
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntitySpawned {
+                entity: Box::new(Entity::new(
+                    item,
+                    "Acid Infusion".into(),
+                    WorldPosition::default(),
+                )),
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntityFactsChanged(ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: vec![
+                    make_contained_facts(item, player, 0),
+                    make_contained_facts(sibling, player, 1),
+                ],
+                removed: Vec::new(),
+            }),
+        );
+
+        let seq_before_shift = log.latest_seq();
+        // Pure slot index shift (1 -> 2) on sibling emits zero Live API events.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntityFactsChanged(ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: vec![make_contained_facts(sibling, player, 2)],
+                removed: Vec::new(),
+            }),
+        );
+        assert!(log.read_since(seq_before_shift, None, 10).events.is_empty());
+
+        // Immediate semantic removal emits EntityDespawned once right away.
+        let seq_before_remove = log.latest_seq();
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntityFactsChanged(ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: Vec::new(),
+                removed: vec![item],
+            }),
+        );
+        let removed_events = log.read_since(seq_before_remove, None, 10).events;
+        assert!(removed_events.iter().any(|env| matches!(
+            env.event,
+            ApiEvent::EntityDespawned { guid } if guid == item
+        )));
+
+        // Delayed 25s wire retention eviction must NOT emit a duplicate EntityDespawned.
+        let seq_before_delayed = log.latest_seq();
+        ingest_client_view_event(&log, &ClientViewEvent::EntityDespawned { guid: item });
+        assert!(
+            log.read_since(seq_before_delayed, None, 10)
+                .events
+                .is_empty(),
+            "delayed cache eviction after semantic removal must be suppressed"
+        );
     }
 }

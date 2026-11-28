@@ -368,7 +368,13 @@ describe("Explorer launch arguments", () => {
 				{ enabled: false, port: null },
 				offByDefault.liveApiOverride,
 			),
-		).toBeUndefined();
+		).toEqual({ enabled: false, port: 0 });
+		expect(
+			resolveLiveApiLaunch(
+				{ enabled: false, port: 49200 },
+				offByDefault.liveApiOverride,
+			),
+		).toEqual({ enabled: false, port: 49200 });
 
 		const cliEnabled = parseClientLaunchArguments([
 			"--api",
@@ -383,6 +389,6 @@ describe("Explorer launch arguments", () => {
 				{ enabled: false, port: null },
 				cliEnabled.liveApiOverride,
 			),
-		).toEqual({ port: 49100 });
+		).toEqual({ enabled: true, port: 49100 });
 	});
 });

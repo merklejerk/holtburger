@@ -10,6 +10,8 @@ import { resolve } from "node:path";
 
 /** Resolved localhost Live API launch configuration forwarded to the Rust host sidecar. */
 export interface LiveApiLaunchConfiguration {
+	/** Whether to bind the localhost HTTP/WS listener immediately on startup. */
+	readonly enabled: boolean;
 	/** Localhost TCP port (`0` requests an OS-assigned ephemeral port). */
 	readonly port: number;
 }
@@ -24,10 +26,10 @@ export interface LiveApiCliOverride {
 export function resolveLiveApiLaunch(
 	settings: LiveApiSettings,
 	override: LiveApiCliOverride | null,
-): LiveApiLaunchConfiguration | undefined {
+): LiveApiLaunchConfiguration {
 	const enabled = override !== null ? override.enabled : settings.enabled;
-	if (!enabled) return undefined;
 	return {
+		enabled,
 		port: override?.port ?? settings.port ?? 0,
 	};
 }

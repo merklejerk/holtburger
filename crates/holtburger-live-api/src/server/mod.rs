@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::engine::{LiveApiEngine, LiveApiEngineConfig};
+use crate::engine::{LiveApiEngine, LiveApiEngineConfig, snapshot_discovery_metadata};
 use crate::hooks::{
     ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudScreenshotRequest,
     StaticReferenceCatalogs,
@@ -38,8 +38,21 @@ use crate::types::{
     SelfView, SkillDefinitionView, SocialView, SpellDefinitionView, SpellbookView, TradeView,
     VendorView, WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
 };
+use tokio::sync::{broadcast, watch};
 
-/// Configuration for launching a localhost Live API server alongside a client runtime.
+/// Transport-only configuration for attaching a localhost HTTP/WS/OpenAPI server to an existing
+/// `LiveApiEngine`.
+#[derive(Debug, Clone)]
+pub struct LiveApiServerBindConfig {
+    /// Localhost TCP port (`0` selects an OS-assigned ephemeral port).
+    pub port: u16,
+    /// Optional explicit directory for PID discovery JSON files (defaults to platform state dir).
+    pub discovery_dir: Option<PathBuf>,
+    /// Disable writing a discovery file (useful for ephemeral unit tests).
+    pub write_discovery: bool,
+}
+
+/// Configuration for launching a localhost Live API server alongside a new `LiveApiEngine`.
 pub struct LiveApiServerConfig {
     pub client_kind: &'static str,
     /// Localhost TCP port (`0` selects an OS-assigned ephemeral port).
@@ -53,16 +66,22 @@ pub struct LiveApiServerConfig {
     pub write_discovery: bool,
 }
 
-/// Running localhost Live API server handle; dropping cleanly stops the server and deletes discovery.
+/// Running localhost Live API server handle; dropping cleanly stops HTTP/WS traffic and deletes discovery.
 pub struct LiveApiServerHandle {
     addr: SocketAddr,
     engine: LiveApiEngine,
     discovery: Option<DiscoveryFile>,
+    shutdown_tx: watch::Sender<bool>,
+    discovery_task: Option<tokio::task::JoinHandle<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for LiveApiServerHandle {
     fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(task) = self.discovery_task.take() {
+            task.abort();
+        }
         if let Some(discovery) = self.discovery.take() {
             discovery.remove();
         }
@@ -94,16 +113,27 @@ impl LiveApiServerHandle {
     }
 }
 
+pub(crate) async fn wait_for_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
+    while !*shutdown_rx.borrow_and_update() {
+        if shutdown_rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ServerState {
     engine: LiveApiEngine,
     openapi: Arc<OpenApi>,
+    shutdown_rx: watch::Receiver<bool>,
 }
 
-/// Starts the localhost HTTP + WebSocket + OpenAPI 3.1 Live API server bound strictly to `127.0.0.1`.
-pub async fn start_server(
-    handle: ClientRuntimeHandle,
-    config: LiveApiServerConfig,
+/// Attaches a localhost HTTP + WebSocket + OpenAPI 3.1 server strictly on `127.0.0.1` to an
+/// already-mounted `LiveApiEngine`. Dropping the returned handle disconnects active WS clients,
+/// stops accepting HTTP traffic, and removes the PID discovery file without stopping `engine`.
+pub async fn attach_server(
+    engine: LiveApiEngine,
+    config: LiveApiServerBindConfig,
 ) -> Result<LiveApiServerHandle> {
     let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), config.port);
     let listener = tokio::net::TcpListener::bind(bind_addr)
@@ -120,7 +150,7 @@ pub async fn start_server(
         let record = DiscoveryRecord {
             schema_version: 1,
             pid: std::process::id(),
-            client: config.client_kind.into(),
+            client: engine.client_kind().into(),
             ws_url: format!("ws://{addr}/v1/ws"),
             open_api_url: format!("{base_url}/v1/openapi.json"),
             base_url,
@@ -135,25 +165,54 @@ pub async fn start_server(
         None
     };
 
-    let metadata_hook = discovery.as_ref().map(|file| {
-        let file = file.clone();
-        Arc::new(move |meta| {
-            let file = file.clone();
-            let revision = file.next_revision();
-            tokio::task::spawn_blocking(move || file.update_metadata(revision, meta));
-        }) as Arc<dyn Fn(_) + Send + Sync>
-    });
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let engine = LiveApiEngine::start_with_metadata_hook(
-        handle,
-        LiveApiEngineConfig {
-            client_kind: config.client_kind,
-            catalogs: config.catalogs,
-            ui: config.ui,
-            hud: config.hud,
-        },
-        metadata_hook,
-    );
+    let discovery_task = discovery.as_ref().map(|file| {
+        let file = file.clone();
+        let runtime_handle = engine.runtime_handle().clone();
+        let mut rx = runtime_handle.subscribe();
+        let mut stop_rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let push_snapshot = |file: &DiscoveryFile, meta| {
+                let file = file.clone();
+                let revision = file.next_revision();
+                tokio::task::spawn_blocking(move || file.update_metadata(revision, meta));
+            };
+            // Hydrate initial discovery metadata asynchronously so callers like h3d can bind the
+            // Live API server before spawning the ClientRuntime task without deadlocking.
+            tokio::select! {
+                () = wait_for_shutdown(&mut stop_rx) => return,
+                result = runtime_handle.read(snapshot_discovery_metadata) => {
+                    if let Ok(meta) = result {
+                        push_snapshot(&file, meta);
+                    }
+                }
+            }
+            loop {
+                tokio::select! {
+                    () = wait_for_shutdown(&mut stop_rx) => break,
+                    event = rx.recv() => match event {
+                        Ok(event) => {
+                            let metadata_edge = matches!(
+                                event,
+                                holtburger_core::ClientViewEvent::LifecycleChanged(_)
+                                    | holtburger_core::ClientViewEvent::WorldNameUpdated(_)
+                                    | holtburger_core::ClientViewEvent::PlayerEntered { .. }
+                                    | holtburger_core::ClientViewEvent::LocalPlayerEstablished { .. }
+                            );
+                            if metadata_edge
+                                && let Ok(meta) = runtime_handle.read(snapshot_discovery_metadata).await
+                            {
+                                push_snapshot(&file, meta);
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        })
+    });
 
     let mut api = OpenApi {
         info: Info {
@@ -170,16 +229,29 @@ pub async fn start_server(
         ..OpenApi::default()
     };
 
-    let router = build_api_router()
-        .finish_api(&mut api)
-        .layer(middleware::from_fn(origin_and_host_guard))
-        .with_state(ServerState {
-            engine: engine.clone(),
-            openapi: Arc::new(api),
-        });
+    let state = ServerState {
+        engine: engine.clone(),
+        openapi: Arc::new(OpenApi::default()),
+        shutdown_rx: shutdown_rx.clone(),
+    };
+    let router = build_api_router().finish_api(&mut api);
+    let state = ServerState {
+        openapi: Arc::new(api),
+        ..state
+    };
+    let router = router
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            origin_and_host_guard,
+        ))
+        .with_state(state);
 
+    let mut serve_shutdown_rx = shutdown_rx;
     let task = tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router).await {
+        let serve = axum::serve(listener, router).with_graceful_shutdown(async move {
+            wait_for_shutdown(&mut serve_shutdown_rx).await;
+        });
+        if let Err(error) = serve.await {
             log::error!("live API server exited with error: {error}");
         }
     });
@@ -188,8 +260,36 @@ pub async fn start_server(
         addr,
         engine,
         discovery,
+        shutdown_tx,
+        discovery_task,
         task: Some(task),
     })
+}
+
+/// Starts a new `LiveApiEngine` and binds the localhost HTTP + WebSocket + OpenAPI 3.1 server on
+/// `127.0.0.1`.
+pub async fn start_server(
+    handle: ClientRuntimeHandle,
+    config: LiveApiServerConfig,
+) -> Result<LiveApiServerHandle> {
+    let engine = LiveApiEngine::start(
+        handle,
+        LiveApiEngineConfig {
+            client_kind: config.client_kind,
+            catalogs: config.catalogs,
+            ui: config.ui,
+            hud: config.hud,
+        },
+    );
+    attach_server(
+        engine,
+        LiveApiServerBindConfig {
+            port: config.port,
+            discovery_dir: config.discovery_dir,
+            write_discovery: config.write_discovery,
+        },
+    )
+    .await
 }
 
 fn build_api_router() -> ApiRouter<ServerState> {
@@ -393,7 +493,18 @@ fn build_api_router() -> ApiRouter<ServerState> {
         )
 }
 
-async fn origin_and_host_guard(req: Request, next: Next) -> Response {
+async fn origin_and_host_guard(
+    State(state): State<ServerState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if *state.shutdown_rx.borrow() {
+        return api_error_response(ApiError::new(
+            ApiErrorCode::RuntimeUnavailable,
+            "Live API server is shutting down",
+        ));
+    }
+
     // Anti-CSWSH: browser tabs always send Origin on cross-origin HTTP/WS requests.
     if req.headers().contains_key(header::ORIGIN) {
         return api_error_response(ApiError::new(
@@ -559,7 +670,8 @@ async fn get_openapi(State(state): State<ServerState>) -> Json<OpenApi> {
 }
 
 async fn get_ws(ws: WebSocketUpgrade, State(state): State<ServerState>) -> Response {
-    ws.on_upgrade(move |socket| ws::handle_socket(socket, state.engine))
+    let shutdown_rx = state.shutdown_rx.clone();
+    ws.on_upgrade(move |socket| ws::handle_socket(socket, state.engine, shutdown_rx))
         .into_response()
 }
 
@@ -609,15 +721,21 @@ async fn get_events(
         }
         _ => None,
     };
-    let page = state
-        .engine
-        .poll_events(
+    let mut shutdown_rx = state.shutdown_rx.clone();
+    let page = tokio::select! {
+        () = wait_for_shutdown(&mut shutdown_rx) => {
+            return Err(ApiJsonError(ApiError::new(
+                ApiErrorCode::RuntimeUnavailable,
+                "Live API server is shutting down",
+            )));
+        }
+        page = state.engine.poll_events(
             query.since,
             parsed_topics.as_ref(),
             query.limit,
             query.wait_ms,
-        )
-        .await;
+        ) => page,
+    };
     Ok(Json(page))
 }
 

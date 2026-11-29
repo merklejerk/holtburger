@@ -307,6 +307,8 @@ struct GamePageRuntimeState {
     last_trade_initiation: Option<(Instant, Guid)>,
     /// The preview granted permission to open a confirmation for the current shop.
     pending_component_fill: Option<std::sync::Arc<()>>,
+    /// Identity of the last target lookup allowed to open an edit confirmation.
+    component_edit_ticket: Option<std::sync::Arc<()>>,
     open_party_tab_on_next_fellowship_update: bool,
     inventory_notifications: InventoryNotificationState,
     logopolis: Option<LogopolisState>,

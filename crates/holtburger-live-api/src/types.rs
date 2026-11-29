@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use holtburger_common::Guid;
 use holtburger_common::Vector3;
 use holtburger_common::position::WorldPosition;
+use holtburger_content::spells::SpellComponentCategory;
 use holtburger_core::client::inventory::component_targets::ComponentTargetChanges;
 use holtburger_core::client::inventory_plan::InventoryIntent;
 use holtburger_core::client::movement_types::{Gait, LateralMotion, LongitudinalMotion, Turn};
@@ -733,8 +734,75 @@ pub struct SpellDefinitionView {
     pub base_range_constant: f32,
     pub base_range_mod: f32,
     pub power: u32,
+    /// Authored formula component IDs, independent of the current character.
     pub components: Vec<u32>,
+    /// Character-specific formula, present when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_components: Option<CharacterSpellFormulaView>,
     pub duration: Option<f64>,
+}
+
+/// Static mapping from a formula component ID to the item template used for restocking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpellComponentView {
+    /// ID found in spell formula slots.
+    pub component_id: u32,
+    /// Absent for formula elements without an item template.
+    pub wcid: Option<u32>,
+    /// Name from the component table.
+    pub name: String,
+    /// Restocking category when the component has one.
+    pub category: Option<SpellComponentCategory>,
+}
+
+/// One effective formula ingredient, grouped by formula component ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpellIngredientView {
+    /// ID shared with the raw slots and component catalog.
+    pub component_id: u32,
+    /// Absent when the component definition is unavailable.
+    pub name: Option<String>,
+    /// Item template ID for `set-component-targets`, when the catalog maps one.
+    pub wcid: Option<u32>,
+    /// Number of occurrences in one cast of the spell.
+    pub units_per_cast: u8,
+}
+
+/// Effective spell formula bound to the character used to evaluate it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterSpellFormulaView {
+    /// Character GUID to carry into component target edits, when a character is available.
+    pub character: Option<Guid>,
+    /// Formula availability and ingredients for this character.
+    #[serde(flatten)]
+    pub formula: SpellFormulaPreview,
+}
+
+/// Optional character-dependent projection of a catalog spell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SpellInclude {
+    EffectiveComponents,
+}
+
+/// Spell list selectors shared by all Live API transports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpellListFilter {
+    /// Case-insensitive spell name substring.
+    pub search: Option<String>,
+    /// Case-insensitive magic school substring.
+    pub school: Option<String>,
+    /// Restrict results to spells known by the active character.
+    #[serde(default)]
+    pub known: bool,
+    /// Restrict results to these spell IDs.
+    pub ids: Option<Vec<u32>>,
+    /// Include the active character's effective formula.
+    pub include: Option<SpellInclude>,
 }
 
 /// Static skill metadata from `SkillTable`.
@@ -1158,8 +1226,16 @@ pub struct OutdoorCoordsPreview {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SpellFormulaPreview {
     Pending,
-    Ready { components: [u32; 8] },
-    Failed { detail: String },
+    Ready {
+        /// Ordered effective formula slots as component IDs, including trailing zeros.
+        components: [u32; 8],
+        /// Resolved ingredients when a component catalog is available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ingredients: Option<Vec<SpellIngredientView>>,
+    },
+    Failed {
+        detail: String,
+    },
 }
 
 /// Live character prerequisites for casting an inspected spell right now.
@@ -1306,6 +1382,7 @@ pub enum ApiCommand {
     #[serde(rename_all = "camelCase")]
     AbandonContract { id: u32 },
     /// Edits or clears saved restock targets for the named active character.
+    /// Update or clear saved stock targets using the character GUID and item template WCIDs.
     SetComponentTargets {
         character: Guid,
         changes: ComponentTargetChanges,
@@ -1789,16 +1866,18 @@ pub enum ApiQuery {
     },
     #[serde(rename_all = "camelCase")]
     ContentSpells {
-        #[serde(default)]
-        search: Option<String>,
-        #[serde(default)]
-        school: Option<String>,
-        #[serde(default)]
-        known: bool,
+        #[serde(flatten)]
+        filter: SpellListFilter,
     },
     #[serde(rename_all = "camelCase")]
     ContentSpell {
         id: u32,
+        #[serde(default)]
+        include: Option<SpellInclude>,
+    },
+    ContentSpellComponents {
+        #[serde(default)]
+        search: Option<String>,
     },
     ContentSkills,
 }

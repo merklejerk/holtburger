@@ -363,7 +363,8 @@ impl GameState {
             "fillcomps" => vec![
                 super::fill_components::FILL_COMPONENTS_USAGE.into(),
                 "Preview component purchases at the open vendor and confirm to buy.".into(),
-                "Use /fillcomps clear to clear your saved targets without a vendor.".into(),
+                "Use list, set, and clear to manage saved targets without opening a vendor.".into(),
+                "Use /fillcomps list scarab to find names and WCIDs. A target of 0 removes the entry.".into(),
             ],
             "permit" => vec![
                 "Usage: /permit <PLAYER>".to_string(),

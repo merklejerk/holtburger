@@ -385,11 +385,211 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
         read_targets(&without_catalog).await["targets"],
         json!([[SCARAB, 9]])
     );
+    let (status, refilled) = preview(&server, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        refilled["outcome"]["fill"]["draft"]["buys"],
+        json!([{ "item": OFFER, "amount": 9 }])
+    );
     let (status, cleared) =
         write_targets(&without_catalog, character, json!({ "kind": "clear" })).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cleared["accepted"], true);
     assert_eq!(read_targets(&server).await["targets"], json!([]));
+}
+
+#[tokio::test]
+async fn spell_browsing_resolves_effective_ingredients_for_target_edits() {
+    use holtburger_common::properties::WorldObjectPropertyAccessorsMut as _;
+    use holtburger_content::spells::{ComponentDefinition, SpellComponentCategory};
+    use holtburger_core::ClientCommand;
+    use holtburger_dat::file_type::spell_table::SpellBase;
+    use holtburger_live_api::StaticReferenceCatalogs;
+    use holtburger_world::spell::{MagicSchool, SpellCatalog};
+    use holtburger_world::stats::{Skill, SkillType, TrainingLevel};
+    use serde_json::json;
+
+    const WAR_SPELL: u32 = 11;
+    const LIFE_SPELL: u32 = 12;
+    const UNKNOWN_SPELL: u32 = 13;
+    const SCARAB_COMPONENT: u32 = 3;
+    const PRISMATIC_COMPONENT: u32 = 188;
+    const SCARAB_WCID: u32 = 690;
+    const TAPER_WCID: u32 = 20634;
+    let mut spells = SpellCatalog::default();
+    for (id, name, school) in [
+        (WAR_SPELL, "Armor Breaker", MagicSchool::WarMagic),
+        (LIFE_SPELL, "Armor Erosion", MagicSchool::LifeMagic),
+        (UNKNOWN_SPELL, "Armor Piercer", MagicSchool::WarMagic),
+    ] {
+        spells.spells.insert(
+            id,
+            SpellBase {
+                name: name.into(),
+                school: school as u32,
+                components: [SCARAB_COMPONENT, 7, 0, 0, 0, 0, 0, 0],
+                ..SpellBase::default()
+            }
+            .into(),
+        );
+    }
+    let spells = Arc::new(spells);
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "TestBot", WorldPosition::default());
+        let world = client.world_mut();
+        world.spell_catalog = Arc::clone(&spells);
+        world
+            .player
+            .spells
+            .extend([(WAR_SPELL, 1.0), (LIFE_SPELL, 1.0)]);
+        world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::AugmentationInfusedWarMagic, 1);
+        world.player.skills.insert(
+            SkillType::WarMagic,
+            Skill {
+                skill_type: SkillType::WarMagic,
+                ranks: 0,
+                init: 100,
+                spent_xp: 0,
+                next_rank_xp: None,
+                base: 100,
+                current: 100,
+                training: TrainingLevel::Trained,
+                trained_cost: 0,
+                specialized_cost: 0,
+                breakdown: Default::default(),
+            },
+        );
+    });
+    fixture
+        .handle
+        .send_user_acknowledged(ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "holtburger-cli",
+            port: 0,
+            catalogs: Some(StaticReferenceCatalogs {
+                spells,
+                skills: Arc::default(),
+                spell_components: Arc::new(
+                    [
+                        (
+                            SCARAB_COMPONENT,
+                            ComponentDefinition {
+                                wcid: Some(SCARAB_WCID),
+                                name: "Copper Scarab".into(),
+                                icon: 0,
+                                category: Some(SpellComponentCategory::Scarab),
+                            },
+                        ),
+                        (
+                            PRISMATIC_COMPONENT,
+                            ComponentDefinition {
+                                wcid: Some(TAPER_WCID),
+                                name: "Prismatic Taper".into(),
+                                icon: 0,
+                                category: Some(SpellComponentCategory::Taper),
+                            },
+                        ),
+                    ]
+                    .into(),
+                ),
+            }),
+            ui: None,
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let get = async |path: &str| {
+        http.get(format!("{}{path}", server.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+
+    let known = get("/v1/content/spells?known=true&search=armor&include=effectiveComponents").await;
+    assert_eq!(known.as_array().unwrap().len(), 2);
+    assert_eq!(known[0]["id"], WAR_SPELL);
+    assert_eq!(known[0]["components"], json!([SCARAB_COMPONENT, 7]));
+    let effective = &known[0]["effectiveComponents"];
+    assert_eq!(effective["kind"], "ready");
+    assert_eq!(
+        effective["ingredients"],
+        json!([
+            { "componentId": SCARAB_COMPONENT, "name": "Copper Scarab", "wcid": SCARAB_WCID, "unitsPerCast": 1 },
+            { "componentId": PRISMATIC_COMPONENT, "name": "Prismatic Taper", "wcid": TAPER_WCID, "unitsPerCast": 3 },
+        ])
+    );
+    assert_eq!(known[1]["effectiveComponents"]["kind"], "pending");
+    let batch = get(&format!("/v1/content/spells?ids={LIFE_SPELL},{WAR_SPELL},{WAR_SPELL}&school=war&include=effectiveComponents")).await;
+    assert_eq!(batch, json!([known[0]]));
+    let detail = get(&format!("/v1/content/spells/{WAR_SPELL}")).await;
+    assert!(detail.get("effectiveComponents").is_none());
+    let detail = get(&format!(
+        "/v1/content/spells/{WAR_SPELL}?include=effectiveComponents"
+    ))
+    .await;
+    assert_eq!(detail, known[0]);
+    let inspection: Value = http
+        .post(format!("{}/v1/preview", server.base_url()))
+        .json(&json!({ "kind": "spell-inspection", "spellId": WAR_SPELL }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        inspection["formula"]["ingredients"],
+        effective["ingredients"]
+    );
+    let components = get("/v1/content/spell-components?search=taper").await;
+    assert_eq!(
+        components,
+        json!([
+            { "componentId": PRISMATIC_COMPONENT, "wcid": TAPER_WCID, "name": "Prismatic Taper", "category": "taper" },
+        ])
+    );
+    let query = serde_json::from_value(json!({
+        "kind": "content-spells", "ids": [LIFE_SPELL], "include": "effectiveComponents"
+    }))
+    .unwrap();
+    assert_eq!(
+        server.engine().query(query).await.unwrap(),
+        json!([known[1]])
+    );
+
+    assert!(get("/v1/vendor").await.is_null());
+    let targets = get("/v1/self/component-targets").await;
+    assert_eq!(effective["character"], targets["character"]);
+    let wcid = &effective["ingredients"][1]["wcid"];
+    let edited: CommandResponse = http.post(format!("{}/v1/command", server.base_url()))
+        .json(&json!({ "command": { "kind": "set-component-targets", "character": effective["character"],
+            "changes": { "kind": "edit", "quantities": [[wcid, 60]] }
+        } }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(edited.accepted);
+    assert_eq!(
+        get("/v1/self/component-targets").await["targets"],
+        json!([[TAPER_WCID, 60]])
+    );
 }
 
 #[tokio::test]
@@ -666,6 +866,9 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "/v1/entities/{guid}",
         "/v1/world/cells",
         "/v1/screenshot",
+        "/v1/content/spells",
+        "/v1/content/spells/{id}",
+        "/v1/content/spell-components",
         "/v1/preview",
         "/v1/command",
         "/v1/ws",
@@ -707,6 +910,12 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "SpellInspectionPreview",
         "SpellCastReadinessView",
         "SpellCastingRouteView",
+        "SpellInclude",
+        "SpellDefinitionView",
+        "CharacterSpellFormulaView",
+        "SpellIngredientView",
+        "SpellComponentView",
+        "ComponentTargetChanges",
         "WsClientFrame",
         "WsServerFrame",
         "ConfirmationType",
@@ -717,6 +926,41 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
             "missing OpenAPI schema {required_schema}"
         );
     }
+
+    let spell_list = &paths["/v1/content/spells"]["get"];
+    let parameters = spell_list["parameters"].as_array().unwrap();
+    for name in ["known", "search", "school", "ids", "include"] {
+        assert!(parameters.iter().any(|parameter| parameter["name"] == name));
+    }
+    assert_eq!(
+        schemas["SpellInclude"]["enum"],
+        serde_json::json!(["effectiveComponents"])
+    );
+    for (path, response) in [
+        ("/v1/content/spells", "SpellDefinitionView"),
+        ("/v1/content/spell-components", "SpellComponentView"),
+    ] {
+        assert_eq!(
+            paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["items"]
+                ["$ref"],
+            format!("#/components/schemas/{response}"),
+        );
+    }
+    assert!(
+        schemas["ApiCommand"]
+            .to_string()
+            .contains("set-component-targets")
+    );
+    assert!(
+        schemas["ApiPreviewRequest"]
+            .to_string()
+            .contains("spell-inspection")
+    );
+    assert!(
+        schemas["ApiPreviewRequest"]
+            .to_string()
+            .contains("\"fill\"")
+    );
 
     // Anti-drift check: every concrete `/v1/...` path and `components.schemas.<Name>` mentioned in
     // GET / exists in OpenAPI.
@@ -2278,6 +2522,12 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
     let event_tx = client.view_event_sender();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task = tokio::spawn(client.run_synthetic(shutdown_rx));
+
+    // Publish the fixture's baseline before the engine starts observing inventory updates.
+    handle
+        .send_user_acknowledged(holtburger_core::ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
 
     let engine = LiveApiEngine::start(
         handle,

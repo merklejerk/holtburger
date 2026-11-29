@@ -1,6 +1,6 @@
 use super::inventory;
 use super::*;
-use crate::component_restock::{ComponentReply, ComponentRequest};
+use crate::component_restock::{ComponentReply, ComponentRequest, ComponentSelector};
 use holtburger_core::ClientLifecycleState;
 use holtburger_core::client::trade::TradeRequest;
 use holtburger_core::client::vendor_transaction::{
@@ -14,7 +14,40 @@ use std::sync::Arc;
 impl GameState {
     pub(crate) fn request_component_clear(&mut self, character: Guid) -> ComponentRequest {
         self.retire_component_fill();
+        self.retire_component_edit();
         ComponentRequest::Clear { character }
+    }
+
+    pub(crate) fn request_component_edit(
+        &mut self,
+        character: Guid,
+        selector: ComponentSelector,
+        quantity: u32,
+    ) -> ComponentRequest {
+        self.retire_component_fill();
+        self.retire_component_edit();
+        let ticket = Arc::new(());
+        self.runtime.component_edit_ticket = Some(Arc::clone(&ticket));
+        ComponentRequest::Set {
+            character,
+            selector,
+            quantity,
+            ticket,
+        }
+    }
+
+    fn retire_component_edit(&mut self) {
+        self.runtime.component_edit_ticket = None;
+        if self
+            .view
+            .local_confirmation
+            .as_ref()
+            .is_some_and(|confirmation| {
+                matches!(confirmation.action, AppAction::ApplyComponentTarget { .. })
+            })
+        {
+            self.view.local_confirmation = None;
+        }
     }
 
     pub(crate) fn request_component_fill(
@@ -29,6 +62,7 @@ impl GameState {
             .ok_or("Fill Components requires an open vendor.")?
             .vendor_guid;
         self.retire_component_fill();
+        self.retire_component_edit();
         let ticket = Arc::new(());
         self.runtime.pending_component_fill = Some(Arc::clone(&ticket));
         Ok(ComponentRequest::Preview {
@@ -65,15 +99,52 @@ impl GameState {
     /// Apply a unicast reply after processing vendor and lifecycle events for this frame.
     pub fn handle_component_reply(&mut self, reply: ComponentReply) -> UpdateResult {
         match reply {
-            ComponentReply::Clear { character, result }
-                if self.data.player_guid == Some(character) =>
-            {
+            ComponentReply::Targets {
+                character,
+                completed_edit,
+                result,
+            } if self.data.player_guid == Some(character) => {
+                if self
+                    .runtime
+                    .component_edit_ticket
+                    .as_ref()
+                    .zip(completed_edit.as_ref())
+                    .is_some_and(|(pending, completed)| Arc::ptr_eq(pending, completed))
+                {
+                    self.runtime.component_edit_ticket = None;
+                }
                 match result {
-                    Ok(()) => self.chat.log(
-                        ChatMessageTags::system(),
-                        "Component targets cleared.".into(),
-                    ),
+                    Ok(lines) => {
+                        for line in lines {
+                            self.chat.log(ChatMessageTags::system(), line);
+                        }
+                    }
                     Err(message) => self.chat.log(ChatMessageTags::error(), message),
+                }
+            }
+            ComponentReply::ConfirmEdit {
+                character,
+                ticket,
+                edit,
+            } if self.data.player_guid == Some(character)
+                && self
+                    .runtime
+                    .component_edit_ticket
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &ticket)) =>
+            {
+                self.runtime.component_edit_ticket = None;
+                if self.view.local_confirmation.is_some() {
+                    self.chat.log(
+                        ChatMessageTags::warning(),
+                        "Finish the open confirmation before editing component targets.".into(),
+                    );
+                } else {
+                    self.view.local_confirmation = Some(crate::types::LocalConfirmation {
+                        title: " Edit Component Target ".into(),
+                        text: edit.confirmation_text(),
+                        action: AppAction::ApplyComponentTarget { character, edit },
+                    });
                 }
             }
             ComponentReply::Preview {
@@ -295,6 +366,14 @@ pub(super) fn reduce_action(state: &mut GameState, action: AppAction) -> UpdateR
                     }));
             }
         }
+        AppAction::ApplyComponentTarget { character, edit } => {
+            if state.data.player_guid == Some(character) {
+                state.retire_component_fill();
+                result
+                    .component_requests
+                    .push(ComponentRequest::Apply { character, edit });
+            }
+        }
         AppAction::ClearVendor => {
             state.retire_component_fill();
             state.view.vendor = None;
@@ -314,9 +393,11 @@ pub(super) fn reduce_view_event(state: &mut GameState, event: &ClientViewEvent) 
             if *lifecycle != ClientLifecycleState::InWorld =>
         {
             state.retire_component_fill();
+            state.retire_component_edit();
         }
         ClientViewEvent::RuntimeBodiesReset { .. } | ClientViewEvent::ApplicationSnapshot(_) => {
             state.retire_component_fill();
+            state.retire_component_edit();
         }
         ClientViewEvent::VendorApproached { vendor } => {
             state.retire_component_fill();

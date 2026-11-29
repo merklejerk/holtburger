@@ -214,7 +214,31 @@ interface SpellDefinitionView {
 	baseRangeMod: number;
 	power: number;
 	components: number[];
+	effectiveComponents?: SpellFormulaView & { character: Guid | null };
 	duration: number | null;
+}
+
+type SpellInclude = "effectiveComponents";
+
+type SpellFormulaView =
+	| { kind: "pending" }
+	| { kind: "failed"; detail: string }
+	| {
+			kind: "ready";
+			components: number[];
+			ingredients?: Array<{
+				componentId: number;
+				name: string | null;
+				wcid: number | null;
+				unitsPerCast: number;
+			}>;
+	  };
+
+interface SpellComponentView {
+	componentId: number;
+	wcid: number | null;
+	name: string;
+	category: "scarab" | "herb" | "powder" | "potion" | "talisman" | "taper" | "pea" | null;
 }
 
 interface CommandResponse {
@@ -280,8 +304,13 @@ interface HoltburgerApi {
 	vendor(): JsonObject | null;
 	social(): SocialView;
 	selection(): Guid | null;
-	spells(search?: string | null, school?: string | null): SpellDefinitionView[];
-	spell(id: number): SpellDefinitionView;
+	spells(
+		search?: string | null,
+		school?: string | null,
+		options?: { known?: boolean; ids?: number[]; include?: SpellInclude },
+	): SpellDefinitionView[];
+	spell(id: number, include?: SpellInclude): SpellDefinitionView;
+	spellComponents(search?: string): SpellComponentView[];
 	skills(): JsonValue[];
 
 	setCombatMode(mode: CombatModeSpec): CommandResponse;

@@ -1016,11 +1016,11 @@ async fn run() -> Result<()> {
     let (component_tx, mut component_rx) = mpsc::unbounded_channel();
     let component_catalog = catalogs.spell_components;
     let component_runtime = runtime_handle.clone();
-    // A fill requested after a clear must observe the acknowledged target update.
+    // Lists and fill previews must observe preceding acknowledged target updates.
     tokio::spawn(async move {
         while let Some(request) = component_request_rx.recv().await {
             let reply = request
-                .execute(component_runtime.clone(), component_catalog.clone())
+                .execute(&component_runtime, &component_catalog)
                 .await;
             if component_tx.send(reply).is_err() {
                 break;

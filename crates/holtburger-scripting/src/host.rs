@@ -439,8 +439,10 @@ const BOOTSTRAP_JS: &str = r#"
     vendor: () => query({ kind: "vendor" }),
     social: () => query({ kind: "social" }),
     selection: () => query({ kind: "selection" }).guid ?? null,
-    spells: (search, school) => query({ kind: "content-spells", search: search ?? null, school: school ?? null }),
-    spell: (id) => query({ kind: "content-spell", id }),
+    spells: (search, school, { known, ids, include } = {}) =>
+      query({ kind: "content-spells", search, school, known, ids, include }),
+    spell: (id, include) => query({ kind: "content-spell", id, include }),
+    spellComponents: (search) => query({ kind: "content-spell-components", search }),
     skills: () => query({ kind: "content-skills" }),
 
     // --- Live API Commands ---

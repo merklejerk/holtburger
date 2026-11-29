@@ -729,6 +729,11 @@ pub enum AppAction {
         character: Guid,
         draft: holtburger_world::vendor::VendorDraft,
     },
+    /// A confirmed target edit, bound to the resolved item template and character.
+    ApplyComponentTarget {
+        character: Guid,
+        edit: crate::component_restock::ComponentTargetEdit,
+    },
     Sequence {
         actions: Vec<AppAction>,
     },

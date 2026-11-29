@@ -36,8 +36,9 @@ use crate::types::{
     ApiEventTopic, ApiInfo, ApiPreviewRequest, ApiPreviewResponse, CharacterOptionsView,
     CombatView, CommandRequest, CommandResponse, DeathLocationsView, EntityDetail, EntityFilter,
     EntitySummary, EquipmentView, EventsPage, InventoryView, LIVE_API_VERSION, SelectionView,
-    SelfView, SkillDefinitionView, SocialView, SpellDefinitionView, SpellbookView, TradeView,
-    VendorView, WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
+    SelfView, SkillDefinitionView, SocialView, SpellComponentView, SpellDefinitionView,
+    SpellInclude, SpellListFilter, SpellbookView, TradeView, VendorView, WaypointView,
+    WorldCellsView, WsClientFrame, WsServerFrame,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -453,13 +454,21 @@ fn build_api_router() -> ApiRouter<ServerState> {
             "/v1/content/spells",
             get_with(get_content_spells, |op| {
                 op.summary("Search static spell catalog")
-                    .description("Lists static DAT spell definitions, optionally filtered by `search` (name substring), `school`, and `known=true` (restrict to spells known by the local character).")
+                    .description("Filter definitions by name, school, known spells, or comma-separated spell IDs. Request `include=effectiveComponents` for the active character's foci-aware formula and resolved item template IDs.")
             }),
         )
         .api_route(
             "/v1/content/spells/{id}",
             get_with(get_content_spell, |op| {
-                op.summary("Get static spell definition by ID")
+                op.summary("Get a spell definition by ID")
+                    .description("Request `include=effectiveComponents` for the active character's resolved ingredients.")
+            }),
+        )
+        .api_route(
+            "/v1/content/spell-components",
+            get_with(get_content_spell_components, |op| {
+                op.summary("List or search the spell component catalog")
+                    .description("Maps formula component IDs to names, categories, and item template IDs (WCIDs) for restocking.")
             }),
         )
         .api_route(
@@ -938,20 +947,41 @@ struct SpellsQuery {
     /// When `true`, returns only spells known by the local character.
     #[serde(default)]
     known: bool,
+    /// Comma-separated decimal spell IDs.
+    ids: Option<String>,
+    /// Include the active character's effective ingredients.
+    include: Option<SpellInclude>,
 }
 
 async fn get_content_spells(
     State(state): State<ServerState>,
     Query(query): Query<SpellsQuery>,
 ) -> HttpResult<Vec<SpellDefinitionView>> {
+    let ids = query
+        .ids
+        .map(|ids| {
+            if ids.trim().is_empty() {
+                return Ok(Vec::new());
+            }
+            ids.split(',')
+                .map(|id| {
+                    id.trim().parse().map_err(|_| {
+                        ApiError::invalid("ids must be comma-separated decimal spell IDs")
+                    })
+                })
+                .collect::<Result<Vec<u32>, ApiError>>()
+        })
+        .transpose()?;
     Ok(Json(
         state
             .engine
-            .content_spells(
-                query.search.as_deref(),
-                query.school.as_deref(),
-                query.known,
-            )
+            .content_spells(SpellListFilter {
+                search: query.search,
+                school: query.school,
+                known: query.known,
+                ids,
+                include: query.include,
+            })
             .await?,
     ))
 }
@@ -962,11 +992,37 @@ struct SpellIdPath {
     id: u32,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SpellQuery {
+    /// Include the active character's effective ingredients.
+    include: Option<SpellInclude>,
+}
+
 async fn get_content_spell(
     State(state): State<ServerState>,
     AxumPath(path): AxumPath<SpellIdPath>,
+    Query(query): Query<SpellQuery>,
 ) -> HttpResult<SpellDefinitionView> {
-    Ok(Json(state.engine.content_spell(path.id)?))
+    Ok(Json(
+        state.engine.content_spell(path.id, query.include).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SpellComponentsQuery {
+    /// Case-insensitive substring match on component name.
+    search: Option<String>,
+}
+
+async fn get_content_spell_components(
+    State(state): State<ServerState>,
+    Query(query): Query<SpellComponentsQuery>,
+) -> HttpResult<Vec<SpellComponentView>> {
+    Ok(Json(
+        state
+            .engine
+            .content_spell_components(query.search.as_deref())?,
+    ))
 }
 
 async fn get_content_skills(

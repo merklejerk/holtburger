@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use holtburger_common::Guid;
 use holtburger_common::properties::{EquipMask, WorldObjectExt as _};
+use holtburger_content::spells::SpellComponentCatalog;
 use holtburger_core::client::appraisal::AppraisalOutputDemand;
 use holtburger_core::client::container_auto_merge::AutoMergePolicy;
 use holtburger_core::client::corpse::DeathLocationQuery;
@@ -19,6 +20,7 @@ use holtburger_core::client::item_use::ItemUseRequest;
 use holtburger_core::client::movement_types::{CharacterDrive, PlayerDriveIntent};
 use holtburger_core::client::recall::RecallDestination;
 use holtburger_core::client::salvage::SalvageToolSelection;
+use holtburger_core::client::spell_inspection::{SpellFormulaResult, SpellInspectionOutcome};
 use holtburger_core::client::types::ClientAttackProfile;
 use holtburger_core::client::vendor_transaction::VendorTradeRequest;
 use holtburger_core::{
@@ -57,21 +59,23 @@ use crate::types::{
     AllegianceCommandSpec, AllegianceMemberView, AllegianceProfileView, AllegianceView, ApiCommand,
     ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest, ApiPreviewResponse,
     ApiQuery, AppraisalOutcome, AttackHeightSpec, AttackProfileSpec, BusyOperationOutcome,
-    CellPortalView, CellTopologyView, CharacterOptionsView, ChatCommandSpec, CombatModeOutcome,
-    CombatModeSpec, CombatView, CommandOutcome, CommandResponse, ContainerView,
-    CorpseConsentCommandSpec, DEFAULT_SPHERE_SWEEP_RADIUS, DeathLocationsView, EntityDetail,
-    EntityFactsView, EntityFilter, EntityPropertiesView, EntitySummary, EquipmentView,
-    EquippedItemView, EventsPage, FellowshipCommandSpec, FellowshipMemberView, FellowshipView,
-    FriendView, FriendsCommandSpec, InventoryItemDeltaView, InventoryItemView, InventoryOutcome,
-    InventoryView, ItemUseCapabilityView, ItemUseOutcome, ItemUseTargetPreview, JumpToPreview,
-    LIVE_API_VERSION, LifecycleOutcome, LifecyclePhaseView, LockToolView, MAX_DRIVE_PULSE_MS,
-    MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview, OutdoorCoordsView,
-    ProjectileSupplyView, RaycastHitView, RaycastPreview, RaycastSpec, RemovedInventoryItemView,
-    RestPostureSpec, SelectionView, SelfView, SkillDefinitionView, SocialView,
-    SpellCastReadinessView, SpellCastingRouteView, SpellDefinitionView, SpellFormulaPreview,
-    SpellInspectionPreview, SpellbookView, SphereSweepPreview, SquelchCharacterView,
-    SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView, VendorView, WaitPolicy,
-    WaitUntil, WaypointView, WeaponProfileView, WorldCellsView, to_camel_json,
+    CellPortalView, CellTopologyView, CharacterOptionsView, CharacterSpellFormulaView,
+    ChatCommandSpec, CombatModeOutcome, CombatModeSpec, CombatView, CommandOutcome,
+    CommandResponse, ContainerView, CorpseConsentCommandSpec, DEFAULT_SPHERE_SWEEP_RADIUS,
+    DeathLocationsView, EntityDetail, EntityFactsView, EntityFilter, EntityPropertiesView,
+    EntitySummary, EquipmentView, EquippedItemView, EventsPage, FellowshipCommandSpec,
+    FellowshipMemberView, FellowshipView, FriendView, FriendsCommandSpec, InventoryItemDeltaView,
+    InventoryItemView, InventoryOutcome, InventoryView, ItemUseCapabilityView, ItemUseOutcome,
+    ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION, LifecycleOutcome, LifecyclePhaseView,
+    LockToolView, MAX_DRIVE_PULSE_MS, MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview,
+    OutdoorCoordsView, ProjectileSupplyView, RaycastHitView, RaycastPreview, RaycastSpec,
+    RemovedInventoryItemView, RestPostureSpec, SelectionView, SelfView, SkillDefinitionView,
+    SocialView, SpellCastReadinessView, SpellCastingRouteView, SpellComponentView,
+    SpellDefinitionView, SpellFormulaPreview, SpellInclude, SpellIngredientView,
+    SpellInspectionPreview, SpellListFilter, SpellbookView, SphereSweepPreview,
+    SquelchCharacterView, SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView,
+    VendorView, WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView,
+    to_camel_json,
 };
 
 /// Live metadata snapshot pushed whenever lifecycle, world, or character changes (e.g., for discovery).
@@ -83,7 +87,7 @@ pub struct DiscoveryMetadataSnapshot {
     pub character: Option<String>,
 }
 
-const VENDOR_FILL_CAPABILITY: &str = "content.spell-components";
+const SPELL_COMPONENTS_CAPABILITY: &str = "content.spell-components";
 
 /// Configuration for building a `LiveApiEngine`.
 pub struct LiveApiEngineConfig {
@@ -212,7 +216,7 @@ impl LiveApiEngine {
         if self.inner.catalogs.is_some() {
             caps.push("content.spells".into());
             caps.push("content.skills".into());
-            caps.push(VENDOR_FILL_CAPABILITY.into());
+            caps.push(SPELL_COMPONENTS_CAPABILITY.into());
         }
         if self.inner.ui.is_some() {
             caps.push("ui.selection".into());
@@ -268,15 +272,13 @@ impl LiveApiEngine {
             ApiQuery::Selection => to_json(self.selection().await?),
             ApiQuery::Waypoint => to_json(self.waypoint().await?),
             ApiQuery::WorldCells { landblock } => to_json(self.world_cells(landblock).await?),
-            ApiQuery::ContentSpells {
-                search,
-                school,
-                known,
-            } => to_json(
-                self.content_spells(search.as_deref(), school.as_deref(), known)
-                    .await?,
-            ),
-            ApiQuery::ContentSpell { id } => to_json(self.content_spell(id)?),
+            ApiQuery::ContentSpells { filter } => to_json(self.content_spells(filter).await?),
+            ApiQuery::ContentSpell { id, include } => {
+                to_json(self.content_spell(id, include).await?)
+            }
+            ApiQuery::ContentSpellComponents { search } => {
+                to_json(self.content_spell_components(search.as_deref())?)
+            }
             ApiQuery::ContentSkills => to_json(self.content_skills()?),
         }
     }
@@ -813,63 +815,117 @@ impl LiveApiEngine {
 
     pub async fn content_spells(
         &self,
-        search: Option<&str>,
-        school: Option<&str>,
-        known_only: bool,
+        filter: SpellListFilter,
     ) -> ApiResult<Vec<SpellDefinitionView>> {
         let Some(catalogs) = &self.inner.catalogs else {
             return Err(ApiError::unsupported("content.spells"));
         };
-        let known_ids: Option<HashSet<u32>> = if known_only {
-            let ids = self
-                .inner
-                .handle
-                .read(|ctx| ctx.known_spells().unwrap_or_default())
-                .await
-                .map_err(|e| ApiError::runtime(e.to_string()))?;
-            Some(ids.into_iter().collect())
-        } else {
-            None
-        };
-        let search_lc = search.map(str::to_ascii_lowercase);
-        let school_lc = school.map(str::to_ascii_lowercase);
-        let mut out: Vec<_> = catalogs
-            .spells
-            .spells
-            .iter()
-            .filter_map(|(&id, info)| {
-                if let Some(known) = &known_ids
-                    && !known.contains(&id)
-                {
-                    return None;
-                }
-                let school_name = format!("{:?}", info.school);
-                if let Some(needle) = &search_lc
-                    && !info.name.to_ascii_lowercase().contains(needle)
-                {
-                    return None;
-                }
-                if let Some(s) = &school_lc
-                    && !school_name.to_ascii_lowercase().contains(s)
-                {
-                    return None;
-                }
-                Some(spell_view(id, info))
+        let search = filter.search.map(|value| value.to_ascii_lowercase());
+        let school = filter.school.map(|value| value.to_ascii_lowercase());
+        let mut ids = filter.ids.map_or_else(
+            || catalogs.spells.spells.keys().copied().collect(),
+            |ids| {
+                ids.into_iter()
+                    .map(|id| id & 0x7FFF_FFFF)
+                    .collect::<Vec<_>>()
+            },
+        );
+        ids.sort_unstable();
+        ids.dedup();
+        ids.retain(|&id| {
+            catalogs.spells.get(id).is_some_and(|spell| {
+                search
+                    .as_ref()
+                    .is_none_or(|needle| spell.name.to_ascii_lowercase().contains(needle))
+                    && school.as_ref().is_none_or(|needle| {
+                        format!("{:?}", spell.school)
+                            .to_ascii_lowercase()
+                            .contains(needle)
+                    })
             })
-            .collect();
-        out.sort_by_key(|s| s.id);
-        Ok(out)
+        });
+
+        let include_formula = filter.include == Some(SpellInclude::EffectiveComponents);
+        let (ids, mut formulas) = if filter.known || include_formula {
+            self.inner
+                .handle
+                .read(move |ctx| {
+                    if filter.known {
+                        let known: HashSet<_> =
+                            ctx.known_spells().unwrap_or_default().into_iter().collect();
+                        ids.retain(|id| known.contains(id));
+                    }
+                    let formulas = include_formula.then(|| ctx.spell_formulas(&ids));
+                    (ids, formulas)
+                })
+                .await
+                .map_err(|error| ApiError::runtime(error.to_string()))?
+        } else {
+            (ids, None)
+        };
+
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| {
+                let mut spell = spell_view(id, catalogs.spells.get(id)?);
+                if let Some(batch) = &mut formulas {
+                    let formula =
+                        batch
+                            .formulas
+                            .remove(&id)
+                            .unwrap_or_else(|| SpellFormulaResult::Failed {
+                                detail: "Spell definition is missing from the runtime catalog."
+                                    .into(),
+                            });
+                    spell.effective_components = Some(CharacterSpellFormulaView {
+                        character: batch.context.player,
+                        formula: project_spell_formula(formula, Some(&catalogs.spell_components)),
+                    });
+                }
+                Some(spell)
+            })
+            .collect())
     }
 
-    pub fn content_spell(&self, id: u32) -> ApiResult<SpellDefinitionView> {
+    pub async fn content_spell(
+        &self,
+        id: u32,
+        include: Option<SpellInclude>,
+    ) -> ApiResult<SpellDefinitionView> {
+        self.content_spells(SpellListFilter {
+            ids: Some(vec![id]),
+            include,
+            ..SpellListFilter::default()
+        })
+        .await?
+        .pop()
+        .ok_or_else(|| ApiError::not_found(format!("spell {id} not found")))
+    }
+
+    /// Look up the static formula component IDs and their optional restock template IDs.
+    pub fn content_spell_components(
+        &self,
+        search: Option<&str>,
+    ) -> ApiResult<Vec<SpellComponentView>> {
         let Some(catalogs) = &self.inner.catalogs else {
-            return Err(ApiError::unsupported("content.spells"));
+            return Err(ApiError::unsupported(SPELL_COMPONENTS_CAPABILITY));
         };
-        let info = catalogs
-            .spells
-            .get(id)
-            .ok_or_else(|| ApiError::not_found(format!("spell {id} not found")))?;
-        Ok(spell_view(id & 0x7FFF_FFFF, info))
+        let search = search.map(str::to_ascii_lowercase);
+        Ok(catalogs
+            .spell_components
+            .iter()
+            .filter(|(_, component)| {
+                search
+                    .as_ref()
+                    .is_none_or(|needle| component.name.to_ascii_lowercase().contains(needle))
+            })
+            .map(|(&component_id, component)| SpellComponentView {
+                component_id,
+                wcid: component.wcid,
+                name: component.name.clone(),
+                category: component.category,
+            })
+            .collect())
     }
 
     pub fn content_skills(&self) -> ApiResult<Vec<SkillDefinitionView>> {
@@ -954,7 +1010,7 @@ impl LiveApiEngine {
                             .catalogs
                             .as_ref()
                             .map(|catalogs| Arc::clone(&catalogs.spell_components))
-                            .ok_or_else(|| ApiError::unsupported(VENDOR_FILL_CAPABILITY))?;
+                            .ok_or_else(|| ApiError::unsupported(SPELL_COMPONENTS_CAPABILITY))?;
                         Ok::<_, ApiError>((catalog, options))
                     })
                     .transpose()?;
@@ -1017,7 +1073,14 @@ impl LiveApiEngine {
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))?;
                 Ok(ApiPreviewResponse::SpellInspection(
-                    project_spell_inspection(outcome, readiness),
+                    project_spell_inspection(
+                        outcome,
+                        readiness,
+                        self.inner
+                            .catalogs
+                            .as_ref()
+                            .map(|catalogs| catalogs.spell_components.as_ref()),
+                    ),
                 ))
             }
             ApiPreviewRequest::Raycast { rays } => {
@@ -2077,7 +2140,7 @@ impl LiveApiEngine {
                 )
                 .map_err(|error| match error {
                     ComponentTargetError::CatalogUnavailable => {
-                        ApiError::unsupported(VENDOR_FILL_CAPABILITY)
+                        ApiError::unsupported(SPELL_COMPONENTS_CAPABILITY)
                     }
                     _ => ApiError::invalid(error.to_string()),
                 })?,
@@ -2938,6 +3001,7 @@ fn spell_view(id: u32, info: &holtburger_world::spell::SpellInfo) -> SpellDefini
             .copied()
             .filter(|&c| c != 0)
             .collect(),
+        effective_components: None,
         duration,
     }
 }
@@ -3059,10 +3123,10 @@ fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -> EntityFac
 }
 
 fn project_spell_inspection(
-    outcome: holtburger_core::client::spell_inspection::SpellInspectionOutcome,
+    outcome: SpellInspectionOutcome,
     readiness: SpellCastReadinessView,
+    catalog: Option<&SpellComponentCatalog>,
 ) -> SpellInspectionPreview {
-    use holtburger_core::client::spell_inspection::{SpellFormulaResult, SpellInspectionOutcome};
     match outcome {
         SpellInspectionOutcome::Pending => SpellInspectionPreview::Pending,
         SpellInspectionOutcome::Missing => SpellInspectionPreview::Missing,
@@ -3071,15 +3135,43 @@ fn project_spell_inspection(
             formula,
         } => SpellInspectionPreview::Ready {
             range_metres,
-            formula: match formula {
-                SpellFormulaResult::Pending => SpellFormulaPreview::Pending,
-                SpellFormulaResult::Ready { components } => {
-                    SpellFormulaPreview::Ready { components }
-                }
-                SpellFormulaResult::Failed { detail } => SpellFormulaPreview::Failed { detail },
-            },
+            formula: project_spell_formula(formula, catalog),
             readiness,
         },
+    }
+}
+
+fn project_spell_formula(
+    formula: SpellFormulaResult,
+    catalog: Option<&SpellComponentCatalog>,
+) -> SpellFormulaPreview {
+    match formula {
+        SpellFormulaResult::Pending => SpellFormulaPreview::Pending,
+        SpellFormulaResult::Failed { detail } => SpellFormulaPreview::Failed { detail },
+        SpellFormulaResult::Ready { components } => {
+            let ingredients = catalog.map(|catalog| {
+                let mut counts = BTreeMap::<u32, u8>::new();
+                for id in components.into_iter().filter(|&id| id != 0) {
+                    *counts.entry(id).or_default() += 1;
+                }
+                counts
+                    .into_iter()
+                    .map(|(component_id, units_per_cast)| {
+                        let definition = catalog.get(&component_id);
+                        SpellIngredientView {
+                            component_id,
+                            name: definition.map(|component| component.name.clone()),
+                            wcid: definition.and_then(|component| component.wcid),
+                            units_per_cast,
+                        }
+                    })
+                    .collect()
+            });
+            SpellFormulaPreview::Ready {
+                components,
+                ingredients,
+            }
+        }
     }
 }
 

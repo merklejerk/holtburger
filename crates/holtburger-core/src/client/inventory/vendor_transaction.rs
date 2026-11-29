@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+pub use super::component_fill::{VendorFill, VendorFillOptions, VendorFillPreview};
+
 /// Source-backed request; prices and display groups never enter the wire command.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VendorTradeRequest {
@@ -38,8 +40,14 @@ pub struct VendorPreviewResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VendorPreviewOutcome {
-    Ready { quote: VendorDraftQuote },
-    Rejected { reason: String },
+    Ready {
+        quote: VendorDraftQuote,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fill: Option<VendorFillPreview>,
+    },
+    Rejected {
+        reason: String,
+    },
 }
 
 /// Status of the final attempted phase. Sales already acknowledged are never rolled back.
@@ -122,19 +130,42 @@ impl ClientRuntime {
         &self,
         request: VendorTradeRequest,
     ) -> VendorPreviewResult {
-        let outcome = match self.world.quote_vendor_draft(&request.draft) {
-            Ok(quote) => VendorPreviewOutcome::Ready { quote },
+        self.evaluate_vendor_preview(request, None)
+    }
+
+    fn evaluate_vendor_preview(
+        &self,
+        request: VendorTradeRequest,
+        fill: Option<&VendorFill>,
+    ) -> VendorPreviewResult {
+        let vendor = request.draft.vendor;
+        let evaluated = match fill {
+            Some(fill) => {
+                super::component_fill::plan_component_fill(&self.world, request.draft, fill)
+                    .map(|(quote, fill)| (quote, Some(fill)))
+            }
+            None => self
+                .world
+                .quote_vendor_draft(&request.draft)
+                .map(|quote| (quote, None)),
+        };
+        let outcome = match evaluated {
+            Ok((quote, fill)) => VendorPreviewOutcome::Ready { quote, fill },
             Err(reason) => VendorPreviewOutcome::Rejected { reason },
         };
         VendorPreviewResult {
             sequence: request.sequence,
-            vendor: request.draft.vendor,
+            vendor,
             outcome,
         }
     }
 
-    pub(in crate::client) fn preview_vendor_trade(&self, request: VendorTradeRequest) {
-        let result = self.evaluate_vendor_preview_readonly(request);
+    pub(in crate::client) fn preview_vendor_trade(
+        &self,
+        request: VendorTradeRequest,
+        fill: Option<&VendorFill>,
+    ) {
+        let result = self.evaluate_vendor_preview(request, fill);
         let _ = self
             .client_view_event_tx
             .send(ClientViewEvent::VendorDraftPreview(result));
@@ -640,13 +671,16 @@ mod tests {
             };
             let mut events = client.subscribe_client_view_events();
             client
-                .handle_command(ClientCommand::PreviewVendorTrade(request.clone()))
+                .handle_command(ClientCommand::PreviewVendorTrade {
+                    request: request.clone(),
+                    fill: None,
+                })
                 .await
                 .unwrap();
             let ClientViewEvent::VendorDraftPreview(preview) = events.try_recv().unwrap() else {
                 panic!("Expected the command's draft preview");
             };
-            let VendorPreviewOutcome::Ready { quote } = preview.outcome else {
+            let VendorPreviewOutcome::Ready { quote, .. } = preview.outcome else {
                 panic!("Expected an affordable quote: {:?}", preview.outcome);
             };
             assert!(quote.affordable);

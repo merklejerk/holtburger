@@ -117,6 +117,7 @@ pub enum GameAction {
     RaiseSkill(Box<RaiseSkillActionData>),
     TrainSkill(Box<TrainSkillActionData>),
     SetSingleCharacterOption(Box<SetSingleCharacterOptionActionData>),
+    SetDesiredComponentLevel(Box<SetDesiredComponentLevelActionData>),
     TitleSet(Box<TitleSetActionData>),
     GiveObjectRequest(Box<GiveObjectRequestActionData>),
     CastTargetedSpell(Box<CastTargetedSpellActionData>),
@@ -342,6 +343,9 @@ impl ProtocolUnpack for GameActionMessage {
                 }
                 GameActionOpcode::SetSingleCharacterOption => GameAction::SetSingleCharacterOption(
                     Box::new(SetSingleCharacterOptionActionData::unpack(data, offset)?),
+                ),
+                GameActionOpcode::SetDesiredComponentLevel => GameAction::SetDesiredComponentLevel(
+                    Box::new(SetDesiredComponentLevelActionData::unpack(data, offset)?),
                 ),
                 GameActionOpcode::GiveObjectRequest => GameAction::GiveObjectRequest(Box::new(
                     GiveObjectRequestActionData::unpack(data, offset)?,
@@ -758,6 +762,11 @@ impl ProtocolPack for GameActionMessage {
             }
             GameAction::SetSingleCharacterOption(data) => {
                 buf.write_u32::<LittleEndian>(GameActionOpcode::SetSingleCharacterOption as u32)
+                    .unwrap();
+                data.pack(buf);
+            }
+            GameAction::SetDesiredComponentLevel(data) => {
+                buf.write_u32::<LittleEndian>(GameActionOpcode::SetDesiredComponentLevel as u32)
                     .unwrap();
                 data.pack(buf);
             }

@@ -134,6 +134,14 @@ import {
 	type VendorPhase,
 } from "../inventory/vendor-state";
 import {
+	componentTargetChangesSchema,
+	componentTargetSnapshotSchema,
+	vendorFillOptionsSchema,
+	type ComponentTargetChanges,
+	type ComponentTargetSnapshot,
+	type VendorFillOptions,
+} from "../inventory/component-targets";
+import {
 	decodeResolvedEnchantments,
 	type ResolvedEnchantments,
 } from "../magic/enchantments-view";
@@ -150,6 +158,8 @@ import { ClientCharacterSheetState } from "../character/character-sheet-state";
 import {
 	spellInspectionQuerySchema,
 	spellInspectionContextSchema,
+	spellFormulaBatchSchema,
+	type SpellFormulaBatch,
 	spellInspectionResultSchema,
 	type SpellInspectionQuery,
 	type SpellInspectionContext,
@@ -339,6 +349,9 @@ type ClientCommandName = Extract<
 	| "cancel_client_rest_posture"
 	| "set_client_appearance_option"
 	| "set_client_gameplay_option"
+	| "read_client_component_targets"
+	| "read_client_spell_formulas"
+	| "set_client_component_targets"
 	| "cast_client_spell"
 	| "begin_client_combat_engagement"
 	| "update_client_combat_profile"
@@ -1228,9 +1241,33 @@ export class ClientLifecycleSession {
 		return this.#character.vendor;
 	}
 
-	async previewVendor(request: VendorRequest): Promise<void> {
+	async previewVendor(
+		request: VendorRequest,
+		fill?: VendorFillOptions,
+	): Promise<void> {
 		await this.#transport.invoke("preview_client_vendor", {
 			request: vendorRequestSchema.parse(request),
+			...(fill === undefined
+				? {}
+				: { fill: vendorFillOptionsSchema.parse(fill) }),
+		});
+	}
+
+	async componentTargets(character: number): Promise<ComponentTargetSnapshot> {
+		return componentTargetSnapshotSchema.parse(
+			await this.#transport.invoke("read_client_component_targets", {
+				character,
+			}),
+		);
+	}
+
+	async setComponentTargets(
+		character: number,
+		changes: ComponentTargetChanges,
+	): Promise<void> {
+		await this.#transport.invoke("set_client_component_targets", {
+			character,
+			changes: componentTargetChangesSchema.parse(changes),
 		});
 	}
 
@@ -1280,6 +1317,14 @@ export class ClientLifecycleSession {
 		await this.#transport.invoke("query_client_spell_inspection", {
 			query: spellInspectionQuerySchema.parse(query),
 		});
+	}
+
+	async spellFormulas(spellIds: readonly number[]): Promise<SpellFormulaBatch> {
+		return spellFormulaBatchSchema.parse(
+			await this.#transport.invoke("read_client_spell_formulas", {
+				spell_ids: spellIds,
+			}),
+		);
 	}
 
 	/** Price visible character actions in one current core scope. */

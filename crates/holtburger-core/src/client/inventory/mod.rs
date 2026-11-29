@@ -1,4 +1,5 @@
 pub mod appraisal;
+mod component_fill;
 pub mod container_auto_merge;
 pub mod corpse;
 pub mod equipment_plan;

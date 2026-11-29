@@ -607,9 +607,10 @@ export class KeyboardInputPolicy {
 			this.#game?.keydown(event);
 		} else if (owner === null)
 			this.#presses.set(key, nativePage ? "native" : "cancelled");
-		// Native UI scopes retain Tab traversal; gameplay keeps its configured Tab commands.
+		// Native modals and UI scopes retain Tab traversal. Gameplay keeps its Tab bindings.
 		if (
 			event.key === "Tab" &&
+			this.#modals.length === 0 &&
 			!nativePage &&
 			(this.#owner === null || !this.#nativeControlsFor(this.#owner))
 		)
@@ -779,8 +780,12 @@ export class KeyboardInputPolicy {
 	readonly #focusOut = (event: FocusEvent): void => {
 		const next = event.relatedTarget;
 		// Picker dismissal can run microtasks before the select's restoring focusin.
-		// An explicit editor-to-editor handoff must finish before releasing ownership.
-		if (next instanceof HTMLElement && isEditor(next) && this.#eligible(next))
+		// Eligible modal and editor handoffs finish in focusin. Chrome can run a microtask between them.
+		if (
+			next instanceof HTMLElement &&
+			(this.activeModal !== null || isEditor(next)) &&
+			this.#eligible(next)
+		)
 			return;
 		// Focusout precedes focusin; resolve after the complete browser focus transition.
 		queueMicrotask(() => {

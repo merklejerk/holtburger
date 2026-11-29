@@ -5,7 +5,7 @@ use crate::state::storage::{RosterCoverage, StorageLocation};
 use holtburger_common::Guid;
 use holtburger_common::properties::{PropertyInt, WorldObjectExt};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Purchase quantity refers to units of an offer, not available vendor supply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,15 +245,34 @@ impl WorldState {
                 .and_then(|value| u32::try_from(value).ok())
                 .ok_or_else(|| "Pyreal balance is still pending".to_string());
         }
+        let stock = self.owned_stock(|template| template == wcid, false)?;
+        Ok(stock.get(&wcid).copied().unwrap_or_default())
+    }
+
+    /// Counts component templates using retail's owned-item scope, including equipped items.
+    pub fn component_stock(
+        &self,
+        components: &BTreeSet<u32>,
+    ) -> Result<BTreeMap<u32, u32>, String> {
+        self.owned_stock(|template| components.contains(&template), true)
+    }
+
+    fn owned_stock(
+        &self,
+        accepts_template: impl Fn(u32) -> bool,
+        include_equipped: bool,
+    ) -> Result<BTreeMap<u32, u32>, String> {
         if self.storage_coverage(self.player.guid) != Some(RosterCoverage::Announced) {
             return Err("Carried inventory is still pending".into());
         }
-        let mut total = 0u32;
+        let mut stock = BTreeMap::<u32, u32>::new();
         for id in self.storage.owned_items(self.player.guid) {
-            if !matches!(
-                self.storage_location(id),
-                Some(StorageLocation::Contained { .. })
-            ) {
+            if !include_equipped
+                && !matches!(
+                    self.storage_location(id),
+                    Some(StorageLocation::Contained { .. })
+                )
+            {
                 continue;
             }
             if self.storage_coverage(id) == Some(RosterCoverage::Awaiting) {
@@ -264,13 +283,14 @@ impl WorldState {
                 .get(id)
                 .ok_or("Carried item descriptions are still pending")?;
             let template = item.wcid.ok_or("Carried item template is still pending")?;
-            if template == wcid {
-                total = total
+            if accepts_template(template) {
+                let total = stock.entry(template).or_default();
+                *total = total
                     .checked_add(quantity(item).map_err(|error| error.to_string())?)
-                    .ok_or("Currency quantity exceeds the supported range")?;
+                    .ok_or("Item quantity exceeds the supported range")?;
             }
         }
-        Ok(total)
+        Ok(stock)
     }
 }
 

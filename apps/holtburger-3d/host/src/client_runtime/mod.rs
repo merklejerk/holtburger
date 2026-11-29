@@ -331,6 +331,16 @@ impl ClientHostRuntime {
             .map_err(|_| anyhow::anyhow!("client task is no longer accepting commands"))
     }
 
+    /// Holds the runtime handle across a correlated command or read, without locking the host.
+    pub(super) async fn running_handle(&self) -> Result<holtburger_core::ClientRuntimeHandle> {
+        let state = self.state.lock().await;
+        anyhow::ensure!(state.accepting, "client host is shutting down");
+        state
+            .handle
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("client has not been started"))
+    }
+
     pub async fn request_current_state(&self) -> Result<()> {
         let api_state = {
             let state = self.state.lock().await;

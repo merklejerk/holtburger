@@ -2,8 +2,14 @@
 
 pub mod classification;
 
+use std::{collections::BTreeMap, io::Cursor};
+
 use holtburger_common::stats::SpellSchool;
-use holtburger_dat::file_type::{SpellTable, spell_table::component_power_tier};
+use holtburger_dat::file_type::{
+    DidMapper, SpellComponentsTable, SpellTable, spell_table::component_power_tier,
+};
+use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey};
+use serde::{Deserialize, Serialize};
 
 const PROJECTILE_SPELL_TYPE: u32 = 2;
 const LIFE_PROJECTILE_SPELL_TYPE: u32 = 10;
@@ -73,11 +79,85 @@ pub fn spell_reference(table: &SpellTable, id: u32) -> Option<SpellReference<'_>
     })
 }
 
-/// Static component facts for formula inspection, independent of inventory instances.
+/// Retail spell component categories used for the component buyer's category filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpellComponentCategory {
+    Scarab,
+    Herb,
+    Powder,
+    Potion,
+    Talisman,
+    Taper,
+    Pea,
+}
+
+impl SpellComponentCategory {
+    fn from_raw(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Scarab),
+            1 => Some(Self::Herb),
+            2 => Some(Self::Powder),
+            3 => Some(Self::Potion),
+            4 => Some(Self::Talisman),
+            5 => Some(Self::Taper),
+            6 => Some(Self::Pea),
+            _ => None,
+        }
+    }
+}
+
+/// Static identity and display information for formula inspection and restocking.
+pub struct ComponentDefinition {
+    /// Inventory and vendor template identity, when the retail mapping defines one.
+    pub wcid: Option<u32>,
+    /// Authored component name.
+    pub name: String,
+    /// Authored RenderSurface identity.
+    pub icon: u32,
+    /// Authored category when recognized by the component buyer.
+    pub category: Option<SpellComponentCategory>,
+}
+
+/// Static component catalog keyed by formula component ID.
+pub type SpellComponentCatalog = BTreeMap<u32, ComponentDefinition>;
+
+/// Static component facts keyed by formula component ID, independent of character stock.
 pub fn spell_components(
     repository: &crate::ContentRepository,
-) -> anyhow::Result<holtburger_dat::file_type::SpellComponentsTable> {
-    repository.read_asset::<holtburger_dat::file_type::SpellComponentsTable>("spell components")
+) -> anyhow::Result<SpellComponentCatalog> {
+    const COMPONENT_MAPPER: u32 = 0x2700_0002;
+    let table = repository.read_asset::<SpellComponentsTable>("spell components")?;
+    let resource =
+        repository.read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, COMPONENT_MAPPER))?;
+    let mapper = resource.decode(|bytes| {
+        let mapper = DidMapper::unpack(&mut Cursor::new(bytes))?;
+        anyhow::ensure!(
+            mapper.id == COMPONENT_MAPPER,
+            "spell component mapper identity mismatch"
+        );
+        Ok(mapper)
+    })?;
+    Ok(table
+        .components
+        .into_iter()
+        .map(|(id, component)| {
+            (
+                id,
+                ComponentDefinition {
+                    wcid: mapper
+                        .client_ids
+                        .entries
+                        .get(&id)
+                        .copied()
+                        .filter(|wcid| *wcid != 0),
+                    name: component.name,
+                    icon: component.icon,
+                    category: SpellComponentCategory::from_raw(component.category),
+                },
+            )
+        })
+        .collect())
 }
 
 #[cfg(test)]

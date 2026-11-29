@@ -157,6 +157,35 @@ impl ProtocolPack for SetSingleCharacterOptionActionData {
     }
 }
 
+/// One character's desired stock for a spell component.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetDesiredComponentLevelActionData {
+    /// Item template ID of the component.
+    pub component_wcid: u32,
+    /// Desired stock. Zero removes the target for this component.
+    pub quantity: u32,
+}
+
+impl ProtocolUnpack for SetDesiredComponentLevelActionData {
+    fn unpack(data: &[u8], offset: &mut usize) -> Option<Self> {
+        let fields = data.get(*offset..*offset + 8)?;
+        *offset += 8;
+        Some(Self {
+            component_wcid: LittleEndian::read_u32(&fields[..4]),
+            quantity: LittleEndian::read_u32(&fields[4..]),
+        })
+    }
+}
+
+impl ProtocolPack for SetDesiredComponentLevelActionData {
+    fn pack(&self, writer: &mut Vec<u8>) {
+        writer
+            .write_u32::<LittleEndian>(self.component_wcid)
+            .unwrap();
+        writer.write_u32::<LittleEndian>(self.quantity).unwrap();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwearAllegianceActionData {
     pub target_guid: Guid,
@@ -352,6 +381,21 @@ mod tests {
             )),
         };
         assert_pack_unpack_parity(fixtures::ACTION_SET_SINGLE_CHARACTER_OPTION, &action);
+    }
+
+    #[test]
+    fn set_desired_component_level_wire_payload() {
+        let action = GameActionMessage {
+            sequence: 0x11223344,
+            action: GameAction::SetDesiredComponentLevel(Box::new(
+                SetDesiredComponentLevelActionData {
+                    component_wcid: 0x1234,
+                    quantity: 500,
+                },
+            )),
+        };
+        let fixture = hex::decode("443322112402000034120000F4010000").unwrap();
+        assert_pack_unpack_parity(&fixture, &action);
     }
 
     #[test]

@@ -37,6 +37,8 @@ function fixture() {
 				188,
 				{
 					id: 188,
+					wcid: 20631,
+					category: "taper",
 					name: "Prismatic Taper",
 					artwork: {
 						kind: "ready",
@@ -75,9 +77,16 @@ function fixture() {
 	const query = vi.fn<ClientSpellServices["session"]["querySpellInspection"]>(
 		async () => {},
 	);
+	const formulas = vi.fn<ClientSpellServices["session"]["spellFormulas"]>(
+		async () => ({
+			context: { revision: 0, player: 1 },
+			formulas: {},
+		}),
+	);
 	const state = new ClientSpellState(
 		{
-			state: () => ({ knownSpells }),
+			state: () => ({ knownSpells, playerGuid: 1 }),
+			spellFormulas: formulas,
 			querySpellInspection: query,
 			subscribe: (listener) => {
 				listeners.add(listener);
@@ -92,6 +101,7 @@ function fixture() {
 	return {
 		state,
 		query,
+		formulas,
 		components,
 		emit(
 			event: Parameters<
@@ -268,6 +278,50 @@ describe("independent spell inspections", () => {
 		for (const request of current) reply(request, 2);
 		expect(second).toHaveBeenLastCalledWith({ kind: "pending" });
 		releaseSecond();
+		f.state.destroy();
+		f.icons.dispose();
+	});
+});
+
+describe("spell component usage", () => {
+	it("deduplicates spell bindings and ingredients and refreshes on the formula context", async () => {
+		const f = fixture();
+		f.formulas.mockResolvedValueOnce({
+			context: { revision: 1, player: 1 },
+			formulas: {
+				1: { kind: "ready", components: [188, 188, 0, 0, 0, 0, 0, 0] },
+				2: { kind: "pending" },
+			},
+		});
+		const receive = vi.fn();
+		const unsubscribe = f.state.observeComponentUsage([1, 1, 2], receive);
+		await vi.waitFor(() =>
+			expect(receive).toHaveBeenLastCalledWith({
+				byWcid: new Map([[20631, ["Spell 1"]]]),
+				pending: true,
+				problem: undefined,
+			}),
+		);
+		expect(f.formulas).toHaveBeenCalledExactlyOnceWith([1, 2]);
+		f.formulas.mockResolvedValueOnce({
+			context: { revision: 2, player: 1 },
+			formulas: {
+				1: { kind: "ready", components: [0, 0, 0, 0, 0, 0, 0, 0] },
+				2: { kind: "ready", components: [188, 0, 0, 0, 0, 0, 0, 0] },
+			},
+		});
+		f.emit({
+			type: "spell-inspection-context",
+			context: { revision: 2, player: 1 },
+		});
+		await vi.waitFor(() =>
+			expect(receive).toHaveBeenLastCalledWith({
+				byWcid: new Map([[20631, ["Spell 2"]]]),
+				pending: false,
+				problem: undefined,
+			}),
+		);
+		unsubscribe();
 		f.state.destroy();
 		f.icons.dispose();
 	});

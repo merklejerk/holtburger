@@ -1302,6 +1302,8 @@
 					inputSettings={settings.input}
 					displayPlatform={shell.platform}
 					model={inventory.vendor}
+					spells={combatMagic.spells}
+					spellTabs={combatMagic.spellBar.tabs}
 					placement={settings.hudLayout.vendor}
 					{viewport}
 					onPlacementChange={(placement) =>

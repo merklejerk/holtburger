@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
+use holtburger_content::spells::SpellComponentCatalog;
 use holtburger_content::{ContentDecodeCache, ContentRepository};
 use holtburger_core::{ContentAssetRuntime, ContentAssetService};
 use holtburger_dat::file_type::{SecondaryAttributeTable, SkillTable, SpellTable, XpTable};
@@ -41,6 +42,8 @@ pub struct SharedHostContent {
     soul_emotes: Arc<Mutex<Option<Arc<holtburger_content::SoulEmoteCatalog>>>>,
     /// One decoded spell table shared by bootstrap assembly and static queries.
     spell_table: Arc<Mutex<Option<Arc<SpellTable>>>>,
+    /// Component definitions shared by inspection and restocking.
+    spell_components: Arc<Mutex<Option<Arc<SpellComponentCatalog>>>>,
     /// Static creation calculator, shared by allocation requests.
     pub creation_stats: Arc<crate::character_creation::CharacterCreationStatsService>,
 }
@@ -68,6 +71,7 @@ impl SharedHostContent {
             setup_dimensions: Arc::new(motion_reference.setup_dimensions),
             client_bootstrap: Arc::new(Mutex::new(None)),
             spell_table: Arc::new(Mutex::new(None)),
+            spell_components: Arc::new(Mutex::new(None)),
             creation_stats: Arc::new(
                 crate::character_creation::CharacterCreationStatsService::default(),
             ),
@@ -87,6 +91,21 @@ impl SharedHostContent {
         let table = Arc::new(self.repository.read_asset::<SpellTable>("spell table")?);
         *cached = Some(Arc::clone(&table));
         Ok(table)
+    }
+
+    pub fn spell_components(&self) -> Result<Arc<SpellComponentCatalog>> {
+        let mut cached = self
+            .spell_components
+            .lock()
+            .map_err(|_| anyhow::anyhow!("spell component cache lock poisoned"))?;
+        if let Some(components) = cached.as_ref() {
+            return Ok(Arc::clone(components));
+        }
+        let components = Arc::new(holtburger_content::spells::spell_components(
+            &self.repository,
+        )?);
+        *cached = Some(Arc::clone(&components));
+        Ok(components)
     }
 
     /// Static emote queries do not require unrelated XP, skill, or character bootstrap tables.

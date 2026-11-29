@@ -7,6 +7,7 @@ use holtburger_world::{
     stats::SkillType,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Caller correlation identity and stable spell identity. No casting action is implied.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -75,6 +76,15 @@ pub enum SpellFormulaResult {
     Failed { detail: String },
 }
 
+/// Formula-only batch for callers that do not need inspection range.
+#[derive(Debug, Serialize)]
+pub struct SpellFormulaBatch {
+    /// Character and revision shared by every result in the batch.
+    pub context: SpellInspectionContext,
+    /// Formula availability for each requested spell with a known definition.
+    pub formulas: BTreeMap<u32, SpellFormulaResult>,
+}
+
 /// Semantic inputs whose changes retire character-bound inspection results.
 #[derive(Debug, PartialEq, Eq)]
 struct InspectionInputs {
@@ -83,7 +93,7 @@ struct InspectionInputs {
     /// Ranks and initial bonus for each magic school.
     skills: [Option<(u32, u32)>; 5],
     /// Per-school ownership or augmentation route, with unresolved roster facts explicit.
-    foci: [Option<bool>; 5],
+    foci: [(MagicSchool, Option<bool>); 6],
     /// Legacy account personalization seed or an encoding diagnostic.
     account_hash: Result<u32, String>,
 }
@@ -134,8 +144,9 @@ impl ClientRuntime {
                     MagicSchool::ItemEnchantment,
                     MagicSchool::CreatureEnchantment,
                     MagicSchool::VoidMagic,
+                    MagicSchool::None,
                 ]
-                .map(|school| formula::has_foci(&self.world, school)),
+                .map(|school| (school, formula::has_foci(&self.world, school))),
                 account_hash: account_formula_hash(&self.character_selection.account_name),
             });
         if self.character.spell_inspection.inputs != inputs {
@@ -172,7 +183,12 @@ impl ClientRuntime {
         let Some(inputs) = &self.character.spell_inspection.inputs else {
             return SpellFormulaResult::Pending;
         };
-        let result = match formula::has_foci(&self.world, spell.school) {
+        let foci = inputs
+            .foci
+            .iter()
+            .find(|(school, _)| *school == spell.school)
+            .and_then(|(_, foci)| *foci);
+        let result = match foci {
             None => return SpellFormulaResult::Pending,
             Some(true) => Ok(formula::foci(spell.components)),
             Some(false) => match &inputs.account_hash {
@@ -199,6 +215,14 @@ impl ClientRuntime {
         let player = (self.conn.state == crate::client::ClientState::InWorld
             && !self.world.player.guid.is_null())
         .then_some(self.world.player.guid);
+        self.evaluate_spell_inspection(player, spell_id)
+    }
+
+    fn evaluate_spell_inspection(
+        &self,
+        player: Option<Guid>,
+        spell_id: u32,
+    ) -> SpellInspectionOutcome {
         match (player, self.world.spell_catalog.get(spell_id)) {
             (None, _) => SpellInspectionOutcome::Pending,
             (Some(_), None) => SpellInspectionOutcome::Missing,
@@ -214,22 +238,25 @@ impl ClientRuntime {
         }
     }
 
+    pub(in crate::client) fn read_spell_formulas(&self, ids: &[u32]) -> SpellFormulaBatch {
+        SpellFormulaBatch {
+            context: self.spell_inspection_context(),
+            formulas: ids
+                .iter()
+                .filter_map(|&id| {
+                    self.world
+                        .spell_catalog
+                        .get(id)
+                        .map(|spell| (id, self.inspect_spell_formula(spell)))
+                })
+                .collect(),
+        }
+    }
+
     pub(in crate::client) fn query_spell_inspection(&mut self, query: SpellInspectionQuery) {
         self.refresh_spell_inspection_context();
         let context = self.spell_inspection_context();
-        let outcome = match (context.player, self.world.spell_catalog.get(query.spell_id)) {
-            (None, _) => SpellInspectionOutcome::Pending,
-            (Some(_), None) => SpellInspectionOutcome::Missing,
-            (Some(_), Some(spell)) => {
-                match spellbook_range_metres(spell, &self.world.player.skills) {
-                    Some(range_metres) => SpellInspectionOutcome::Ready {
-                        range_metres,
-                        formula: self.inspect_spell_formula(spell),
-                    },
-                    None => SpellInspectionOutcome::Pending,
-                }
-            }
-        };
+        let outcome = self.evaluate_spell_inspection(context.player, query.spell_id);
         let _ = self
             .client_view_event_tx
             .send(ClientViewEvent::SpellInspectionResult(

@@ -123,6 +123,12 @@ function fixture(
 			vendorSnapshot: () => catalog,
 			previewVendor,
 			submitVendor,
+			componentTargets: async () => {
+				throw new Error("No targets in queue fixture");
+			},
+			setComponentTargets: async () => {
+				throw new Error("No targets in queue fixture");
+			},
 			subscribe: (listener) => {
 				listeners.add(listener);
 				return () => listeners.delete(listener);
@@ -131,6 +137,19 @@ function fixture(
 		icons,
 		failure,
 		() => vendorDistance,
+		async () =>
+			new Map([
+				[
+					1,
+					{
+						id: 1,
+						wcid: stackOffer.wcid,
+						name: stackOffer.name,
+						category: "scarab",
+						artwork: { kind: "failed", detail: "No fixture artwork" },
+					},
+				],
+			]),
 	);
 	const pending = (): VendorRequest => {
 		const call = previewVendor.mock.lastCall;
@@ -175,6 +194,107 @@ function buy(model: ClientVendorState, item: number, amount?: number): void {
 }
 
 describe("vendor draft presentation", () => {
+	it("offers restocking only while the vendor carries a mapped component", async () => {
+		const f = fixture();
+		expect(f.model.read()?.hasComponentOffers).toBe(false);
+		await Promise.resolve();
+		expect(f.model.read()).toMatchObject({
+			hasComponentOffers: true,
+			canFill: true,
+		});
+
+		f.emit({
+			type: "vendor-snapshot",
+			vendor: {
+				...catalog,
+				offers: [singleOffer, { ...stackOffer, wcid: 999 }],
+			},
+		});
+		f.answer(blank);
+		expect(f.model.read()).toMatchObject({
+			hasComponentOffers: false,
+			canFill: false,
+		});
+		const calls = f.previewVendor.mock.calls.length;
+		expect(f.model.fillComponents()).toBe(
+			"This vendor doesn’t sell spell components.",
+		);
+		expect(f.previewVendor).toHaveBeenCalledTimes(calls);
+
+		f.emit({
+			type: "vendor-snapshot",
+			vendor: { ...catalog, offers: [{ ...stackOffer, category: "gems" }] },
+		});
+		f.answer(blank);
+		expect(f.model.read()).toMatchObject({
+			hasComponentOffers: true,
+			canFill: true,
+		});
+	});
+
+	it("reports a plain quote returned for a component fill request", async () => {
+		const f = fixture();
+		await Promise.resolve();
+		expect(f.model.fillComponents()).toBeNull();
+		f.answer(blank);
+		expect(f.failure).toHaveBeenCalledExactlyOnceWith(
+			"Fill Components did not return a restock preview.",
+		);
+		expect(f.model.read()).toMatchObject({ queue: [], canFill: true });
+	});
+
+	it("accepts fill through the same quote and retires fill intent after acceptance", async () => {
+		const f = fixture();
+		await Promise.resolve();
+		const options = { category: "scarab", budget: 300 } as const;
+		expect(f.model.fillComponents(options)).toBeNull();
+		const request = f.pending();
+		expect(f.previewVendor.mock.lastCall?.[1]).toEqual(options);
+		expect(f.model.fillComponents(options)).toBe(
+			"The vendor trade queue is unavailable.",
+		);
+		const line = {
+			item: stackOffer.guid,
+			amount: 3,
+			total: 30,
+			merge_key: stackOffer.wcid,
+		};
+		const draft = {
+			...request.draft,
+			buys: [{ item: line.item, amount: line.amount }],
+		};
+		const result = {
+			vendor: request.draft.vendor,
+			outcome: {
+				kind: "ready" as const,
+				quote: { ...blank, buys: [line] },
+				fill: {
+					draft,
+					shortfalls: [{ name: stackOffer.name, quantity: 2 }],
+					budget_reached: false,
+				},
+			},
+		};
+		f.emit({
+			type: "vendor-preview",
+			result: { ...result, sequence: request.sequence - 1 },
+		});
+		expect(f.model.read()?.queue).toEqual([]);
+		f.emit({
+			type: "vendor-preview",
+			result: { ...result, sequence: request.sequence },
+		});
+		expect(f.model.read()?.queue[0]?.amount).toBe(3);
+		expect(f.model.read()?.fillFeedback).toContain(`2 ${stackOffer.name}`);
+		expect(f.submitVendor).not.toHaveBeenCalled();
+		f.emit({ type: "vendor-snapshot", vendor: catalog });
+		expect(f.previewVendor.mock.lastCall?.[1]).toBeUndefined();
+		expect(f.pending().draft).toEqual(draft);
+		f.answer(result.outcome.quote);
+		expect(f.model.read()?.fillFeedback).toContain(`2 ${stackOffer.name}`);
+		f.model.clear();
+		expect(f.model.read()?.fillFeedback).toBeNull();
+	});
 	it("updates actor presentation without requoting or replacing a quantity request", () => {
 		const f = fixture();
 		f.model.queueBuy(stackOffer.guid);

@@ -658,12 +658,13 @@ fn project_vendor_draft_quote(quote: &VendorDraftQuote) -> VendorDraftQuoteView 
     }
 }
 
+/// Projects a quote for the caller-supplied draft requested through the Live API.
 pub(crate) fn project_vendor_preview_result(result: &VendorPreviewResult) -> VendorPreviewView {
     VendorPreviewView {
         sequence: result.sequence,
         vendor: result.vendor,
         outcome: match &result.outcome {
-            VendorPreviewOutcome::Ready { quote } => VendorPreviewOutcomeView::Ready {
+            VendorPreviewOutcome::Ready { quote, .. } => VendorPreviewOutcomeView::Ready {
                 quote: project_vendor_draft_quote(quote),
             },
             VendorPreviewOutcome::Rejected { reason } => VendorPreviewOutcomeView::Rejected {

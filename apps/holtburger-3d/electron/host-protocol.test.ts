@@ -318,6 +318,17 @@ describe("SidecarFrameDecoder", () => {
 });
 
 describe("wireCommand", () => {
+	it("retains fields alongside request without accepting a command override", () => {
+		const request = { animationId: "0x01000001" };
+		expect(
+			wireCommand("load_animation", {
+				command: "shutdown",
+				request,
+				revision: 42,
+			}),
+		).toEqual({ command: "load_animation", request, revision: 42 });
+	});
+
 	it("unwraps the existing capability envelopes at the Rust protocol boundary", () => {
 		expect(
 			wireCommand("load_animation", { request: { animationId: "0x01000001" } }),
@@ -401,6 +412,40 @@ describe("wireCommand", () => {
 });
 
 describe("SidecarHostClient", () => {
+	it("preserves optional Fill Components intent in the vendor preview frame", async () => {
+		const process = new FakeProcess();
+		const client = await connect(process, PROTOCOL_VERSION, "client");
+		const request = {
+			sequence: 7,
+			draft: { vendor: 100, buys: [], sells: [] },
+		};
+		for (const [index, fill] of [
+			undefined,
+			{},
+			{ category: "scarab", budget: 300 },
+		].entries()) {
+			const args = fill === undefined ? { request } : { request, fill };
+			const reply = client.invoke("preview_client_vendor", args);
+			await Promise.resolve();
+			const frame = process.stdin.writes.at(-1);
+			if (frame === undefined) throw new Error("No vendor preview frame");
+			const id = index + 1;
+			expect(decode(frame.subarray(4))).toEqual({
+				kind: "request",
+				id,
+				command: { command: "preview_client_vendor", ...args },
+			});
+			process.stdout.push(
+				encodeSidecarFrame({
+					kind: "response",
+					id,
+					result: { Ok: { kind: "unit" } },
+				}),
+			);
+			await reply;
+		}
+	});
+
 	it("retains resource rejection facts without producing a native recovery event", async () => {
 		const process = new FakeProcess();
 		const client = await connect(process);

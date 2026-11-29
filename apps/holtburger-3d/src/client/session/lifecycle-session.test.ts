@@ -80,6 +80,33 @@ async function startSession(state?: ClientCurrentState): Promise<{
 }
 
 describe("ClientLifecycleSession", () => {
+	it("sends component target edits as numeric template and quantity pairs", async () => {
+		const { session, transport } = createSession();
+		const character = 0x5000_0001;
+		await session.setComponentTargets(character, {
+			kind: "edit",
+			quantities: [
+				[689, 25],
+				[774, 0],
+			],
+		});
+		expect(transport.invocations).toEqual([
+			{
+				command: "set_client_component_targets",
+				args: {
+					character,
+					changes: {
+						kind: "edit",
+						quantities: [
+							[689, 25],
+							[774, 0],
+						],
+					},
+				},
+			},
+		]);
+	});
+
 	it("retains terminal results across late snapshots and lifecycle updates", async () => {
 		const transport = new FakeClientTransport();
 		transport.setCurrentState(currentState(9));
@@ -2657,6 +2684,7 @@ describe("ClientLifecycleSession", () => {
 			icons,
 			(message) => failures.push(message),
 			() => 0,
+			async () => new Map(),
 		);
 		const latest = () => {
 			const args = transport.invocations.at(-1)?.args;

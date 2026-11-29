@@ -4,7 +4,9 @@ use anyhow::{Result, ensure};
 use holtburger_common::CharacterOption;
 use holtburger_core::ClientCommand;
 use holtburger_core::client::inventory_storage::EquipmentStoragePolicy;
-use holtburger_core::client::types::{ChatChannelDestination, ChatTellTarget};
+use holtburger_core::client::types::{
+    ChatChannelDestination, ChatTellTarget, ComponentTargetChanges,
+};
 use serde::Deserialize;
 
 use crate::host_mode::ClientLaunchConfiguration;
@@ -453,6 +455,20 @@ pub enum ClientHostCommand {
     /// Evaluate a candidate vendor draft using shared world semantics.
     PreviewClientVendor {
         request: holtburger_core::client::vendor_transaction::VendorTradeRequest,
+        fill: Option<holtburger_core::client::vendor_transaction::VendorFillOptions>,
+    },
+    /// Read the active character's component targets and owned stock.
+    ReadClientComponentTargets {
+        character: holtburger_common::Guid,
+    },
+    /// Resolves the applied formulas for the distinct spells on the active character's bars.
+    ReadClientSpellFormulas {
+        spell_ids: Vec<u32>,
+    },
+    /// Write a set of changed component targets or clear the active character's targets.
+    SetClientComponentTargets {
+        character: holtburger_common::Guid,
+        changes: ComponentTargetChanges,
     },
     /// Submit one sell-then-buy execution to core.
     SubmitClientVendor {
@@ -754,6 +770,9 @@ pub const CLIENT_COMMAND_NAMES: &[&str] = &[
     "cancel_client_rest_posture",
     "set_client_appearance_option",
     "set_client_gameplay_option",
+    "read_client_component_targets",
+    "read_client_spell_formulas",
+    "set_client_component_targets",
     "cast_client_spell",
     "begin_client_combat_engagement",
     "update_client_combat_profile",

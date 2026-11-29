@@ -1260,29 +1260,6 @@
 			(message) => inventoryToasts.publish({ message, tone: "warning" }),
 		);
 		barber = barberOwner;
-		const vendorOwner = new ClientVendorState(
-			interactionLifecycle,
-			icons,
-			(message) => inventoryToasts.publish({ message, tone: "warning" }),
-			() => 0,
-		);
-		vendor = vendorOwner;
-		const houseCrystalOwner = new ClientHouseCrystalState(
-			interactionLifecycle,
-			icons,
-			(message) => inventoryToasts.publish({ message, tone: "warning" }),
-			() => 0,
-			() => {
-				vendorOwner.close();
-				const read = interactionLifecycle.entities.read();
-				if (
-					read.kind === "current" &&
-					read.level.worldContainer.kind === "open"
-				)
-					containerOwner.close(read.level.worldContainer.root);
-			},
-		);
-		houseCrystal = houseCrystalOwner;
 		const housingManagementOwner = new ClientHousingManagementState(
 			interactionLifecycle,
 			(message) => inventoryToasts.publish({ message, tone: "warning" }),
@@ -1335,6 +1312,8 @@
 					return [
 						{
 							id: 1,
+							wcid: 7001,
+							category: "scarab",
 							name: "Lead Scarab",
 							artwork: {
 								kind: "ready",
@@ -1343,6 +1322,8 @@
 						},
 						{
 							id: 188,
+							wcid: 20631,
+							category: "taper",
 							name: "Prismatic Taper",
 							artwork: {
 								kind: "ready",
@@ -1427,6 +1408,30 @@
 				);
 			},
 		});
+		const vendorOwner = new ClientVendorState(
+			interactionLifecycle,
+			icons,
+			(message) => inventoryToasts.publish({ message, tone: "warning" }),
+			() => 0,
+			() => references.components(),
+		);
+		vendor = vendorOwner;
+		const houseCrystalOwner = new ClientHouseCrystalState(
+			interactionLifecycle,
+			icons,
+			(message) => inventoryToasts.publish({ message, tone: "warning" }),
+			() => 0,
+			() => {
+				vendorOwner.close();
+				const read = interactionLifecycle.entities.read();
+				if (
+					read.kind === "current" &&
+					read.level.worldContainer.kind === "open"
+				)
+					containerOwner.close(read.level.worldContainer.root);
+			},
+		);
+		houseCrystal = houseCrystalOwner;
 		const spellState = new ClientSpellState(
 			interactionLifecycle,
 			references,

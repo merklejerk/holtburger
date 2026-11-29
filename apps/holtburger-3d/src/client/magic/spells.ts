@@ -24,6 +24,22 @@ export const spellInspectionContextSchema = z
 		player: u32.nullable(),
 	})
 	.strict();
+const spellFormulaSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("pending") }).strict(),
+	z
+		.object({ kind: z.literal("ready"), components: z.array(u32).length(8) })
+		.strict(),
+	z.object({ kind: z.literal("failed"), detail: z.string().min(1) }).strict(),
+]);
+
+/** Effective formulas evaluated against one character context. */
+export const spellFormulaBatchSchema = z
+	.object({
+		context: spellInspectionContextSchema,
+		formulas: z.record(z.string().regex(/^[1-9]\d*$/), spellFormulaSchema),
+	})
+	.strict();
+export type SpellFormulaBatch = z.infer<typeof spellFormulaBatchSchema>;
 /** Every reply carries the exact context used for evaluation. */
 export const spellInspectionResultSchema = z
 	.object({
@@ -37,18 +53,7 @@ export const spellInspectionResultSchema = z
 				.object({
 					kind: z.literal("ready"),
 					rangeMetres: z.number().finite(),
-					formula: z.discriminatedUnion("kind", [
-						z.object({ kind: z.literal("pending") }).strict(),
-						z
-							.object({
-								kind: z.literal("ready"),
-								components: z.array(u32).length(8),
-							})
-							.strict(),
-						z
-							.object({ kind: z.literal("failed"), detail: z.string().min(1) })
-							.strict(),
-					]),
+					formula: spellFormulaSchema,
 				})
 				.strict(),
 		]),
@@ -109,16 +114,27 @@ export type SpellInspectionDisplay =
 	| SpellInspectionResult["outcome"]
 	| { readonly kind: "failed"; readonly detail: string };
 
+/** One shared usage lookup for the vendor catalog and target editor. */
+export interface ComponentUsage {
+	readonly byWcid: ReadonlyMap<number, readonly string[]>;
+	readonly pending: boolean;
+	readonly problem?: string;
+}
+
 /** App-local spell resources; display consumers keep independent artwork leases. */
 export interface ClientSpellServices {
 	/** Cold panel preferences survive remount for the current character. */
 	search: SpellSearch;
 	/** Authority snapshots and cold knowledge-change events. */
 	readonly session: {
-		state(): Pick<ReturnType<ClientLifecycleSession["state"]>, "knownSpells">;
+		state(): Pick<
+			ReturnType<ClientLifecycleSession["state"]>,
+			"knownSpells" | "playerGuid"
+		>;
 		subscribe: ClientLifecycleSession["subscribe"];
 		/** Correlated read-only authority query. */
 		querySpellInspection: ClientLifecycleSession["querySpellInspection"];
+		spellFormulas: ClientLifecycleSession["spellFormulas"];
 	};
 	/** Each consumer retains its own prepared-artwork leases. */
 	readonly icons: UiIconRepository;
@@ -131,6 +147,11 @@ export interface ClientSpellServices {
 		spellId: number,
 		ids: readonly number[],
 	): Promise<readonly SpellComponentReference[]>;
+	componentDefinitions(): Promise<ReadonlyMap<number, SpellComponentReference>>;
+	observeComponentUsage(
+		ids: readonly number[],
+		receive: (value: ComponentUsage) => void,
+	): () => void;
 	/** Observe a spell independently of other inspectors, until released. */
 	inspect(
 		id: number,
@@ -150,7 +171,7 @@ export class ClientSpellState implements ClientSpellServices {
 	#inspectionSequence = 0;
 	/** Per-spell owners preserve shared component keys independently. */
 	readonly #componentOwners = new Map<number, UiIconOwner>();
-	readonly #inspectors = new Set<() => void>();
+	readonly #subscriptions = new Set<() => void>();
 	#epoch = 0;
 	/** Formula context changes do not retire immutable main spell artwork. */
 	#formulaEpoch = 0;
@@ -223,6 +244,8 @@ export class ClientSpellState implements ClientSpellServices {
 			(id): SpellComponentReference =>
 				definitions.get(id) ?? {
 					id,
+					wcid: null,
+					category: null,
 					name: `Component ${id}`,
 					artwork: {
 						kind: "failed",
@@ -245,6 +268,98 @@ export class ClientSpellState implements ClientSpellServices {
 		this.#componentOwners.set(spellId, owner);
 		if (previous !== undefined) this.icons.releaseOwner(previous);
 		return references;
+	}
+
+	componentDefinitions(): Promise<
+		ReadonlyMap<number, SpellComponentReference>
+	> {
+		return this.references.components();
+	}
+
+	observeComponentUsage(
+		ids: readonly number[],
+		receive: (value: ComponentUsage) => void,
+	): () => void {
+		if (this.#disposed) throw new Error("Spell state is disposed.");
+		const distinct = [...new Set(ids)];
+		if (distinct.length === 0) {
+			receive({ byWcid: new Map(), pending: false });
+			return () => {};
+		}
+		let generation = 0;
+		let revision = -1;
+		const refresh = () => {
+			const request = ++generation;
+			const player = this.session.state().playerGuid;
+			receive({ byWcid: new Map(), pending: true });
+			if (player === null) return;
+			void Promise.all([
+				this.session.spellFormulas(distinct),
+				this.references.components(),
+				this.references.load(distinct),
+			])
+				.then(([batch, definitions, references]) => {
+					if (
+						request !== generation ||
+						this.#disposed ||
+						batch.context.player !== player ||
+						this.session.state().playerGuid !== player ||
+						batch.context.revision < revision
+					)
+						return;
+					revision = batch.context.revision;
+					const byWcid = new Map<number, string[]>();
+					let pending = false;
+					let problem: string | undefined;
+					for (const spell of references) {
+						const formula = batch.formulas[spell.id];
+						if (formula?.kind === "pending") pending = true;
+						if (formula?.kind === "failed") problem ??= formula.detail;
+						if (formula?.kind !== "ready" || spell.kind !== "known") continue;
+						const templates = new Set(
+							formula.components.map((id) => definitions.get(id)?.wcid),
+						);
+						for (const wcid of templates) {
+							if (wcid == null) continue;
+							const names = byWcid.get(wcid) ?? [];
+							names.push(spell.name);
+							byWcid.set(wcid, names);
+						}
+					}
+					receive({ byWcid, pending, problem });
+				})
+				.catch((error: unknown) => {
+					if (request === generation && !this.#disposed)
+						receive({
+							byWcid: new Map(),
+							pending: false,
+							problem: String(error),
+						});
+				});
+		};
+		const unsubscribe = this.session.subscribe((event) => {
+			if (
+				event.type === "spell-inspection-context" &&
+				event.context.revision !== revision
+			) {
+				revision = event.context.revision;
+				refresh();
+			} else if (
+				event.type === "current-state" ||
+				event.type === "lifecycle" ||
+				event.type === "resyncing"
+			) {
+				refresh();
+			}
+		});
+		const release = () => {
+			generation++;
+			unsubscribe();
+			this.#subscriptions.delete(release);
+		};
+		this.#subscriptions.add(release);
+		refresh();
+		return release;
 	}
 
 	inspect(
@@ -297,9 +412,9 @@ export class ClientSpellState implements ClientSpellServices {
 			if (released) return;
 			released = true;
 			unsubscribe();
-			this.#inspectors.delete(release);
+			this.#subscriptions.delete(release);
 		};
-		this.#inspectors.add(release);
+		this.#subscriptions.add(release);
 		refresh();
 		return release;
 	}
@@ -308,7 +423,7 @@ export class ClientSpellState implements ClientSpellServices {
 		if (this.#disposed) return;
 		this.#disposed = true;
 		this.#unsubscribe();
-		for (const release of this.#inspectors) release();
+		for (const release of this.#subscriptions) release();
 		this.#keys.clear();
 		for (const owner of this.#componentOwners.values())
 			this.icons.releaseOwner(owner);

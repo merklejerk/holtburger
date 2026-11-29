@@ -1,7 +1,12 @@
 //! App-local offer presentation without turning vendor stock into world entities.
 
+use std::collections::BTreeMap;
+
 use holtburger_common::Guid;
 use holtburger_common::properties::WorldObjectExt;
+use holtburger_content::spells::SpellComponentCatalog;
+use holtburger_core::client::types::MAX_COMPONENT_TARGET;
+use holtburger_world::WorldState;
 use holtburger_world::entity_facts::{EntityIconAppearance, EquipmentCantripState};
 use holtburger_world::vendor::{VendorCategory, VendorState};
 use serde::Serialize;
@@ -58,6 +63,42 @@ pub struct ClientVendorCurrency {
     pub wcid: u32,
     /// Server-provided payment name retained for tooltips and accessibility.
     pub name: String,
+}
+
+/// The target editor's saved values and owned quantities at one runtime read.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClientComponentTargets {
+    targets: Vec<(u32, u32)>,
+    stock: ClientComponentStock,
+    max_target: u32,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ClientComponentStock {
+    Ready { quantities: BTreeMap<u32, u32> },
+    Unavailable { detail: String },
+}
+
+impl ClientComponentTargets {
+    pub(crate) fn read(world: &WorldState, catalog: &SpellComponentCatalog) -> Self {
+        let targets = world.player.desired_comps.clone();
+        let templates = catalog
+            .values()
+            .filter_map(|entry| entry.wcid)
+            .chain(targets.iter().map(|&(wcid, _)| wcid))
+            .collect();
+        let stock = match world.component_stock(&templates) {
+            Ok(quantities) => ClientComponentStock::Ready { quantities },
+            Err(detail) => ClientComponentStock::Unavailable { detail },
+        };
+        Self {
+            targets,
+            stock,
+            max_target: MAX_COMPONENT_TARGET,
+        }
+    }
 }
 
 impl From<VendorState> for ClientVendorSnapshot {
@@ -233,7 +274,7 @@ mod tests {
                 ClientViewEvent::VendorDraftPreview(VendorPreviewResult {
                     sequence: 7,
                     vendor: Guid(100),
-                    outcome: VendorPreviewOutcome::Ready { quote },
+                    outcome: VendorPreviewOutcome::Ready { quote, fill: None },
                 }),
             ),
             (

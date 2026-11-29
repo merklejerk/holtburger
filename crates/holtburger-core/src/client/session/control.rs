@@ -317,6 +317,14 @@ impl<'a> ClientReadContext<'a> {
     ) -> crate::client::spell_inspection::SpellInspectionOutcome {
         self.runtime.evaluate_spell_inspection_readonly(spell_id)
     }
+
+    /// Resolve a set of formulas against the same active character context.
+    pub fn spell_formulas(
+        &self,
+        ids: &[u32],
+    ) -> crate::client::spell_inspection::SpellFormulaBatch {
+        self.runtime.read_spell_formulas(ids)
+    }
 }
 
 pub(in crate::client) type ClientReadTask = Box<dyn FnOnce(&ClientReadContext<'_>) + Send>;
@@ -370,10 +378,30 @@ impl ClientRuntimeHandle {
         &self,
         command: ClientCommand,
     ) -> impl std::future::Future<Output = Result<CommandAdmission>> + Send + 'static {
+        self.send_acknowledged(command, ControlSource::Automation)
+    }
+
+    /// Waits for core to process a user command and return its result.
+    pub fn send_user_acknowledged(
+        &self,
+        command: ClientCommand,
+    ) -> impl std::future::Future<Output = Result<CommandAdmission>> + Send + 'static {
+        self.send_acknowledged(command, ControlSource::User)
+    }
+
+    fn send_acknowledged(
+        &self,
+        command: ClientCommand,
+        origin: ControlSource,
+    ) -> impl std::future::Future<Output = Result<CommandAdmission>> + Send + 'static {
         let (ack_tx, ack_rx) = oneshot::channel();
         let send_result = self
             .command_tx
-            .send(ClientCommandEnvelope::automation(command, Some(ack_tx)))
+            .send(ClientCommandEnvelope {
+                origin,
+                command,
+                ack: Some(ack_tx),
+            })
             .map_err(|_| anyhow!("client runtime is no longer accepting commands"));
         async move {
             send_result?;

@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeyboardInputPolicy } from "./keyboard-input-policy";
 import { ViewportInputGate } from "./viewport-input-gate";
+
+afterEach(() => vi.unstubAllGlobals());
 
 /** Node supplies Event; the keyboard fields are explicit test inputs. */
 function keyEvent(key: string, repeat = false): KeyboardEvent {
@@ -445,6 +447,41 @@ describe("game keyboard routing", () => {
 		expect(repeat.defaultPrevented).toBe(false);
 		expect(game.keydown).toHaveBeenCalledTimes(1);
 		expect(game.keyup).not.toHaveBeenCalled();
+	});
+
+	it("lets a native modal traverse in both directions while keeping Tab out of gameplay", () => {
+		const { keyboard, game } = fixture();
+		for (const control of [
+			"HTMLTextAreaElement",
+			"HTMLSelectElement",
+			"HTMLOptionElement",
+			"HTMLInputElement",
+		])
+			vi.stubGlobal(control, class {});
+		const dialog = {
+			isConnected: true,
+			parentElement: null,
+			closest: () => null,
+			contains: (element: HTMLElement) => element === dialog,
+			showModal: vi.fn(),
+			close: vi.fn(),
+			focus: vi.fn(),
+		} as unknown as HTMLDialogElement;
+		const modal = keyboard.modal(dialog);
+		for (const shiftKey of [false, true]) {
+			const tab = Object.assign(keyEvent("Tab"), { shiftKey });
+			keyboard.keydown(tab);
+			expect(tab.defaultPrevented).toBe(false);
+			keyboard.keyup(tab);
+		}
+		expect(game.keydown).not.toHaveBeenCalled();
+		expect(game.keyup).not.toHaveBeenCalled();
+
+		modal.destroy();
+		const gameTab = keyEvent("Tab");
+		keyboard.keydown(gameTab);
+		expect(gameTab.defaultPrevented).toBe(true);
+		expect(game.keydown).toHaveBeenCalledExactlyOnceWith(gameTab);
 	});
 
 	it("rejects a missing dialog focus target before opening or acquiring modality", () => {

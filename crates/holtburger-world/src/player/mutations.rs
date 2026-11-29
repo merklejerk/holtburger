@@ -301,6 +301,14 @@ impl PlayerState {
         self.teleport_sequence = teleport_sequence;
     }
 
+    /// Mirror a successfully sent component target update into the active character.
+    pub fn set_desired_component_level(&mut self, wcid: u32, quantity: u32) {
+        self.desired_comps.retain(|&(id, _)| id != wcid);
+        if quantity != 0 {
+            self.desired_comps.push((wcid, quantity));
+        }
+    }
+
     pub fn hydrate_from_player_description(
         &mut self,
         data: &PlayerDescriptionEventData,

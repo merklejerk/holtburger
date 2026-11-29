@@ -5,7 +5,7 @@ use std::{collections::HashSet, num::NonZeroU32};
 use anyhow::{Result, ensure};
 use holtburger_common::stats::SpellSchool;
 use holtburger_content::{
-    spells::spell_reference,
+    spells::{SpellComponentCategory, spell_reference},
     ui_assets::{UiAssetReader, UiAssets},
 };
 use holtburger_dat::file_type::SpellTable;
@@ -181,6 +181,10 @@ fn spell_icon_spec(
 pub struct SpellComponentReference {
     /// Formula component identity, not an item GUID.
     pub id: u32,
+    /// Item template used to match carried stock and vendor offers.
+    pub wcid: Option<u32>,
+    /// Retail purchase category when defined.
+    pub category: Option<SpellComponentCategory>,
     /// Authored display name.
     pub name: String,
     /// Explicit image availability; missing art does not hide the name.
@@ -189,11 +193,10 @@ pub struct SpellComponentReference {
 
 /// The measured component table has 163 entries; one lazy content lookup serves all inspectors.
 pub fn load_spell_components(content: &SharedHostContent) -> Result<Vec<SpellComponentReference>> {
-    let table = holtburger_content::spells::spell_components(&content.repository)?;
-    let mut references: Vec<_> = table
-        .components
-        .into_iter()
-        .map(|(id, component)| {
+    let components = content.spell_components()?;
+    Ok(components
+        .iter()
+        .map(|(&id, component)| {
             let artwork = match NonZeroU32::new(component.icon) {
                 Some(base) => UiIconArtwork::Ready {
                     spec: UiIconSpec::SpellComponent { base },
@@ -204,13 +207,13 @@ pub fn load_spell_components(content: &SharedHostContent) -> Result<Vec<SpellCom
             };
             SpellComponentReference {
                 id,
-                name: component.name,
+                wcid: component.wcid,
+                category: component.category,
+                name: component.name.clone(),
                 artwork,
             }
         })
-        .collect();
-    references.sort_by_key(|reference| reference.id);
-    Ok(references)
+        .collect())
 }
 
 #[cfg(test)]

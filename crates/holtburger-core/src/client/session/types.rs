@@ -1476,6 +1476,19 @@ pub enum ClientViewEvent {
     AutomationPausedChanged(bool),
 }
 
+/// Target edits for a character's spell component buyer.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ComponentTargetChanges {
+    /// Set the listed (item template, quantity) pairs. A zero removes that target.
+    Edit { quantities: Vec<(u32, u32)> },
+    /// Remove the targets currently known to core for this character.
+    Clear,
+}
+
+/// Largest target accepted by the retail component buyer.
+pub const MAX_COMPONENT_TARGET: u32 = 5000;
+
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
     /// Character-bound barber candidate, submission, or local cancellation.
@@ -1641,7 +1654,10 @@ pub enum ClientCommand {
     /// Execute an optional sale followed by an optional purchase under one busy owner.
     VendorTrade(crate::client::vendor_transaction::VendorTradeRequest),
     /// Evaluate a draft without changing inventory or sending a server action.
-    PreviewVendorTrade(crate::client::vendor_transaction::VendorTradeRequest),
+    PreviewVendorTrade {
+        request: crate::client::vendor_transaction::VendorTradeRequest,
+        fill: Option<crate::client::vendor_transaction::VendorFill>,
+    },
     /// Evaluate or auto-fill a housing draft without submitting payment.
     PreviewHousingPayment(crate::client::housing_payment::HousingPreviewRequest),
     /// Submit reviewed housing consumption through the shared mutation owner.
@@ -1731,6 +1747,11 @@ pub enum ClientCommand {
     SetCharacterOption {
         option: CharacterOption,
         value: bool,
+    },
+    /// Writes component targets only while the captured character is active.
+    SetComponentTargets {
+        character: Guid,
+        changes: ComponentTargetChanges,
     },
     AddPlayerPermission {
         player_name: String,

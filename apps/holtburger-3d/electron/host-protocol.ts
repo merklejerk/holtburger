@@ -239,12 +239,6 @@ export function wireCommand(
 ): Record<string, unknown> {
 	const base = { command };
 	if (args === undefined) return base;
-	if (
-		command === "despawn_explorer_entity" ||
-		command === "stop_physical_fly"
-	) {
-		return { ...base, ...args };
-	}
 	if (command === "select_client_character") {
 		return { ...base, guid: args.guid };
 	}
@@ -257,8 +251,8 @@ export function wireCommand(
 	if (command === "set_physical_fly_intent") {
 		return { ...base, intent: args.intent };
 	}
-	if ("request" in args) return { ...base, request: args.request };
-	return { ...base, ...args };
+	// The host validates the full argument shape. Preserve fields beside a request envelope.
+	return { ...args, ...base };
 }
 
 /** Main-process client that owns one sidecar, request multiplexer, and event fanout. */

@@ -2,11 +2,13 @@
 
 use std::sync::Arc;
 
-use holtburger_core::ClientCommand;
+use holtburger_core::client::types::ComponentTargetChanges;
+use holtburger_core::{ClientCommand, ClientLifecycleState, CommandAdmission, CommandRejection};
 
 use super::ClientHostRuntime;
 use super::commands::ClientHostCommand;
-use crate::protocol::{HostResponse, ProtocolError, application_error};
+use crate::client_vendor::ClientComponentTargets;
+use crate::protocol::{HostResponse, ProtocolError, application_error, encode_json};
 
 async fn send_unit(
     runtime: &ClientHostRuntime,
@@ -275,8 +277,17 @@ async fn dispatch_inventory_and_trade(
         PreviewClientInventory { request } => {
             send_unit(runtime, ClientCommand::PreviewInventory(request)).await
         }
-        PreviewClientVendor { request } => {
-            send_unit(runtime, ClientCommand::PreviewVendorTrade(request)).await
+        PreviewClientVendor { request, fill } => {
+            let fill = if let Some(options) = fill {
+                let catalog = runtime
+                    .content
+                    .spell_components()
+                    .map_err(application_error)?;
+                Some(holtburger_core::client::vendor_transaction::VendorFill { options, catalog })
+            } else {
+                None
+            };
+            send_unit(runtime, ClientCommand::PreviewVendorTrade { request, fill }).await
         }
         SubmitClientVendor { request } => {
             send_unit(runtime, ClientCommand::VendorTrade(request)).await
@@ -429,6 +440,74 @@ pub async fn dispatch_client(
         }
         StartClient { startup } => unit_result(runtime.start(startup).await).await,
         RequestClientCurrentState => unit_result(runtime.request_current_state().await).await,
+        ReadClientSpellFormulas { mut spell_ids } => {
+            spell_ids.sort_unstable();
+            spell_ids.dedup();
+            let formulas = runtime
+                .running_handle()
+                .await
+                .map_err(application_error)?
+                .read(move |context| context.spell_formulas(&spell_ids))
+                .await
+                .map_err(application_error)?;
+            encode_json(formulas)
+        }
+        ReadClientComponentTargets { character } => {
+            let catalog = runtime
+                .content
+                .spell_components()
+                .map_err(application_error)?;
+            let result = runtime
+                .running_handle()
+                .await
+                .map_err(application_error)?
+                .read(move |context| {
+                    let world = context.world();
+                    anyhow::ensure!(
+                        context.lifecycle() == ClientLifecycleState::InWorld
+                            && world.player.guid == character,
+                        "Component targets belong to the active character"
+                    );
+                    Ok::<_, anyhow::Error>(ClientComponentTargets::read(world, &catalog))
+                })
+                .await
+                .map_err(application_error)?
+                .map_err(application_error)?;
+            encode_json(result)
+        }
+        SetClientComponentTargets { character, changes } => {
+            if let ComponentTargetChanges::Edit { quantities } = &changes {
+                let catalog = runtime
+                    .content
+                    .spell_components()
+                    .map_err(application_error)?;
+                let templates: std::collections::BTreeSet<_> =
+                    catalog.values().filter_map(|entry| entry.wcid).collect();
+                for &(wcid, quantity) in quantities {
+                    if quantity != 0 && !templates.contains(&wcid) {
+                        return Err(application_error(format!(
+                            "Unknown spell component item template {wcid}"
+                        )));
+                    }
+                }
+            }
+            let admission = runtime
+                .running_handle()
+                .await
+                .map_err(application_error)?
+                .send_user_acknowledged(ClientCommand::SetComponentTargets { character, changes })
+                .await
+                .map_err(application_error)?;
+            match admission {
+                CommandAdmission::Accepted { .. } => Ok(HostResponse::Unit),
+                CommandAdmission::Rejected(CommandRejection::Failed { message }) => {
+                    Err(application_error(message))
+                }
+                CommandAdmission::Rejected(reason) => Err(application_error(format!(
+                    "Component target changes rejected: {reason:?}"
+                ))),
+            }
+        }
         ReportClientSelectedEntity { guid } => {
             runtime.report_selected_entity(guid).await;
             Ok(HostResponse::Unit)

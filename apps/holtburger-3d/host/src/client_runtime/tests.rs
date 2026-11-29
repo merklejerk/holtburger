@@ -3,6 +3,37 @@ use holtburger_core::client::types::ChatTellTarget;
 use holtburger_protocol::messages::combat::CombatMode;
 
 #[test]
+fn component_target_save_decodes_renderer_quantity_pairs() {
+    use crate::protocol::{HostCommand, InboundFrame};
+    use holtburger_core::client::types::ComponentTargetChanges;
+
+    let character_id = holtburger_common::Guid(0x5000_0001);
+    let payload = rmp_serde::to_vec_named(&serde_json::json!({
+        "kind": "request",
+        "id": 1,
+        "command": {
+            "command": "set_client_component_targets",
+            "character": character_id,
+            "changes": { "kind": "edit", "quantities": [[689, 25], [774, 0]] },
+        },
+    }))
+    .unwrap();
+    let InboundFrame::Request {
+        command:
+            HostCommand::Client(ClientHostCommand::SetClientComponentTargets { character, changes }),
+        ..
+    } = rmp_serde::from_slice(&payload).unwrap()
+    else {
+        panic!("component target save did not decode");
+    };
+    assert_eq!(character, character_id);
+    let ComponentTargetChanges::Edit { quantities } = changes else {
+        panic!("component target save did not retain the edits");
+    };
+    assert_eq!(quantities, [(689, 25), (774, 0)]);
+}
+
+#[test]
 fn explicit_stance_requests_preserve_the_requested_family_and_reject_unknown() {
     for (spelling, expected) in [
         ("peace", CombatMode::NonCombat),

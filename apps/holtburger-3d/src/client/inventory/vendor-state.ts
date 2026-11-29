@@ -14,6 +14,9 @@ import {
 import { PYREAL_ICON_SPEC } from "./inventory-art";
 import { INVENTORY_CURRENCIES } from "./inventory-currencies";
 import { CLIENT_TUNING } from "../settings/tuning";
+import type { VendorFillOptions } from "./component-targets";
+import type { SpellReferences } from "../magic/spell-references";
+import { formatError } from "../../lib/format-error";
 import type {
 	ClientLifecycleSession,
 	ClientLifecycleSessionEvent,
@@ -130,7 +133,22 @@ export const vendorPreviewSchema = z
 		sequence: unsigned,
 		vendor: unsigned,
 		outcome: z.discriminatedUnion("kind", [
-			z.object({ kind: z.literal("ready"), quote: vendorQuoteSchema }).strict(),
+			z
+				.object({
+					kind: z.literal("ready"),
+					quote: vendorQuoteSchema,
+					fill: z
+						.object({
+							draft: vendorDraftSchema,
+							shortfalls: z.array(
+								z.object({ name: z.string(), quantity: unsigned }).strict(),
+							),
+							budget_reached: z.boolean(),
+						})
+						.strict()
+						.optional(),
+				})
+				.strict(),
 			z.object({ kind: z.literal("rejected"), reason: z.string() }).strict(),
 		]),
 	})
@@ -194,7 +212,13 @@ const CATEGORY_LABELS: readonly (readonly [VendorCategory, string])[] = [
 /** Session authority needed by the vendor HUD, independent of DOM lifetime. */
 export type VendorSession = Pick<
 	ClientLifecycleSession,
-	"subscribe" | "vendorSnapshot" | "previewVendor" | "submitVendor" | "entities"
+	| "subscribe"
+	| "vendorSnapshot"
+	| "previewVendor"
+	| "submitVendor"
+	| "entities"
+	| "componentTargets"
+	| "setComponentTargets"
 >;
 
 interface CellArtwork {
@@ -244,6 +268,10 @@ export interface VendorView {
 	readonly pending: boolean;
 	readonly phase: VendorPhase | null;
 	readonly problem: string | null;
+	readonly fillFeedback: string | null;
+	/** The active catalog offers at least one mapped spell component. */
+	readonly hasComponentOffers: boolean;
+	readonly canFill: boolean;
 	readonly canTrade: boolean;
 	readonly iconKeys: readonly string[];
 }
@@ -252,11 +280,19 @@ interface PendingPreview {
 	readonly sequence: number;
 	readonly draft: VendorDraft;
 	readonly reportRejection: boolean;
+	readonly fill: VendorFillOptions | undefined;
 	/** Refreshes of the same candidate share one bounded lifetime. */
 	readonly deadline: number;
 	/** The deadline timer belongs to this preview and retires with it. */
 	readonly timer: ReturnType<typeof setTimeout>;
 }
+
+/** Static definitions are loaded once independently of vendor refreshes. */
+type ComponentCatalog =
+	| { readonly kind: "unrequested" }
+	| { readonly kind: "loading" }
+	| { readonly kind: "ready"; readonly templates: ReadonlySet<number> }
+	| { readonly kind: "failed"; readonly message: string };
 
 let nextSequence = 0;
 function sequence(): number {
@@ -313,6 +349,8 @@ export class ClientVendorState {
 	#retained = new Set<string>();
 	#visible = false;
 	#problem: string | null = null;
+	#fillFeedback: string | null = null;
+	#componentCatalog: ComponentCatalog = { kind: "unrequested" };
 	#view: VendorView | null = null;
 	/** Last sampled semantic level; unrelated actor updates only invalidate presentation. */
 	#entityLevel: ClientEntityLevel | null = null;
@@ -329,6 +367,7 @@ export class ClientVendorState {
 		readonly reportFailure: (message: string) => void,
 		/** Current accepted player-to-vendor distance, absent until both poses exist. */
 		readonly distanceToVendor: (vendor: number) => number | null,
+		private readonly loadComponentDefinitions: SpellReferences["components"],
 	) {
 		this.#owner = icons.createOwner("persistent");
 		this.#unsubscribe = session.subscribe((event) => this.#receive(event));
@@ -413,6 +452,24 @@ export class ClientVendorState {
 			return;
 		}
 		this.#addBuy(item, cell.offer.stack_count);
+	}
+
+	/** Returns a local refusal, or null after starting the vendor preview. */
+	fillComponents(options: VendorFillOptions = {}): string | null {
+		if (!this.#visible || this.#snapshot === null || this.#draft === null)
+			return "Fill Components requires an open vendor.";
+		if (!this.#hasComponentOffers(this.#snapshot)) {
+			const catalog = this.#componentCatalog;
+			if (this.#snapshot.offers.length === 0 || catalog.kind === "ready")
+				return "This vendor doesn’t sell spell components.";
+			return catalog.kind === "failed"
+				? catalog.message
+				: "Spell component catalog is still loading.";
+		}
+		if (!this.#editable()) return "The vendor trade queue is unavailable.";
+		this.#fillFeedback = null;
+		this.#request(this.#draft, true, options);
+		return null;
 	}
 
 	confirmBuyQuantity(item: number, amount: number): void {
@@ -521,6 +578,7 @@ export class ClientVendorState {
 	remove(cell: VendorQueueCell): void {
 		if (!this.#editable() || this.#draft === null) return;
 		const sources = new Set(cell.sources);
+		this.#fillFeedback = null;
 		this.#draft =
 			cell.side === "buy"
 				? {
@@ -542,6 +600,7 @@ export class ClientVendorState {
 
 	clear(): void {
 		if (!this.#editable() || this.#draft === null) return;
+		this.#fillFeedback = null;
 		this.#draft = { vendor: this.#draft.vendor, buys: [], sells: [] };
 		this.#request(this.#draft, false);
 	}
@@ -553,6 +612,7 @@ export class ClientVendorState {
 		const distance = this.distanceToVendor(this.#snapshot.vendor);
 		if (this.#isClosedByRange(distance)) return;
 		if (!this.#canTrade(distance !== null, this.#queue().length)) return;
+		this.#fillFeedback = null;
 		const request = {
 			sequence: sequence(),
 			draft: structuredClone(this.#draft),
@@ -576,6 +636,7 @@ export class ClientVendorState {
 		this.#visible = false;
 		this.#entityLevel = null;
 		this.#quantityRequest = null;
+		this.#fillFeedback = null;
 		this.#view = null;
 		if (this.#execution === null && this.#draft !== null) {
 			this.#draft = { vendor: this.#draft.vendor, buys: [], sells: [] };
@@ -642,6 +703,7 @@ export class ClientVendorState {
 			vendorEntity?.description.kind === "known"
 				? vendorEntity.description.name
 				: "Vendor";
+		const hasComponentOffers = this.#hasComponentOffers(this.#snapshot);
 		return {
 			vendor: this.#snapshot.vendor,
 			name,
@@ -654,6 +716,9 @@ export class ClientVendorState {
 			pending: this.#recovering || this.#preview !== null,
 			phase: this.#execution?.phase ?? null,
 			problem: this.#problem,
+			fillFeedback: this.#fillFeedback,
+			hasComponentOffers,
+			canFill: hasComponentOffers && this.#editable(),
 			canTrade: this.#canTrade(canReachVendor, queue.length),
 			iconKeys: [
 				...new Set(
@@ -693,11 +758,16 @@ export class ClientVendorState {
 			this.#request(
 				pending?.draft ?? this.#draft,
 				pending?.reportRejection ?? false,
+				pending?.fill,
 			);
 		}
 	}
 
-	#request(draft: VendorDraft, reportRejection: boolean): void {
+	#request(
+		draft: VendorDraft,
+		reportRejection: boolean,
+		fill?: VendorFillOptions,
+	): void {
 		if (this.#recovering) return;
 		const read = this.session.entities.read();
 		// A hidden in-flight trade may request its final quote without retaining the world map.
@@ -711,6 +781,7 @@ export class ClientVendorState {
 			sequence: sequence(),
 			draft,
 			reportRejection,
+			fill,
 			deadline,
 			timer: setTimeout(
 				() => {
@@ -728,7 +799,10 @@ export class ClientVendorState {
 		this.#preview = pending;
 		this.#syncView();
 		void this.session
-			.previewVendor({ sequence: pending.sequence, draft: pending.draft })
+			.previewVendor(
+				{ sequence: pending.sequence, draft: pending.draft },
+				pending.fill,
+			)
 			.catch((error: unknown) => {
 				if (this.#preview !== pending || this.#disposed) return;
 				this.#retirePreview();
@@ -742,6 +816,11 @@ export class ClientVendorState {
 	#replaceSnapshot(snapshot: VendorSnapshot): void {
 		const changed = snapshot?.vendor !== this.#snapshot?.vendor;
 		this.#snapshot = snapshot;
+		if (
+			snapshot?.offers.length &&
+			this.#componentCatalog.kind === "unrequested"
+		)
+			this.#loadComponentCatalog();
 		if (snapshot === null) {
 			this.#visible = false;
 			this.#entityLevel = null;
@@ -758,6 +837,7 @@ export class ClientVendorState {
 			this.#retirePreview();
 			this.#quote = null;
 			this.#problem = null;
+			this.#fillFeedback = null;
 			this.#sales.clear();
 			this.#purchases.clear();
 		}
@@ -785,6 +865,35 @@ export class ClientVendorState {
 		this.#refreshQuote();
 		this.#syncCurrencyArtwork();
 		this.#syncView();
+	}
+
+	#loadComponentCatalog(): void {
+		this.#componentCatalog = { kind: "loading" };
+		void this.loadComponentDefinitions().then(
+			(definitions) => {
+				if (this.#disposed) return;
+				const templates = new Set<number>();
+				for (const { wcid } of definitions.values())
+					if (wcid !== null) templates.add(wcid);
+				this.#componentCatalog = { kind: "ready", templates };
+				this.#syncView();
+			},
+			(error: unknown) => {
+				if (this.#disposed) return;
+				this.#componentCatalog = {
+					kind: "failed",
+					message: `Could not load spell components. ${formatError(error)}`,
+				};
+			},
+		);
+	}
+
+	#hasComponentOffers(snapshot: NonNullable<VendorSnapshot>): boolean {
+		const catalog = this.#componentCatalog;
+		return (
+			catalog.kind === "ready" &&
+			snapshot.offers.some(({ wcid }) => catalog.templates.has(wcid))
+		);
 	}
 
 	#syncCurrencyArtwork(): void {
@@ -829,14 +938,43 @@ export class ClientVendorState {
 			)
 				return;
 			this.#retirePreview();
-			if (event.result.outcome.kind === "ready") {
-				this.#draft = pending.draft;
-				this.#quote = event.result.outcome.quote;
+			const { outcome } = event.result;
+			if (
+				outcome.kind === "ready" &&
+				(pending.fill === undefined) !== (outcome.fill === undefined)
+			) {
+				this.reportFailure(
+					pending.fill === undefined
+						? "The vendor returned an unexpected restock preview."
+						: "Fill Components did not return a restock preview.",
+				);
+			} else if (outcome.kind === "ready") {
+				const fill = outcome.fill;
+				if (fill !== undefined) {
+					for (const line of fill.draft.buys) {
+						const offer = this.#catalog.get(line.item);
+						if (offer !== undefined) this.#purchases.set(line.item, offer);
+					}
+					const messages = [];
+					if (fill.shortfalls.length > 0)
+						messages.push(
+							`Still needed: ${fill.shortfalls.map(({ name, quantity }) => `${quantity.toLocaleString()} ${name}`).join(", ")}.`,
+						);
+					if (fill.budget_reached)
+						messages.push("The next component would exceed the pyreal budget.");
+					if (messages.length === 0 && equal(fill.draft, pending.draft))
+						messages.push("No component purchases needed.");
+					this.#fillFeedback =
+						messages.length === 0 ? null : messages.join(" ");
+				} else if (pending.draft !== this.#draft) {
+					this.#fillFeedback = null;
+				}
+				this.#draft = fill?.draft ?? pending.draft;
+				this.#quote = outcome.quote;
 				this.#problem = null;
 			} else {
-				if (pending.reportRejection)
-					this.reportFailure(event.result.outcome.reason);
-				else this.#problem = event.result.outcome.reason;
+				if (pending.reportRejection) this.reportFailure(outcome.reason);
+				else this.#problem = outcome.reason;
 			}
 			this.#syncCurrencyArtwork();
 			this.#syncView();

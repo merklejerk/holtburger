@@ -182,6 +182,14 @@ export const LOCAL_COMMANDS = {
 			"Use /assets retry to retry failed presentation content without reconnecting. Replacing mounted archives still requires restarting with the repaired asset location.",
 		],
 	},
+	fillComponents: {
+		...invocation(["fillcomps"], "[category] [pyreal budget]"),
+		description: "Queue components up to your saved targets at an open vendor.",
+		details: [
+			"Use Trade to buy the queued components. A budget caps the additional pyreal cost.",
+			"Use /fillcomps clear to reset this character's saved targets. To edit individual targets, open the Fill Components menu and choose Configure.",
+		],
+	},
 	api: {
 		...invocation(
 			["api"],

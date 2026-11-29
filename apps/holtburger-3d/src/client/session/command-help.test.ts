@@ -57,6 +57,7 @@ describe("h3d command help", () => {
 				"/house recall",
 				"/house mansion_recall",
 				"/allegiance hometown",
+				"/fillcomps [category] [pyreal budget]",
 				"/waypoint [coordinates|clear]",
 				"/loc",
 				"/copyent",

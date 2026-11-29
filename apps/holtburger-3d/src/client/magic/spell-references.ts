@@ -118,9 +118,25 @@ const referenceSchema = z.discriminatedUnion("kind", [
 ]);
 
 /** Component metadata uses the same artwork availability contract as spell definitions. */
+export const spellComponentCategorySchema = z.enum([
+	"scarab",
+	"herb",
+	"powder",
+	"potion",
+	"talisman",
+	"taper",
+	"pea",
+]);
+
+export type SpellComponentCategory = z.infer<
+	typeof spellComponentCategorySchema
+>;
+
 const componentSchema = z
 	.object({
 		id,
+		wcid: id.nullable(),
+		category: spellComponentCategorySchema.nullable(),
 		name: z.string(),
 		artwork: z.discriminatedUnion("kind", [
 			z

@@ -79,6 +79,7 @@
 		type HousingSnapshot,
 	} from "./housing/housing-contract";
 	import { ClientVendorState } from "./inventory/vendor-state";
+	import { parseFillComponents } from "./inventory/component-targets";
 	import { sampleEntityDistanceMeters } from "./world/entity-distance";
 	import { ClientHouseCrystalState } from "./housing/house-crystal-state";
 	import { ClientWorldContainerPanelState } from "./inventory/world-container-panel-state";
@@ -1996,6 +1997,31 @@
 		const currentSession = session;
 		if (currentSession === null)
 			throw new Error("Chat session is unavailable.");
+		const fill = parseFillComponents(message);
+		if (fill !== null) {
+			if (fill.kind === "error") throw new Error(fill.message);
+			if (fill.kind === "clear") {
+				const character = currentSession.state().playerGuid;
+				if (character === null)
+					throw new Error("Component targets require an active character.");
+				await currentSession.setComponentTargets(character, { kind: "clear" });
+				if (
+					session === currentSession &&
+					currentSession.state().playerGuid === character
+				)
+					toastCenter.publish({
+						message: "Component targets cleared.",
+						tone: "success",
+					});
+			} else {
+				const refusal = vendor?.fillComponents(fill.options);
+				if (refusal !== null)
+					throw new Error(
+						refusal ?? "Fill Components requires an open vendor.",
+					);
+			}
+			return;
+		}
 		if (deathCommands === null)
 			throw new Error("Command session is unavailable.");
 		const generation = chatComposer.generation;
@@ -2812,12 +2838,14 @@
 			(message) => toastCenter.publish({ message, tone: "warning" }),
 		);
 		worldContainer = containerOwner;
+		const spellReferences = new SpellReferences(transport);
 		const vendorOwner = new ClientVendorState(
 			owner,
 			icons,
 			(message) => toastCenter.publish({ message, tone: "warning" }),
 			(vendorGuid) =>
 				sampleEntityDistanceMeters(owner.entities, owner.mirror, vendorGuid),
+			() => spellReferences.components(),
 		);
 		vendor = vendorOwner;
 		const houseCrystalOwner = new ClientHouseCrystalState(
@@ -2876,7 +2904,6 @@
 		);
 		const tradeOwner = new ClientTradeState(owner, icons, appendChatError);
 		trade = tradeOwner;
-		const spellReferences = new SpellReferences(transport);
 		const spellState = new ClientSpellState(owner, spellReferences, icons);
 		spells = spellState;
 		const deathOwner = new ClientDeathCommands(owner, appendChatLine);

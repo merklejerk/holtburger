@@ -3,6 +3,7 @@
 	import type { ClientKeyboardConfiguration } from "../../lib/input/input-contract";
 	import type { InputPlatform } from "../../lib/input/input-platform";
 	import { onMount, tick } from "svelte";
+	import PopupMenu from "../../app/ui/PopupMenu.svelte";
 	import { useAppInputPolicy } from "../../lib/input/app-input-policy-context";
 	import { useClientInput } from "../session/input-context";
 	import { useItemCantrips } from "../widgets/item-cantrips";
@@ -16,6 +17,12 @@
 	import ClientHudWindow from "../hud/ClientHudWindow.svelte";
 	import ClientQuantityDialog from "../hud/ClientQuantityDialog.svelte";
 	import ClientVendorCurrencyAmount from "./ClientVendorCurrencyAmount.svelte";
+	import ComponentTargetsDialog from "./ComponentTargetsDialog.svelte";
+	import ComponentUsageMarker from "./ComponentUsageMarker.svelte";
+	import FillIcon from "../../assets/icons/vendor-fill-components.svg?component";
+	import DropdownChevron from "../../assets/icons/dropdown-chevron.svg?component";
+	import type { ClientSpellServices, ComponentUsage } from "../magic/spells";
+	import type { ClientSpellBarBindings } from "../magic/spell-bar-state";
 	import { CLIENT_TUNING } from "../settings/tuning";
 	import { CLIENT_UI_DEFAULTS } from "../hud/ui-defaults";
 	import type {
@@ -31,6 +38,8 @@
 		readonly inputSettings: ClientKeyboardConfiguration;
 		readonly displayPlatform: InputPlatform;
 		readonly model: ClientVendorState;
+		readonly spells: ClientSpellServices | null;
+		readonly spellTabs: ClientSpellBarBindings["tabs"];
 		readonly placement: ClientHudPlacement;
 		readonly viewport: ClientHudViewport;
 		readonly onPlacementChange: (placement: ClientHudPlacement) => void;
@@ -40,6 +49,8 @@
 		inputSettings,
 		displayPlatform,
 		model,
+		spells,
+		spellTabs,
 		placement,
 		viewport,
 		onPlacementChange,
@@ -59,6 +70,37 @@
 	let view = $state.raw<VendorView | null>(null);
 	let displays = $state<ReadonlyMap<string, UiIconDisplay>>(new Map());
 	let selected = $state<number | null>(null);
+	let fillMenu = $state<{ vendor: number; anchor: HTMLButtonElement } | null>(
+		null,
+	);
+	let editor = $state<{ vendor: number; character: number } | null>(null);
+	let usage = $state.raw<ComponentUsage>({ byWcid: new Map(), pending: false });
+	const vendorId = $derived(view?.vendor);
+	const canConfigureFill = $derived(
+		view?.hasComponentOffers === true &&
+			view.quantityRequest === null &&
+			spells !== null,
+	);
+	const fillOptions = [
+		{ action: "configure", label: "Configure…", disabled: false },
+	] as const;
+	const showsComponentUsage = $derived(
+		view?.hasComponentOffers === true || editor !== null,
+	);
+	const boundSpells = $derived(spellTabs.flat().filter((id) => id !== null));
+	$effect(() => {
+		if (vendorId === undefined || spells === null || !showsComponentUsage)
+			return;
+		return spells.observeComponentUsage(boundSpells, (next) => (usage = next));
+	});
+	$effect(() => {
+		if (editor !== null && editor.vendor !== vendorId) editor = null;
+		if (
+			fillMenu !== null &&
+			(fillMenu.vendor !== vendorId || !canConfigureFill)
+		)
+			fillMenu = null;
+	});
 	let panel = $state<HTMLDivElement>();
 	let refresh: (() => void) | null = null;
 	const locked = $derived(
@@ -67,6 +109,16 @@
 	function act(action: () => void): void {
 		action();
 		refresh?.();
+	}
+	function fill(): void {
+		act(() => {
+			const refusal = model.fillComponents();
+			if (refusal !== null) model.reportFailure(refusal);
+		});
+	}
+	function configureTargets(vendor: number): void {
+		const character = spells?.session.state().playerGuid;
+		if (character != null) editor = { vendor, character };
 	}
 	function cancelQuantity(item: number): void {
 		act(() => model.cancelBuyQuantity());
@@ -196,6 +248,11 @@
 									{#each section.cells as cell (cell.offer.guid)}
 										{@const offer = cell.offer}
 										{@const cantripTier = itemCantrips.tierFor(offer.guid)}
+										{@const usedBy = usage.byWcid.get(offer.wcid)}
+										{@const usageId =
+											usedBy === undefined
+												? undefined
+												: `vendor-component-usage-${offer.guid}`}
 										{@const price =
 											offer.price.kind === "quoted"
 												? `${offer.price.amount.toLocaleString()} ${current.currency.name} for ${offer.price.quantity.toLocaleString()}`
@@ -211,6 +268,7 @@
 											data-vendor-offer={offer.guid}
 											data-vendor-guid={current.vendor}
 											aria-label={label}
+											aria-describedby={usageId}
 											title=""
 											aria-pressed={selected === offer.guid}
 											disabled={locked || offer.supply === 0}
@@ -234,7 +292,10 @@
 													<span class="offer-count"
 														>×{offer.stack_count.toLocaleString()}</span
 													>
-												{/if}</span
+												{/if}{#if usedBy !== undefined}<ComponentUsageMarker
+														names={usedBy}
+														id={usageId}
+													/>{/if}</span
 											>
 											<span class="offer-price" class:unaffordable>
 												{#if offer.price.kind === "quoted"}
@@ -355,7 +416,48 @@
 						>
 							{current.problem}
 						</p>{/if}
+					{#if current.fillFeedback !== null}
+						<p class="fill-feedback" role="status">{current.fillFeedback}</p>
+					{/if}
 					<div class="vendor-footer">
+						{#if current.hasComponentOffers}
+							<div
+								class="fill-controls"
+								role="group"
+								aria-label="Spell component restocking"
+							>
+								<button
+									class="ui-button fill-action"
+									type="button"
+									aria-label="Fill Components"
+									title="Fill Components"
+									disabled={!current.canFill}
+									onclick={fill}
+								>
+									<FillIcon />
+								</button>
+								<button
+									class="ui-button fill-menu-trigger"
+									type="button"
+									aria-label="Fill Components options"
+									title="Fill Components options"
+									aria-haspopup="menu"
+									aria-expanded={fillMenu?.vendor === current.vendor}
+									disabled={!canConfigureFill}
+									onclick={(event) => {
+										fillMenu =
+											fillMenu?.vendor === current.vendor
+												? null
+												: {
+														vendor: current.vendor,
+														anchor: event.currentTarget,
+													};
+									}}
+								>
+									<DropdownChevron />
+								</button>
+							</div>
+						{/if}
 						<button
 							class="ui-button"
 							type="button"
@@ -376,6 +478,15 @@
 						</button>
 					</div>
 				</div>
+				{#if fillMenu?.vendor === current.vendor && canConfigureFill}
+					<PopupMenu
+						anchor={fillMenu.anchor}
+						label="Fill Components options"
+						items={fillOptions}
+						onclose={() => (fillMenu = null)}
+						onselect={() => configureTargets(current.vendor)}
+					/>
+				{/if}
 				{#if current.quantityRequest !== null}
 					{@const request = current.quantityRequest}
 					<ClientQuantityDialog
@@ -384,6 +495,15 @@
 						onSubmit={(amount) =>
 							act(() => model.confirmBuyQuantity(request.item, amount))}
 						onCancel={() => cancelQuantity(request.item)}
+					/>
+				{:else if editor?.vendor === current.vendor && spells !== null}
+					<ComponentTargetsDialog
+						character={editor.character}
+						session={model.session}
+						{spells}
+						{usage}
+						hasAssignedSpells={boundSpells.length > 0}
+						onClose={() => (editor = null)}
 					/>
 				{/if}
 			</div>
@@ -552,6 +672,28 @@
 			gap: 8px;
 			flex: none;
 			padding: 0 var(--ui-vendor-inset) var(--ui-vendor-inset);
+		}
+		.fill-controls {
+			display: inline-flex;
+			margin-inline-end: auto;
+		}
+		.fill-action {
+			inline-size: 2rem;
+			padding-inline: 0.35rem;
+			border-start-end-radius: 0;
+			border-end-end-radius: 0;
+		}
+		.fill-menu-trigger {
+			display: grid;
+			place-items: center;
+			inline-size: 1.2rem;
+			padding-inline: 0;
+			border-start-start-radius: 0;
+			border-end-start-radius: 0;
+			margin-inline-start: -1px;
+		}
+		.fill-feedback {
+			padding-inline: var(--ui-vendor-inset);
 		}
 		.vendor-problem {
 			margin: 0;

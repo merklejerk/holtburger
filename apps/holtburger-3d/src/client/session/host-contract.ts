@@ -1622,3 +1622,60 @@ export function decodeClientApiState(value: unknown): ClientApiState {
 export function decodeClientApiHudEvent(value: unknown): ClientApiHudEvent {
 	return clientApiHudEventSchema.parse(value);
 }
+
+/** Projected active automation steering target for 3D world marker presentation. */
+const clientAutomationSteeringTargetSchema = z.discriminatedUnion("kind", [
+	z
+		.object({
+			kind: z.literal("move-to"),
+			position: finiteVec3Schema,
+			renderScopeKey: z.string(),
+			arrivalDistance: z.number().finite().nonnegative(),
+		})
+		.strict(),
+	z
+		.object({
+			kind: z.literal("approach"),
+			guid: guid.refine(
+				(value) => value !== 0,
+				"approach target guid must be non-zero",
+			),
+		})
+		.strict(),
+	z
+		.object({
+			kind: z.literal("follow"),
+			guid: guid.refine(
+				(value) => value !== 0,
+				"follow target guid must be non-zero",
+			),
+			settled: z.boolean(),
+		})
+		.strict(),
+]);
+
+/** Projected active automation targeted-jump landing marker. */
+const clientAutomationJumpTargetSchema = z
+	.object({
+		position: finiteVec3Schema,
+		normal: finiteVec3Schema,
+		renderScopeKey: z.string(),
+	})
+	.strict();
+
+const clientAutomationMovementTargetsSchema = z
+	.object({
+		steering: clientAutomationSteeringTargetSchema.nullable(),
+		targetedJump: clientAutomationJumpTargetSchema.nullable(),
+	})
+	.strict();
+
+export type ClientAutomationMovementTargets = z.infer<
+	typeof clientAutomationMovementTargetsSchema
+>;
+
+export function decodeClientAutomationMovementTargets(
+	value: unknown,
+): ClientAutomationMovementTargets {
+	return clientAutomationMovementTargetsSchema.parse(value);
+}

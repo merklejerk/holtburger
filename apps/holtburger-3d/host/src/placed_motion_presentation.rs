@@ -47,6 +47,15 @@ pub fn scene_direction_to_ac(direction: [f32; 3]) -> Result<Vector3> {
     Ok(Vector3::new(direction[0], -direction[2], direction[1]))
 }
 
+/// Rotates one AC authored direction (Z-up, +Y north) into canonical scene axes (Y-up, +Z south).
+pub fn ac_direction_to_scene(direction: Vector3) -> Result<[f32; 3]> {
+    ensure!(
+        direction.x.is_finite() && direction.y.is_finite() && direction.z.is_finite(),
+        "AC direction must be finite"
+    );
+    Ok([direction.x, direction.z, -direction.y])
+}
+
 /// Converts an AC `WorldPosition` into canonical scene coordinates `[x, y, z]` and its
 /// renderer portal scope key (`"outdoor"` for outdoor cells, `"0x{cell:08x}"` for interiors).
 pub fn world_position_to_scene_point(position: &WorldPosition) -> Result<([f32; 3], String)> {

@@ -604,6 +604,102 @@ impl From<ClientCharacterMotionCapabilities> for ClientCharacterMotionCapabiliti
     }
 }
 
+/// Projected active automation steering target ready for 3D world marker presentation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ClientAutomationSteeringTargetWire {
+    MoveTo {
+        position: [f32; 3],
+        render_scope_key: String,
+        arrival_distance: f32,
+    },
+    Approach {
+        guid: Guid,
+    },
+    Follow {
+        guid: Guid,
+        settled: bool,
+    },
+}
+
+/// Projected active automation targeted-jump landing marker.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientAutomationJumpTargetWire {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub render_scope_key: String,
+}
+
+/// Active automation movement targets forwarded to h3d's 3D overlay presenter.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientAutomationMovementTargetsWire {
+    pub steering: Option<ClientAutomationSteeringTargetWire>,
+    pub targeted_jump: Option<ClientAutomationJumpTargetWire>,
+}
+
+fn project_automation_movement_targets(
+    targets: holtburger_core::ClientLocalMovementTargets,
+) -> ClientAutomationMovementTargetsWire {
+    use holtburger_core::LocalSteeringGoal;
+    use holtburger_core::client::control::ControlSource;
+
+    let steering = targets
+        .steering
+        .filter(|active| active.origin == ControlSource::Automation)
+        .and_then(|active| match active.goal {
+            LocalSteeringGoal::MoveTo {
+                destination,
+                arrival_distance,
+                ..
+            } => crate::placed_motion_presentation::world_position_to_scene_point(&destination)
+                .ok()
+                .map(
+                    |(position, render_scope_key)| ClientAutomationSteeringTargetWire::MoveTo {
+                        position,
+                        render_scope_key,
+                        arrival_distance,
+                    },
+                ),
+            LocalSteeringGoal::Approach { target, .. } => {
+                Some(ClientAutomationSteeringTargetWire::Approach { guid: target })
+            }
+            LocalSteeringGoal::Follow { target, .. } => {
+                Some(ClientAutomationSteeringTargetWire::Follow {
+                    guid: target,
+                    settled: active.settled,
+                })
+            }
+            LocalSteeringGoal::FaceHeading { .. } | LocalSteeringGoal::FaceEntity { .. } => None,
+        });
+
+    let targeted_jump = targets
+        .targeted_jump
+        .filter(|active| active.origin == ControlSource::Automation)
+        .and_then(|active| {
+            let (position, render_scope_key) =
+                crate::placed_motion_presentation::world_position_to_scene_point(&active.target)
+                    .ok()?;
+            let normal =
+                crate::placed_motion_presentation::ac_direction_to_scene(active.normal).ok()?;
+            Some(ClientAutomationJumpTargetWire {
+                position,
+                normal,
+                render_scope_key,
+            })
+        });
+
+    ClientAutomationMovementTargetsWire {
+        steering,
+        targeted_jump,
+    }
+}
+
 /// Collision target placement in one explicit normalized outdoor anchor frame.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -962,6 +1058,8 @@ pub enum ClientHostEvent {
     CharacterMotionFeedback(holtburger_core::ClientCharacterMotionFeedback),
     /// Server motion admission displaced the local character's independent movement.
     LocalMovementDisplaced,
+    /// Active automation steering and targeted-jump markers for 3D world presentation.
+    AutomationMovementTargets(ClientAutomationMovementTargetsWire),
     PreciseJumpEvaluation(ClientPreciseJumpEvaluationWire),
     PreciseJumpTransactionFeedback(holtburger_core::PreciseJumpTransactionFeedback),
     EntitySelectionQueryResult(ClientEntitySelectionQueryResultWire),
@@ -1372,6 +1470,11 @@ pub fn project_client_event(event: ClientViewEvent) -> Option<ClientHostEvent> {
             Some(ClientHostEvent::CharacterMotionFeedback(feedback))
         }
         ClientViewEvent::LocalMovementDisplaced => Some(ClientHostEvent::LocalMovementDisplaced),
+        ClientViewEvent::LocalMovementTargetsUpdated(targets) => {
+            Some(ClientHostEvent::AutomationMovementTargets(
+                project_automation_movement_targets(targets),
+            ))
+        }
         ClientViewEvent::PreciseJumpEvaluation(evaluation) => {
             Some(ClientHostEvent::PreciseJumpEvaluation(evaluation.into()))
         }
@@ -3383,5 +3486,103 @@ mod auto_merge_tests {
             );
             assert!(feedback.equipment.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod automation_movement_target_tests {
+    use super::*;
+
+    #[test]
+    fn projects_automation_movement_targets_and_filters_turns_and_user_origin() {
+        use holtburger_common::position::WorldPosition;
+        use holtburger_common::{Quaternion, Vector3};
+        use holtburger_core::client::control::ControlSource;
+        use holtburger_core::client::movement_types::Gait;
+        use holtburger_core::{
+            ActiveLocalSteering, ActiveTargetedJumpSnapshot, ClientLocalMovementTargets,
+            LocalSteeringGoal,
+        };
+
+        let outdoor = WorldPosition::from_outdoor_frame(
+            Guid(0x0102_0001),
+            Vector3::new(10.0, 20.0, 5.0),
+            Quaternion::identity(),
+        );
+        let indoor = WorldPosition {
+            landblock_id: Guid(0x0102_0105),
+            coords: Vector3::new(1.0, 2.0, 3.0),
+            rotation: Quaternion::identity(),
+        };
+
+        let event = project_client_event(ClientViewEvent::LocalMovementTargetsUpdated(
+            ClientLocalMovementTargets {
+                steering: Some(ActiveLocalSteering {
+                    correlation_id: 1,
+                    origin: ControlSource::Automation,
+                    goal: LocalSteeringGoal::MoveTo {
+                        destination: outdoor,
+                        arrival_distance: 1.25,
+                        gait: Gait::Run,
+                        final_heading: None,
+                    },
+                    settled: false,
+                }),
+                targeted_jump: Some(ActiveTargetedJumpSnapshot {
+                    correlation_id: 2,
+                    origin: ControlSource::Automation,
+                    target: indoor,
+                    normal: Vector3::new(0.0, 1.0, 0.0),
+                    power: 0.5,
+                }),
+            },
+        ))
+        .unwrap();
+        let ClientHostEvent::AutomationMovementTargets(targets) = event else {
+            panic!("expected AutomationMovementTargets");
+        };
+        assert_eq!(
+            targets.steering,
+            Some(ClientAutomationSteeringTargetWire::MoveTo {
+                position: [192.0 + 10.0, 5.0, -(2.0 * 192.0 + 20.0)],
+                render_scope_key: "outdoor".into(),
+                arrival_distance: 1.25,
+            })
+        );
+        assert_eq!(
+            targets.targeted_jump,
+            Some(ClientAutomationJumpTargetWire {
+                position: [192.0 + 1.0, 3.0, -(2.0 * 192.0 + 2.0)],
+                normal: [0.0, 0.0, -1.0],
+                render_scope_key: "0x01020105".into(),
+            })
+        );
+
+        // FaceHeading and user-origin steering/jumps are excluded.
+        let filtered = project_client_event(ClientViewEvent::LocalMovementTargetsUpdated(
+            ClientLocalMovementTargets {
+                steering: Some(ActiveLocalSteering {
+                    correlation_id: 3,
+                    origin: ControlSource::Automation,
+                    goal: LocalSteeringGoal::FaceHeading { heading: 1.0 },
+                    settled: false,
+                }),
+                targeted_jump: Some(ActiveTargetedJumpSnapshot {
+                    correlation_id: 4,
+                    origin: ControlSource::User,
+                    target: outdoor,
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    power: 0.5,
+                }),
+            },
+        ))
+        .unwrap();
+        assert!(matches!(
+            filtered,
+            ClientHostEvent::AutomationMovementTargets(ClientAutomationMovementTargetsWire {
+                steering: None,
+                targeted_jump: None,
+            })
+        ));
     }
 }

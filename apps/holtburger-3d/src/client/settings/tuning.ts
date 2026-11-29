@@ -257,6 +257,18 @@ export const CLIENT_TUNING = {
 		/** World-space outer radius of the compact surface-aligned target ring. */
 		markerRadius: 0.65,
 	},
+	automationMovementMarkers: {
+		moveToMinRadius: 0.45,
+		moveToMaxRadius: 6,
+		entityRadius: 0.85,
+		jumpToRadius: 0.65,
+		terrainSnapToleranceMeters: 0.35,
+		moveToColor: [0.18, 0.88, 0.92, 0.85],
+		approachColor: [0.22, 0.92, 0.62, 0.85],
+		followActiveColor: [0.25, 0.9, 0.55, 0.82],
+		followSettledColor: [0.25, 0.9, 0.55, 0.42],
+		jumpToColor: [1, 0.72, 0.18, 0.9],
+	},
 	/** Keep the combat arrow inward of the selected-target arrow, including artwork and glow. */
 	combatTargetIndicator: {
 		safeInsetCssPixels: 128,

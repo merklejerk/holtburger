@@ -1,11 +1,14 @@
+import { sceneVector3, type SceneVector3 } from "../../assets/ac-frame";
 import { TERRAIN_GRID_CELLS, type TerrainGenerationSource } from "./types";
 
-/** One authoritative terrain height sampled from an installed outdoor source. */
+/** One authoritative terrain height and triangle normal sampled from an installed outdoor source. */
 export interface TerrainSurfaceSample {
 	/** Outdoor landblock supplying the sampled source grid. */
 	readonly landblockId: TerrainGenerationSource["landblockId"];
 	/** Interpolated world-space surface height. */
 	readonly height: number;
+	/** Unit surface normal in canonical scene coordinates (+Y up, +Z south). */
+	readonly normal: SceneVector3;
 }
 
 /**
@@ -44,7 +47,11 @@ export function sampleTerrainSurface(
 		);
 	}
 
-	const height = usesSouthwestToNortheastCut(source, column, row)
+	const { height, dhDeast, dhDnorth } = usesSouthwestToNortheastCut(
+		source,
+		column,
+		row,
+	)
 		? sampleSouthwestToNortheast(
 				southwest,
 				southeast,
@@ -61,7 +68,18 @@ export function sampleTerrainSurface(
 				east,
 				north,
 			);
-	return { height, landblockId: source.landblockId };
+	const nx = -dhDeast / source.tileSize;
+	const nz = dhDnorth / source.tileSize;
+	const inverseLength = 1 / Math.hypot(nx, 1, nz);
+	return {
+		height,
+		landblockId: source.landblockId,
+		normal: sceneVector3([
+			nx * inverseLength,
+			inverseLength,
+			nz * inverseLength,
+		]),
+	};
 }
 
 /** Reads retail's host-computed diagonal choice for one canonical terrain cell. */
@@ -80,6 +98,12 @@ export function usesSouthwestToNortheastCut(
 	return diagonal !== 0;
 }
 
+interface TerrainTriangleSample {
+	readonly height: number;
+	readonly dhDeast: number;
+	readonly dhDnorth: number;
+}
+
 function sampleSouthwestToNortheast(
 	southwest: number,
 	southeast: number,
@@ -87,10 +111,24 @@ function sampleSouthwestToNortheast(
 	northwest: number,
 	east: number,
 	north: number,
-): number {
+): TerrainTriangleSample {
 	return north <= east
-		? southwest * (1 - east) + southeast * (east - north) + northeast * north
-		: southwest * (1 - north) + northeast * east + northwest * (north - east);
+		? {
+				height:
+					southwest * (1 - east) +
+					southeast * (east - north) +
+					northeast * north,
+				dhDeast: southeast - southwest,
+				dhDnorth: northeast - southeast,
+			}
+		: {
+				height:
+					southwest * (1 - north) +
+					northeast * east +
+					northwest * (north - east),
+				dhDeast: northeast - northwest,
+				dhDnorth: northwest - southwest,
+			};
 }
 
 function sampleNorthwestToSoutheast(
@@ -100,10 +138,20 @@ function sampleNorthwestToSoutheast(
 	northwest: number,
 	east: number,
 	north: number,
-): number {
+): TerrainTriangleSample {
 	return east + north <= 1
-		? southwest * (1 - east - north) + southeast * east + northwest * north
-		: northeast * (east + north - 1) +
-				southeast * (1 - north) +
-				northwest * (1 - east);
+		? {
+				height:
+					southwest * (1 - east - north) + southeast * east + northwest * north,
+				dhDeast: southeast - southwest,
+				dhDnorth: northwest - southwest,
+			}
+		: {
+				height:
+					northeast * (east + north - 1) +
+					southeast * (1 - north) +
+					northwest * (1 - east),
+				dhDeast: northeast - northwest,
+				dhDnorth: northeast - southeast,
+			};
 }

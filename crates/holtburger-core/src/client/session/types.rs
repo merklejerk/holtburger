@@ -1466,12 +1466,21 @@ pub enum ClientViewEvent {
     },
     /// Completed shared transport observation.
     ConnectionUpdated(crate::client::connection::ConnectionSample),
+    /// Cold snapshot of currently active core-owned local steering and targeted-jump targets.
+    LocalMovementTargetsUpdated(ClientLocalMovementTargets),
     /// Terminal completion for a core-owned local steering goal.
     LocalNavigationFinished(crate::client::steering::LocalNavigationFinished),
     /// Terminal completion for a camera-free targeted jump command.
     TargetedJumpFinished(crate::client::targeted_jump::TargetedJumpFinished),
     /// Runtime automation pause state changed by the user.
     AutomationPausedChanged(bool),
+}
+
+/// Cold snapshot of currently active core-owned local movement goals.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ClientLocalMovementTargets {
+    pub steering: Option<crate::client::steering::ActiveLocalSteering>,
+    pub targeted_jump: Option<crate::client::targeted_jump::ActiveTargetedJumpSnapshot>,
 }
 
 #[derive(Debug, Clone)]

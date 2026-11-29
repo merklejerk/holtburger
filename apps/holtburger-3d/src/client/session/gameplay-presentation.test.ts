@@ -72,7 +72,10 @@ import type { ResolvedSceneEnvironment } from "../../lib/game/environment/scene-
 import { ClientLifecycleSession } from "./lifecycle-session";
 import { CLIENT_TUNING } from "../settings/tuning";
 import { projectClientEntityHeight } from "../world/entity-projection";
-import type { WorldIndicatorInput } from "../../lib/game/renderer/renderer";
+import type {
+	WorldIndicatorInput,
+	WorldOverlayBatchInput,
+} from "../../lib/game/renderer/renderer";
 import type {
 	PortalTransitionPresentationPlan,
 	PortalTransitionPresentationReceipt,
@@ -2396,6 +2399,72 @@ describe("ClientGameplayPresentation", () => {
 			6,
 		);
 	});
+
+	it("merges automation movement markers with Live API overlays, preserves them across script clear, and clears on resync", async () => {
+		const runtime = new FakePresentationRuntime();
+		const owner = fakeOwner(runtime, activeRegion());
+		const { transport, presentation } = await setupPresentation({
+			state: currentState(0x0101_0001),
+			runtime,
+			resources: owner,
+		});
+		let nowMs = performance.now();
+		await vi.waitFor(() => {
+			expect(presentation.frame(nowMs).rendered).toBe(true);
+		});
+
+		// Script adds an API ring; automation starts a MoveTo + JumpTo target.
+		presentation.upsertApiWorldMarkers(
+			[
+				{
+					kind: "ring",
+					id: "script-ring",
+					namespace: "bot",
+					position: [10, 2, -20],
+					renderScopeKey: "outdoor",
+					radius: 1,
+					spin: false,
+					color: [0.1, 0.8, 0.2, 1],
+					ttlMs: 60_000,
+				},
+			],
+			nowMs,
+		);
+		transport.emit("client-automation-movement-targets", {
+			steering: {
+				kind: "move-to",
+				position: [40, 5, -60],
+				renderScopeKey: "0x01020105",
+				arrivalDistance: 1.5,
+			},
+			targetedJump: {
+				position: [50, 6, -70],
+				normal: [0, 1, 0],
+				renderScopeKey: "0x01020105",
+			},
+		});
+		expect(runtime.worldOverlays.at(-1)?.markers).toHaveLength(3);
+
+		// Clearing all script API markers leaves automation movement markers intact.
+		presentation.clearApiWorldMarkers(null, nowMs + 100);
+		expect(runtime.worldOverlays.at(-1)?.markers).toHaveLength(2);
+		expect(runtime.worldOverlays.at(-1)?.markers[0]?.color).toEqual(
+			CLIENT_TUNING.automationMovementMarkers.moveToColor,
+		);
+		expect(runtime.worldOverlays.at(-1)?.markers[1]?.color).toEqual(
+			CLIENT_TUNING.automationMovementMarkers.jumpToColor,
+		);
+
+		// Steady frame without changes does not re-publish redundant world overlays.
+		const publishCountBeforeSteadyFrame = runtime.worldOverlays.length;
+		nowMs += 16;
+		expect(presentation.frame(nowMs).rendered).toBe(true);
+		expect(runtime.worldOverlays.length).toBe(publishCountBeforeSteadyFrame);
+
+		// Resyncing clears all overlays including automation movement targets.
+		transport.emit("client-state-resyncing", null);
+		expect(runtime.worldOverlays.at(-1)).toBeNull();
+	});
 });
 
 class FakePresentationRuntime implements ClientGameplayRuntime {
@@ -2435,6 +2504,7 @@ class FakePresentationRuntime implements ClientGameplayRuntime {
 	worldRenderCount = 0;
 	activationFailure: string | null = null;
 	worldIndicators: Array<WorldIndicatorInput | null> = [];
+	worldOverlays: Array<WorldOverlayBatchInput | null> = [];
 	completedActivations: number[] = [];
 	realizationDisposition: DynamicEntityRealizationDisposition = "installed";
 	dynamicOriginEnvCellId: string | null = null;
@@ -2610,6 +2680,10 @@ class FakePresentationRuntime implements ClientGameplayRuntime {
 
 	setWorldIndicator(indicator: WorldIndicatorInput | null): void {
 		this.worldIndicators.push(indicator);
+	}
+
+	setWorldOverlays(overlays: WorldOverlayBatchInput | null): void {
+		this.worldOverlays.push(overlays);
 	}
 
 	setAudioListener(listener: unknown): void {

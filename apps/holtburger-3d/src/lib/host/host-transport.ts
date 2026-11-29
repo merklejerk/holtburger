@@ -93,6 +93,7 @@ import type {
 	ClientEntitySelectionQueryResult,
 	ClientApiState,
 	ClientApiHudEvent,
+	ClientAutomationMovementTargets,
 } from "../../client/session/host-contract";
 
 /** Bulk content commands sharing one connection-wide admission budget. */
@@ -369,6 +370,7 @@ const CLIENT_HOST_EVENT_NAMES = [
 	"client-exit-requested",
 	"client-api-state",
 	"client-api-hud",
+	"client-automation-movement-targets",
 ] as const;
 
 /** One event emitted by the app-local host boundary. */
@@ -508,6 +510,7 @@ export interface HostEventPayloadMap {
 	"client-exit-requested": ClientExitRequested;
 	"client-api-state": ClientApiState;
 	"client-api-hud": ClientApiHudEvent;
+	"client-automation-movement-targets": ClientAutomationMovementTargets;
 }
 
 /** Request values are validated by the host command handlers and remain opaque to the shell. */

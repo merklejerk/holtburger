@@ -241,6 +241,24 @@ export interface ClientTuning {
 		/** World-space outer radius of the surface marker. */
 		readonly markerRadius: number;
 	};
+	/** World-space ground ring policy for active automation movement targets. */
+	readonly automationMovementMarkers: {
+		/** Minimum visible outer radius in meters for `move-to` destination rings. */
+		readonly moveToMinRadius: number;
+		/** Maximum visible outer radius in meters for `move-to` destination rings. */
+		readonly moveToMaxRadius: number;
+		/** Outer radius in meters for `approach` and `follow` entity ground rings. */
+		readonly entityRadius: number;
+		/** Outer radius in meters for `jump-to` surface landing rings. */
+		readonly jumpToRadius: number;
+		/** Maximum height offset above outdoor terrain that still adopts the terrain slope normal. */
+		readonly terrainSnapToleranceMeters: number;
+		readonly moveToColor: readonly [number, number, number, number];
+		readonly approachColor: readonly [number, number, number, number];
+		readonly followActiveColor: readonly [number, number, number, number];
+		readonly followSettledColor: readonly [number, number, number, number];
+		readonly jumpToColor: readonly [number, number, number, number];
+	};
 	/** Combat guidance uses a separate screen-edge lane so selection remains distinguishable. */
 	readonly combatTargetIndicator: ClientTargetIndicatorGeometryTuning & {
 		/** Normalized reticle positions above the target bounds bottom for physical attacks. */

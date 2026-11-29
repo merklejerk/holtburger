@@ -235,6 +235,8 @@ pub(in crate::client) struct ConnectionSessionState {
     /// Last character-motion capability level projected on the current event baseline.
     pub(in crate::client) published_character_motion_capabilities:
         PublishedCharacterMotionCapabilities,
+    /// Last published cold local-steering / targeted-jump snapshot for edge-only updates.
+    pub(in crate::client) published_local_movement_targets: types::ClientLocalMovementTargets,
 }
 
 impl ConnectionSessionState {
@@ -252,6 +254,7 @@ impl ConnectionSessionState {
             published_social_motion_ready: false,
             published_character_motion_capabilities:
                 PublishedCharacterMotionCapabilities::Unpublished,
+            published_local_movement_targets: types::ClientLocalMovementTargets::default(),
         }
     }
 }
@@ -633,6 +636,20 @@ impl ClientRuntime {
         let _ = self
             .client_view_event_tx
             .send(ClientViewEvent::CharacterMotionCapabilitiesUpdated { capabilities });
+    }
+
+    pub(in crate::client) fn publish_local_movement_targets_if_changed(&mut self) {
+        let targets = types::ClientLocalMovementTargets {
+            steering: self.movement.active_local_steering(),
+            targeted_jump: self.targeted_jump.active_snapshot(),
+        };
+        if self.conn.published_local_movement_targets == targets {
+            return;
+        }
+        self.conn.published_local_movement_targets = targets;
+        let _ = self
+            .client_view_event_tx
+            .send(ClientViewEvent::LocalMovementTargetsUpdated(targets));
     }
 
     /// Returns the staged spatial-product state, when this composition supplied a collision source.

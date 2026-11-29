@@ -95,12 +95,17 @@ import type {
 	FrameSelectionMetrics,
 	RendererFrameDiagnosticsSnapshot,
 	WorldIndicatorInput,
+	WorldMarkerInput,
 	WorldOverlayBatchInput,
 } from "../../lib/game/renderer/renderer";
+import type { Vec3 } from "../../lib/game/math/types";
+import type { TerrainSurfaceSample } from "../../lib/game/terrain/terrain-surface";
 import {
 	ApiWorldMarkersStore,
 	EMPTY_API_ENTITY_CALLOUTS,
+	type ApiWorldOverlaySnapshot,
 } from "../hud/api-markers";
+import { AutomationMovementMarkersStore } from "../hud/automation-movement-markers";
 import type { ClientApiWorldMarker } from "./host-contract";
 import type { MinimapFrame } from "../../app/minimap/frame";
 import type { MapEntity } from "../../lib/game/map/map-blips";
@@ -270,6 +275,8 @@ export interface ClientGameplayRuntime
 	dynamicEntityBodyFailure(guid: number): Error | null;
 	/** Current scene placement of one realized dynamic entity. */
 	spawnedEntityPlacement(guid: number): ScenePlacement | null;
+	/** Sample resident outdoor terrain height and normal for ground-aligned overlays. */
+	queryOutdoorTerrainSurface?(point: Vec3): TerrainSurfaceSample | null;
 	withSpawnedEntitySelectionGeometry<T>(
 		guid: number,
 		visit: (geometry: EntitySelectionGeometry) => T,
@@ -365,6 +372,10 @@ export class ClientGameplayPresentation {
 	readonly #cameraSelection: ClientCameraAndSelectionPresenter;
 	readonly #combatOverlays: ClientCombatAndOverlayPresenter;
 	readonly #apiMarkers = new ApiWorldMarkersStore();
+	readonly #automationMovementMarkers = new AutomationMovementMarkersStore();
+	#lastOverlayRuntime: ClientGameplayRuntime | undefined = undefined;
+	#lastApiOverlaySnapshot: ApiWorldOverlaySnapshot | null = null;
+	#lastAutomationMovementMarkers: readonly WorldMarkerInput[] | null = null;
 	#unsubscribe: (() => void) | null = null;
 	#playerGuid: number | null = null;
 	#startPromise: Promise<void> | null = null;
@@ -482,18 +493,22 @@ export class ClientGameplayPresentation {
 		nowMs: number,
 	): void {
 		this.#apiMarkers.upsert(markers, nowMs);
-		this.#syncApiWorldOverlays(this.#activeResources?.runtime, nowMs);
+		this.#syncWorldOverlays(this.#activeResources?.runtime, nowMs);
 	}
 
 	/** Clear Live API 3D world markers (optionally scoped to one namespace). Returns true if any were removed. */
 	clearApiWorldMarkers(namespace: string | null, nowMs: number): boolean {
 		const removed = this.#apiMarkers.clear(namespace);
-		this.#syncApiWorldOverlays(this.#activeResources?.runtime, nowMs);
+		this.#syncWorldOverlays(this.#activeResources?.runtime, nowMs);
 		return removed;
 	}
 
-	#clearAllApiWorldMarkers(): void {
+	#clearAllWorldOverlays(): void {
 		this.#apiMarkers.clear(null);
+		this.#automationMovementMarkers.clear();
+		this.#lastOverlayRuntime = undefined;
+		this.#lastApiOverlaySnapshot = null;
+		this.#lastAutomationMovementMarkers = null;
 		this.#activeResources?.runtime.setWorldOverlays?.(null);
 		this.#combatOverlays.setApiEntityCallouts(
 			EMPTY_API_ENTITY_CALLOUTS,
@@ -501,19 +516,46 @@ export class ClientGameplayPresentation {
 		);
 	}
 
-	#syncApiWorldOverlays(
+	#syncWorldOverlays(
 		runtime: ClientGameplayRuntime | undefined,
 		nowMs: number,
 	): void {
-		const snapshot = this.#apiMarkers.snapshot(nowMs);
-		if (runtime?.setWorldOverlays !== undefined) {
-			runtime.setWorldOverlays(
-				snapshot.markers.length === 0 && snapshot.polylines.length === 0
-					? null
-					: snapshot,
-			);
+		const apiSnapshot = this.#apiMarkers.snapshot(nowMs);
+		if (runtime !== undefined && runtime.setWorldOverlays !== undefined) {
+			const movementMarkers = this.#automationMovementMarkers.snapshot(runtime);
+			if (
+				runtime !== this.#lastOverlayRuntime ||
+				apiSnapshot !== this.#lastApiOverlaySnapshot ||
+				movementMarkers !== this.#lastAutomationMovementMarkers
+			) {
+				this.#lastOverlayRuntime = runtime;
+				this.#lastApiOverlaySnapshot = apiSnapshot;
+				this.#lastAutomationMovementMarkers = movementMarkers;
+				if (
+					apiSnapshot.markers.length === 0 &&
+					apiSnapshot.polylines.length === 0 &&
+					movementMarkers.length === 0
+				) {
+					runtime.setWorldOverlays(null);
+				} else if (movementMarkers.length === 0) {
+					runtime.setWorldOverlays(apiSnapshot);
+				} else if (apiSnapshot.markers.length === 0) {
+					runtime.setWorldOverlays({
+						markers: movementMarkers,
+						polylines: apiSnapshot.polylines,
+					});
+				} else {
+					runtime.setWorldOverlays({
+						markers: [...apiSnapshot.markers, ...movementMarkers],
+						polylines: apiSnapshot.polylines,
+					});
+				}
+			}
 		}
-		this.#combatOverlays.setApiEntityCallouts(snapshot.entityCallouts, runtime);
+		this.#combatOverlays.setApiEntityCallouts(
+			apiSnapshot.entityCallouts,
+			runtime,
+		);
 	}
 
 	/** Forward the cold identity level once; presentation resolves realization and pose per frame. */
@@ -831,8 +873,8 @@ export class ClientGameplayPresentation {
 		resources.runtime.setViewerEntity(playerGuid);
 		if (!portal) {
 			this.#combatOverlays.reconcileCombatHealth(nowMs);
-			this.#syncApiWorldOverlays(resources.runtime, nowMs);
 			resources.runtime.tick(nowMs);
+			this.#syncWorldOverlays(resources.runtime, nowMs);
 		}
 		const primaryView = portal
 			? this.#resolvePortalFrame(
@@ -890,7 +932,7 @@ export class ClientGameplayPresentation {
 
 	async #destroy(): Promise<void> {
 		this.#cameraSelection.clearPreciseJumpMarker();
-		this.#clearAllApiWorldMarkers();
+		this.#clearAllWorldOverlays();
 		this.#destroyed = true;
 		this.#lifetime.abort(abortError("Gameplay presentation retired."));
 		this.#cameraSelection.resetTarget(false);
@@ -1050,7 +1092,7 @@ export class ClientGameplayPresentation {
 				this.#combatOverlays.clearOverlayPresentation(
 					this.#activeResources?.runtime,
 				);
-				this.#clearAllApiWorldMarkers();
+				this.#clearAllWorldOverlays();
 				this.#combatOverlays.syncCombatHealthWorld(true);
 				this.#activeResources?.runtime.clearCombatEffects();
 				return;
@@ -1101,7 +1143,7 @@ export class ClientGameplayPresentation {
 					this.#combatOverlays.clearOverlayPresentation(
 						this.#activeResources?.runtime,
 					);
-					this.#clearAllApiWorldMarkers();
+					this.#clearAllWorldOverlays();
 					this.#combatOverlays.syncCombatHealthWorld(true);
 				} else {
 					this.#combatOverlays.syncCombatHealthWorld(false);
@@ -1158,9 +1200,17 @@ export class ClientGameplayPresentation {
 				this.#combatOverlays.clearOverlayPresentation(
 					this.#activeResources?.runtime,
 				);
-				this.#clearAllApiWorldMarkers();
+				this.#clearAllWorldOverlays();
 				this.#combatOverlays.syncCombatHealthWorld(true);
 				this.#receivePresentationDiscontinuity(event.discontinuity);
+				return;
+			case "automation-movement-targets":
+				if (this.#automationMovementMarkers.setTargets(event.targets)) {
+					this.#syncWorldOverlays(
+						this.#activeResources?.runtime,
+						performance.now(),
+					);
+				}
 				return;
 			case "exit-requested":
 				this.#combatOverlays.clearLockFeedback();

@@ -53,6 +53,7 @@ impl ClientRuntime {
             let _ = self.client_view_event_tx.send(
                 crate::client::types::ClientViewEvent::TargetedJumpFinished(finished),
             );
+            self.publish_local_movement_targets_if_changed();
         }
     }
 
@@ -66,6 +67,7 @@ impl ClientRuntime {
             let _ = self.client_view_event_tx.send(
                 crate::client::types::ClientViewEvent::TargetedJumpFinished(finished),
             );
+            self.publish_local_movement_targets_if_changed();
         }
     }
 
@@ -96,6 +98,7 @@ impl ClientRuntime {
             _ => crate::client::targeted_jump::TargetedJumpOutcome::Cancelled,
         };
         self.retire_targeted_jump(jump_outcome);
+        self.publish_local_movement_targets_if_changed();
         self.reset_camera();
         if let Some(coordinator) = self.collision_coordinator.as_mut() {
             coordinator.invalidate();

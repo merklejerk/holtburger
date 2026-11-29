@@ -787,6 +787,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_movement_targets_publish_on_change_and_clear_on_cancel() {
+        use crate::client::character_motion::JumpExtent;
+        use crate::client::targeted_jump::{TargetedJumpRequest, TargetedJumpTarget};
+
+        let mut client = build_test_client(ClientState::InWorld);
+        let _ = seed_player_and_mob(&mut client);
+        let mut events = client.create_handle().subscribe();
+
+        // Idle publication is a no-op.
+        client.publish_local_movement_targets_if_changed();
+        assert!(events.try_recv().is_err());
+
+        // Start automation MoveTo -> publishes once after MovementSystem consumes the command.
+        let destination = WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(24.0, 12.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        let (nav_tx, nav_rx) = oneshot::channel();
+        client
+            .handle_command_envelope(ClientCommandEnvelope::automation(
+                ClientCommand::StartLocalSteering(LocalSteeringRequest {
+                    goal: LocalSteeringGoal::MoveTo {
+                        destination,
+                        arrival_distance: 1.5,
+                        gait: Gait::Run,
+                        final_heading: None,
+                    },
+                    stuck_timeout_ms: 2_000,
+                    max_duration_ms: None,
+                }),
+                Some(nav_tx),
+            ))
+            .await
+            .unwrap();
+        let CommandAdmission::Accepted {
+            correlation_id: Some(nav_id),
+        } = nav_rx.await.unwrap()
+        else {
+            panic!("expected accepted MoveTo");
+        };
+        let _ = client
+            .movement
+            .prepare_tick(std::time::Instant::now(), &mut client.world);
+        client.publish_local_movement_targets_if_changed();
+        // Repeating with unchanged state emits nothing.
+        client.publish_local_movement_targets_if_changed();
+
+        let first = events.try_recv().expect("expected MoveTo targets event");
+        match first {
+            ClientViewEvent::LocalMovementTargetsUpdated(targets) => {
+                let steering = targets.steering.expect("steering target");
+                assert_eq!(steering.correlation_id, nav_id);
+                assert_eq!(steering.origin, ControlSource::Automation);
+                assert!(!steering.settled);
+                assert!(matches!(
+                    steering.goal,
+                    LocalSteeringGoal::MoveTo {
+                        arrival_distance,
+                        ..
+                    } if (arrival_distance - 1.5).abs() < 1e-6
+                ));
+                assert!(targets.targeted_jump.is_none());
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(events.try_recv().is_err());
+
+        // Admitting JumpTo stops steering and publishes targeted jump immediately.
+        let jump_pos = WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(15.0, 10.0, 2.0),
+            rotation: Quaternion::identity(),
+        };
+        let (jump_tx, jump_rx) = oneshot::channel();
+        client
+            .handle_command_envelope(ClientCommandEnvelope::automation(
+                ClientCommand::JumpTo(TargetedJumpRequest {
+                    target: TargetedJumpTarget::new(jump_pos, Some(Vector3::new(0.0, 0.0, 1.0)))
+                        .unwrap(),
+                    power: JumpExtent::new(0.6).unwrap(),
+                    expected_world_generation: None,
+                }),
+                Some(jump_tx),
+            ))
+            .await
+            .unwrap();
+        let CommandAdmission::Accepted {
+            correlation_id: Some(jump_id),
+        } = jump_rx.await.unwrap()
+        else {
+            panic!("expected accepted JumpTo");
+        };
+        let _ = client
+            .movement
+            .prepare_tick(std::time::Instant::now(), &mut client.world);
+        client.publish_local_movement_targets_if_changed();
+
+        let mut last_targets = None;
+        while let Ok(ev) = events.try_recv() {
+            if let ClientViewEvent::LocalMovementTargetsUpdated(targets) = ev {
+                last_targets = Some(targets);
+            }
+        }
+        let after_jump = last_targets.expect("expected jump targets event");
+        assert!(after_jump.steering.is_none());
+        let jump = after_jump.targeted_jump.expect("expected targeted jump");
+        assert_eq!(jump.correlation_id, jump_id);
+        assert_eq!(jump.origin, ControlSource::Automation);
+        assert_eq!(jump.target, jump_pos);
+
+        // Pausing automation clears the queued targeted jump and publishes empty targets.
+        client
+            .handle_command_envelope(ClientCommandEnvelope::user(
+                ClientCommand::SetAutomationPaused(true),
+            ))
+            .await
+            .unwrap();
+        let mut cleared = None;
+        while let Ok(ev) = events.try_recv() {
+            if let ClientViewEvent::LocalMovementTargetsUpdated(targets) = ev {
+                cleared = Some(targets);
+            }
+        }
+        assert_eq!(
+            cleared,
+            Some(crate::client::types::ClientLocalMovementTargets::default())
+        );
+    }
+
+    #[tokio::test]
     async fn dropping_runtime_closes_event_stream_even_while_handle_is_retained() {
         let mut client = build_test_client(ClientState::Connected);
         let handle = client.create_handle();

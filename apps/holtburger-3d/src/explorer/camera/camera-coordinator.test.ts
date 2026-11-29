@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { sceneVec3 } from "../../lib/assets/ac-frame";
+import { sceneVec3, sceneVector3 } from "../../lib/assets/ac-frame";
 import type { GamePresentationRuntime } from "../../lib/game/runtime/game-presentation-runtime";
 import type { SceneAvailabilityEvent } from "../../lib/game/runtime/scene-availability";
 import type {
@@ -184,6 +184,7 @@ describe("ExplorerCameraCoordinator", () => {
 			queryOutdoorTerrainSurface: () => ({
 				height: 0,
 				landblockId: "0x0102ffff",
+				normal: sceneVector3([0, 1, 0]),
 			}),
 		});
 		const coordinator = new ExplorerCameraCoordinator(
@@ -944,6 +945,7 @@ describe("ExplorerCameraCoordinator", () => {
 			queryOutdoorTerrainSurface: () => ({
 				landblockId: "0x0102ffff",
 				height: 20,
+				normal: sceneVector3([0, 1, 0]),
 			}),
 			setPrimaryView,
 		});
@@ -1088,6 +1090,7 @@ describe("ExplorerCameraCoordinator", () => {
 			queryOutdoorTerrainSurface: () => ({
 				height: 0,
 				landblockId: "0x0102ffff",
+				normal: sceneVector3([0, 1, 0]),
 			}),
 			updateSceneInterest:
 				updateSceneInterest as unknown as GamePresentationRuntime["updateSceneInterest"],
@@ -1170,7 +1173,13 @@ describe("ExplorerCameraCoordinator", () => {
 		let terrainQueryable = false;
 		const { emit, runtime } = createRuntime({
 			queryOutdoorTerrainSurface: () =>
-				terrainQueryable ? { height: 0, landblockId: "0x0103ffff" } : null,
+				terrainQueryable
+					? {
+							height: 0,
+							landblockId: "0x0103ffff",
+							normal: sceneVector3([0, 1, 0]),
+						}
+					: null,
 			updateSceneInterest:
 				updateSceneInterest as unknown as GamePresentationRuntime["updateSceneInterest"],
 		});

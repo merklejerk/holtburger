@@ -14,8 +14,8 @@ use crate::client::movement_types::{
     CharacterDrive, ClientMovementPolicy, MotionStyle, MovementPacketMetadata, PlayerDriveIntent,
 };
 use crate::client::steering::{
-    LocalNavigationFinished, LocalNavigationOutcome, LocalSteeringRequest, LocalSteeringRuntime,
-    LocalSteeringStatus, LocalSteeringTick,
+    ActiveLocalSteering, LocalNavigationFinished, LocalNavigationOutcome, LocalSteeringRequest,
+    LocalSteeringRuntime, LocalSteeringStatus, LocalSteeringTick,
 };
 use crate::client::types::{
     ClientCharacterMotionFeedback, ClientCharacterMotionOutcome, ClientCharacterMotionRejection,
@@ -492,6 +492,13 @@ impl MovementSystem {
     pub(crate) fn local_steering_status(&self) -> Option<LocalSteeringStatus> {
         match self.active_movement {
             Some(ActiveMovement::LocalSteered(steering)) => Some(steering.status()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn active_local_steering(&self) -> Option<ActiveLocalSteering> {
+        match self.active_movement {
+            Some(ActiveMovement::LocalSteered(steering)) => Some(steering.active_snapshot()),
             _ => None,
         }
     }

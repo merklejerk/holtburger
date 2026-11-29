@@ -75,14 +75,14 @@ pub use client::selection_envelope::{
     ContentClientSelectionEnvelopeSource,
 };
 pub use client::steering::{
-    DEFAULT_FOLLOW_DISTANCE_M, DEFAULT_STEERING_ARRIVAL_DISTANCE_M, DEFAULT_STUCK_TIMEOUT_MS,
-    LocalNavigationFinished, LocalNavigationOutcome, LocalSteeringGoal, LocalSteeringRequest,
-    LocalSteeringStatus, MAX_STEERING_TARGET_DISTANCE_M,
+    ActiveLocalSteering, DEFAULT_FOLLOW_DISTANCE_M, DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
+    DEFAULT_STUCK_TIMEOUT_MS, LocalNavigationFinished, LocalNavigationOutcome, LocalSteeringGoal,
+    LocalSteeringRequest, LocalSteeringStatus, MAX_STEERING_TARGET_DISTANCE_M,
 };
 pub use client::targeted_jump::{
-    TARGETED_JUMP_MAXIMUM_TICKS, TargetedJumpFinished, TargetedJumpOutcome, TargetedJumpRequest,
-    TargetedJumpSnapshot, TargetedJumpSolution, TargetedJumpStatus, TargetedJumpTarget,
-    TargetedJumpUnreachableReason, solve_targeted_jump,
+    ActiveTargetedJumpSnapshot, TARGETED_JUMP_MAXIMUM_TICKS, TargetedJumpFinished,
+    TargetedJumpOutcome, TargetedJumpRequest, TargetedJumpSnapshot, TargetedJumpSolution,
+    TargetedJumpStatus, TargetedJumpTarget, TargetedJumpUnreachableReason, solve_targeted_jump,
 };
 pub use client::types::{
     ActionResultReason, ActionResultSource, ActiveCharacterConfirmation, BusyOperationKind,
@@ -91,8 +91,8 @@ pub use client::types::{
     ClientCharacterMotionRejection, ClientCharacterSummary, ClientCombatControlState,
     ClientCombatEngagement, ClientCombatRefillEstimate, ClientCombatStatus, ClientCommand,
     ClientDynamicScriptCue, ClientDynamicSoundCue, ClientExitCause, ClientLifecycleState,
-    ClientPresentationDiscontinuityKind, ClientState, ClientViewEvent, ClientWorldActivationCause,
-    RetryState,
+    ClientLocalMovementTargets, ClientPresentationDiscontinuityKind, ClientState, ClientViewEvent,
+    ClientWorldActivationCause, RetryState,
 };
 pub use client::{
     ClientCameraClearance, ClientCameraClearanceRequest, ClientCameraCollisionProof,

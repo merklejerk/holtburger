@@ -163,6 +163,17 @@ pub struct TargetedJumpStatus {
     pub power: f32,
 }
 
+/// Cold lifecycle snapshot of a queued or in-flight targeted jump for frontend presentation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveTargetedJumpSnapshot {
+    pub correlation_id: u64,
+    pub origin: ControlSource,
+    pub target: WorldPosition,
+    /// Unit surface normal in AC Z-up coordinates.
+    pub normal: Vector3,
+    pub power: f32,
+}
+
 /// Terminal outcome of an admitted or pre-flight-rejected targeted jump command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -561,6 +572,17 @@ impl TargetedJumpTracker {
         self.active().map(|jump| TargetedJumpStatus {
             correlation_id: jump.correlation_id,
             target: jump.target_position,
+            power: jump.extent.get(),
+        })
+    }
+
+    /// Returns a cold presentation snapshot of the active queued or in-flight targeted jump.
+    pub(in crate::client) fn active_snapshot(&self) -> Option<ActiveTargetedJumpSnapshot> {
+        self.active().map(|jump| ActiveTargetedJumpSnapshot {
+            correlation_id: jump.correlation_id,
+            origin: jump.origin,
+            target: jump.target_position,
+            normal: jump.target.normal,
             power: jump.extent.get(),
         })
     }

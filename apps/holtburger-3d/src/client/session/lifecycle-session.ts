@@ -4,9 +4,11 @@ import {
 	socialMotionReadySchema,
 	decodeClientApiState,
 	decodeClientApiHudEvent,
+	decodeClientAutomationMovementTargets,
 	type ClientLocalMotionFeedback,
 	type ClientApiState,
 	type ClientApiHudEvent,
+	type ClientAutomationMovementTargets,
 } from "./host-contract";
 import {
 	lockFeedbackSchema,
@@ -482,6 +484,7 @@ type ClientEventName = Extract<
 	| "client-exit-requested"
 	| "client-api-state"
 	| "client-api-hud"
+	| "client-automation-movement-targets"
 >;
 
 /** Narrow injected seam used by the client lifecycle owner and its browser tests. */
@@ -638,6 +641,10 @@ export type ClientLifecycleSessionEvent =
 	| { readonly type: "dynamic-sound-cue"; readonly cue: ClientDynamicSoundCue }
 	| { readonly type: "api-state"; readonly state: ClientApiState }
 	| { readonly type: "api-hud"; readonly hud: ClientApiHudEvent }
+	| {
+			readonly type: "automation-movement-targets";
+			readonly targets: ClientAutomationMovementTargets;
+	  }
 	| {
 			readonly type: "confirmation";
 			readonly confirmation: ClientConfirmation | null;
@@ -2318,6 +2325,14 @@ export class ClientLifecycleSession {
 					this.#emit({
 						type: "api-hud",
 						hud: decodeClientApiHudEvent(payload),
+					});
+				}),
+			);
+			unlisteners.push(
+				await listen("client-automation-movement-targets", (payload) => {
+					this.#emit({
+						type: "automation-movement-targets",
+						targets: decodeClientAutomationMovementTargets(payload),
 					});
 				}),
 			);

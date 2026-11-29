@@ -226,6 +226,16 @@ pub struct LocalSteeringStatus {
     pub remaining_distance: Option<f32>,
 }
 
+/// Cold lifecycle snapshot of active local steering, omitting per-tick remaining distance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveLocalSteering {
+    pub correlation_id: u64,
+    pub origin: ControlSource,
+    pub goal: LocalSteeringGoal,
+    /// True when `Follow` is currently settled within range and awaiting target movement.
+    pub settled: bool,
+}
+
 /// Outcome of advancing one tick of `LocalSteeringRuntime`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::client) enum LocalSteeringTick {
@@ -326,6 +336,15 @@ impl LocalSteeringRuntime {
             goal: self.goal,
             settled: self.directed.is_none(),
             remaining_distance: self.last_distance,
+        }
+    }
+
+    pub(in crate::client) fn active_snapshot(&self) -> ActiveLocalSteering {
+        ActiveLocalSteering {
+            correlation_id: self.correlation_id,
+            origin: self.origin,
+            goal: self.goal,
+            settled: self.directed.is_none(),
         }
     }
 

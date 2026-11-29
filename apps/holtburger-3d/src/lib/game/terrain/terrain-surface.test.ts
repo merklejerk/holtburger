@@ -15,22 +15,27 @@ describe("sampleTerrainSurface", () => {
 			-TILE_SIZE * 5.75,
 		);
 
-		expect(sample).toEqual({
-			height: 2.25 * 10 + 5.75 * 100,
-			landblockId: source.landblockId,
-		});
+		expect(sample).not.toBeNull();
+		expect(sample?.height).toBe(2.25 * 10 + 5.75 * 100);
+		expect(sample?.landblockId).toBe(source.landblockId);
+		const expectedNx = -10 / TILE_SIZE;
+		const expectedNz = 100 / TILE_SIZE;
+		const expectedInvLen = 1 / Math.hypot(expectedNx, 1, expectedNz);
+		expect(sample?.normal[0]).toBeCloseTo(expectedNx * expectedInvLen, 6);
+		expect(sample?.normal[1]).toBeCloseTo(expectedInvLen, 6);
+		expect(sample?.normal[2]).toBeCloseTo(expectedNz * expectedInvLen, 6);
 	});
 
 	it("includes the canonical landblock boundary and rejects points outside it", () => {
 		const source = createPlanarSource();
 
-		expect(
-			sampleTerrainSurface(
-				source,
-				OUTDOOR_LANDBLOCK_WORLD_SIZE,
-				-OUTDOOR_LANDBLOCK_WORLD_SIZE,
-			),
-		).toEqual({ height: 8 * 10 + 8 * 100, landblockId: source.landblockId });
+		const boundary = sampleTerrainSurface(
+			source,
+			OUTDOOR_LANDBLOCK_WORLD_SIZE,
+			-OUTDOOR_LANDBLOCK_WORLD_SIZE,
+		);
+		expect(boundary?.height).toBe(8 * 10 + 8 * 100);
+		expect(boundary?.landblockId).toBe(source.landblockId);
 		expect(sampleTerrainSurface(source, -0.001, 0)).toBeNull();
 		expect(sampleTerrainSurface(source, 0, 0.001)).toBeNull();
 	});

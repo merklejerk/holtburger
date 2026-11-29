@@ -19,6 +19,8 @@ use holtburger_core::client::types::{
     BusyOperationKind, ChatChannelDestination, ChatChannelKind, ChatSpeakerKind, ChatTellTarget,
     ClientCharacterSummary, ClientCombatControlState, ClientWorldActivationCause, SpellCastAim,
 };
+use holtburger_core::client::vendor_transaction::{VendorFillDetails, VendorFillOptions};
+use holtburger_world::vendor::{VendorDraft, VendorPurchase};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -873,6 +875,40 @@ pub struct VendorTradeSpec {
     pub sells: Vec<Guid>,
 }
 
+impl From<VendorTradeSpec> for VendorDraft {
+    fn from(spec: VendorTradeSpec) -> Self {
+        Self {
+            vendor: spec.vendor,
+            buys: spec
+                .buys
+                .into_iter()
+                .map(|line| VendorPurchase {
+                    item: line.item,
+                    amount: line.amount,
+                })
+                .collect(),
+            sells: spec.sells,
+        }
+    }
+}
+
+impl From<VendorDraft> for VendorTradeSpec {
+    fn from(draft: VendorDraft) -> Self {
+        Self {
+            vendor: draft.vendor,
+            buys: draft
+                .buys
+                .into_iter()
+                .map(|line| VendorLineSpec {
+                    item: line.item,
+                    amount: line.amount,
+                })
+                .collect(),
+            sells: draft.sells,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EquipmentBindingSpec {
@@ -920,6 +956,9 @@ pub enum ApiPreviewRequest {
     Vendor {
         #[serde(flatten)]
         trade: VendorTradeSpec,
+        /// Top up the draft from the active character's saved component targets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<VendorFillOptions>,
     },
     /// Evaluates castability, components, mana cost, and range for `spellId`.
     #[serde(rename_all = "camelCase")]
@@ -1034,12 +1073,28 @@ pub struct VendorDraftQuoteView {
     pub affordable: bool,
 }
 
+/// Proposed additions and any remaining limits on the fill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorFillView {
+    /// Exact vendor-trade payload after adding available components.
+    pub draft: VendorTradeSpec,
+    #[serde(flatten)]
+    pub details: VendorFillDetails,
+}
+
 /// Evaluation verdict for `VendorPreviewView`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum VendorPreviewOutcomeView {
-    Ready { quote: VendorDraftQuoteView },
-    Rejected { reason: String },
+    Ready {
+        quote: VendorDraftQuoteView,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<VendorFillView>,
+    },
+    Rejected {
+        reason: String,
+    },
 }
 
 /// Result of `ApiPreviewRequest::Vendor`.

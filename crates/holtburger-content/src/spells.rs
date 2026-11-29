@@ -8,7 +8,7 @@ use holtburger_common::stats::SpellSchool;
 use holtburger_dat::file_type::{
     DidMapper, SpellComponentsTable, SpellTable, spell_table::component_power_tier,
 };
-use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey};
+use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey, StaticResourceKey};
 use serde::{Deserialize, Serialize};
 
 const PROJECTILE_SPELL_TYPE: u32 = 2;
@@ -81,6 +81,7 @@ pub fn spell_reference(table: &SpellTable, id: u32) -> Option<SpellReference<'_>
 
 /// Retail spell component categories used for the component buyer's category filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum SpellComponentCategory {
     Scarab,
@@ -122,18 +123,31 @@ pub struct ComponentDefinition {
 /// Static component catalog keyed by formula component ID.
 pub type SpellComponentCatalog = BTreeMap<u32, ComponentDefinition>;
 
+const COMPONENT_MAPPER: ResourceKey<'static> = ResourceKey::new(EOR_PORTAL_NAMESPACE, 0x2700_0002);
+
+/// Loads component definitions when the installation includes both retail records.
+pub fn optional_spell_components(
+    repository: &crate::ContentRepository,
+) -> anyhow::Result<Option<SpellComponentCatalog>> {
+    if [SpellComponentsTable::RESOURCE_KEY, COMPONENT_MAPPER]
+        .into_iter()
+        .any(|key| repository.resource_metadata(key).is_none())
+    {
+        return Ok(None);
+    }
+    spell_components(repository).map(Some)
+}
+
 /// Static component facts keyed by formula component ID, independent of character stock.
 pub fn spell_components(
     repository: &crate::ContentRepository,
 ) -> anyhow::Result<SpellComponentCatalog> {
-    const COMPONENT_MAPPER: u32 = 0x2700_0002;
     let table = repository.read_asset::<SpellComponentsTable>("spell components")?;
-    let resource =
-        repository.read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, COMPONENT_MAPPER))?;
+    let resource = repository.read_resource(COMPONENT_MAPPER)?;
     let mapper = resource.decode(|bytes| {
         let mapper = DidMapper::unpack(&mut Cursor::new(bytes))?;
         anyhow::ensure!(
-            mapper.id == COMPONENT_MAPPER,
+            mapper.id == COMPONENT_MAPPER.file_id,
             "spell component mapper identity mismatch"
         );
         Ok(mapper)

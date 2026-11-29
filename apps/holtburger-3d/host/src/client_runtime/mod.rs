@@ -198,6 +198,13 @@ impl ClientHostRuntime {
         let catalogs = StaticReferenceCatalogs {
             spells: Arc::new(SpellCatalog::from(bootstrap.spell_table.as_ref().clone())),
             skills: Arc::clone(&bootstrap.skill_table),
+            spell_components: match self.content.spell_components() {
+                Ok(catalog) => Some(catalog),
+                Err(error) => {
+                    log::warn!("Component restocking catalog unavailable: {error:#}");
+                    None
+                }
+            },
         };
         let live_api_engine = LiveApiEngine::start(
             handle.clone(),

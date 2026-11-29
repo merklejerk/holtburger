@@ -16,8 +16,7 @@ use holtburger_core::client::types::{
     BusyOperationResult, ChatSpeaker, ClientLifecycleState, CombatFeedback,
 };
 use holtburger_core::client::vendor_transaction::{
-    VendorPreviewOutcome, VendorPreviewResult, VendorTradeOutcome, VendorTradePhase,
-    VendorTradeResult,
+    VendorPreviewOutcome, VendorTradeOutcome, VendorTradePhase, VendorTradeResult,
 };
 use holtburger_protocol::messages::ChatMessageType;
 use holtburger_world::crafting::salvage::{SalvageEvaluation, SalvagePreviewBag};
@@ -33,9 +32,9 @@ use crate::types::{
     ItemUseCompletionView, LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS, MotionEventFrame,
     ObjectInspectionView, SalvagePreview, SalvagePreviewBagView, SalvageSubmitOutcomeView,
     TradeSessionView, TradeSideView, TradeView, VendorCurrencyQuoteView, VendorDraftQuoteView,
-    VendorItemView, VendorLineQuoteView, VendorPreviewOutcomeView, VendorPreviewView,
-    VendorTradeOutcomeView, VendorTradePhaseView, VendorTradeResultView, VendorValueLimitsView,
-    VendorView, to_camel_json,
+    VendorFillView, VendorItemView, VendorLineQuoteView, VendorPreviewOutcomeView,
+    VendorPreviewView, VendorTradeOutcomeView, VendorTradePhaseView, VendorTradeResultView,
+    VendorValueLimitsView, VendorView, to_camel_json,
 };
 
 pub const EVENT_LOG_CAPACITY: usize = 2_048;
@@ -658,18 +657,25 @@ fn project_vendor_draft_quote(quote: &VendorDraftQuote) -> VendorDraftQuoteView 
     }
 }
 
-/// Projects a quote for the caller-supplied draft requested through the Live API.
-pub(crate) fn project_vendor_preview_result(result: &VendorPreviewResult) -> VendorPreviewView {
+pub(crate) fn project_vendor_preview_result(
+    vendor: Guid,
+    outcome: VendorPreviewOutcome,
+) -> VendorPreviewView {
     VendorPreviewView {
-        sequence: result.sequence,
-        vendor: result.vendor,
-        outcome: match &result.outcome {
-            VendorPreviewOutcome::Ready { quote, .. } => VendorPreviewOutcomeView::Ready {
-                quote: project_vendor_draft_quote(quote),
+        // The v1 response has always used 0 because the reply already identifies the request.
+        sequence: 0,
+        vendor,
+        outcome: match outcome {
+            VendorPreviewOutcome::Ready { draft, quote, fill } => VendorPreviewOutcomeView::Ready {
+                quote: project_vendor_draft_quote(&quote),
+                fill: fill.map(|details| VendorFillView {
+                    draft: draft.into(),
+                    details,
+                }),
             },
-            VendorPreviewOutcome::Rejected { reason } => VendorPreviewOutcomeView::Rejected {
-                reason: reason.clone(),
-            },
+            VendorPreviewOutcome::Rejected { reason } => {
+                VendorPreviewOutcomeView::Rejected { reason }
+            }
         },
     }
 }

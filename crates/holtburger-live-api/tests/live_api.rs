@@ -131,6 +131,12 @@ impl Drop for SyntheticFixture {
 }
 
 fn spawn_synthetic_client() -> SyntheticFixture {
+    spawn_synthetic_client_with(|_| {})
+}
+
+fn spawn_synthetic_client_with(
+    prepare: impl FnOnce(&mut holtburger_world::WorldState),
+) -> SyntheticFixture {
     let mut client = ClientRuntime::synthetic_in_world("test_account", Some("Coldeve".into()));
     let player_guid = Guid(0x5000_0001);
     let mob_guid = Guid(0x8000_0042);
@@ -169,6 +175,7 @@ fn spawn_synthetic_client() -> SyntheticFixture {
             .strings
             .insert(PropertyString::Name, "Drudge Skulker".into());
         world.entities.insert(mob);
+        prepare(world);
     }
 
     let handle = client.create_handle();
@@ -182,6 +189,158 @@ fn spawn_synthetic_client() -> SyntheticFixture {
         shutdown_tx: Some(shutdown_tx),
         task,
     }
+}
+
+#[tokio::test]
+async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget() {
+    use holtburger_common::properties::WorldObjectPropertyAccessorsMut as _;
+    use holtburger_content::spells::{ComponentDefinition, SpellComponentCategory};
+    use holtburger_live_api::StaticReferenceCatalogs;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, ViewContentsEventData,
+    };
+    use holtburger_world::vendor::{CoreVendorItem, VendorState};
+    use serde_json::json;
+
+    const VENDOR: Guid = Guid(100);
+    const OFFER: Guid = Guid(101);
+    const SCARAB: u32 = 689;
+    let fixture = spawn_synthetic_client_with(|world| {
+        let player = world.player.guid;
+        world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::CoinValue, 3000);
+        world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player,
+            sequence: 0,
+            event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+                container: player,
+                items: vec![],
+            })),
+        })));
+        world.player.set_desired_component_level(SCARAB, 5);
+        let mut offer = CoreVendorItem {
+            guid: OFFER,
+            wcid: SCARAB,
+            ..Default::default()
+        };
+        offer.set_int_prop(
+            PropertyInt::ItemType,
+            ItemType::SPELL_COMPONENTS.bits() as i32,
+        );
+        offer.set_int_prop(PropertyInt::StackSize, 1);
+        offer.set_int_prop(PropertyInt::MaxStackSize, 100);
+        offer.set_int_prop(PropertyInt::Value, 10);
+        world.vendor = Some(VendorState {
+            vendor_guid: VENDOR,
+            items: vec![offer],
+            buy_multiplier: 1.0,
+            sell_multiplier: 1.0,
+            merchandise_item_types: ItemType::SPELL_COMPONENTS.bits(),
+            value_limits: Default::default(),
+            alternate_currency_wcid: 0,
+            alternate_currency_amount: 0,
+            alternate_currency_name: String::new(),
+        });
+    });
+    let make_server = |spell_components| {
+        start_server(
+            fixture.handle.clone(),
+            LiveApiServerConfig {
+                client_kind: "h3d",
+                port: 0,
+                catalogs: Some(StaticReferenceCatalogs {
+                    spells: Arc::default(),
+                    skills: Arc::default(),
+                    spell_components,
+                }),
+                ui: None,
+                hud: None,
+                discovery_dir: None,
+                write_discovery: false,
+            },
+        )
+    };
+    let http = reqwest::Client::new();
+    let preview = async |server: &LiveApiServerHandle, fill: Option<Value>| {
+        let mut request = json!({ "kind": "vendor", "vendor": VENDOR });
+        if let Some(fill) = fill {
+            request["fill"] = fill;
+        }
+        let response = http
+            .post(format!("{}/v1/preview", server.base_url()))
+            .json(&request)
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    let server = make_server(None).await.unwrap();
+    let (_, unsupported) = preview(&server, Some(json!({}))).await;
+    assert_eq!(unsupported["code"], "unsupported_capability");
+    let (status, plain) = preview(&server, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(plain["sequence"], 0);
+    assert_eq!(plain["outcome"]["kind"], "ready");
+    assert!(plain["outcome"].get("fill").is_none());
+    assert!(plain["outcome"].get("draft").is_none());
+
+    let server = make_server(Some(Arc::new(
+        [(
+            1,
+            ComponentDefinition {
+                wcid: Some(SCARAB),
+                name: "Iron Scarab".into(),
+                icon: 0,
+                category: Some(SpellComponentCategory::Scarab),
+            },
+        )]
+        .into(),
+    )))
+    .await
+    .unwrap();
+    let info: Value = http
+        .get(format!("{}/v1/info", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        info["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("content.spell-components"))
+    );
+    let (status, filled) =
+        preview(&server, Some(json!({ "category": "scarab", "budget": 50 }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let outcome = &filled["outcome"];
+    assert_eq!(
+        outcome["fill"],
+        json!({
+            "draft": { "vendor": VENDOR, "buys": [{ "item": OFFER, "amount": 5 }], "sells": [] },
+            "shortfalls": [], "budgetReached": false,
+        })
+    );
+    assert_eq!(outcome["quote"]["buys"][0]["total"], 50);
+    let mut submission = outcome["fill"]["draft"].clone();
+    submission["kind"] = json!("vendor-trade");
+    assert!(matches!(
+        serde_json::from_value::<ApiCommand>(submission).unwrap(),
+        ApiCommand::VendorTrade { .. }
+    ));
+
+    let (status, limited) = preview(&server, Some(json!({ "budget": 49 }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(limited["outcome"]["fill"]["budgetReached"], true);
+    assert_eq!(limited["outcome"]["fill"]["draft"]["buys"], json!([]));
+    assert_eq!(
+        limited["outcome"]["quote"]["currencies"][0]["current"],
+        3000
+    );
 }
 
 #[tokio::test]
@@ -490,6 +649,8 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "SalvagePreviewBagView",
         "SalvageSubmitOutcomeView",
         "VendorPreviewView",
+        "VendorFillOptions",
+        "VendorFillView",
         "VendorTradeResultView",
         "FellowshipView",
         "AllegianceView",

@@ -415,16 +415,14 @@ describe("SidecarHostClient", () => {
 	it("preserves optional Fill Components intent in the vendor preview frame", async () => {
 		const process = new FakeProcess();
 		const client = await connect(process, PROTOCOL_VERSION, "client");
-		const request = {
-			sequence: 7,
-			draft: { vendor: 100, buys: [], sells: [] },
-		};
+		const draft = { vendor: 100, buys: [], sells: [] };
+		const preview = { kind: "rejected", reason: "Vendor closed" };
 		for (const [index, fill] of [
 			undefined,
 			{},
 			{ category: "scarab", budget: 300 },
 		].entries()) {
-			const args = fill === undefined ? { request } : { request, fill };
+			const args = fill === undefined ? { draft } : { draft, fill };
 			const reply = client.invoke("preview_client_vendor", args);
 			await Promise.resolve();
 			const frame = process.stdin.writes.at(-1);
@@ -439,10 +437,10 @@ describe("SidecarHostClient", () => {
 				encodeSidecarFrame({
 					kind: "response",
 					id,
-					result: { Ok: { kind: "unit" } },
+					result: { Ok: { kind: "json", value: preview } },
 				}),
 			);
-			await reply;
+			expect(await reply).toEqual(preview);
 		}
 	});
 

@@ -302,12 +302,16 @@ impl<'a> ClientReadContext<'a> {
         self.runtime.evaluate_salvage_readonly(tool, items)
     }
 
-    /// Evaluates a vendor draft synchronously against authoritative world state.
+    /// Quotes the draft and optionally tops it up from the active character's component targets.
     pub fn preview_vendor_trade(
         &self,
-        request: crate::client::vendor_transaction::VendorTradeRequest,
-    ) -> crate::client::vendor_transaction::VendorPreviewResult {
-        self.runtime.evaluate_vendor_preview_readonly(request)
+        draft: holtburger_world::vendor::VendorDraft,
+        fill: Option<(
+            &crate::client::vendor_transaction::SpellComponentCatalog,
+            &crate::client::vendor_transaction::VendorFillOptions,
+        )>,
+    ) -> crate::client::vendor_transaction::VendorPreviewOutcome {
+        self.runtime.evaluate_vendor_preview(draft, fill)
     }
 
     /// Evaluates a spell inspection synchronously against authoritative character facts.

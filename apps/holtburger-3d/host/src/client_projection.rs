@@ -909,7 +909,6 @@ pub enum ClientHostEvent {
     /// Confirmed P2P state; all window policy belongs to the frontend.
     TradeSnapshot(holtburger_core::client::trade::TradeSnapshot),
     /// Correlated shared draft quote.
-    VendorPreview(holtburger_core::client::vendor_transaction::VendorPreviewResult),
     HousingPaymentPreview(holtburger_core::client::housing_payment::HousingPreviewResult),
     HousingPaymentFinished(holtburger_core::client::housing_execution::HousingPaymentResult),
     /// Administrative evidence classification, without another toast owner.
@@ -1300,7 +1299,6 @@ pub fn project_client_event(event: ClientViewEvent) -> Option<ClientHostEvent> {
         ClientViewEvent::VendorStateUpdated { vendor } => {
             Some(ClientHostEvent::VendorSnapshot(vendor.map(Into::into)))
         }
-        ClientViewEvent::VendorDraftPreview(result) => Some(ClientHostEvent::VendorPreview(result)),
         ClientViewEvent::HousingPaymentPreview(result) => {
             Some(ClientHostEvent::HousingPaymentPreview(result))
         }

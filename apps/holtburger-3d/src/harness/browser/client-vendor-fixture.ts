@@ -2,8 +2,8 @@ import { CLIENT_TUNING } from "../../client/settings/tuning";
 import type { ClientEntityFacts } from "../../client/world/entity-mirror";
 import { entityFacts } from "../../client/world/entity-mirror.test-support";
 import {
-	vendorPreviewSchema,
-	vendorRequestSchema,
+	vendorDraftSchema,
+	type VendorPreview,
 	type VendorCategory,
 	type VendorQuote,
 	type VendorSnapshot,
@@ -13,12 +13,8 @@ import {
 export function createVendorFixture(options: {
 	readonly emit: (event: string, payload: unknown) => void;
 	readonly baseline: () => void;
-	readonly commands: readonly {
-		readonly command: string;
-		readonly args: Record<string, unknown> | undefined;
-	}[];
 }) {
-	const { emit, baseline, commands } = options;
+	const { emit, baseline } = options;
 	const vendor = 5000;
 	const offer = (
 		guid: number,
@@ -99,7 +95,6 @@ export function createVendorFixture(options: {
 		{ wcid: 273, name: "Pyreals", current: 3000, projected: 10000 },
 	];
 	return {
-		currencies,
 		settle: () =>
 			new Promise<void>((resolve) =>
 				window.setTimeout(
@@ -118,21 +113,18 @@ export function createVendorFixture(options: {
 			});
 			emit("client-vendor-approached", snapshot);
 		},
-		reply(quote: VendorQuote) {
-			const args = commands.findLast(
-				(entry) => entry.command === "preview_client_vendor",
-			)?.args;
-			if (args === undefined)
-				throw new Error("Vendor fixture has no preview_client_vendor request");
-			const pending = vendorRequestSchema.parse(args.request);
-			emit(
-				"client-vendor-preview",
-				vendorPreviewSchema.parse({
-					sequence: pending.sequence,
-					vendor,
-					outcome: { kind: "ready", quote },
-				}),
-			);
+		preview(request: unknown, fill: unknown): VendorPreview {
+			const draft = vendorDraftSchema.parse(request);
+			if (fill !== undefined || draft.buys.length > 0 || draft.sells.length > 0)
+				return {
+					kind: "rejected",
+					reason: "The showcase only quotes the opening vendor draft.",
+				};
+			return {
+				kind: "ready",
+				draft,
+				quote: { buys: [], sells: [], currencies, affordable: true },
+			};
 		},
 	};
 }

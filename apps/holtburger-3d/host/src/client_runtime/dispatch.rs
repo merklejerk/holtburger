@@ -277,17 +277,30 @@ async fn dispatch_inventory_and_trade(
         PreviewClientInventory { request } => {
             send_unit(runtime, ClientCommand::PreviewInventory(request)).await
         }
-        PreviewClientVendor { request, fill } => {
-            let fill = if let Some(options) = fill {
-                let catalog = runtime
-                    .content
-                    .spell_components()
-                    .map_err(application_error)?;
-                Some(holtburger_core::client::vendor_transaction::VendorFill { options, catalog })
-            } else {
-                None
-            };
-            send_unit(runtime, ClientCommand::PreviewVendorTrade { request, fill }).await
+        PreviewClientVendor { draft, fill } => {
+            let fill = fill
+                .map(|options| {
+                    runtime
+                        .content
+                        .spell_components()
+                        .map(|catalog| (catalog, options))
+                })
+                .transpose()
+                .map_err(application_error)?;
+            let preview = runtime
+                .running_handle()
+                .await
+                .map_err(application_error)?
+                .read(move |context| {
+                    context.preview_vendor_trade(
+                        draft,
+                        fill.as_ref()
+                            .map(|(catalog, options)| (catalog.as_ref(), options)),
+                    )
+                })
+                .await
+                .map_err(application_error)?;
+            encode_json(preview)
         }
         SubmitClientVendor { request } => {
             send_unit(runtime, ClientCommand::VendorTrade(request)).await

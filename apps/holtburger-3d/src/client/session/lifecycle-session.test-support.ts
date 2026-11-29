@@ -241,7 +241,10 @@ export class FakeClientTransport implements ClientLifecycleTransport {
 		};
 	}
 
-	async invoke(command: string, args?: Record<string, unknown>): Promise<void> {
+	async invoke(
+		command: string,
+		args?: Record<string, unknown>,
+	): Promise<unknown> {
 		this.calls.push(`invoke:${command}`);
 		this.invocations.push({ command, args });
 		if (command === "acknowledge_client_world_reveal") {

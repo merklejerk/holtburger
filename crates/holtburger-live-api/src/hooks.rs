@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use holtburger_common::Guid;
 use holtburger_common::position::{WorldCoordinates, WorldPosition, parse_printed_outdoor_coords};
+use holtburger_core::client::vendor_transaction::SpellComponentCatalog;
 use holtburger_dat::file_type::SkillTable;
 use holtburger_world::spell::SpellCatalog;
 use schemars::JsonSchema;
@@ -468,4 +469,6 @@ pub trait ClientHudHook: Send + Sync {
 pub struct StaticReferenceCatalogs {
     pub spells: Arc<SpellCatalog>,
     pub skills: Arc<SkillTable>,
+    /// Optional retail component definitions for vendor restocking previews.
+    pub spell_components: Option<Arc<SpellComponentCatalog>>,
 }

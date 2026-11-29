@@ -10,6 +10,7 @@ repository.workspace = true
 holtburger-common.workspace = true
 holtburger-weenie-catalog.workspace = true
 serde.workspace = true
+schemars = { workspace = true, optional = true }
 holtburger-dat.workspace = true
 anyhow.workspace = true
 binrw.workspace = true
@@ -23,3 +24,6 @@ once_cell = "1.21.4"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[features]
+schema = ["dep:schemars"]

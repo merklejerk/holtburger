@@ -32,6 +32,7 @@ import {
 } from "../housing/housing-contract";
 import {
 	ClientVendorState,
+	vendorDraftSchema,
 	vendorRequestSchema,
 	vendorSnapshotSchema,
 } from "../inventory/vendor-state";
@@ -2686,44 +2687,39 @@ describe("ClientLifecycleSession", () => {
 			() => 0,
 			async () => new Map(),
 		);
-		const latest = () => {
-			const args = transport.invocations.at(-1)?.args;
-			if (args === undefined) throw new Error("No vendor command");
-			return vendorRequestSchema.parse(args.request);
-		};
+		const invoke = transport.invoke.bind(transport);
+		vi.spyOn(transport, "invoke").mockImplementation(async (command, args) => {
+			await invoke(command, args);
+			if (command !== "preview_client_vendor") return;
+			const draft = vendorDraftSchema.parse(args?.draft);
+			const quote = vendorFixture.preview.quote;
+			return {
+				...vendorFixture.preview,
+				draft,
+				quote: { ...quote, buys: draft.buys.length === 0 ? [] : quote.buys },
+			};
+		});
 		try {
 			transport.emit(
 				"client-vendor-approached",
 				vendorFixture.snapshot.payload,
 			);
-			model.read();
-			const opening = latest();
-			transport.emit(vendorFixture.preview.event, {
-				...vendorFixture.preview.payload,
-				sequence: opening.sequence,
-				outcome: {
-					kind: "ready",
-					quote: { ...vendorFixture.preview.payload.outcome.quote, buys: [] },
-				},
-			});
+			await vi.waitFor(() => expect(model.read()?.pending).toBe(false));
 			model.queueBuy(1000);
 			model.confirmBuyQuantity(1000, 10);
-			const candidate = latest();
-			expect(candidate.draft).toEqual({
-				vendor: 100,
-				buys: [{ item: 1000, amount: 10 }],
-				sells: [],
+			expect(transport.invocations.at(-1)).toEqual({
+				command: "preview_client_vendor",
+				args: { draft: vendorFixture.preview.draft },
 			});
-			transport.emit(vendorFixture.preview.event, {
-				...vendorFixture.preview.payload,
-				sequence: candidate.sequence,
-			});
+			await vi.waitFor(() => expect(model.read()?.pending).toBe(false));
 			expect(model.read()?.queue).toMatchObject([
 				{ name: "Food", amount: 10, total: 100 },
 			]);
 			expect(model.read()?.quote?.currencies).toHaveLength(2);
 			model.trade();
-			const submitted = latest();
+			const submitted = vendorRequestSchema.parse(
+				transport.invocations.at(-1)?.args?.request,
+			);
 			expect(transport.invocations.at(-1)?.command).toBe(
 				"submit_client_vendor",
 			);
@@ -2734,7 +2730,9 @@ describe("ClientLifecycleSession", () => {
 				sequence: submitted.sequence,
 			});
 			expect(failures).toEqual(["Purchase failed. Purchase refused"]);
-			expect(latest().draft.buys).toEqual(submitted.draft.buys);
+			expect(transport.invocations.at(-1)?.args?.draft).toEqual(
+				submitted.draft,
+			);
 			model.close();
 			transport.emit(
 				vendorFixture.snapshot.event,

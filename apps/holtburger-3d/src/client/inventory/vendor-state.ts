@@ -49,7 +49,7 @@ const vendorCategorySchema = z.enum([
 export type VendorCategory = z.infer<typeof vendorCategorySchema>;
 
 /** Core resolves whole sale quantities; display groups never cross this boundary. */
-const vendorDraftSchema = z
+export const vendorDraftSchema = z
 	.object({
 		vendor: unsigned,
 		buys: z.array(z.object({ item: unsigned, amount: quantity }).strict()),
@@ -128,31 +128,25 @@ const vendorQuoteSchema = z
 	.strict();
 
 /** A rejected candidate does not enter the committed queue. */
-export const vendorPreviewSchema = z
-	.object({
-		sequence: unsigned,
-		vendor: unsigned,
-		outcome: z.discriminatedUnion("kind", [
-			z
+export const vendorPreviewSchema = z.discriminatedUnion("kind", [
+	z
+		.object({
+			kind: z.literal("ready"),
+			draft: vendorDraftSchema,
+			quote: vendorQuoteSchema,
+			fill: z
 				.object({
-					kind: z.literal("ready"),
-					quote: vendorQuoteSchema,
-					fill: z
-						.object({
-							draft: vendorDraftSchema,
-							shortfalls: z.array(
-								z.object({ name: z.string(), quantity: unsigned }).strict(),
-							),
-							budget_reached: z.boolean(),
-						})
-						.strict()
-						.optional(),
+					shortfalls: z.array(
+						z.object({ name: z.string(), quantity: unsigned }).strict(),
+					),
+					budgetReached: z.boolean(),
 				})
-				.strict(),
-			z.object({ kind: z.literal("rejected"), reason: z.string() }).strict(),
-		]),
-	})
-	.strict();
+				.strict()
+				.optional(),
+		})
+		.strict(),
+	z.object({ kind: z.literal("rejected"), reason: z.string() }).strict(),
+]);
 
 /** Current wire phase; no frontend timer advances from selling to buying. */
 export const vendorPhaseSchema = z.enum(["selling", "buying"]);
@@ -277,7 +271,6 @@ export interface VendorView {
 }
 
 interface PendingPreview {
-	readonly sequence: number;
 	readonly draft: VendorDraft;
 	readonly reportRejection: boolean;
 	readonly fill: VendorFillOptions | undefined;
@@ -294,11 +287,11 @@ type ComponentCatalog =
 	| { readonly kind: "ready"; readonly templates: ReadonlySet<number> }
 	| { readonly kind: "failed"; readonly message: string };
 
-let nextSequence = 0;
-function sequence(): number {
-	if (nextSequence === 0xffff_ffff)
-		throw new Error("Vendor request sequence exhausted");
-	return ++nextSequence;
+let nextTradeSequence = 0;
+function tradeSequence(): number {
+	if (nextTradeSequence === 0xffff_ffff)
+		throw new Error("Vendor trade sequence exhausted");
+	return ++nextTradeSequence;
 }
 
 /** Player balance and coverage are commerce inputs; health and nearby actor facts are not. */
@@ -614,7 +607,7 @@ export class ClientVendorState {
 		if (!this.#canTrade(distance !== null, this.#queue().length)) return;
 		this.#fillFeedback = null;
 		const request = {
-			sequence: sequence(),
+			sequence: tradeSequence(),
 			draft: structuredClone(this.#draft),
 		};
 		this.#execution = {
@@ -778,7 +771,6 @@ export class ClientVendorState {
 			performance.now() + CLIENT_TUNING.vendor.previewTimeoutMs;
 		this.#retirePreview();
 		const pending: PendingPreview = {
-			sequence: sequence(),
 			draft,
 			reportRejection,
 			fill,
@@ -798,19 +790,58 @@ export class ClientVendorState {
 		};
 		this.#preview = pending;
 		this.#syncView();
-		void this.session
-			.previewVendor(
-				{ sequence: pending.sequence, draft: pending.draft },
-				pending.fill,
-			)
-			.catch((error: unknown) => {
-				if (this.#preview !== pending || this.#disposed) return;
+		void this.session.previewVendor(draft, fill).then(
+			(outcome) => this.#acceptPreview(pending, outcome),
+			(error: unknown) => {
+				if (this.#preview !== pending) return;
 				this.#retirePreview();
 				this.#problem = `Vendor preview failed: ${String(error)}`;
 				this.#collectArtwork();
 				this.#syncView();
 				if (reportRejection) this.reportFailure(this.#problem);
-			});
+			},
+		);
+	}
+
+	#acceptPreview(pending: PendingPreview, outcome: VendorPreview): void {
+		if (this.#preview !== pending) return;
+		this.#retirePreview();
+		if (outcome.kind === "rejected") {
+			if (pending.reportRejection) this.reportFailure(outcome.reason);
+			else this.#problem = outcome.reason;
+		} else if (
+			outcome.draft.vendor !== pending.draft.vendor ||
+			(pending.fill === undefined) !== (outcome.fill === undefined)
+		) {
+			this.reportFailure(
+				"The vendor returned a preview for a different request.",
+			);
+		} else {
+			const { draft, quote, fill } = outcome;
+			if (fill !== undefined) {
+				for (const line of draft.buys) {
+					const offer = this.#catalog.get(line.item);
+					if (offer !== undefined) this.#purchases.set(line.item, offer);
+				}
+				const messages = [];
+				if (fill.shortfalls.length > 0)
+					messages.push(
+						`Still needed: ${fill.shortfalls.map(({ name, quantity }) => `${quantity.toLocaleString()} ${name}`).join(", ")}.`,
+					);
+				if (fill.budgetReached)
+					messages.push("The next component would exceed the pyreal budget.");
+				if (messages.length === 0 && equal(draft, pending.draft))
+					messages.push("No component purchases needed.");
+				this.#fillFeedback = messages.length === 0 ? null : messages.join(" ");
+			} else if (pending.draft !== this.#draft) {
+				this.#fillFeedback = null;
+			}
+			this.#draft = draft;
+			this.#quote = quote;
+			this.#problem = null;
+		}
+		this.#syncCurrencyArtwork();
+		this.#syncView();
 	}
 
 	#replaceSnapshot(snapshot: VendorSnapshot): void {
@@ -929,56 +960,7 @@ export class ClientVendorState {
 			this.#replaceSnapshot(event.vendor);
 		} else if (event.type === "vendor-snapshot")
 			this.#replaceSnapshot(event.vendor);
-		else if (event.type === "vendor-preview") {
-			const pending = this.#preview;
-			if (
-				pending === null ||
-				event.result.sequence !== pending.sequence ||
-				event.result.vendor !== this.#draft?.vendor
-			)
-				return;
-			this.#retirePreview();
-			const { outcome } = event.result;
-			if (
-				outcome.kind === "ready" &&
-				(pending.fill === undefined) !== (outcome.fill === undefined)
-			) {
-				this.reportFailure(
-					pending.fill === undefined
-						? "The vendor returned an unexpected restock preview."
-						: "Fill Components did not return a restock preview.",
-				);
-			} else if (outcome.kind === "ready") {
-				const fill = outcome.fill;
-				if (fill !== undefined) {
-					for (const line of fill.draft.buys) {
-						const offer = this.#catalog.get(line.item);
-						if (offer !== undefined) this.#purchases.set(line.item, offer);
-					}
-					const messages = [];
-					if (fill.shortfalls.length > 0)
-						messages.push(
-							`Still needed: ${fill.shortfalls.map(({ name, quantity }) => `${quantity.toLocaleString()} ${name}`).join(", ")}.`,
-						);
-					if (fill.budget_reached)
-						messages.push("The next component would exceed the pyreal budget.");
-					if (messages.length === 0 && equal(fill.draft, pending.draft))
-						messages.push("No component purchases needed.");
-					this.#fillFeedback =
-						messages.length === 0 ? null : messages.join(" ");
-				} else if (pending.draft !== this.#draft) {
-					this.#fillFeedback = null;
-				}
-				this.#draft = fill?.draft ?? pending.draft;
-				this.#quote = outcome.quote;
-				this.#problem = null;
-			} else {
-				if (pending.reportRejection) this.reportFailure(outcome.reason);
-				else this.#problem = outcome.reason;
-			}
-			this.#syncCurrencyArtwork();
-			this.#syncView();
-		} else if (event.type === "vendor-phase" && this.#execution !== null) {
+		else if (event.type === "vendor-phase" && this.#execution !== null) {
 			this.#execution.phase = event.phase;
 			this.#syncView();
 		} else if (

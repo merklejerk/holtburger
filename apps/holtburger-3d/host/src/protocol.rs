@@ -22,7 +22,7 @@ use crate::shared_host_content::{
 };
 
 /// Current sidecar protocol version.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 /// Maximum encoded MessagePack payload, excluding the four-byte length prefix.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Bounded writer queue. Producers block at capacity; no event is silently discarded.
@@ -150,7 +150,6 @@ pub enum HostEvent {
     ClientVendorApproached(crate::client_vendor::ClientVendorSnapshot),
     ClientVendorSnapshot(Option<crate::client_vendor::ClientVendorSnapshot>),
     ClientTradeSnapshot(holtburger_core::client::trade::TradeSnapshot),
-    ClientVendorPreview(holtburger_core::client::vendor_transaction::VendorPreviewResult),
     ClientHousingPaymentPreview(holtburger_core::client::housing_payment::HousingPreviewResult),
     ClientHousingPaymentFinished(holtburger_core::client::housing_execution::HousingPaymentResult),
     ClientHousingManagementFinished(
@@ -639,9 +638,6 @@ impl ClientEventSink for StdioEventSink {
             }
             crate::client_projection::ClientHostEvent::VendorSnapshot(snapshot) => {
                 HostEvent::ClientVendorSnapshot(snapshot)
-            }
-            crate::client_projection::ClientHostEvent::VendorPreview(result) => {
-                HostEvent::ClientVendorPreview(result)
             }
             crate::client_projection::ClientHostEvent::HousingPaymentPreview(result) => {
                 HostEvent::ClientHousingPaymentPreview(result)

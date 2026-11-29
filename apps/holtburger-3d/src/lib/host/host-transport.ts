@@ -30,7 +30,6 @@ import type {
 } from "../../client/character/barber-state";
 import type {
 	VendorSnapshot,
-	VendorPreview,
 	VendorResult,
 	VendorPhase,
 } from "../../client/inventory/vendor-state";
@@ -302,7 +301,6 @@ const CLIENT_HOST_EVENT_NAMES = [
 	"client-trade-snapshot",
 	"client-barber-updated",
 	"client-barber-preview",
-	"client-vendor-preview",
 	"client-vendor-result",
 	"client-vendor-phase",
 	"client-salvage-preview",
@@ -426,7 +424,6 @@ export interface HostEventPayloadMap {
 	"client-trade-snapshot": TradeSnapshot;
 	"client-barber-updated": BarberSnapshot;
 	"client-barber-preview": BarberPreview;
-	"client-vendor-preview": VendorPreview;
 	"client-vendor-result": VendorResult;
 	"client-vendor-phase": VendorPhase;
 	"client-salvage-preview": SalvagePreviewResult;

@@ -31,6 +31,7 @@ aide = { version = "0.15.1", features = ["axum", "axum-json", "axum-query", "axu
 futures-util = { version = "0.3.34", optional = true }
 
 [dev-dependencies]
+holtburger-content.workspace = true
 holtburger-core = { workspace = true, features = ["schema", "test-support"] }
 reqwest.workspace = true
 tempfile.workspace = true

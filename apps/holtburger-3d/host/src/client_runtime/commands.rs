@@ -454,7 +454,7 @@ pub enum ClientHostCommand {
     },
     /// Evaluate a candidate vendor draft using shared world semantics.
     PreviewClientVendor {
-        request: holtburger_core::client::vendor_transaction::VendorTradeRequest,
+        draft: holtburger_world::vendor::VendorDraft,
         fill: Option<holtburger_core::client::vendor_transaction::VendorFillOptions>,
     },
     /// Read the active character's component targets and owned stock.

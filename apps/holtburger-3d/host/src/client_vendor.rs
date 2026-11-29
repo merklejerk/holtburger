@@ -156,15 +156,14 @@ mod tests {
         ItemType, PropertyInt, PropertyString, WorldObjectPropertyAccessorsMut,
     };
     use holtburger_core::client::vendor_transaction::{
-        VendorPreviewOutcome, VendorPreviewResult, VendorTradeOutcome, VendorTradePhase,
-        VendorTradeResult,
+        VendorPreviewOutcome, VendorTradeOutcome, VendorTradePhase, VendorTradeResult,
     };
     use holtburger_core::{BusyOperationKind, ClientViewEvent};
     use holtburger_protocol::messages::object::messages::description::PublicWeenieDescription;
     use holtburger_protocol::messages::trade::events::VendorItemEventData;
     use holtburger_world::vendor::{
-        CoreVendorItem, VendorCurrencyQuote, VendorDraftQuote, VendorLineQuote, VendorState,
-        VendorValueLimits,
+        CoreVendorItem, VendorCurrencyQuote, VendorDraft, VendorDraftQuote, VendorLineQuote,
+        VendorPurchase, VendorState, VendorValueLimits,
     };
 
     #[test]
@@ -256,6 +255,25 @@ mod tests {
             ],
             affordable: true,
         };
+        let preview = VendorPreviewOutcome::Ready {
+            draft: VendorDraft {
+                vendor: Guid(100),
+                buys: vec![VendorPurchase {
+                    item: Guid(1000),
+                    amount: 10,
+                }],
+                sells: vec![],
+            },
+            quote,
+            fill: None,
+        };
+        let crate::protocol::HostResponse::Json(reply) =
+            crate::protocol::encode_json(preview).unwrap()
+        else {
+            panic!("expected a JSON preview reply");
+        };
+        assert_eq!(reply, fixture["preview"]);
+
         for (name, source) in [
             (
                 "approached",
@@ -268,14 +286,6 @@ mod tests {
                 ClientViewEvent::VendorStateUpdated {
                     vendor: Some(vendor),
                 },
-            ),
-            (
-                "preview",
-                ClientViewEvent::VendorDraftPreview(VendorPreviewResult {
-                    sequence: 7,
-                    vendor: Guid(100),
-                    outcome: VendorPreviewOutcome::Ready { quote, fill: None },
-                }),
             ),
             (
                 "phase",

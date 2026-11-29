@@ -27,29 +27,25 @@
 		}
 	},
 	"preview": {
-		"event": "client-vendor-preview",
-		"payload": {
-			"sequence": 7,
+		"kind": "ready",
+		"draft": {
 			"vendor": 100,
-			"outcome": {
-				"kind": "ready",
-				"quote": {
-					"buys": [
-						{ "item": 1000, "amount": 10, "total": 100, "merge_key": 42 }
-					],
-					"sells": [],
-					"currencies": [
-						{ "wcid": 999, "name": "Tokens", "current": 500, "projected": 400 },
-						{
-							"wcid": 273,
-							"name": "Pyreals",
-							"current": 3000,
-							"projected": 3000
-						}
-					],
-					"affordable": true
+			"buys": [{ "item": 1000, "amount": 10 }],
+			"sells": []
+		},
+		"quote": {
+			"buys": [{ "item": 1000, "amount": 10, "total": 100, "merge_key": 42 }],
+			"sells": [],
+			"currencies": [
+				{ "wcid": 999, "name": "Tokens", "current": 500, "projected": 400 },
+				{
+					"wcid": 273,
+					"name": "Pyreals",
+					"current": 3000,
+					"projected": 3000
 				}
-			}
+			],
+			"affordable": true
 		}
 	},
 	"phase": { "event": "client-vendor-phase", "payload": "buying" },

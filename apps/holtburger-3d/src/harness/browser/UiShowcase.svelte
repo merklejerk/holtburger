@@ -567,6 +567,10 @@
 		});
 	}
 
+	const vendorFixture = createVendorFixture({
+		emit: emitInteractionEvent,
+		baseline: emitInteractionBaseline,
+	});
 	let spellInspectionRevision = 1;
 	const interactionLifecycle = new ClientLifecycleSession({
 		listen: async (event, handler) => {
@@ -577,6 +581,8 @@
 		},
 		invoke: async (command, args) => {
 			interactionCommands.push({ command, args });
+			if (command === "preview_client_vendor")
+				return vendorFixture.preview(args?.draft, args?.fill);
 			if (command === "query_client_spell_inspection") {
 				const { query } = z
 					.object({
@@ -1457,11 +1463,6 @@
 			},
 		);
 
-		const vendorFixture = createVendorFixture({
-			emit: emitInteractionEvent,
-			baseline: emitInteractionBaseline,
-			commands: interactionCommands,
-		});
 		const tradeFixture = createTradeFixture({
 			emit: emitInteractionEvent,
 			baseline: emitInteractionBaseline,
@@ -1604,12 +1605,6 @@
 			} else if (panel === "vendor") {
 				vendorFixture.begin();
 				await vendorFixture.settle();
-				vendorFixture.reply({
-					buys: [],
-					sells: [],
-					currencies: vendorFixture.currencies,
-					affordable: true,
-				});
 			} else if (panel === "trade") {
 				tradeFixture.begin();
 				tradeFixture.register();

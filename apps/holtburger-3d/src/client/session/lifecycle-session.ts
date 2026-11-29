@@ -124,11 +124,13 @@ import {
 	vendorRequestSchema,
 	vendorSnapshotSchema,
 	vendorApproachedSchema,
+	vendorDraftSchema,
 	vendorPreviewSchema,
 	vendorResultSchema,
 	vendorPhaseSchema,
 	type VendorRequest,
 	type VendorSnapshot,
+	type VendorDraft,
 	type VendorPreview,
 	type VendorResult,
 	type VendorPhase,
@@ -413,7 +415,6 @@ type ClientEventName = Extract<
 	| "client-trade-snapshot"
 	| "client-barber-updated"
 	| "client-barber-preview"
-	| "client-vendor-preview"
 	| "client-vendor-result"
 	| "client-vendor-phase"
 	| "client-death-locations"
@@ -578,7 +579,6 @@ export type ClientLifecycleSessionEvent =
 	| { readonly type: "trade-snapshot"; readonly trade: TradeSnapshot }
 	| { readonly type: "barber-updated"; readonly barber: BarberSnapshot }
 	| { readonly type: "barber-preview"; readonly result: BarberPreview }
-	| { readonly type: "vendor-preview"; readonly result: VendorPreview }
 	| { readonly type: "vendor-result"; readonly result: VendorResult }
 	| { readonly type: "vendor-phase"; readonly phase: VendorPhase }
 	| {
@@ -1242,15 +1242,17 @@ export class ClientLifecycleSession {
 	}
 
 	async previewVendor(
-		request: VendorRequest,
+		draft: VendorDraft,
 		fill?: VendorFillOptions,
-	): Promise<void> {
-		await this.#transport.invoke("preview_client_vendor", {
-			request: vendorRequestSchema.parse(request),
-			...(fill === undefined
-				? {}
-				: { fill: vendorFillOptionsSchema.parse(fill) }),
-		});
+	): Promise<VendorPreview> {
+		return vendorPreviewSchema.parse(
+			await this.#transport.invoke("preview_client_vendor", {
+				draft: vendorDraftSchema.parse(draft),
+				...(fill === undefined
+					? {}
+					: { fill: vendorFillOptionsSchema.parse(fill) }),
+			}),
+		);
 	}
 
 	async componentTargets(character: number): Promise<ComponentTargetSnapshot> {
@@ -2124,12 +2126,6 @@ export class ClientLifecycleSession {
 					this.#emit({
 						type: "vendor-snapshot",
 						vendor: this.#character.vendor,
-					});
-				}),
-				await listen("client-vendor-preview", (payload) => {
-					this.#emit({
-						type: "vendor-preview",
-						result: vendorPreviewSchema.parse(payload),
 					});
 				}),
 				await listen("client-vendor-result", (payload) => {

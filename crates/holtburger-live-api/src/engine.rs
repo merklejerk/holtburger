@@ -36,7 +36,7 @@ use holtburger_world::state::allegiance::AllegianceMember;
 use holtburger_world::state::squelch::SquelchScope;
 use holtburger_world::state::storage::{PackEntryKind, StorageSlot};
 use holtburger_world::stats::VitalType;
-use holtburger_world::vendor::{VendorDraft, VendorPurchase};
+use holtburger_world::vendor::VendorDraft;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -67,8 +67,8 @@ use crate::types::{
     RestPostureSpec, SelectionView, SelfView, SkillDefinitionView, SocialView,
     SpellCastReadinessView, SpellCastingRouteView, SpellDefinitionView, SpellFormulaPreview,
     SpellInspectionPreview, SpellbookView, SphereSweepPreview, SquelchCharacterView,
-    SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView, VendorTradeSpec, VendorView,
-    WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView, to_camel_json,
+    SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView, VendorView, WaitPolicy,
+    WaitUntil, WaypointView, WeaponProfileView, WorldCellsView, to_camel_json,
 };
 
 /// Live metadata snapshot pushed whenever lifecycle, world, or character changes (e.g., for discovery).
@@ -79,6 +79,8 @@ pub struct DiscoveryMetadataSnapshot {
     pub account: String,
     pub character: Option<String>,
 }
+
+const VENDOR_FILL_CAPABILITY: &str = "content.spell-components";
 
 /// Configuration for building a `LiveApiEngine`.
 pub struct LiveApiEngineConfig {
@@ -204,9 +206,12 @@ impl LiveApiEngine {
             "core.social".into(),
             "core.movement".into(),
         ];
-        if self.inner.catalogs.is_some() {
+        if let Some(catalogs) = &self.inner.catalogs {
             caps.push("content.spells".into());
             caps.push("content.skills".into());
+            if catalogs.spell_components.is_some() {
+                caps.push(VENDOR_FILL_CAPABILITY.into());
+            }
         }
         if self.inner.ui.is_some() {
             caps.push("ui.selection".into());
@@ -928,19 +933,34 @@ impl LiveApiEngine {
                     &eval,
                 )))
             }
-            ApiPreviewRequest::Vendor { trade } => {
-                let req = VendorTradeRequest {
-                    sequence: 0,
-                    draft: into_vendor_draft(trade),
-                };
-                let result = self
+            ApiPreviewRequest::Vendor { trade, fill } => {
+                let draft = VendorDraft::from(trade);
+                let vendor = draft.vendor;
+                let fill = fill
+                    .map(|options| {
+                        let catalog = self
+                            .inner
+                            .catalogs
+                            .as_ref()
+                            .and_then(|catalogs| catalogs.spell_components.clone())
+                            .ok_or_else(|| ApiError::unsupported(VENDOR_FILL_CAPABILITY))?;
+                        Ok::<_, ApiError>((catalog, options))
+                    })
+                    .transpose()?;
+                let outcome = self
                     .inner
                     .handle
-                    .read(move |ctx| ctx.preview_vendor_trade(req))
+                    .read(move |ctx| {
+                        ctx.preview_vendor_trade(
+                            draft,
+                            fill.as_ref()
+                                .map(|(catalog, options)| (catalog.as_ref(), options)),
+                        )
+                    })
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))?;
                 Ok(ApiPreviewResponse::Vendor(project_vendor_preview_result(
-                    &result,
+                    vendor, outcome,
                 )))
             }
             ApiPreviewRequest::SpellInspection { spell_id } => {
@@ -2210,7 +2230,7 @@ impl LiveApiEngine {
             ApiCommand::Trade { action } => ClientCommand::Trade(action),
             ApiCommand::VendorTrade { trade } => ClientCommand::VendorTrade(VendorTradeRequest {
                 sequence: self.next_seq(),
-                draft: into_vendor_draft(trade),
+                draft: trade.into(),
             }),
             ApiCommand::Steer { request } => ClientCommand::StartLocalSteering(request),
             ApiCommand::StopMovement => ClientCommand::StopLocalSteering,
@@ -2755,21 +2775,6 @@ fn from_core_height(height: AttackHeight) -> AttackHeightSpec {
         AttackHeight::Low => AttackHeightSpec::Low,
         AttackHeight::Medium => AttackHeightSpec::Medium,
         AttackHeight::High => AttackHeightSpec::High,
-    }
-}
-
-fn into_vendor_draft(trade: VendorTradeSpec) -> VendorDraft {
-    VendorDraft {
-        vendor: trade.vendor,
-        buys: trade
-            .buys
-            .into_iter()
-            .map(|line| VendorPurchase {
-                item: line.item,
-                amount: line.amount,
-            })
-            .collect(),
-        sells: trade.sells,
     }
 }
 

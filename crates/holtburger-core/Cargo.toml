@@ -40,5 +40,5 @@ serde_json.workspace = true
 [features]
 # Diagnostic capture/replay is excluded from ordinary clients.
 runtime-fixture = []
-schema = ["dep:schemars", "holtburger-common/schema"]
+schema = ["dep:schemars", "holtburger-common/schema", "holtburger-content/schema"]
 test-support = ["holtburger-world/test-support"]

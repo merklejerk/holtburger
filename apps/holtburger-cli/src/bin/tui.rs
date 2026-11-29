@@ -21,12 +21,10 @@ use holtburger_core::{
     ActionResultReason, ClientCommand, ClientRuntime, ClientRuntimeBuilder, ClientState,
     ClientViewEvent,
 };
-use holtburger_dat::file_type::SkillTable;
 use holtburger_live_api::StaticReferenceCatalogs;
 use holtburger_protocol::errors::CharacterError;
 use holtburger_scripting::{ScriptFetchAllowedHost, ScriptFetchPolicy, ScriptHostConfig};
 use holtburger_world::RuntimeBodyResetCause;
-use holtburger_world::spell::SpellCatalog;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::fs::File;
 use std::io::{self, Write};
@@ -45,8 +43,7 @@ struct BootstrappedClient {
     client_task_handle: tokio::task::JoinHandle<ClientTaskResult>,
     initial_events: Vec<ClientViewEvent>,
     character_gen_catalog: Arc<CharacterGenCatalog>,
-    spell_catalog: Arc<SpellCatalog>,
-    skill_table: Arc<SkillTable>,
+    catalogs: StaticReferenceCatalogs,
 }
 
 /// The authority's retained terminal value survives the spawned runtime's destruction.
@@ -731,8 +728,7 @@ async fn finalize_bootstrap_outcome(
     server_event_rx: tokio::sync::broadcast::Receiver<ClientViewEvent>,
     client_task_handle: tokio::task::JoinHandle<ClientTaskResult>,
     character_gen_catalog: Arc<CharacterGenCatalog>,
-    spell_catalog: Arc<SpellCatalog>,
-    skill_table: Arc<SkillTable>,
+    catalogs: StaticReferenceCatalogs,
 ) -> BootstrapOutcome {
     match outcome {
         BootstrapEventOutcome::Ready { initial_events } => {
@@ -742,8 +738,7 @@ async fn finalize_bootstrap_outcome(
                 client_task_handle,
                 initial_events,
                 character_gen_catalog,
-                spell_catalog,
-                skill_table,
+                catalogs,
             })
         }
         BootstrapEventOutcome::Failed(failure) => {
@@ -761,8 +756,19 @@ async fn bootstrap_once(args: &Args, host: &str, port: u16) -> Result<BootstrapO
     let character_gen_catalog = Arc::new(content.bootstrap.read_character_gen_catalog()?);
 
     let mut client = builder.connect().await?;
-    let spell_catalog = Arc::clone(&client.world.spell_catalog);
-    let skill_table = Arc::clone(&client.world.skill_table);
+    let catalogs = StaticReferenceCatalogs {
+        spells: Arc::clone(&client.world.spell_catalog),
+        skills: Arc::clone(&client.world.skill_table),
+        spell_components: match holtburger_content::spells::optional_spell_components(
+            &content.bootstrap,
+        ) {
+            Ok(catalog) => catalog.map(Arc::new),
+            Err(error) => {
+                log::warn!("Component restocking catalog unavailable: {error:#}");
+                None
+            }
+        },
+    };
 
     apply_capture_path(&mut client, args.capture.as_ref());
 
@@ -801,8 +807,7 @@ async fn bootstrap_once(args: &Args, host: &str, port: u16) -> Result<BootstrapO
                                 server_event_rx,
                                 client_task_handle,
                                 Arc::clone(&character_gen_catalog),
-                                Arc::clone(&spell_catalog),
-                                Arc::clone(&skill_table),
+                                catalogs,
                             ).await);
                         }
                     }
@@ -943,8 +948,7 @@ async fn run() -> Result<()> {
         client_task_handle,
         initial_events,
         character_gen_catalog,
-        spell_catalog,
-        skill_table,
+        catalogs,
     } = match bootstrap_client(&args, &host, port, &mut local_log_rx).await {
         Ok(ready) => ready,
         Err(e) => {
@@ -954,15 +958,8 @@ async fn run() -> Result<()> {
     };
 
     let live_api_port = live_api_server_port_from_args(&args);
-    let mut live_api = mount_tui_live_api(
-        runtime_handle.clone(),
-        StaticReferenceCatalogs {
-            spells: Arc::clone(&spell_catalog),
-            skills: Arc::clone(&skill_table),
-        },
-        live_api_port,
-    )
-    .await?;
+    let mut live_api =
+        mount_tui_live_api(runtime_handle.clone(), catalogs.clone(), live_api_port).await?;
 
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -982,8 +979,8 @@ async fn run() -> Result<()> {
         world_name: String::new(),
         server_time: None,
         character_gen_catalog: Some(character_gen_catalog),
-        spell_catalog: Some(spell_catalog),
-        skill_table: Some(skill_table),
+        spell_catalog: Some(catalogs.spells),
+        skill_table: Some(catalogs.skills),
         quit_on_disconnect: args.quit_on_disconnect,
         disconnect_reason: None,
         pending_exit_message: None,

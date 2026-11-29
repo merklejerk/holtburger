@@ -33,7 +33,7 @@ import type {
 /** Must match the Rust sidecar's encoded payload ceiling. */
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 /** Version negotiated before any command is accepted. */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 interface WritableStreamLike {
 	write(chunk: Uint8Array): boolean;

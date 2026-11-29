@@ -1356,8 +1356,6 @@ pub enum ClientViewEvent {
     },
     /// Terminal vendor receipt used to retire fulfilled draft sources.
     VendorTradeFinished(crate::client::vendor_transaction::VendorTradeResult),
-    /// Shared quote for a candidate vendor draft.
-    VendorDraftPreview(crate::client::vendor_transaction::VendorPreviewResult),
     /// Candidate housing quote; no inventory is transferred or reserved.
     HousingPaymentPreview(crate::client::housing_payment::HousingPreviewResult),
     /// Payment fulfillment or bounded uncertainty, correlated to its local submission.
@@ -1653,11 +1651,6 @@ pub enum ClientCommand {
     SubmitProgression(crate::client::progression::ClientProgressionQuote),
     /// Execute an optional sale followed by an optional purchase under one busy owner.
     VendorTrade(crate::client::vendor_transaction::VendorTradeRequest),
-    /// Evaluate a draft without changing inventory or sending a server action.
-    PreviewVendorTrade {
-        request: crate::client::vendor_transaction::VendorTradeRequest,
-        fill: Option<crate::client::vendor_transaction::VendorFill>,
-    },
     /// Evaluate or auto-fill a housing draft without submitting payment.
     PreviewHousingPayment(crate::client::housing_payment::HousingPreviewRequest),
     /// Submit reviewed housing consumption through the shared mutation owner.

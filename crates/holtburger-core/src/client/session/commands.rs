@@ -513,10 +513,6 @@ impl ClientRuntime {
                 Ok(())
             }
             ClientCommand::Trade(request) => self.submit_trade(request).await,
-            ClientCommand::PreviewVendorTrade { request, fill } => {
-                self.preview_vendor_trade(request, fill.as_ref());
-                Ok(())
-            }
             ClientCommand::QuerySpellInspection(query) => {
                 self.query_spell_inspection(query);
                 Ok(())

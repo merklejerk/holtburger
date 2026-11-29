@@ -265,7 +265,7 @@ impl GameState {
     fn log_command_help_overview(&mut self) {
         self.chat.log(
             ChatMessageTags::system(),
-            "Available commands: /?, /help, /version, /quit, /exit, /clear, /combat, /lie, /sit, /kneel, /stand, /scoot, /ls, /lifestone, /arena, /mp, /pkl, /hq, /swear, /unswear, /permit, /unpermit, /corpse, /corpses, /consent, /die, /rip, /logopolis, /script, /scripts, /run, /unrun, /t, /tell, /r, /reply, /g, /guild, /p, /party, /create-party, /invite, /promote, /leave, /uninvite, /options, /option"
+            "Available commands: /?, /help, /version, /quit, /exit, /clear, /combat, /lie, /sit, /kneel, /stand, /scoot, /ls, /lifestone, /arena, /mp, /pkl, /hq, /swear, /unswear, /permit, /unpermit, /corpse, /corpses, /consent, /die, /rip, /logopolis, /script, /scripts, /run, /unrun, /t, /tell, /r, /reply, /g, /guild, /p, /party, /create-party, /invite, /promote, /leave, /uninvite, /options, /option, /fillcomps"
                 .to_string(),
         );
         self.chat.log(
@@ -360,6 +360,11 @@ impl GameState {
                 "Attempt to swear allegiance to the named player.".to_string(),
             ],
             "death" => super::corpse::death_help(),
+            "fillcomps" => vec![
+                super::fill_components::FILL_COMPONENTS_USAGE.into(),
+                "Preview component purchases at the open vendor and confirm to buy.".into(),
+                "Use /fillcomps clear to clear your saved targets without a vendor.".into(),
+            ],
             "permit" => vec![
                 "Usage: /permit <PLAYER>".to_string(),
                 "Grant corpse-looting permission to the named player.".to_string(),
@@ -729,6 +734,10 @@ impl GameState {
         };
         let command = normalized_command.as_ref();
         let mut result = UpdateResult::new();
+
+        if let Some(result) = self.handle_fill_components_command(submitted_command) {
+            return result;
+        }
 
         match super::recall::parse_recall_command(submitted_command) {
             Ok(Some(destination)) => {

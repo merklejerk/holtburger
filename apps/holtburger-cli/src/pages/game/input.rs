@@ -1,5 +1,6 @@
 mod commands;
 mod corpse;
+mod fill_components;
 mod recall;
 
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent};

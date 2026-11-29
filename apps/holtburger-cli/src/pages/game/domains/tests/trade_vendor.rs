@@ -223,3 +223,126 @@ fn clear_vendor_clears_trade_panel_vendor_state() {
     assert!(state.view.vendor.is_none());
     assert!(result.redraw_requested());
 }
+
+#[test]
+fn component_fill_requires_confirmation_and_drops_replies_from_a_reopened_shop() {
+    use crate::component_restock::{ComponentReply, ComponentRequest};
+    use holtburger_core::client::vendor_transaction::{VendorFillDetails, VendorPreviewOutcome};
+    use holtburger_world::vendor::{
+        VendorCurrencyQuote, VendorDraft, VendorDraftQuote, VendorLineQuote, VendorPurchase,
+    };
+
+    let character = Guid(0x5000_0001);
+    let vendor = Guid(0x6000_0001);
+    let item = Guid(0x7000_0001);
+    let mut state = GameState::new(character, "Player".into(), "World".into());
+    let approached = ClientViewEvent::VendorApproached {
+        vendor: VendorState {
+            vendor_guid: vendor,
+            items: vec![],
+            buy_multiplier: 1.0,
+            sell_multiplier: 1.0,
+            merchandise_item_types: 0,
+            value_limits: Default::default(),
+            alternate_currency_wcid: 0,
+            alternate_currency_amount: 0,
+            alternate_currency_name: String::new(),
+        },
+    };
+    state.handle_view_event(approached.clone());
+    let draft = VendorDraft {
+        vendor,
+        buys: vec![VendorPurchase { item, amount: 2 }],
+        sells: vec![],
+    };
+    let reply_for = |state: &mut GameState| {
+        let ComponentRequest::Preview { ticket, .. } = state
+            .request_component_fill(character, Default::default())
+            .unwrap()
+        else {
+            panic!("expected a component preview request");
+        };
+        ComponentReply::Preview {
+            character,
+            vendor,
+            ticket,
+            result: Ok(VendorPreviewOutcome::Ready {
+                draft: draft.clone(),
+                quote: VendorDraftQuote {
+                    buys: vec![VendorLineQuote {
+                        item,
+                        amount: 2,
+                        total: 20,
+                        merge_key: None,
+                    }],
+                    sells: vec![],
+                    currencies: vec![VendorCurrencyQuote {
+                        wcid: 273,
+                        name: "Pyreals".into(),
+                        current: 100,
+                        projected: 80,
+                    }],
+                    affordable: true,
+                },
+                fill: Some(VendorFillDetails {
+                    shortfalls: vec![],
+                    budget_reached: false,
+                }),
+            }),
+        }
+    };
+
+    let stale = reply_for(&mut state);
+    state.handle_view_event(approached.clone());
+    assert!(state.handle_component_reply(stale).commands.is_empty());
+    assert!(state.view.local_confirmation.is_none());
+
+    let reply = reply_for(&mut state);
+    assert!(state.handle_component_reply(reply).commands.is_empty());
+    assert!(
+        state
+            .view
+            .local_confirmation
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("20 Pyreals")
+    );
+    assert!(
+        state
+            .handle_action(AppUiAction::DismissLocalConfirmation.into())
+            .unwrap()
+            .commands
+            .is_empty()
+    );
+    assert!(state.view.local_confirmation.is_none());
+
+    let reply = reply_for(&mut state);
+    state.handle_component_reply(reply);
+    state.handle_view_event(approached.clone());
+    assert!(state.view.local_confirmation.is_none());
+
+    let reply = reply_for(&mut state);
+    state.handle_component_reply(reply);
+    let ClientViewEvent::VendorApproached { mut vendor } = approached else {
+        unreachable!()
+    };
+    vendor.buy_multiplier *= 2.0;
+    state.handle_view_event(ClientViewEvent::VendorStateUpdated {
+        vendor: Some(vendor),
+    });
+    assert!(state.view.local_confirmation.is_none());
+
+    let reply = reply_for(&mut state);
+    state.handle_component_reply(reply);
+    let accepted = state
+        .handle_action(AppUiAction::ConfirmLocalConfirmation.into())
+        .unwrap();
+    let [action] = accepted.actions.as_slice() else {
+        panic!("expected confirmation to release one action");
+    };
+    assert!(matches!(
+        state.handle_action(action.clone()).unwrap().commands.as_slice(),
+        [ClientCommand::VendorTrade(request)] if request.draft == draft
+    ));
+}

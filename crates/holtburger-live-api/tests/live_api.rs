@@ -134,9 +134,7 @@ fn spawn_synthetic_client() -> SyntheticFixture {
     spawn_synthetic_client_with(|_| {})
 }
 
-fn spawn_synthetic_client_with(
-    prepare: impl FnOnce(&mut holtburger_world::WorldState),
-) -> SyntheticFixture {
+fn spawn_synthetic_client_with(prepare: impl FnOnce(&mut ClientRuntime)) -> SyntheticFixture {
     let mut client = ClientRuntime::synthetic_in_world("test_account", Some("Coldeve".into()));
     let player_guid = Guid(0x5000_0001);
     let mob_guid = Guid(0x8000_0042);
@@ -175,8 +173,8 @@ fn spawn_synthetic_client_with(
             .strings
             .insert(PropertyString::Name, "Drudge Skulker".into());
         world.entities.insert(mob);
-        prepare(world);
     }
+    prepare(&mut client);
 
     let handle = client.create_handle();
     let event_tx = client.view_event_sender();
@@ -205,8 +203,10 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
     const VENDOR: Guid = Guid(100);
     const OFFER: Guid = Guid(101);
     const SCARAB: u32 = 689;
-    let fixture = spawn_synthetic_client_with(|world| {
-        let player = world.player.guid;
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "TestBot", WorldPosition::default());
+        let world = client.world_mut();
         world
             .player_entity_mut()
             .unwrap()
@@ -244,17 +244,13 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
             alternate_currency_name: String::new(),
         });
     });
-    let make_server = |spell_components| {
+    let make_server = |catalogs| {
         start_server(
             fixture.handle.clone(),
             LiveApiServerConfig {
                 client_kind: "h3d",
                 port: 0,
-                catalogs: Some(StaticReferenceCatalogs {
-                    spells: Arc::default(),
-                    skills: Arc::default(),
-                    spell_components,
-                }),
+                catalogs,
                 ui: None,
                 hud: None,
                 discovery_dir: None,
@@ -276,28 +272,32 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
             .unwrap();
         (response.status(), response.json::<Value>().await.unwrap())
     };
-    let server = make_server(None).await.unwrap();
-    let (_, unsupported) = preview(&server, Some(json!({}))).await;
+    let without_catalog = make_server(None).await.unwrap();
+    let (_, unsupported) = preview(&without_catalog, Some(json!({}))).await;
     assert_eq!(unsupported["code"], "unsupported_capability");
-    let (status, plain) = preview(&server, None).await;
+    let (status, plain) = preview(&without_catalog, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(plain["sequence"], 0);
     assert_eq!(plain["outcome"]["kind"], "ready");
     assert!(plain["outcome"].get("fill").is_none());
     assert!(plain["outcome"].get("draft").is_none());
 
-    let server = make_server(Some(Arc::new(
-        [(
-            1,
-            ComponentDefinition {
-                wcid: Some(SCARAB),
-                name: "Iron Scarab".into(),
-                icon: 0,
-                category: Some(SpellComponentCategory::Scarab),
-            },
-        )]
-        .into(),
-    )))
+    let server = make_server(Some(StaticReferenceCatalogs {
+        spells: Arc::default(),
+        skills: Arc::default(),
+        spell_components: Arc::new(
+            [(
+                1,
+                ComponentDefinition {
+                    wcid: Some(SCARAB),
+                    name: "Iron Scarab".into(),
+                    icon: 0,
+                    category: Some(SpellComponentCategory::Scarab),
+                },
+            )]
+            .into(),
+        ),
+    }))
     .await
     .unwrap();
     let info: Value = http
@@ -341,6 +341,55 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
         limited["outcome"]["quote"]["currencies"][0]["current"],
         3000
     );
+    let read_targets = async |server: &LiveApiServerHandle| {
+        http.get(format!("{}/v1/self/component-targets", server.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let write_targets = async |server: &LiveApiServerHandle, character: Value, changes: Value| {
+        let response = http.post(format!("{}/v1/command", server.base_url()))
+            .json(&json!({ "command": { "kind": "set-component-targets", "character": character, "changes": changes } }))
+            .send().await.unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    let saved = read_targets(&without_catalog).await;
+    let character = saved["character"].clone();
+    assert_eq!(saved["targets"], json!([[SCARAB, 5]]));
+    assert_eq!(
+        saved["maxTarget"],
+        holtburger_core::client::inventory::component_targets::MAX_COMPONENT_TARGET
+    );
+    let edit = json!({ "kind": "edit", "quantities": [[SCARAB, 9]] });
+    let (_, denied) = write_targets(&without_catalog, character.clone(), edit.clone()).await;
+    assert_eq!(denied["code"], "unsupported_capability");
+    let (status, wrong_character) = write_targets(&server, json!(OFFER), edit.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(wrong_character["code"], "invalid_request");
+    assert!(
+        wrong_character["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer active")
+    );
+    assert_eq!(read_targets(&server).await["targets"], json!([[SCARAB, 5]]));
+    let (status, edited) = write_targets(&server, character.clone(), edit).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(edited["accepted"], true);
+    assert_eq!(
+        read_targets(&without_catalog).await["targets"],
+        json!([[SCARAB, 9]])
+    );
+    let (status, cleared) =
+        write_targets(&without_catalog, character, json!({ "kind": "clear" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["accepted"], true);
+    assert_eq!(read_targets(&server).await["targets"], json!([]));
 }
 
 #[tokio::test]
@@ -612,6 +661,7 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "/v1/info",
         "/v1/events",
         "/v1/self",
+        "/v1/self/component-targets",
         "/v1/entities",
         "/v1/entities/{guid}",
         "/v1/world/cells",

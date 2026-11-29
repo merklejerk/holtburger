@@ -305,6 +305,8 @@ struct GamePageRuntimeState {
     /// At most one appraisal request or scheduled refresh for the visible Assess pane.
     inspection_refresh: Option<domains::object_interaction::InspectionRefresh>,
     last_trade_initiation: Option<(Instant, Guid)>,
+    /// The preview granted permission to open a confirmation for the current shop.
+    pending_component_fill: Option<std::sync::Arc<()>>,
     open_party_tab_on_next_fellowship_update: bool,
     inventory_notifications: InventoryNotificationState,
     logopolis: Option<LogopolisState>,

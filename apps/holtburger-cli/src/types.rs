@@ -431,6 +431,8 @@ pub struct UpdateResult {
     pub actions: Vec<AppAction>,
     pub redraw_priority: RedrawPriority,
     pub live_api_server_toggle: Option<LiveApiServerToggle>,
+    /// Unicast read or acknowledged write dispatched by the TUI loop.
+    pub component_requests: Vec<crate::component_restock::ComponentRequest>,
 }
 
 impl UpdateResult {
@@ -494,6 +496,7 @@ impl UpdateResult {
         let other_redraw = other.effective_redraw_priority();
         self.commands.extend(other.commands);
         self.actions.extend(other.actions);
+        self.component_requests.extend(other.component_requests);
         if other.live_api_server_toggle.is_some() {
             self.live_api_server_toggle = other.live_api_server_toggle;
         }
@@ -721,6 +724,11 @@ pub enum AppAction {
     },
     // TODO: Move to AppUiAction.
     ClearVendor,
+    /// A reviewed purchase, bound to the character still shown in the TUI.
+    SubmitComponentFill {
+        character: Guid,
+        draft: holtburger_world::vendor::VendorDraft,
+    },
     Sequence {
         actions: Vec<AppAction>,
     },

@@ -8,7 +8,7 @@ use holtburger_common::stats::SpellSchool;
 use holtburger_dat::file_type::{
     DidMapper, SpellComponentsTable, SpellTable, spell_table::component_power_tier,
 };
-use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey, StaticResourceKey};
+use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey};
 use serde::{Deserialize, Serialize};
 
 const PROJECTILE_SPELL_TYPE: u32 = 2;
@@ -123,20 +123,10 @@ pub struct ComponentDefinition {
 /// Static component catalog keyed by formula component ID.
 pub type SpellComponentCatalog = BTreeMap<u32, ComponentDefinition>;
 
-const COMPONENT_MAPPER: ResourceKey<'static> = ResourceKey::new(EOR_PORTAL_NAMESPACE, 0x2700_0002);
-
-/// Loads component definitions when the installation includes both retail records.
-pub fn optional_spell_components(
-    repository: &crate::ContentRepository,
-) -> anyhow::Result<Option<SpellComponentCatalog>> {
-    if [SpellComponentsTable::RESOURCE_KEY, COMPONENT_MAPPER]
-        .into_iter()
-        .any(|key| repository.resource_metadata(key).is_none())
-    {
-        return Ok(None);
-    }
-    spell_components(repository).map(Some)
-}
+const COMPONENT_MAPPER: ResourceKey<'static> = ResourceKey::new(
+    EOR_PORTAL_NAMESPACE,
+    SpellComponentsTable::ITEM_TEMPLATE_MAPPER_ID,
+);
 
 /// Static component facts keyed by formula component ID, independent of character stock.
 pub fn spell_components(

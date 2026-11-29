@@ -1,6 +1,6 @@
 use crate::file_type::{
     CharGen, ChatPoseTable, ContractTable, DatFileType, EnumMapper, SecondaryAttributeTable,
-    SkillTable, SpellTable, StringTable, XpTable,
+    SkillTable, SpellComponentsTable, SpellTable, StringTable, XpTable,
 };
 use crate::{EOR_LANGUAGE_NAMESPACE, EOR_PORTAL_NAMESPACE};
 
@@ -68,6 +68,8 @@ impl StripperManifest {
             SecondaryAttributeTable::FILE_ID,
             SkillTable::FILE_ID,
             SpellTable::FILE_ID,
+            SpellComponentsTable::FILE_ID,
+            SpellComponentsTable::ITEM_TEMPLATE_MAPPER_ID,
             XpTable::FILE_ID,
         ] {
             manifest.keep_namespaced_file(EOR_PORTAL_NAMESPACE, file_id);
@@ -212,6 +214,16 @@ mod tests {
             XpTable::FILE_ID,
             DatFileType::Table
         ));
+        for id in [
+            SpellComponentsTable::FILE_ID,
+            SpellComponentsTable::ITEM_TEMPLATE_MAPPER_ID,
+        ] {
+            assert!(manifest.should_keep_entry(
+                EOR_PORTAL_NAMESPACE,
+                id,
+                DatFileType::from_namespaced_id(EOR_PORTAL_NAMESPACE, id)
+            ));
+        }
         assert!(!manifest.should_keep_entry(EOR_PORTAL_NAMESPACE, 0x0E000099, DatFileType::Table));
         assert!(!manifest.should_keep_entry(EOR_PORTAL_NAMESPACE, 0x01000001, DatFileType::Model));
         assert!(manifest.should_keep_entry(

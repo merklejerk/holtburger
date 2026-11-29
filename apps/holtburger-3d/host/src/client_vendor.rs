@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use holtburger_common::Guid;
 use holtburger_common::properties::WorldObjectExt;
 use holtburger_content::spells::SpellComponentCatalog;
-use holtburger_core::client::types::MAX_COMPONENT_TARGET;
+use holtburger_core::client::inventory::component_targets::ComponentTargets;
 use holtburger_world::WorldState;
 use holtburger_world::entity_facts::{EntityIconAppearance, EquipmentCantripState};
 use holtburger_world::vendor::{VendorCategory, VendorState};
@@ -82,8 +82,15 @@ enum ClientComponentStock {
 }
 
 impl ClientComponentTargets {
-    pub(crate) fn read(world: &WorldState, catalog: &SpellComponentCatalog) -> Self {
-        let targets = world.player.desired_comps.clone();
+    pub(crate) fn read(
+        world: &WorldState,
+        catalog: &SpellComponentCatalog,
+        ComponentTargets {
+            targets,
+            max_target,
+            ..
+        }: ComponentTargets,
+    ) -> Self {
         let templates = catalog
             .values()
             .filter_map(|entry| entry.wcid)
@@ -96,7 +103,7 @@ impl ClientComponentTargets {
         Self {
             targets,
             stock,
-            max_target: MAX_COMPONENT_TARGET,
+            max_target,
         }
     }
 }

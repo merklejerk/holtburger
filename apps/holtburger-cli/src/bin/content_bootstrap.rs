@@ -29,6 +29,7 @@ fn main() -> Result<()> {
         .bootstrap
         .read_character_gen_catalog()
         .context("load complete CLI character-generation catalog")?;
+    let spell_components = content.spell_components()?;
     let scene = content
         .navigation
         .load_collision(TOPOLOGY_PROBE_OWNER)?
@@ -41,8 +42,9 @@ fn main() -> Result<()> {
     );
     ensure!(shells > 0, "CLI navigation probe owner has no room shells");
     println!(
-        "CLI content bootstrap passed: {} heritage groups, {cells} cells, {shells} room shells",
+        "CLI content bootstrap passed: {} heritage groups, {} spell components, {cells} cells, {shells} room shells",
         character_generation.heritage_groups.len(),
+        spell_components.len(),
     );
     Ok(())
 }

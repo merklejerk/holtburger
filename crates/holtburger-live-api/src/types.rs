@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use holtburger_common::Guid;
 use holtburger_common::Vector3;
 use holtburger_common::position::WorldPosition;
+use holtburger_core::client::inventory::component_targets::ComponentTargetChanges;
 use holtburger_core::client::inventory_plan::InventoryIntent;
 use holtburger_core::client::movement_types::{Gait, LateralMotion, LongitudinalMotion, Turn};
 use holtburger_core::client::recall::RecallDestination;
@@ -1304,6 +1305,11 @@ pub enum ApiCommand {
     /// Abandons an active quest contract by contract ID.
     #[serde(rename_all = "camelCase")]
     AbandonContract { id: u32 },
+    /// Edits or clears saved restock targets for the named active character.
+    SetComponentTargets {
+        character: Guid,
+        changes: ComponentTargetChanges,
+    },
     /// Updates one server-stored character preference flag (e.g. `IgnoreFellowshipRequests`, `AutoRepeatAttacks`).
     #[serde(rename_all = "camelCase")]
     SetCharacterOption {
@@ -1755,6 +1761,7 @@ pub enum ApiQuery {
     Spellbook,
     Recalls,
     CharacterOptions,
+    ComponentTargets,
     DeathLocations,
     #[serde(rename_all = "camelCase")]
     Entities {

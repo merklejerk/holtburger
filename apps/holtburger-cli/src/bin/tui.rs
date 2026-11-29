@@ -754,20 +754,13 @@ async fn bootstrap_once(args: &Args, host: &str, port: u16) -> Result<BootstrapO
         .navigation_movement_source(content.navigation.clone(), content.navigation.clone());
     builder.load_assets(&content.bootstrap)?;
     let character_gen_catalog = Arc::new(content.bootstrap.read_character_gen_catalog()?);
+    let spell_components = Arc::new(content.spell_components()?);
 
     let mut client = builder.connect().await?;
     let catalogs = StaticReferenceCatalogs {
         spells: Arc::clone(&client.world.spell_catalog),
         skills: Arc::clone(&client.world.skill_table),
-        spell_components: match holtburger_content::spells::optional_spell_components(
-            &content.bootstrap,
-        ) {
-            Ok(catalog) => catalog.map(Arc::new),
-            Err(error) => {
-                log::warn!("Component restocking catalog unavailable: {error:#}");
-                None
-            }
-        },
+        spell_components,
     };
 
     apply_capture_path(&mut client, args.capture.as_ref());
@@ -1018,6 +1011,23 @@ async fn run() -> Result<()> {
     };
     let mut requested_initial_view_state = false;
 
+    let (component_requests, mut component_request_rx) =
+        mpsc::unbounded_channel::<holtburger_cli::component_restock::ComponentRequest>();
+    let (component_tx, mut component_rx) = mpsc::unbounded_channel();
+    let component_catalog = catalogs.spell_components;
+    let component_runtime = runtime_handle.clone();
+    // A fill requested after a clear must observe the acknowledged target update.
+    tokio::spawn(async move {
+        while let Some(request) = component_request_rx.recv().await {
+            let reply = request
+                .execute(component_runtime.clone(), component_catalog.clone())
+                .await;
+            if component_tx.send(reply).is_err() {
+                break;
+            }
+        }
+    });
+
     let update_state =
         |res: UpdateResult,
          pending_redraw: &mut PendingRedraw,
@@ -1027,6 +1037,9 @@ async fn run() -> Result<()> {
             pending_redraw.request(res.effective_redraw_priority());
             if let Some(toggle) = res.live_api_server_toggle {
                 *pending_api_toggle = Some(toggle);
+            }
+            for request in res.component_requests {
+                let _ = component_requests.send(request);
             }
             for cmd in res.commands {
                 if let ClientCommand::Quit = cmd {
@@ -1168,6 +1181,13 @@ async fn run() -> Result<()> {
                     should_quit |= app_state.should_exit_on_disconnect();
                     break;
                 }
+            }
+        }
+
+        while let Ok(reply) = component_rx.try_recv() {
+            if let Some(game) = app_state.game_option_mut() {
+                let result = game.handle_component_reply(reply);
+                pending_redraw.request(result.effective_redraw_priority());
             }
         }
 

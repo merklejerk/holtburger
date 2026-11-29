@@ -5,7 +5,7 @@ use holtburger_protocol::messages::combat::CombatMode;
 #[test]
 fn component_target_save_decodes_renderer_quantity_pairs() {
     use crate::protocol::{HostCommand, InboundFrame};
-    use holtburger_core::client::types::ComponentTargetChanges;
+    use holtburger_core::client::inventory::component_targets::ComponentTargetChanges;
 
     let character_id = holtburger_common::Guid(0x5000_0001);
     let payload = rmp_serde::to_vec_named(&serde_json::json!({

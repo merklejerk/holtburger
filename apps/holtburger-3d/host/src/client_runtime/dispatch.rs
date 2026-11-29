@@ -2,8 +2,7 @@
 
 use std::sync::Arc;
 
-use holtburger_core::client::types::ComponentTargetChanges;
-use holtburger_core::{ClientCommand, ClientLifecycleState, CommandAdmission, CommandRejection};
+use holtburger_core::{ClientCommand, CommandAdmission, CommandRejection};
 
 use super::ClientHostRuntime;
 use super::commands::ClientHostCommand;
@@ -475,13 +474,17 @@ pub async fn dispatch_client(
                 .await
                 .map_err(application_error)?
                 .read(move |context| {
-                    let world = context.world();
-                    anyhow::ensure!(
-                        context.lifecycle() == ClientLifecycleState::InWorld
-                            && world.player.guid == character,
-                        "Component targets belong to the active character"
-                    );
-                    Ok::<_, anyhow::Error>(ClientComponentTargets::read(world, &catalog))
+                    let targets = context
+                        .component_targets()
+                        .filter(|targets| targets.character == character)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("Component targets belong to the active character")
+                        })?;
+                    Ok::<_, anyhow::Error>(ClientComponentTargets::read(
+                        context.world(),
+                        &catalog,
+                        targets,
+                    ))
                 })
                 .await
                 .map_err(application_error)?
@@ -489,33 +492,29 @@ pub async fn dispatch_client(
             encode_json(result)
         }
         SetClientComponentTargets { character, changes } => {
-            if let ComponentTargetChanges::Edit { quantities } = &changes {
-                let catalog = runtime
-                    .content
-                    .spell_components()
-                    .map_err(application_error)?;
-                let templates: std::collections::BTreeSet<_> =
-                    catalog.values().filter_map(|entry| entry.wcid).collect();
-                for &(wcid, quantity) in quantities {
-                    if quantity != 0 && !templates.contains(&wcid) {
-                        return Err(application_error(format!(
-                            "Unknown spell component item template {wcid}"
-                        )));
-                    }
-                }
-            }
+            let catalog = changes
+                .requires_catalog()
+                .then(|| runtime.content.spell_components())
+                .transpose()
+                .map_err(application_error)?;
+            let command = changes
+                .into_command(character, catalog.as_deref())
+                .map_err(application_error)?;
             let admission = runtime
                 .running_handle()
                 .await
                 .map_err(application_error)?
-                .send_user_acknowledged(ClientCommand::SetComponentTargets { character, changes })
+                .send_user_acknowledged(command)
                 .await
                 .map_err(application_error)?;
             match admission {
                 CommandAdmission::Accepted { .. } => Ok(HostResponse::Unit),
-                CommandAdmission::Rejected(CommandRejection::Failed { message }) => {
-                    Err(application_error(message))
-                }
+                CommandAdmission::Rejected(
+                    CommandRejection::Failed { message } | CommandRejection::Validation { message },
+                ) => Err(application_error(message)),
+                CommandAdmission::Rejected(CommandRejection::NotInWorld) => Err(application_error(
+                    "Component target changes require an active character.",
+                )),
                 CommandAdmission::Rejected(reason) => Err(application_error(format!(
                     "Component target changes rejected: {reason:?}"
                 ))),

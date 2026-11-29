@@ -415,6 +415,17 @@ impl ClientRuntime {
         runtime
     }
 
+    /// Establishes the player identity used by commands that require completed character hydration.
+    pub fn seed_synthetic_player(
+        &mut self,
+        guid: holtburger_common::Guid,
+        name: impl Into<String>,
+        position: holtburger_common::position::WorldPosition,
+    ) {
+        self.world.seed_local_player_entity(guid, name, position);
+        self.character.described_character = Some(guid);
+    }
+
     pub fn world_mut(&mut self) -> &mut WorldState {
         &mut self.world
     }

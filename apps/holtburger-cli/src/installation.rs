@@ -15,6 +15,14 @@ pub struct CliContent {
     pub navigation: Arc<PreparedNavigationSource>,
 }
 
+impl CliContent {
+    /// Read the required component records before starting a client session.
+    pub fn spell_components(&self) -> Result<holtburger_content::spells::SpellComponentCatalog> {
+        holtburger_content::spells::spell_components(&self.bootstrap)
+            .context("load CLI spell components from bootstrap content; install the current CLI content bundle")
+    }
+}
+
 /// Locate a bundled resource alongside the executable, independently of invocation directory.
 pub fn bundled_resource_path(directory: &str) -> PathBuf {
     let mut path = std::env::current_exe().expect("could not locate the running TUI executable");

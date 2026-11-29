@@ -302,6 +302,19 @@ impl<'a> ClientReadContext<'a> {
         self.runtime.evaluate_salvage_readonly(tool, items)
     }
 
+    /// Reads saved targets when a character is active, including an empty target list.
+    pub fn component_targets(
+        &self,
+    ) -> Option<crate::client::inventory::component_targets::ComponentTargets> {
+        use crate::client::inventory::component_targets::{ComponentTargets, MAX_COMPONENT_TARGET};
+        let character = self.runtime.component_target_character()?;
+        Some(ComponentTargets {
+            character,
+            targets: self.world().player.desired_comps.clone(),
+            max_target: MAX_COMPONENT_TARGET,
+        })
+    }
+
     /// Quotes the draft and optionally tops it up from the active character's component targets.
     pub fn preview_vendor_trade(
         &self,

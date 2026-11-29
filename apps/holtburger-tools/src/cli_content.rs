@@ -74,6 +74,9 @@ pub fn generate(source: &Path, output: &Path) -> Result<()> {
         .read_motion_reference_data()
         .context("validate bootstrap motion closure")?;
 
+    holtburger_content::spells::spell_components(&parsed)
+        .context("validate bootstrap spell components and item templates")?;
+
     let cache = ContentDecodeCache::new();
     let region = cache.active_region_data(&content)?;
     let navigation = content_dir.join(NAVIGATION_FILE);

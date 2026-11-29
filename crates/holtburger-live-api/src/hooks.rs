@@ -464,11 +464,11 @@ pub trait ClientHudHook: Send + Sync {
     ) -> ApiResult<HudScreenshotResponse>;
 }
 
-/// Static reference catalogs already loaded by both h3d and TUI (`content.spells`, `content.skills`).
+/// Static reference catalogs already loaded by both h3d and TUI.
 #[derive(Clone)]
 pub struct StaticReferenceCatalogs {
     pub spells: Arc<SpellCatalog>,
     pub skills: Arc<SkillTable>,
-    /// Optional retail component definitions for vendor restocking previews.
-    pub spell_components: Option<Arc<SpellComponentCatalog>>,
+    /// Retail component definitions for vendor restocking.
+    pub spell_components: Arc<SpellComponentCatalog>,
 }

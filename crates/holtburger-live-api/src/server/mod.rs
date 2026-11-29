@@ -3,6 +3,7 @@
 pub mod discovery;
 pub mod ws;
 
+use holtburger_core::client::inventory::component_targets::ComponentTargets;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -357,6 +358,10 @@ fn build_api_router() -> ApiRouter<ServerState> {
                 op.summary("Get server-stored character options")
                     .description("Returns all server-stored CharacterOption flags (e.g. IgnoreFellowshipRequests, AutoRepeatAttacks).")
             }),
+        )
+        .api_route(
+            "/v1/self/component-targets",
+            get_with(get_component_targets, |op| op.summary("Get saved component restock targets")),
         )
         .api_route(
             "/v1/self/death-locations",
@@ -765,6 +770,10 @@ async fn get_self_recalls(
     State(state): State<ServerState>,
 ) -> HttpResult<Vec<holtburger_core::client::recall::RecallDestination>> {
     Ok(Json(state.engine.recalls().await?))
+}
+
+async fn get_component_targets(State(state): State<ServerState>) -> HttpResult<ComponentTargets> {
+    Ok(Json(state.engine.component_targets().await?))
 }
 
 async fn get_self_options(State(state): State<ServerState>) -> HttpResult<CharacterOptionsView> {

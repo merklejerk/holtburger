@@ -19,6 +19,8 @@ pub struct SpellComponentsTable {
 
 impl SpellComponentsTable {
     pub const FILE_ID: u32 = 0x0E00_000F;
+    /// Portal DID mapper from formula component IDs to purchasable item templates.
+    pub const ITEM_TEMPLATE_MAPPER_ID: u32 = 0x2700_0002;
 }
 impl StaticResourceKey for SpellComponentsTable {
     const RESOURCE_KEY: ResourceKey<'static> =

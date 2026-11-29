@@ -1,3 +1,4 @@
+pub mod component_restock;
 pub mod components;
 pub mod live_api;
 pub mod pages;

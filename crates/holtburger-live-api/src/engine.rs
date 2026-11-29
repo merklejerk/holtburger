@@ -11,6 +11,9 @@ use holtburger_core::client::appraisal::AppraisalOutputDemand;
 use holtburger_core::client::container_auto_merge::AutoMergePolicy;
 use holtburger_core::client::corpse::DeathLocationQuery;
 use holtburger_core::client::equipment_set::EquipmentBinding;
+use holtburger_core::client::inventory::component_targets::{
+    ComponentTargetError, ComponentTargets,
+};
 use holtburger_core::client::inventory_storage::EquipmentStoragePolicy;
 use holtburger_core::client::item_use::ItemUseRequest;
 use holtburger_core::client::movement_types::{CharacterDrive, PlayerDriveIntent};
@@ -206,12 +209,10 @@ impl LiveApiEngine {
             "core.social".into(),
             "core.movement".into(),
         ];
-        if let Some(catalogs) = &self.inner.catalogs {
+        if self.inner.catalogs.is_some() {
             caps.push("content.spells".into());
             caps.push("content.skills".into());
-            if catalogs.spell_components.is_some() {
-                caps.push(VENDOR_FILL_CAPABILITY.into());
-            }
+            caps.push(VENDOR_FILL_CAPABILITY.into());
         }
         if self.inner.ui.is_some() {
             caps.push("ui.selection".into());
@@ -251,6 +252,7 @@ impl LiveApiEngine {
             ApiQuery::Spellbook => to_json(self.spellbook().await?),
             ApiQuery::Recalls => to_json(self.recalls().await?),
             ApiQuery::CharacterOptions => to_json(self.character_options().await?),
+            ApiQuery::ComponentTargets => to_json(self.component_targets().await?),
             ApiQuery::DeathLocations => to_json(self.death_locations().await?),
             ApiQuery::Entities { filter } => to_json(self.entities(filter).await?),
             ApiQuery::EntityDetail {
@@ -409,6 +411,15 @@ impl LiveApiEngine {
             .read(|ctx| ctx.recall_destinations())
             .await
             .map_err(|e| ApiError::runtime(e.to_string()))
+    }
+
+    pub async fn component_targets(&self) -> ApiResult<ComponentTargets> {
+        self.inner
+            .handle
+            .read(|ctx| ctx.component_targets())
+            .await
+            .map_err(|error| ApiError::runtime(error.to_string()))?
+            .ok_or_else(|| map_rejection(CommandRejection::NotInWorld))
     }
 
     pub async fn character_options(&self) -> ApiResult<CharacterOptionsView> {
@@ -942,7 +953,7 @@ impl LiveApiEngine {
                             .inner
                             .catalogs
                             .as_ref()
-                            .and_then(|catalogs| catalogs.spell_components.clone())
+                            .map(|catalogs| Arc::clone(&catalogs.spell_components))
                             .ok_or_else(|| ApiError::unsupported(VENDOR_FILL_CAPABILITY))?;
                         Ok::<_, ApiError>((catalog, options))
                     })
@@ -2056,6 +2067,20 @@ impl LiveApiEngine {
                 }
             },
             ApiCommand::AbandonContract { id } => ClientCommand::AbandonContract { id },
+            ApiCommand::SetComponentTargets { character, changes } => changes
+                .into_command(
+                    character,
+                    self.inner
+                        .catalogs
+                        .as_ref()
+                        .map(|catalogs| catalogs.spell_components.as_ref()),
+                )
+                .map_err(|error| match error {
+                    ComponentTargetError::CatalogUnavailable => {
+                        ApiError::unsupported(VENDOR_FILL_CAPABILITY)
+                    }
+                    _ => ApiError::invalid(error.to_string()),
+                })?,
             ApiCommand::SetCharacterOption { option, value } => {
                 if matches!(
                     option,

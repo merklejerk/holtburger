@@ -3,10 +3,9 @@
 use anyhow::{Result, ensure};
 use holtburger_common::CharacterOption;
 use holtburger_core::ClientCommand;
+use holtburger_core::client::inventory::component_targets::ComponentTargetChanges;
 use holtburger_core::client::inventory_storage::EquipmentStoragePolicy;
-use holtburger_core::client::types::{
-    ChatChannelDestination, ChatTellTarget, ComponentTargetChanges,
-};
+use holtburger_core::client::types::{ChatChannelDestination, ChatTellTarget};
 use serde::Deserialize;
 
 use crate::host_mode::ClientLaunchConfiguration;

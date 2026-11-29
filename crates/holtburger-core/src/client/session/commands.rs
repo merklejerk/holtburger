@@ -1,6 +1,7 @@
 use crate::client::control::{
     ClientCommandEnvelope, CommandAdmission, CommandRejection, ControlSource,
 };
+use crate::client::inventory::component_targets::ComponentTargetUpdate;
 use crate::client::progression::{
     ClientProgressionEvaluation, ClientProgressionFeedback, ClientProgressionQuote,
     ClientProgressionRejection,
@@ -8,7 +9,7 @@ use crate::client::progression::{
 use crate::client::steering::LocalNavigationOutcome;
 use crate::client::types::{
     ActionResultReason, ActionResultSource, CharacterManagementOperation, ChatTellTarget,
-    ClientCommand, ClientExitCause, ClientViewEvent, ComponentTargetChanges, MAX_COMPONENT_TARGET,
+    ClientCommand, ClientExitCause, ClientViewEvent,
 };
 use crate::client::{ClientRuntime, ClientState};
 use crate::motion_command_for_soul_emote_pose;
@@ -19,7 +20,6 @@ use holtburger_protocol::messages::game_action::*;
 use holtburger_protocol::messages::game_message::GameMessage;
 use holtburger_protocol::messages::*;
 use holtburger_world::progression::{ProgressionIntent, StatTarget};
-use std::collections::BTreeMap;
 use std::time::Instant;
 
 fn render_soul_emote_text(text: &str) -> String {
@@ -116,39 +116,24 @@ impl ClientRuntime {
         Ok(())
     }
 
+    /// Character whose server-backed component targets are ready for reads and writes.
+    pub(in crate::client) fn component_target_character(&self) -> Option<Guid> {
+        let player = self.world.player.guid;
+        (self.conn.state == ClientState::InWorld
+            && !player.is_null()
+            && self.character.described_character == Some(player))
+        .then_some(player)
+    }
+
     async fn set_component_targets(
         &mut self,
-        character: Guid,
-        changes: ComponentTargetChanges,
+        ComponentTargetUpdate { edits, .. }: ComponentTargetUpdate,
     ) -> Result<()> {
-        ensure!(
-            self.character.described_character == Some(character)
-                && self.world.player.guid == character
-                && self.conn.state == ClientState::InWorld,
-            "The character for these component targets is no longer active"
-        );
         let targets = &self.world.player.desired_comps;
-        let edits = match changes {
-            ComponentTargetChanges::Edit { quantities } => {
-                let count = quantities.len();
-                let edits: BTreeMap<_, _> = quantities.into_iter().collect();
-                ensure!(
-                    edits.len() == count,
-                    "Each component target can only be edited once per request"
-                );
-                edits
-            }
-            ComponentTargetChanges::Clear => targets.iter().map(|&(wcid, _)| (wcid, 0)).collect(),
-        };
+        let edits = edits.unwrap_or_else(|| targets.iter().map(|&(wcid, _)| (wcid, 0)).collect());
         ensure!(
-            edits.keys().all(|&wcid| wcid != 0),
-            "A component target requires an item template"
-        );
-        ensure!(
-            edits
-                .values()
-                .all(|&quantity| quantity <= MAX_COMPONENT_TARGET),
-            "Component targets must be at most {MAX_COMPONENT_TARGET}"
+            !edits.contains_key(&0),
+            "A component target requires a positive item template ID"
         );
         let edits: Vec<_> = edits
             .into_iter()
@@ -431,6 +416,23 @@ impl ClientRuntime {
             }
         }
 
+        if let ClientCommand::SetComponentTargets(update) = &cmd {
+            let rejection = match self.component_target_character() {
+                None => Some(CommandRejection::NotInWorld),
+                Some(character) if update.character != character => {
+                    Some(CommandRejection::Validation {
+                        message: "The character for these component targets is no longer active"
+                            .into(),
+                    })
+                }
+                Some(_) => None,
+            };
+            if let Some(rejection) = rejection {
+                reply(ack, CommandAdmission::Rejected(rejection));
+                return Ok(());
+            }
+        }
+
         let correlation_id = match &cmd {
             ClientCommand::SubmitItemUse(request) => Some(u64::from(request.sequence)),
             ClientCommand::SubmitSalvage(request) => Some(u64::from(request.sequence)),
@@ -586,7 +588,7 @@ impl ClientRuntime {
             | ClientCommand::VendorTrade(_)
             | ClientCommand::SetCharacterTitle { .. }
             | ClientCommand::SetCharacterOption { .. }
-            | ClientCommand::SetComponentTargets { .. }
+            | ClientCommand::SetComponentTargets(_)
             | ClientCommand::Recall(_)
             | ClientCommand::TeleportToMapPosition(_)
             | ClientCommand::SwearAllegiance { .. }
@@ -1232,9 +1234,7 @@ impl ClientRuntime {
                 log::info!(">>> Setting character option {:?} to {}", option, value);
                 self.set_character_option(option, value).await
             }
-            ClientCommand::SetComponentTargets { character, changes } => {
-                self.set_component_targets(character, changes).await
-            }
+            ClientCommand::SetComponentTargets(update) => self.set_component_targets(update).await,
             ClientCommand::AddPlayerPermission { player_name } => {
                 log::info!(">>> Permitting {} to loot corpse", player_name);
                 self.send_game_action(GameAction::AddPlayerPermission(Box::new(
@@ -1546,10 +1546,10 @@ impl ClientRuntime {
 #[cfg(test)]
 mod tests {
     use crate::client::builder;
+    use crate::client::control::{ClientCommandEnvelope, CommandAdmission, CommandRejection};
     use crate::client::types::{
         ActionResultReason, ActionResultSource, ActiveCharacterConfirmation, BusyOperationKind,
-        CharacterManagementOperation, ClientCommand, ClientViewEvent, ComponentTargetChanges,
-        MAX_COMPONENT_TARGET,
+        CharacterManagementOperation, ClientCommand, ClientViewEvent,
     };
     use crate::client::{ClientRuntime, ClientState};
     use holtburger_common::position::WorldPosition;
@@ -1820,49 +1820,50 @@ mod tests {
         let quantity = MAX_COMPONENT_TARGET;
         client.world.player.guid = character;
         client.character.described_character = Some(character);
+        use crate::client::inventory::component_targets::{
+            ComponentTargetChanges, ComponentTargetError, MAX_COMPONENT_TARGET,
+        };
+        use holtburger_content::spells::ComponentDefinition;
+        let catalog = [(
+            1,
+            ComponentDefinition {
+                wcid: Some(wcid),
+                name: "Scarab".into(),
+                icon: 0,
+                category: None,
+            },
+        )]
+        .into();
         let edit = ComponentTargetChanges::Edit {
             quantities: vec![(wcid, quantity)],
         };
-        assert!(
-            client
-                .handle_command(ClientCommand::SetComponentTargets {
-                    character: Guid(2),
-                    changes: edit.clone(),
-                })
-                .await
-                .is_err()
-        );
+        let command = |target| edit.clone().into_command(target, Some(&catalog)).unwrap();
+        let (ack, admission) = tokio::sync::oneshot::channel();
+        let mut stale = ClientCommandEnvelope::user(command(Guid(2)));
+        stale.ack = Some(ack);
+        client.handle_command_envelope(stale).await.unwrap();
+        assert!(matches!(
+            admission.await.unwrap(),
+            CommandAdmission::Rejected(CommandRejection::Validation { .. })
+        ));
         assert!(client.world.player.desired_comps.is_empty());
-        assert!(
-            client
-                .handle_command(ClientCommand::SetComponentTargets {
-                    character,
-                    changes: ComponentTargetChanges::Edit {
-                        quantities: vec![(wcid, quantity), (wcid, 0)],
-                    },
-                })
-                .await
-                .is_err()
-        );
+        let duplicate = ComponentTargetChanges::Edit {
+            quantities: vec![(wcid, quantity), (wcid, 0)],
+        };
+        assert!(matches!(
+            duplicate.into_command(character, Some(&catalog)),
+            Err(ComponentTargetError::DuplicateTemplate)
+        ));
         assert_eq!(client.session.game_action_sequence, 0);
         for _ in 0..2 {
-            client
-                .handle_command(ClientCommand::SetComponentTargets {
-                    character,
-                    changes: edit.clone(),
-                })
-                .await
-                .unwrap();
+            client.handle_command(command(character)).await.unwrap();
         }
         assert_eq!(client.world.player.desired_comps, vec![(wcid, quantity)]);
         assert_eq!(client.session.game_action_sequence, 1);
-        client
-            .handle_command(ClientCommand::SetComponentTargets {
-                character,
-                changes: ComponentTargetChanges::Clear,
-            })
-            .await
+        let clear = ComponentTargetChanges::Clear
+            .into_command(character, None)
             .unwrap();
+        client.handle_command(clear).await.unwrap();
         assert!(client.world.player.desired_comps.is_empty());
         assert_eq!(client.session.game_action_sequence, 2);
     }

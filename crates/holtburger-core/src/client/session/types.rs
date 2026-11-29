@@ -1474,19 +1474,6 @@ pub enum ClientViewEvent {
     AutomationPausedChanged(bool),
 }
 
-/// Target edits for a character's spell component buyer.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ComponentTargetChanges {
-    /// Set the listed (item template, quantity) pairs. A zero removes that target.
-    Edit { quantities: Vec<(u32, u32)> },
-    /// Remove the targets currently known to core for this character.
-    Clear,
-}
-
-/// Largest target accepted by the retail component buyer.
-pub const MAX_COMPONENT_TARGET: u32 = 5000;
-
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
     /// Character-bound barber candidate, submission, or local cancellation.
@@ -1742,10 +1729,7 @@ pub enum ClientCommand {
         value: bool,
     },
     /// Writes component targets only while the captured character is active.
-    SetComponentTargets {
-        character: Guid,
-        changes: ComponentTargetChanges,
-    },
+    SetComponentTargets(crate::client::inventory::component_targets::ComponentTargetUpdate),
     AddPlayerPermission {
         player_name: String,
     },

@@ -543,6 +543,7 @@ mod tests {
         )))
         .unwrap();
         *content.client_bootstrap.lock().unwrap() = Some(Arc::new(WorldBootstrap::synthetic()));
+        *content.spell_components.lock().unwrap() = Some(Arc::default());
         let endpoint = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = endpoint.local_addr().unwrap().port();
         let (sender, mut events) = mpsc::unbounded_channel();

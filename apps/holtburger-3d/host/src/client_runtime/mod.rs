@@ -103,12 +103,12 @@ impl ClientHostRuntime {
             Arc::clone(&state.shutdown_requested)
         };
 
-        let bootstrap = match self
-            .content
-            .failures
-            .required(self.content.client_world_bootstrap())
-        {
-            Ok(bootstrap) => bootstrap,
+        let content = self.content.client_world_bootstrap().and_then(|bootstrap| {
+            let spell_components = self.content.spell_components()?;
+            Ok((bootstrap, spell_components))
+        });
+        let (bootstrap, spell_components) = match self.content.failures.required(content) {
+            Ok(content) => content,
             Err(error) => {
                 let _ = self.event_sink.publish_client_event(client_exit_requested(
                     holtburger_core::ClientExitCause::StartupFailure,
@@ -198,13 +198,7 @@ impl ClientHostRuntime {
         let catalogs = StaticReferenceCatalogs {
             spells: Arc::new(SpellCatalog::from(bootstrap.spell_table.as_ref().clone())),
             skills: Arc::clone(&bootstrap.skill_table),
-            spell_components: match self.content.spell_components() {
-                Ok(catalog) => Some(catalog),
-                Err(error) => {
-                    log::warn!("Component restocking catalog unavailable: {error:#}");
-                    None
-                }
-            },
+            spell_components,
         };
         let live_api_engine = LiveApiEngine::start(
             handle.clone(),

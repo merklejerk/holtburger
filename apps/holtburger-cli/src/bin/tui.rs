@@ -1,5 +1,5 @@
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind},
     execute,
@@ -21,7 +21,7 @@ use holtburger_core::{
     ActionResultReason, ClientCommand, ClientRuntime, ClientRuntimeBuilder, ClientState,
     ClientViewEvent,
 };
-use holtburger_live_api::StaticReferenceCatalogs;
+use holtburger_live_api::{ApiCliCommand, StaticReferenceCatalogs, render_default_api_cli_command};
 use holtburger_protocol::errors::CharacterError;
 use holtburger_scripting::{ScriptFetchAllowedHost, ScriptFetchPolicy, ScriptHostConfig};
 use holtburger_world::RuntimeBodyResetCause;
@@ -252,6 +252,41 @@ impl log::Log for TuiLogger {
     }
 }
 
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum CliSubcommand {
+    /// Discover running Holtburger Live API instances and inspect the agent guide.
+    Api(ApiCliArgs),
+}
+
+#[derive(clap::Args, Debug, PartialEq, Eq)]
+struct ApiCliArgs {
+    #[command(subcommand)]
+    action: Option<ApiCliAction>,
+    /// Emit machine-readable JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Print help.
+    #[arg(id = "api_help", short = 'h', long = "help", action = clap::ArgAction::Help, global = true)]
+    api_help: Option<bool>,
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum ApiCliAction {
+    /// List live local Live API instances (default when omitted).
+    Instances,
+    /// Print the offline Live API agent guide.
+    Guide,
+}
+
+impl From<&ApiCliArgs> for ApiCliCommand {
+    fn from(args: &ApiCliArgs) -> Self {
+        match args.action {
+            None | Some(ApiCliAction::Instances) => Self::Instances { json: args.json },
+            Some(ApiCliAction::Guide) => Self::Guide { json: args.json },
+        }
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(
     author,
@@ -262,6 +297,8 @@ impl log::Log for TuiLogger {
     disable_version_flag = true
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<CliSubcommand>,
     #[arg(short, long)]
     server: Option<String>,
     #[arg(short = 'h', long, default_value = "127.0.0.1")]
@@ -269,7 +306,7 @@ struct Args {
     #[arg(short, long, default_value_t = 9000)]
     port: u16,
     #[arg(short, long)]
-    account: String,
+    account: Option<String>,
     #[arg(short = 'P', long, default_value = "")]
     password: String,
     #[arg(short, long)]
@@ -747,9 +784,14 @@ async fn finalize_bootstrap_outcome(
     }
 }
 
-async fn bootstrap_once(args: &Args, host: &str, port: u16) -> Result<BootstrapOutcome> {
+async fn bootstrap_once(
+    args: &Args,
+    account: &str,
+    host: &str,
+    port: u16,
+) -> Result<BootstrapOutcome> {
     let content = holtburger_cli::installation::content(args.content.clone())?;
-    let mut builder = ClientRuntimeBuilder::new(args.account.clone())
+    let mut builder = ClientRuntimeBuilder::new(account.to_string())
         .server(host.to_string(), port)
         .navigation_movement_source(content.navigation.clone(), content.navigation.clone());
     builder.load_assets(&content.bootstrap)?;
@@ -825,6 +867,7 @@ async fn bootstrap_once(args: &Args, host: &str, port: u16) -> Result<BootstrapO
 
 async fn bootstrap_client(
     args: &Args,
+    account: &str,
     host: &str,
     port: u16,
     local_log_rx: &mut mpsc::UnboundedReceiver<CapturedLog>,
@@ -834,7 +877,7 @@ async fn bootstrap_client(
     loop {
         println!("Initializing HoltBurger client (parsing DAT files & connecting)...");
 
-        match bootstrap_once(args, host, port).await? {
+        match bootstrap_once(args, account, host, port).await? {
             BootstrapOutcome::Ready(ready) => return Ok(ready),
             BootstrapOutcome::Failed(BootstrapFailure {
                 retry: true,
@@ -869,8 +912,26 @@ async fn main() -> ExitCode {
     }
 }
 
+fn resolve_session_account(args: &Args) -> Result<&str> {
+    args.account
+        .as_deref()
+        .filter(|account| !account.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "the following required arguments were not provided:\n  --account <ACCOUNT>\n\n\
+                 For Live API discovery without connecting, run `holtburger-cli api [instances|guide] [--json]`."
+            )
+        })
+}
+
 async fn run() -> Result<()> {
     let args = Args::parse();
+    if let Some(CliSubcommand::Api(api_args)) = &args.command {
+        let output = render_default_api_cli_command(ApiCliCommand::from(api_args)).await?;
+        print!("{output}");
+        return Ok(());
+    }
+    let account = resolve_session_account(&args)?;
     let script_directories =
         ScriptDirectories::resolve(args.script_dir.clone(), args.script_bundle_dir.clone())?;
 
@@ -942,7 +1003,7 @@ async fn run() -> Result<()> {
         initial_events,
         character_gen_catalog,
         catalogs,
-    } = match bootstrap_client(&args, &host, port, &mut local_log_rx).await {
+    } = match bootstrap_client(&args, account, &host, port, &mut local_log_rx).await {
         Ok(ready) => ready,
         Err(e) => {
             eprintln!("Failed to initialize client: {}", e);
@@ -961,7 +1022,7 @@ async fn run() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
 
     let mut app_state = AppState {
-        account_name: args.account.clone(),
+        account_name: account.to_string(),
         account_password: args.password.clone(),
         character_preference: args.character.clone(),
         chat_log,
@@ -1706,6 +1767,60 @@ mod tests {
         .await;
         assert!(failure.retry);
         assert!(retired.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn api_subcommand_parses_instances_guide_and_bare_default_without_account() {
+        let bare = Args::try_parse_from(["tui", "api"]).unwrap();
+        assert_eq!(
+            bare.command
+                .as_ref()
+                .map(|CliSubcommand::Api(a)| ApiCliCommand::from(a)),
+            Some(ApiCliCommand::Instances { json: false })
+        );
+
+        let bare_json = Args::try_parse_from(["tui", "api", "--json"]).unwrap();
+        assert_eq!(
+            bare_json
+                .command
+                .as_ref()
+                .map(|CliSubcommand::Api(a)| ApiCliCommand::from(a)),
+            Some(ApiCliCommand::Instances { json: true })
+        );
+
+        let instances_json = Args::try_parse_from(["tui", "api", "instances", "--json"]).unwrap();
+        assert_eq!(
+            instances_json
+                .command
+                .as_ref()
+                .map(|CliSubcommand::Api(a)| ApiCliCommand::from(a)),
+            Some(ApiCliCommand::Instances { json: true })
+        );
+
+        let json_before_subcommand =
+            Args::try_parse_from(["tui", "api", "--json", "guide"]).unwrap();
+        assert_eq!(
+            json_before_subcommand
+                .command
+                .as_ref()
+                .map(|CliSubcommand::Api(a)| ApiCliCommand::from(a)),
+            Some(ApiCliCommand::Guide { json: true })
+        );
+
+        let guide = Args::try_parse_from(["tui", "api", "guide"]).unwrap();
+        assert_eq!(
+            guide
+                .command
+                .as_ref()
+                .map(|CliSubcommand::Api(a)| ApiCliCommand::from(a)),
+            Some(ApiCliCommand::Guide { json: false })
+        );
+
+        let help = Args::try_parse_from(["tui", "api", "--help"]).unwrap_err();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+
+        let missing_account = Args::try_parse_from(["tui"]).unwrap();
+        assert!(resolve_session_account(&missing_account).is_err());
     }
 
     #[test]

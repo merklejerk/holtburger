@@ -3,6 +3,11 @@ export interface EntryPath {
 	readonly title: string;
 }
 
+/** Detect the one-shot Live API discovery subcommand (`api [instances|guide] [--json]`). */
+export function extractApiCliArguments(
+	args: readonly string[],
+): string[] | null;
+
 /** Select the client unless the caller explicitly supplies an entry name. */
 export function extractEntryArguments(args: readonly string[]): {
 	readonly name: "client" | "explorer";

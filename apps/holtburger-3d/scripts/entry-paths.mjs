@@ -59,6 +59,11 @@ function isKnownEntry(value) {
 	return Object.hasOwn(ENTRY_PATHS, value);
 }
 
+/** Detect the one-shot Live API discovery subcommand (`api [instances|guide] [--json]`). */
+export function extractApiCliArguments(args) {
+	return args[0] === "api" ? [...args] : null;
+}
+
 /** An omitted positional entry selects the client, including launches starting with short flags. */
 export function extractEntryArguments(args) {
 	const explicit = args[0] !== undefined && !args[0].startsWith("-");

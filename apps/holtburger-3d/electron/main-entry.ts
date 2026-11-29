@@ -1,9 +1,10 @@
 import { app } from "electron";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import {
 	buildEntryPath,
 	requireEntry,
+	extractApiCliArguments,
 	extractContentArguments,
 	extractEntryArguments,
 	extractElectronLaunchArguments,
@@ -139,6 +140,38 @@ export function entryArguments(): {
 		noContentSearch: extracted.noContentSearch,
 		clearContent: extracted.clearContent,
 	};
+}
+
+/**
+ * Runs the one-shot `api [instances|guide] [--json]` subcommand via the bundled Rust host before
+ * Electron initializes windows or user-data state. Returns the child exit code when handled, or
+ * `null` for ordinary desktop launches.
+ */
+export function runApiCliIfRequested(): number | null {
+	let appArgs: readonly string[];
+	try {
+		appArgs = electronApplicationArguments(
+			process.argv,
+			!app.isPackaged,
+			app.getAppPath(),
+		);
+	} catch {
+		return null;
+	}
+	const apiArgs = extractApiCliArguments(appArgs);
+	if (apiArgs === null) return null;
+
+	const result = spawnSync(hostBinaryPath(), apiArgs, {
+		stdio: "inherit",
+		windowsHide: true,
+	});
+	if (result.error) {
+		console.error(
+			`Failed to run Live API CLI via host binary: ${result.error.message}`,
+		);
+		return 1;
+	}
+	return result.status ?? (result.signal ? 1 : 0);
 }
 
 function workspaceRoot(): string {

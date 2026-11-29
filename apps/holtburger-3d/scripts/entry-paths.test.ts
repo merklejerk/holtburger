@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+	extractApiCliArguments,
 	extractContentArguments,
 	defaultContentRoot,
 	developmentContentEnvironment,
@@ -33,6 +34,29 @@ describe("desktop entry selection", () => {
 		expect(() => extractEntryArguments(["unknown"])).toThrow(
 			"Unknown application entry",
 		);
+	});
+});
+
+describe("Live API CLI argument extraction", () => {
+	it("captures leading api subcommand arguments unchanged", () => {
+		expect(extractApiCliArguments(["api"])).toEqual(["api"]);
+		expect(extractApiCliArguments(["api", "instances", "--json"])).toEqual([
+			"api",
+			"instances",
+			"--json",
+		]);
+		expect(extractApiCliArguments(["api", "guide", "--json"])).toEqual([
+			"api",
+			"guide",
+			"--json",
+		]);
+	});
+
+	it("returns null for ordinary desktop launches", () => {
+		expect(extractApiCliArguments([])).toBeNull();
+		expect(extractApiCliArguments(["client", "--api"])).toBeNull();
+		expect(extractApiCliArguments(["--api"])).toBeNull();
+		expect(extractApiCliArguments(["explorer"])).toBeNull();
 	});
 });
 

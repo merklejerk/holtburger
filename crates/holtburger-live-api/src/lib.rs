@@ -1,11 +1,19 @@
 //! Shared Live Automation API engine and localhost REST/WebSocket/OpenAPI 3.1 server.
 
+#[cfg(feature = "server")]
+pub mod cli;
 pub mod engine;
 pub mod event_log;
 pub mod hooks;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod types;
+
+#[cfg(feature = "server")]
+pub use cli::{
+    ApiCliCommand, ParsedApiCli, format_api_cli_help, parse_api_cli_args,
+    render_default_api_cli_command,
+};
 
 pub use engine::{DiscoveryMetadataSnapshot, LiveApiEngine, LiveApiEngineConfig};
 pub use event_log::{EVENT_LOG_CAPACITY, EventLog};

@@ -2254,6 +2254,18 @@ async fn attach_detach_reattach_preserves_engine_and_disconnects_ws() {
         "discovery metadata should hydrate on mid-session attach"
     );
 
+    // End-to-end CLI discovery must probe the real localhost server and return enriched live facts.
+    let discovered = holtburger_live_api::cli::discover_live_instances_in(discovery_dir.path())
+        .await
+        .expect("CLI discovery should succeed against live server");
+    assert_eq!(discovered.instances.len(), 1);
+    let instance = &discovered.instances[0];
+    assert_eq!(instance.base_url, server.base_url());
+    assert_eq!(instance.guide_url, format!("{}/", server.base_url()));
+    assert_eq!(instance.account, "toggle_account");
+    assert_eq!(instance.world.as_deref(), Some("ToggleWorld"));
+    assert_eq!(instance.character.as_deref(), Some("ToggleHero"));
+
     // Connect a WebSocket client while attached.
     let (mut ws, _) = tokio_tungstenite::connect_async(server.ws_url())
         .await

@@ -1,3 +1,6 @@
 #!/bin/sh
 # Preserve the app's CLI contract while using Flatpak's nested Chromium sandbox.
+if [ "${1:-}" = "api" ]; then
+  exec /app/lib/holtburger/h3d/resources/holtburger-3d-host "$@"
+fi
 exec zypak-wrapper /app/lib/holtburger/h3d/holtburger-3d "$@"

@@ -631,7 +631,7 @@ fn api_error_response(error: ApiError) -> Response {
 
 type HttpResult<T> = Result<Json<T>, ApiJsonError>;
 
-const AGENT_GUIDE_BODY: &str = include_str!("agent_guide.md");
+pub(crate) const AGENT_GUIDE_BODY: &str = include_str!("agent_guide.md");
 
 async fn get_agent_guide(State(state): State<ServerState>) -> impl IntoResponse {
     let header = match state.engine.info().await {

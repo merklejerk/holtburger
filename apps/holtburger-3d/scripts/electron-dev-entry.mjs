@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 
 import {
 	buildEntryPath,
+	extractApiCliArguments,
 	extractContentArguments,
 	developmentContentEnvironment,
 	collapseRendererArguments,
@@ -22,6 +23,62 @@ import { parseClientLaunchArguments } from "../dist-electron/electron/client-lau
 import { DEV_RESTART_EXIT_CODE } from "../dist-electron/src/app/desktop/desktop-restart-contract.js";
 
 const [entryName, ...allArgs] = process.argv.slice(2);
+const appRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const workspaceRoot = resolve(appRoot, "../..");
+
+function buildHostBinary(releaseBuild, quietStdout = false) {
+	const binary = resolve(
+		workspaceRoot,
+		"target",
+		releaseBuild ? "release" : "debug",
+		process.platform === "win32"
+			? "holtburger-3d-host.exe"
+			: "holtburger-3d-host",
+	);
+	const logBuild = quietStdout ? console.error : console.info;
+	logBuild(`Building ${releaseBuild ? "release" : "debug"} host sidecar…`);
+	const hostBuild = spawnSync(
+		"cargo",
+		[
+			"build",
+			...(releaseBuild ? ["--release"] : []),
+			"-p",
+			"holtburger-3d-host",
+			"--bin",
+			"holtburger-3d-host",
+		],
+		{
+			cwd: workspaceRoot,
+			stdio: "inherit",
+			shell: false,
+		},
+	);
+	if (hostBuild.status !== 0) process.exit(hostBuild.status ?? 1);
+	if (!existsSync(binary)) {
+		throw new Error(`Cargo did not produce the host sidecar at ${binary}`);
+	}
+	return binary;
+}
+
+// Fast-path `api [instances|guide] [--json]` directly to the native host without starting Vite or Electron.
+const devReleaseRequested = allArgs.includes("--release");
+const apiCliArgs = extractApiCliArguments(
+	allArgs.filter((arg) => arg !== "--release"),
+);
+if (apiCliArgs !== null) {
+	const hostBinary = buildHostBinary(devReleaseRequested, true);
+	const run = spawnSync(hostBinary, apiCliArgs, {
+		cwd: process.env.INIT_CWD ?? process.cwd(),
+		stdio: "inherit",
+		shell: false,
+	});
+	if (run.error) {
+		console.error(run.error.message);
+		process.exit(1);
+	}
+	process.exit(run.status ?? (run.signal ? 1 : 0));
+}
+
 let rawArgs;
 let requestedVitePort;
 let electronAppArgs;
@@ -86,21 +143,10 @@ try {
 	process.exit(1);
 }
 const release = rawArgs.includes("--release");
-
-const appRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
-const workspaceRoot = resolve(appRoot, "../..");
 const developmentEnvironment = developmentContentEnvironment(
 	process.env,
 	process.env.INIT_CWD ?? process.cwd(),
 	workspaceRoot,
-);
-const hostBinary = resolve(
-	workspaceRoot,
-	"target",
-	release ? "release" : "debug",
-	process.platform === "win32"
-		? "holtburger-3d-host.exe"
-		: "holtburger-3d-host",
 );
 const ozonePlatform = process.env.HOLTBURGER_ELECTRON_OZONE_PLATFORM;
 if (ozonePlatform !== undefined) {
@@ -112,27 +158,7 @@ if (ozonePlatform !== undefined) {
 if (process.env.HOLTBURGER_ELECTRON_DISABLE_GPU === "1")
 	electronSwitches.push("--disable-gpu");
 
-console.info(`Building ${release ? "release" : "debug"} host sidecar…`);
-const hostBuild = spawnSync(
-	"cargo",
-	[
-		"build",
-		...(release ? ["--release"] : []),
-		"-p",
-		"holtburger-3d-host",
-		"--bin",
-		"holtburger-3d-host",
-	],
-	{
-		cwd: workspaceRoot,
-		stdio: "inherit",
-		shell: false,
-	},
-);
-if (hostBuild.status !== 0) process.exit(hostBuild.status ?? 1);
-if (!existsSync(hostBinary)) {
-	throw new Error(`Cargo did not produce the host sidecar at ${hostBinary}`);
-}
+const hostBinary = buildHostBinary(release);
 
 const viteEntry = resolve(appRoot, "node_modules", "vite", "bin", "vite.js");
 if (!existsSync(viteEntry)) {

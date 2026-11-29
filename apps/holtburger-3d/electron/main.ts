@@ -16,7 +16,11 @@ import { clientUserDataPath } from "./client-user-data.js";
 import type { ContentStartup } from "./content-startup.js";
 import { DocumentAdmission, type DocumentRole } from "./document-admission.js";
 import type { SidecarHostClient } from "./host-protocol.js";
-import { entryArguments, type EntryArguments } from "./main-entry.js";
+import {
+	entryArguments,
+	runApiCliIfRequested,
+	type EntryArguments,
+} from "./main-entry.js";
 import { createIpcHandle } from "./main-ipc-guard.js";
 import { installClientSession, type NativeAttempt } from "./main-session.js";
 import {
@@ -38,6 +42,11 @@ import {
 	installUiThemeProtocol,
 	registerUiThemeScheme,
 } from "./ui-theme-protocol.js";
+
+const apiCliStatus = runApiCliIfRequested();
+if (apiCliStatus !== null) {
+	process.exit(apiCliStatus);
+}
 
 registerUiThemeScheme();
 

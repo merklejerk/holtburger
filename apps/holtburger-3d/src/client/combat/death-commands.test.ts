@@ -85,6 +85,24 @@ describe("h3d death commands", () => {
 		expect(f.session.setCorpseConsent).toHaveBeenCalledWith(false);
 		f.commands.destroy();
 	});
+	it("unwraps entity tags in player-name arguments", () => {
+		expect(parseDeathCommand("/permit [Best Friend](0x50001234)")).toEqual({
+			kind: "permission",
+			playerName: "Best Friend",
+			granted: true,
+		});
+		expect(parseDeathCommand("/unpermit [Best Friend](0x50001234)")).toEqual({
+			kind: "permission",
+			playerName: "Best Friend",
+			granted: false,
+		});
+		expect(
+			parseDeathCommand("/consent remove [Best Friend](0x50001234)"),
+		).toEqual({
+			kind: "consent",
+			action: { kind: "remove", playerName: "Best Friend" },
+		});
+	});
 	it.each([
 		"/corpse extra",
 		"@permit",

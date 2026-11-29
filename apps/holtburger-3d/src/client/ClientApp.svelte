@@ -237,10 +237,17 @@
 	} from "./social/chat-policy";
 	import { ClientChatComposer } from "./social/chat-composer.svelte";
 	import {
+		resolveChatCompose,
 		selectedChatRecipient,
 		serverCommandRequest,
-		type ChatComposeResolution,
+		type ChatSendDestination,
 	} from "./social/chat-compose";
+	import {
+		expandChatTemplates,
+		resolveChatTemplateEntity,
+		type ChatTemplateContext,
+	} from "./social/chat-templates";
+	import type { ChatMacroActionContent } from "./hud/chat-macro";
 	import type { FrameSettings } from "../lib/game/renderer/renderer";
 	import {
 		resolveTextureFilteringPolicy,
@@ -1941,15 +1948,49 @@
 		}
 	});
 
-	async function sendChat(
-		message: string,
-		resolution: ChatComposeResolution,
+	function readChatTemplateContext(): ChatTemplateContext {
+		const entities = session?.entities.read() ?? { kind: "pending" as const };
+		const state = session?.state() ?? null;
+		return {
+			selected: resolveChatTemplateEntity(
+				entitySelection?.selectedGuid() ?? null,
+				entities,
+			),
+			combatTarget: resolveChatTemplateEntity(
+				state?.combat.desired?.target ?? null,
+				entities,
+			),
+			self: resolveChatTemplateEntity(
+				state?.playerGuid ?? null,
+				entities,
+				state?.playerName ?? null,
+			),
+		};
+	}
+
+	async function executeChatLine(
+		rawMessage: string,
+		options: {
+			readonly destination: ChatSendDestination;
+			readonly recordHistory: boolean;
+		},
 	): Promise<void> {
-		sentChatHistory = recordSentChat(
-			sentChatHistory,
-			message,
-			CLIENT_TUNING.chat.sentHistoryLimit,
-		);
+		if (options.recordHistory) {
+			sentChatHistory = recordSentChat(
+				sentChatHistory,
+				rawMessage,
+				CLIENT_TUNING.chat.sentHistoryLimit,
+			);
+		}
+		refreshSelectedChatRecipient();
+		const message = expandChatTemplates(rawMessage, readChatTemplateContext());
+		const resolution = resolveChatCompose(message, {
+			destination: options.destination,
+			reply: chatComposer.reply,
+			retell: chatComposer.retell,
+			selection: chatComposer.selection,
+			emotes: chatComposer.emotes,
+		});
 		if (resolution.kind === "error") throw new Error(resolution.message);
 		if (resolution.kind === "send" || resolution.kind === "sequence") {
 			const currentSession = session;
@@ -2092,6 +2133,39 @@
 				throw new Error("Chat session changed before command dispatch.");
 			await currentSession.sendChat(serverCommandRequest(message));
 		}
+	}
+
+	async function sendChat(message: string): Promise<void> {
+		await executeChatLine(message, {
+			destination: chatComposer.destination,
+			recordHistory: true,
+		});
+	}
+
+	function runChatMacro(macro: ChatMacroActionContent): void {
+		const currentSession = session;
+		const generation = chatComposer.generation;
+		void (async () => {
+			for (const line of macro.lines) {
+				if (
+					session !== currentSession ||
+					chatComposer.generation !== generation
+				)
+					return;
+				try {
+					await executeChatLine(line, {
+						destination: { kind: "speech" },
+						recordHistory: false,
+					});
+				} catch (error) {
+					if (
+						session === currentSession &&
+						chatComposer.generation === generation
+					)
+						appendChatError(formatError(error));
+				}
+			}
+		})();
 	}
 
 	async function recall(destination: RecallDestination): Promise<void> {
@@ -3686,6 +3760,7 @@
 			return sentChatHistory;
 		},
 		onSendChat: sendChat,
+		onRunChatMacro: runChatMacro,
 		onSendChatError: appendChatError,
 		onChatNotice(message) {
 			toastCenter.publish({ message, tone: "warning" });

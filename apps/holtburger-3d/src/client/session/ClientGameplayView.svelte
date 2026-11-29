@@ -8,9 +8,21 @@
 	import type { ClientWaypointReveal } from "../world/navigation-waypoint";
 	import type { MapWaypointTarget } from "../../lib/game/map/map-waypoint";
 	import ClientLoadoutBuilder from "../inventory/ClientLoadoutBuilder.svelte";
+	import ClientChatMacroEditor, {
+		type ChatMacroDraft,
+	} from "../hud/ClientChatMacroEditor.svelte";
+	import { chooseActionBadgeIcon } from "../hud/action-badge";
+	import {
+		bindActionCell,
+		type ActionCellAddress,
+	} from "../hud/action-bar-state";
+	import type { ChatMacroActionContent } from "../hud/chat-macro";
 	import {
 		captureLoadout,
-		chooseLoadoutIcon,
+		createLoadoutDraft,
+		editLoadoutDraft,
+		type LoadoutActionContent,
+		type LoadoutCapture,
 		type LoadoutDraft,
 	} from "../inventory/loadout";
 	import ClientPartyHud from "../social/ClientPartyHud.svelte";
@@ -177,13 +189,7 @@
 	}
 	function executeEmote(token: string): void {
 		void social
-			.onSendChat(`*${token}*`, {
-				kind: "send",
-				label: "Emote · Local",
-				buttonLabel: "Emote",
-				buttonIcon: "speech",
-				request: { kind: "soul-emote", token },
-			})
+			.onSendChat(`*${token}*`)
 			.catch((error) =>
 				social.onSendChatError(
 					error instanceof Error ? error.message : String(error),
@@ -227,21 +233,99 @@
 	let itemDrag = $state<ClientItemDrag | null>(null);
 	/** Opening snapshots are cold drafts, independent of subsequent entity updates. */
 	let loadoutCapture = $state<LoadoutDraft | null>(null);
-	function openLoadoutBuilder() {
+	let chatMacroDraft = $state<ChatMacroDraft | null>(null);
+	function openLoadoutBuilder(target: ActionCellAddress | null = null) {
 		if (inventory.itemSession === null || inventory.actionBars === null) return;
+		if (target !== null) {
+			const bar = inventory.actionBars.find(
+				(candidate) => candidate.id === target.bar,
+			);
+			if (bar === undefined) return;
+			const existing = bar.slots[target.slot];
+			if (existing?.kind === "loadout") {
+				const current = captureLoadout(inventory.itemSession.entities.read());
+				loadoutCapture = editLoadoutDraft(
+					target,
+					existing,
+					current.kind === "ready" ? current.bindings : null,
+				);
+				return;
+			}
+			if (existing !== null) return;
+		}
 		const capture = captureLoadout(inventory.itemSession.entities.read());
 		if (capture.kind === "unavailable") {
 			inventory.onInventoryNotice(capture.reason);
 			return;
 		}
-		loadoutCapture = {
-			...capture,
-			icon: chooseLoadoutIcon(inventory.actionBars),
+		loadoutCapture = createLoadoutDraft(
+			capture.bindings,
+			chooseActionBadgeIcon(inventory.actionBars),
+			target,
+		);
+	}
+	function recaptureLoadout(): LoadoutCapture {
+		if (inventory.itemSession === null)
+			return {
+				kind: "unavailable",
+				reason: "Equipment facts are unavailable.",
+			};
+		return captureLoadout(inventory.itemSession.entities.read());
+	}
+	function saveActionCell(
+		target: ActionCellAddress,
+		content: LoadoutActionContent | ChatMacroActionContent,
+	) {
+		if (inventory.actionBars !== null) {
+			if (!inventory.actionBars.some((bar) => bar.id === target.bar)) {
+				inventory.onInventoryNotice("The target action bar no longer exists.");
+			} else {
+				inventory.onActionBarsChange(
+					bindActionCell(inventory.actionBars, target, content),
+				);
+			}
+		}
+		if (content.kind === "loadout") loadoutCapture = null;
+		else chatMacroDraft = null;
+	}
+	function openActionEditor(
+		target: ActionCellAddress,
+		kind: "chat-macro" | "loadout",
+	) {
+		if (kind === "loadout") openLoadoutBuilder(target);
+		else openChatMacroEditor(target);
+	}
+	function openChatMacroEditor(target: ActionCellAddress) {
+		if (inventory.actionBars === null) return;
+		const bar = inventory.actionBars.find(
+			(candidate) => candidate.id === target.bar,
+		);
+		if (bar === undefined) return;
+		const existing = bar.slots[target.slot];
+		if (existing?.kind === "chat-macro") {
+			chatMacroDraft = {
+				target,
+				mode: "edit",
+				name: existing.name,
+				icon: existing.icon,
+				lines: existing.lines,
+			};
+			return;
+		}
+		if (existing !== null) return;
+		chatMacroDraft = {
+			target,
+			mode: "create",
+			name: "",
+			icon: chooseActionBadgeIcon(inventory.actionBars),
+			lines: [],
 		};
 	}
 	$effect(() => {
-		if (!combatMagic.combatEnabled || inventory.itemSession === null)
+		if (!combatMagic.combatEnabled || inventory.itemSession === null) {
 			loadoutCapture = null;
+			chatMacroDraft = null;
+		}
 	});
 	let spellDrag: ClientSpellDrag | null = null;
 	onMount(() =>
@@ -879,6 +963,8 @@
 					onPickInventoryTarget={inventory.onPickInventoryTarget}
 					onInventoryNotice={inventory.onInventoryNotice}
 					interactions={inventory.itemInteractions}
+					onRunChatMacro={social.onRunChatMacro}
+					onEditAction={openActionEditor}
 					onSelectDragItem={(guid) =>
 						inventory.onSelectContentsItem(guid, "select")}
 					root={shell.interactionRoot}
@@ -891,7 +977,17 @@
 					capture={loadoutCapture}
 					owner={itemDrag}
 					{viewport}
+					onSave={saveActionCell}
+					onRecapture={recaptureLoadout}
 					onClose={() => (loadoutCapture = null)}
+				/>
+				<ClientChatMacroEditor
+					draft={chatMacroDraft}
+					owner={itemDrag}
+					{viewport}
+					onSave={saveActionCell}
+					onTest={social.onRunChatMacro}
+					onClose={() => (chatMacroDraft = null)}
 				/>
 			{/key}
 		{/if}
@@ -1532,7 +1628,7 @@
 						{#if inventory.inventory !== null && inventory.itemInteractions !== null}
 							{#key inventory.inventory}
 								<ClientInventoryPanel
-									onSaveLoadout={openLoadoutBuilder}
+									onSaveLoadout={() => openLoadoutBuilder(null)}
 									input={settings.input}
 									displayPlatform={shell.platform}
 									interactions={inventory.itemInteractions}

@@ -1,33 +1,48 @@
 <script lang="ts">
-	import ClientLoadoutVisual from "./ClientLoadoutVisual.svelte";
+	import ActionBadgeVisual from "./ActionBadgeVisual.svelte";
 	import PopupMenu from "../../app/ui/PopupMenu.svelte";
 	import DropdownChevron from "../../assets/icons/dropdown-chevron.svg?component";
-	import {
-		LOADOUT_ICONS,
-		loadoutTooltip,
-		type LoadoutActionContent,
-	} from "./loadout";
-	import type { ClientItemDrag } from "./item-drag";
+	import { ACTION_BADGE_ICONS, type ActionBadgeIcon } from "./action-badge";
+	import type { ActionContent } from "./action-bar-state";
+	import type { ClientItemDrag } from "../inventory/item-drag";
 
 	interface Props {
-		/** Draft icon, owned by the builder. */
-		icon: (typeof LOADOUT_ICONS)[number];
-		/** A valid draft can be dragged; an incomplete draft can still choose its icon. */
-		content: LoadoutActionContent | null;
-		/** Shared gesture owner distinguishes placement drags from selector clicks. */
-		owner: ClientItemDrag | null;
-		/** Closing the retained builder dismisses its transient picker. */
-		visible: boolean;
-		/** Replace the builder's selected emoji. */
-		onIconChange: (icon: (typeof LOADOUT_ICONS)[number]) => void;
-		/** Successful action-cell placement closes the builder. */
-		onPlaced: () => void;
+		/** Base silhouette shared with the action cell visual. */
+		readonly kind: "loadout" | "chat-macro";
+		/** Draft icon, owned by the editor or builder. */
+		readonly icon: ActionBadgeIcon;
+		/** Accessible label for the badge picker button. */
+		readonly ariaLabel: string;
+		/** Accessible label for the emoji grid popup menu. */
+		readonly menuLabel: string;
+		/** Tooltip text describing selection and optional drag-to-bind behavior. */
+		readonly tooltip: string;
+		/** Optional valid action content that can be dragged onto an action cell. */
+		readonly content?: ActionContent | null;
+		/** Shared gesture owner distinguishing placement drags from selector clicks. */
+		readonly owner?: ClientItemDrag | null;
+		/** Closing the retained window dismisses its transient picker. */
+		readonly visible: boolean;
+		/** Replace the draft's selected emoji. */
+		readonly onIconChange: (icon: ActionBadgeIcon) => void;
+		/** Optional callback fired after a successful drag placement onto an action cell. */
+		readonly onPlaced?: () => void;
 	}
-	let { icon, content, owner, visible, onIconChange, onPlaced }: Props =
-		$props();
+	const {
+		kind,
+		icon,
+		ariaLabel,
+		menuLabel,
+		tooltip,
+		content = null,
+		owner = null,
+		visible,
+		onIconChange,
+		onPlaced,
+	}: Props = $props();
 	let open = $state(false);
 	let button = $state<HTMLButtonElement>();
-	const choices = LOADOUT_ICONS.map((choice) => ({
+	const choices = ACTION_BADGE_ICONS.map((choice) => ({
 		action: choice,
 		label: choice,
 		disabled: false,
@@ -40,7 +55,7 @@
 		let dispose = drag?.registerBindingSource(
 			node,
 			() => content,
-			() => onPlaced(),
+			() => onPlaced?.(),
 		);
 		return {
 			update(next: ClientItemDrag | null) {
@@ -48,7 +63,7 @@
 				dispose = next?.registerBindingSource(
 					node,
 					() => content,
-					() => onPlaced(),
+					() => onPlaced?.(),
 				);
 			},
 			destroy() {
@@ -60,29 +75,28 @@
 
 <button
 	type="button"
-	class="ui-shortcut-cell ui-hud-control loadout-icon-dropdown"
-	data-loadout-result
+	class="ui-shortcut-cell ui-hud-control action-badge-dropdown"
 	bind:this={button}
 	use:register={owner}
-	aria-label="Choose loadout badge"
+	aria-label={ariaLabel}
 	aria-haspopup="menu"
 	aria-expanded={open}
 	title=""
-	data-ui-tooltip={`Click to choose a badge. ${content === null ? "Include at least one slot to drag and save." : `Drag to an action cell to save.\n${loadoutTooltip(content)}`}`}
+	data-ui-tooltip={tooltip}
 	onclick={() => (open = !open)}
 >
 	<span
 		class="icon-preview"
 		data-drag-preview
 		data-draggable={content !== null && owner !== null}
-		><ClientLoadoutVisual {icon} /></span
+		><ActionBadgeVisual {kind} {icon} /></span
 	>
 	<span class="icon-disclosure"><DropdownChevron /></span>
 </button>
 {#if open && button}
 	<PopupMenu
 		anchor={button}
-		label="Loadout badge"
+		label={menuLabel}
 		items={choices}
 		layout="grid"
 		onclose={() => (open = false)}
@@ -93,7 +107,7 @@
 <style>
 	@layer components {
 		/* This modifier owns geometry over shared cell defaults, regardless of stylesheet order. */
-		.ui-shortcut-cell.loadout-icon-dropdown {
+		.ui-shortcut-cell.action-badge-dropdown {
 			display: flex;
 			padding: 0;
 			width: auto;

@@ -297,9 +297,9 @@
 		--ui-item-pulse-easing: cubic-bezier(0.34, 1.56, 0.64, 1);
 		/* Shared horizontal/vertical cursor clearance for item, loadout, and spell drag previews. */
 		--ui-drag-ghost-offset: 12px;
-		/* Feathered loadout emoji backing: tint and peak opacity; outer stops scale with it. */
-		--ui-loadout-badge-background-color: #000;
-		--ui-loadout-badge-background-opacity: 80%;
+		/* Feathered custom action-cell emoji backing: tint and peak opacity; outer stops scale with it. */
+		--ui-action-badge-background-color: #000;
+		--ui-action-badge-background-opacity: 80%;
 		--ui-item-grid-gap: 5px;
 		/* Separation between a checkbox and its label; layout owns spacing, not native margins. */
 		--ui-checkbox-label-gap: 6px;

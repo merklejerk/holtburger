@@ -7,7 +7,11 @@ import type {
 	ClientEntityFacts,
 	PlayerEntitySummary,
 } from "../world/entity-mirror";
-import { EQUIPMENT_SLOTS, inventoryEquipment } from "./inventory-equipment";
+import {
+	EQUIPMENT_SLOTS,
+	EQUIPMENT_SLOTS_BY_GROUP,
+	inventoryEquipment,
+} from "./inventory-equipment";
 
 const slotMask = (label: string) => {
 	const slot = EQUIPMENT_SLOTS.find((slot) => slot.label === label);
@@ -121,5 +125,13 @@ describe("inventory equipment rows", () => {
 		expect(() =>
 			project(equipped(2, slotMask("Head")), equipped(3, slotMask("Head"))),
 		).toThrow("Multiple equipped items occupy Head");
+	});
+
+	it("partitions all equipment slots across groups in canonical order", () => {
+		const flattened = EQUIPMENT_SLOTS_BY_GROUP.flatMap((group) => group.slots);
+		expect(flattened).toEqual(EQUIPMENT_SLOTS);
+		expect(
+			EQUIPMENT_SLOTS_BY_GROUP.every((group) => group.slots.length > 0),
+		).toBe(true);
 	});
 });

@@ -3,6 +3,7 @@ import {
 	chatEntityTextSpans,
 	formatChatEntityMention,
 	insertChatMention,
+	unwrapChatEntityMentionName,
 } from "./chat-entity-links";
 
 describe("chatEntityTextSpans", () => {
@@ -130,5 +131,25 @@ describe("insertChatMention", () => {
 			message: "[M](0x1) ",
 			caret: 9,
 		});
+	});
+});
+
+describe("unwrapChatEntityMentionName", () => {
+	it("unwraps a single valid entity tag to its trimmed label", () => {
+		expect(unwrapChatEntityMentionName("[Some Player](0x50001234)")).toBe(
+			"Some Player",
+		);
+		expect(unwrapChatEntityMentionName("  [  Asheron  ](0X1a)  ")).toBe(
+			"Asheron",
+		);
+	});
+
+	it("returns plain names and invalid mentions trimmed without stripping", () => {
+		expect(unwrapChatEntityMentionName("  Plain Name  ")).toBe("Plain Name");
+		expect(unwrapChatEntityMentionName("[Zero](0x0)")).toBe("[Zero](0x0)");
+		expect(unwrapChatEntityMentionName("[   ](0x1)")).toBe("[   ](0x1)");
+		expect(unwrapChatEntityMentionName("[One](0x1) and [Two](0x2)")).toBe(
+			"[One](0x1) and [Two](0x2)",
+		);
 	});
 });

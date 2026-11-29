@@ -1,6 +1,7 @@
 import type { ClientEntityFacts } from "../world/entity-mirror";
 import type { ClientHudPlacement } from "./hud-layout";
 import type { LoadoutActionContent } from "../inventory/loadout";
+import type { ChatMacroActionContent } from "./chat-macro";
 import {
 	ACTION_SLOT_INDICES,
 	MAX_ACTION_BARS,
@@ -17,8 +18,19 @@ export type ItemActionContent = {
 	/** Null keeps an exact instance, including explicitly bound empty mana stones. */
 	readonly replacement: ConsumableIdentity | null;
 };
-/** A shortcut contains either one item action or an immutable equipment snapshot. */
-export type ActionContent = ItemActionContent | LoadoutActionContent;
+/** A shortcut contains an item action, an equipment loadout, or a canned chat sequence. */
+export type ActionContent =
+	ItemActionContent | LoadoutActionContent | ChatMacroActionContent;
+/** Narrow action-cell content to inventory-backed item actions. */
+export function isItemActionContent(
+	content: ActionContent | null | undefined,
+): content is ItemActionContent {
+	return (
+		content != null &&
+		content.kind !== "loadout" &&
+		content.kind !== "chat-macro"
+	);
+}
 /** Exact sparse address space: empty cells remain present. */
 type ActionSlots = readonly [
 	ActionContent | null,

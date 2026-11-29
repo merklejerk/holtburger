@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { pulseItemCell } from "../widgets/item-cell-pulse";
 	import { loadoutLabel } from "../inventory/loadout";
+	import { chatMacroLabel } from "./chat-macro";
 	import { presentClientBinding } from "../settings/binding-catalog";
 	import { sameConsumableIdentity } from "./action-item";
 	import { useClientInput } from "../session/input-context";
 	import { modifierName } from "../../lib/input/input-presentation";
 	import type { ClientKeyboardConfiguration } from "../../lib/input/input-contract";
 	import type { InputPlatform } from "../../lib/input/input-platform";
-	import PopupMenu from "../../app/ui/PopupMenu.svelte";
+	import PopupMenu, { type PopupMenuItem } from "../../app/ui/PopupMenu.svelte";
 	import { CLIENT_ACTION_BAR_TUNING } from "../settings/tuning";
 	import { onMount } from "svelte";
 	import ActionCell from "./ActionCell.svelte";
@@ -19,7 +20,10 @@
 		MAX_ACTION_BARS,
 		type ActionSlotIndex,
 	} from "./action-bar-contract";
-	import type { ClientActionBar } from "./action-bar-state";
+	import {
+		isItemActionContent,
+		type ClientActionBar,
+	} from "./action-bar-state";
 	import {
 		actionBarSurfaceId,
 		actionBarGrid,
@@ -53,6 +57,11 @@
 		onmenu: (operation: "cycle" | "clone" | "delete") => void;
 		/** Execute one binding with the configured alternate-side modifier. */
 		onactivate: (slot: ActionSlotIndex, alternate: boolean) => void;
+		/** Open a custom action editor targeting an empty, chat-macro, or loadout slot. */
+		oneditaction: (
+			slot: ActionSlotIndex,
+			kind: "chat-macro" | "loadout",
+		) => void;
 	}
 	let {
 		input,
@@ -67,6 +76,7 @@
 		onchange,
 		onmenu,
 		onactivate,
+		oneditaction,
 	}: Props = $props();
 	const { keyboard, viewport: inputGate } = useAppInputPolicy();
 	const clientInput = useClientInput();
@@ -82,6 +92,99 @@
 	let surface: HTMLDivElement;
 	let menuOpen = $state(false);
 	let menuButton = $state<HTMLButtonElement | null>(null);
+	let cellMenu = $state<{
+		readonly slot: ActionSlotIndex;
+		readonly x: number;
+		readonly y: number;
+	} | null>(null);
+	const cellMenuContent = $derived(
+		cellMenu === null ? null : bar.slots[cellMenu.slot],
+	);
+	type CellMenuAction =
+		| "create-chat-macro"
+		| "create-loadout"
+		| "edit-chat-macro"
+		| "edit-loadout"
+		| "clear-cell";
+	const cellMenuItems = $derived.by(
+		(): readonly PopupMenuItem<CellMenuAction>[] | null => {
+			if (cellMenu === null) return null;
+			if (cellMenuContent === null) {
+				return [
+					{
+						action: "create-chat-macro",
+						label: "Create chat macro…",
+						disabled: false,
+					},
+					{
+						action: "create-loadout",
+						label: "Create loadout…",
+						disabled: false,
+					},
+				];
+			}
+			if (cellMenuContent.kind === "chat-macro") {
+				return [
+					{
+						action: "edit-chat-macro",
+						label: "Edit chat macro…",
+						disabled: false,
+					},
+					{
+						action: "clear-cell",
+						label: "Clear",
+						disabled: false,
+					},
+				];
+			}
+			if (cellMenuContent.kind === "loadout") {
+				return [
+					{
+						action: "edit-loadout",
+						label: "Edit loadout…",
+						disabled: false,
+					},
+					{
+						action: "clear-cell",
+						label: "Clear",
+						disabled: false,
+					},
+				];
+			}
+			return [
+				{
+					action: "clear-cell",
+					label: "Clear",
+					disabled: false,
+				},
+			];
+		},
+	);
+	function openCellContextMenu(slot: ActionSlotIndex, event: MouseEvent) {
+		event.preventDefault();
+		event.stopPropagation();
+		menuOpen = false;
+		cellMenu = { slot, x: event.clientX, y: event.clientY };
+	}
+	/** Capture the target slot before PopupMenu dismissal clears cellMenu. */
+	function selectCellMenuAction(
+		slot: ActionSlotIndex,
+	): (action: CellMenuAction) => void {
+		return (action) => {
+			if (action === "clear-cell") {
+				const slots: [...ClientActionBar["slots"]] = [...bar.slots];
+				slots[slot] = null;
+				onchange({ ...bar, slots });
+				return;
+			}
+			oneditaction(
+				slot,
+				action === "create-loadout" || action === "edit-loadout"
+					? "loadout"
+					: "chat-macro",
+			);
+		};
+	}
 	const grid = $derived(actionBarGrid(bar));
 	// Resolved CSS geometry owns both anchored extent and actual grid cells.
 	let metrics = $state<{ cell: number; gap: number; menu: number }>({
@@ -289,10 +392,9 @@
 			>
 				{#each ACTION_SLOT_INDICES as slot}
 					{@const content = bar.slots[slot]}
-					{@const item =
-						content === null || content.kind === "loadout"
-							? undefined
-							: items.get(content.item)}
+					{@const item = isItemActionContent(content)
+						? items.get(content.item)
+						: undefined}
 					{@const position = actionCellPosition(bar, slot)}
 					{@const binding = presentClientBinding(
 						input,
@@ -318,14 +420,17 @@
 								? "Empty"
 								: content.kind === "loadout"
 									? loadoutLabel(content)
-									: (item?.label ?? `Unavailable item ${content.item}`)}
+									: content.kind === "chat-macro"
+										? chatMacroLabel(content)
+										: (item?.label ?? `Unavailable item ${content.item}`)}
 							display={item?.display}
 							count={item?.stackCount ?? null}
 							structure={item?.structure ?? null}
 							cooldown={item?.cooldown ?? null}
 							capacity={item?.capacity ?? null}
 							available={content?.kind === "loadout" ||
-								(content !== null &&
+								content?.kind === "chat-macro" ||
+								(isItemActionContent(content) &&
 									item?.actionKind === content.kind &&
 									(content.replacement === null ||
 										(item.readyReplacement !== null &&
@@ -339,6 +444,7 @@
 							equipped={item?.equipped === true}
 							selected={focused === slot}
 							onactivate={(alternate) => activate(slot, alternate)}
+							oncontextmenu={(event) => openCellContextMenu(slot, event)}
 						/>
 					</div>
 				{/each}
@@ -381,6 +487,17 @@
 		onselect={operate}
 		onclose={() => {
 			menuOpen = false;
+		}}
+	/>
+{/if}
+{#if cellMenu !== null && cellMenuItems !== null}
+	<PopupMenu
+		anchor={{ x: cellMenu.x, y: cellMenu.y }}
+		label={`Action cell ${(cellMenu.slot + 1) % ACTION_SLOT_INDICES.length} menu`}
+		items={cellMenuItems}
+		onselect={selectCellMenuAction(cellMenu.slot)}
+		onclose={() => {
+			cellMenu = null;
 		}}
 	/>
 {/if}

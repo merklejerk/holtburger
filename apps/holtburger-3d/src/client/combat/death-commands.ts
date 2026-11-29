@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { clientCommandHelp } from "../session/command-help";
+import { unwrapChatEntityMentionName } from "../social/chat-entity-links";
 import { createLandblockWorldOrigin } from "../../lib/game/landblocks";
 import { formatWorldMapCoordinates } from "../../lib/game/map/map-coordinates";
 import { worldPositionSchema } from "../../lib/game/runtime/dynamic-entity-feed";
@@ -73,7 +74,7 @@ export function parseDeathCommand(text: string): DeathCommand | null {
 			if (rest === "") throw new Error(`Usage: /${verb} <player>`);
 			return {
 				kind: "permission",
-				playerName: rest,
+				playerName: unwrapChatEntityMentionName(rest),
 				granted: verb === "permit",
 			};
 		case "die":
@@ -106,7 +107,10 @@ export function parseDeathCommand(text: string): DeathCommand | null {
 					if (name.length > 0)
 						return {
 							kind: "consent",
-							action: { kind: "remove", playerName: name.join(" ") },
+							action: {
+								kind: "remove",
+								playerName: unwrapChatEntityMentionName(name.join(" ")),
+							},
 						};
 			}
 			throw new Error("Usage: /consent on|off|who|clear|remove <player>");

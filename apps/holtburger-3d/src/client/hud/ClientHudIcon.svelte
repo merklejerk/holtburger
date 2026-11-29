@@ -23,6 +23,7 @@
 	import HelmetIcon from "../../assets/icons/helmet.svg?component";
 	import CloakIcon from "../../assets/icons/hud-cloak.svg?component";
 	import LoadoutIcon from "../../assets/icons/hud-loadout.svg?component";
+	import ChatMacroIcon from "../../assets/icons/hud-chat-macro.svg?component";
 	import SelectTextIcon from "../../assets/icons/hud-select-text.svg?component";
 	import AddIcon from "../../assets/icons/hud-add.svg?component";
 	import EditIcon from "../../assets/icons/hud-edit.svg?component";
@@ -73,6 +74,8 @@
 		| "helmet"
 		| "cloak"
 		| "loadout"
+		/** Speech bubble with lines identifying a canned chat macro. */
+		| "chat-macro"
 		/** Pointer over text for enabling chat-history selection. */
 		| "select-text"
 		| "add"
@@ -130,6 +133,7 @@
 		helmet: HelmetIcon,
 		cloak: CloakIcon,
 		loadout: LoadoutIcon,
+		"chat-macro": ChatMacroIcon,
 		"select-text": SelectTextIcon,
 		add: AddIcon,
 		edit: EditIcon,

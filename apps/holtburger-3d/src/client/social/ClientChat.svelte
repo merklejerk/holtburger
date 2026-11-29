@@ -24,7 +24,6 @@
 	import {
 		CHAT_CHANNEL_DESTINATIONS,
 		resolveChatCompose,
-		type ChatComposeResolution,
 	} from "./chat-compose";
 	import type { ClientChatDestination } from "../session/host-contract";
 	import { CLIENT_TUNING } from "../settings/tuning";
@@ -56,10 +55,7 @@
 		readonly onShowTimestampsChange: (value: boolean) => void;
 		/** App-owned locally queued input, oldest first. */
 		readonly sentHistory: readonly string[];
-		readonly onSend: (
-			message: string,
-			resolution: ChatComposeResolution,
-		) => Promise<void>;
+		readonly onSend: (message: string) => Promise<void>;
 		/** Session-owned destination and structured reply/retell addresses. */
 		readonly composer: ClientChatComposer;
 		/** Append submission failures to the app-owned durable chat buffer. */
@@ -431,10 +427,9 @@
 		const text = message;
 		if (sending || composing || text.trim().length === 0) return;
 		const generation = composer.generation;
-		const resolved = resolution;
 		sending = true;
 		try {
-			await onSend(text, resolved);
+			await onSend(text);
 			if (composer.generation !== generation) return;
 			message = "";
 			recall = null;

@@ -1,6 +1,7 @@
 import { bindingAction } from "../hud/action-item";
 import {
 	actionDigitIndex,
+	isItemActionContent,
 	type ActionCellAddress,
 	type ActionContent,
 } from "../hud/action-bar-state";
@@ -542,7 +543,10 @@ export function resolvePressedSource(options: {
 		const registered = bindingSources.get(bindingElement);
 		const content = cell === null ? registered?.read() : bindings.read(cell);
 		const source = cell ?? registered;
-		if (content?.kind === "loadout" && source !== undefined) {
+		if (
+			(content?.kind === "loadout" || content?.kind === "chat-macro") &&
+			source !== undefined
+		) {
 			return {
 				kind: "binding",
 				content,
@@ -621,7 +625,7 @@ export function resolvePressedSource(options: {
 		return null;
 	}
 	const bound = actionCell === null ? null : bindings.read(actionCell);
-	if (bound?.kind === "loadout") return null;
+	if (bound !== null && !isItemActionContent(bound)) return null;
 	if (actionCell !== null && bound === null) return null;
 	const item = bound === null ? Number(element.dataset.itemGuid) : bound.item;
 	const origin =

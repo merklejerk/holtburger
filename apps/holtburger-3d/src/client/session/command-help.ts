@@ -70,7 +70,7 @@ export function clientCommandHelp(
 					spans: [
 						{
 							kind: "plain",
-							text: "Use /help <command> for details. Alias: /?. Commands accept / or @. Start with a space to bypass local commands and emotes. Unhandled commands go to the server; only the first space is removed, and / becomes @ if it is then the first character.",
+							text: "Use /help <command> for details. Alias: /?. Commands accept / or @. Start with a space to bypass local commands and emotes. Templates %s (selected), %c (combat target), and %m (self) expand to entity tags or <none>; use %% for a literal %. Unhandled commands go to the server; only the first space is removed, and / becomes @ if it is then the first character.",
 						},
 					],
 				},

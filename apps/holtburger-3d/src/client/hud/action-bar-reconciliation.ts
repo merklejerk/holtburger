@@ -4,7 +4,11 @@ import type {
 } from "../world/entity-mirror";
 import { bindingAction, sameConsumableIdentity } from "./action-item";
 import { ACTION_SLOT_INDICES } from "./action-bar-contract";
-import { bindActionCell, type ClientActionBar } from "./action-bar-state";
+import {
+	bindActionCell,
+	isItemActionContent,
+	type ClientActionBar,
+} from "./action-bar-state";
 
 /** A pending pack or description can still reveal a replacement; absence is not exhaustion. */
 function unresolved(item: ClientEntityFacts): boolean {
@@ -33,11 +37,7 @@ export function reconcileActionBars(
 	for (const bar of bars)
 		for (const slot of ACTION_SLOT_INDICES) {
 			const content = bar.slots[slot];
-			if (
-				content === null ||
-				content.kind === "loadout" ||
-				content.replacement === null
-			)
+			if (!isItemActionContent(content) || content.replacement === null)
 				continue;
 			const identity = content.replacement;
 			const current = entities.get(content.item);

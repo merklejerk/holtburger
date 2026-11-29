@@ -10,12 +10,12 @@ import type {
 	InputDigitIndex,
 } from "../../lib/input/input-contract";
 import type { InputPlatform } from "../../lib/input/input-platform";
+import type { ChatMacroActionContent } from "../hud/chat-macro";
 import type { ClientActionBar } from "../hud/action-bar-state";
 import type { ClientAllegianceState } from "../social/allegiance-state";
 import type { ClientBarberState } from "../character/barber-state";
 import type { ClientBookReaderState } from "../inventory/book-reader";
 import type { ClientCharacterSheetState } from "../character/character-sheet-state";
-import type { ChatComposeResolution } from "../social/chat-compose";
 import type { ClientChatComposer } from "../social/chat-composer.svelte";
 import type {
 	ClientChatFilterTag,
@@ -406,10 +406,9 @@ export interface ClientGameplaySocialSurface {
 	readonly chatComposer: ClientChatComposer;
 	/** App-session input recall entries, independent of received chat lines. */
 	readonly sentChatHistory: readonly string[];
-	readonly onSendChat: (
-		message: string,
-		resolution: ChatComposeResolution,
-	) => Promise<void>;
+	readonly onSendChat: (message: string) => Promise<void>;
+	/** Execute a bound canned chat sequence without recording chat input recall history. */
+	readonly onRunChatMacro: (macro: ChatMacroActionContent) => void;
 	/** Report a chat submission failure through the retained chat history. */
 	readonly onSendChatError: (message: string) => void;
 	/** Chat interaction failures use the app-owned toast system. */

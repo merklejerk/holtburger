@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { ClientActionBar } from "../hud/action-bar-state.js";
+import {
+	ACTION_BADGE_ICONS,
+	actionBadgeIconSchema,
+	type ActionBadgeIcon,
+} from "../hud/action-badge.js";
+import type { ActionCellAddress } from "../hud/action-bar-state.js";
 import { EQUIPMENT_SLOTS, inventoryEquipment } from "./inventory-equipment.js";
 import type { ClientEntityRead } from "../world/entity-mirror.js";
 
@@ -10,111 +15,6 @@ const slotMaskSchema = z.custom<EquipmentSlotMask>(
 	(mask) => EQUIPMENT_SLOTS.some((slot) => slot.mask === mask),
 	{ message: "Unknown equipment slot" },
 );
-
-/** Curated emoji choices shared by the popup selector and persisted action icons. */
-export const LOADOUT_ICONS = [
-	"⭐",
-	"❤️",
-	"♦️",
-	"🔵",
-	"🟩",
-	"🔺",
-	"🌙",
-	"☀️",
-	"❄️",
-	"🍀",
-	"⚡",
-	"🔥",
-	"✨",
-	"🌟",
-	"💫",
-	"💖",
-	"💜",
-	"💙",
-	"💚",
-	"🧡",
-	"💛",
-	"🤍",
-	"🖤",
-	"💔",
-	"🔴",
-	"🟠",
-	"🟡",
-	"🟢",
-	"🟣",
-	"⚫",
-	"⚪",
-	"🔶",
-	"🔷",
-	"🔸",
-	"🔹",
-	"🔻",
-	"💎",
-	"⚔️",
-	"🛡️",
-	"🏹",
-	"🪓",
-	"🔨",
-	"🗡️",
-	"🔮",
-	"🪄",
-	"📜",
-	"📖",
-	"🧪",
-	"👑",
-	"💀",
-	"👻",
-	"🐉",
-	"🐺",
-	"🦊",
-	"🦁",
-	"🐻",
-	"🦅",
-	"🦉",
-	"🦋",
-	"🐍",
-	"🌞",
-	"🌈",
-	"☁️",
-	"🌧️",
-	"🌊",
-	"💧",
-	"🌪️",
-	"🌋",
-	"🌲",
-	"🌸",
-	"🌻",
-	"🍁",
-	"🎯",
-	"🎲",
-	"♠️",
-	"♣️",
-	"🧭",
-	"⚓",
-	"🏔️",
-	"🏰",
-	"🗝️",
-	"🔔",
-	"🎵",
-	"⚖️",
-] as const;
-
-/** Draft defaults avoid icons already saved anywhere in this character's action bars. */
-export function chooseLoadoutIcon(
-	bars: readonly ClientActionBar[],
-): (typeof LOADOUT_ICONS)[number] {
-	const used = new Set(
-		bars.flatMap((bar) =>
-			bar.slots.flatMap((content) =>
-				content?.kind === "loadout" ? [content.icon] : [],
-			),
-		),
-	);
-	const unused = LOADOUT_ICONS.filter((icon) => !used.has(icon));
-	// Palette exhaustion still permits creation; saved icons are suggestions, not reservations.
-	const choices = unused.length === 0 ? LOADOUT_ICONS : unused;
-	return choices[Math.floor(Math.random() * choices.length)];
-}
 
 /** Occupied and explicitly empty bindings cannot have inconsistent item/name pairs. */
 const loadoutBindingSchema = z.union([
@@ -143,16 +43,16 @@ const loadoutBindingSchema = z.union([
 ]);
 export type LoadoutBinding = z.infer<typeof loadoutBindingSchema>;
 
-/** Immutable character action-cell content; no separate record or library identity. */
+/** Inline character action-cell equipment snapshot; no separate library identity. */
 export const loadoutActionContentSchema = z
 	.object({
-		/** Discriminates saved snapshots from ordinary item actions. */
+		/** Discriminates saved loadouts from ordinary item and chat-macro actions. */
 		kind: z.literal("loadout"),
 		/** Optional custom label; blank names display the standard Loadout label. */
 		name: z.string().trim(),
-		/** Selected emoji; existing saved snapshots receive the initial star choice. */
-		icon: z.enum(LOADOUT_ICONS).default(LOADOUT_ICONS[0]),
-		/** Sparse immutable snapshot submitted in the captured equipment-row order. */
+		/** Selected emoji; existing saved loadouts receive the initial star choice. */
+		icon: actionBadgeIconSchema.default(ACTION_BADGE_ICONS[0]),
+		/** Sparse equipment snapshot submitted in the captured equipment-row order. */
 		bindings: z
 			.array(loadoutBindingSchema)
 			.min(1)
@@ -174,11 +74,76 @@ export type LoadoutCapture =
 	| { readonly kind: "ready"; readonly bindings: readonly LoadoutBinding[] }
 	| { readonly kind: "unavailable"; readonly reason: string };
 
-/** One opening snapshot carries its initial icon so saved-bar changes never reset an active draft. */
-export type LoadoutDraft = Extract<LoadoutCapture, { kind: "ready" }> & {
-	/** Random unused emoji chosen once when the builder opens. */
-	readonly icon: (typeof LOADOUT_ICONS)[number];
-};
+/** One opening draft carries its initial state so saved-bar changes never reset active edits. */
+export interface LoadoutDraft {
+	/** Bound destination cell updated on Save, or null when opened from Inventory for drag binding. */
+	readonly target: ActionCellAddress | null;
+	/** Distinguishes creating a new loadout from editing an existing bound cell. */
+	readonly mode: "create" | "edit";
+	readonly name: string;
+	readonly icon: ActionBadgeIcon;
+	/** Full equipment-row candidates shown in the grid. */
+	readonly bindings: readonly LoadoutBinding[];
+	/** Initially checked slot masks. */
+	readonly included: readonly EquipmentSlotMask[];
+}
+
+/** Build a creation draft from a confirmed equipment capture, checking all occupied slots. */
+export function createLoadoutDraft(
+	bindings: readonly LoadoutBinding[],
+	icon: ActionBadgeIcon,
+	target: ActionCellAddress | null,
+): LoadoutDraft {
+	return {
+		target,
+		mode: "create",
+		name: "",
+		icon,
+		bindings,
+		included: bindings
+			.filter((binding) => binding.item !== null)
+			.map((binding) => binding.slot),
+	};
+}
+
+/**
+ * Merge a saved sparse loadout with optional current equipped gear for unchecked slots.
+ * Saved slots always keep their original binding; unchecked slots inherit current equipment when available.
+ */
+export function editLoadoutBindings(
+	saved: readonly LoadoutBinding[],
+	current: readonly LoadoutBinding[] | null,
+): readonly LoadoutBinding[] {
+	const savedBySlot = new Map(saved.map((binding) => [binding.slot, binding]));
+	const currentBySlot = new Map(
+		(current ?? []).map((binding) => [binding.slot, binding]),
+	);
+	return EQUIPMENT_SLOTS.map(
+		(slot) =>
+			savedBySlot.get(slot.mask) ??
+			currentBySlot.get(slot.mask) ?? {
+				slot: slot.mask,
+				item: null,
+				name: null,
+			},
+	);
+}
+
+/** Build an in-place edit draft preserving saved slots while surfacing current gear for unchecked rows. */
+export function editLoadoutDraft(
+	target: ActionCellAddress,
+	saved: LoadoutActionContent,
+	current: readonly LoadoutBinding[] | null,
+): LoadoutDraft {
+	return {
+		target,
+		mode: "edit",
+		name: saved.name,
+		icon: saved.icon,
+		bindings: editLoadoutBindings(saved.bindings, current),
+		included: saved.bindings.map((binding) => binding.slot),
+	};
+}
 
 /** Capture one confirmed equipment snapshot; a draft never follows subsequent equipment updates. */
 export function captureLoadout(read: ClientEntityRead): LoadoutCapture {

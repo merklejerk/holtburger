@@ -1,5 +1,6 @@
 import type { ClientSoulEmotes } from "./soul-emotes";
 import type { ClientEntityFacts } from "../world/entity-mirror";
+import { unwrapChatEntityMentionName } from "./chat-entity-links";
 import type {
 	ClientChatDestination,
 	ClientChatRequest,
@@ -28,7 +29,7 @@ interface ChatComposeLabels {
 }
 
 /** One resolution feeds both destination preview and submission. */
-export type ChatComposeResolution = ChatComposeLabels &
+type ChatComposeResolution = ChatComposeLabels &
 	(
 		| { readonly kind: "send"; readonly request: ClientChatRequest }
 		| {
@@ -282,7 +283,7 @@ export function resolveChatCompose(
 				},
 				"Usage: /tell <player name>, <message>",
 			);
-		const name = body.slice(0, comma).trim();
+		const name = unwrapChatEntityMentionName(body.slice(0, comma));
 		if (name.length === 0)
 			return error(
 				{

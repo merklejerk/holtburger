@@ -406,4 +406,20 @@ describe("character-session chat convenience state", () => {
 		expect(composer.retell).toBeNull();
 		expect(composer.destination).toEqual({ kind: "speech" });
 	});
+
+	it("unwraps entity tags in /tell recipients while keeping entity tags in the body", () => {
+		expect(
+			resolveChatCompose(
+				"/tell [Some Player](0x50001234), watch out for [Olthoi Noble](0x80000099)!",
+				context,
+			),
+		).toMatchObject({
+			kind: "send",
+			request: {
+				kind: "tell",
+				target: { kind: "player", name: "Some Player" },
+				message: "watch out for [Olthoi Noble](0x80000099)!",
+			},
+		});
+	});
 });

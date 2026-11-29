@@ -69,6 +69,14 @@ export const CLIENT_LOADOUT_BUILDER_TUNING = {
 	minimumHeight: 260,
 } as const;
 
+/** Local chat macro editor geometry; no new persisted HUD preference section. */
+export const CLIENT_CHAT_MACRO_EDITOR_TUNING = {
+	width: 400,
+	height: 360,
+	minimumWidth: 300,
+	minimumHeight: 260,
+} as const;
+
 /** Floating combat text policy; values are intentionally editable without changing tests. */
 export const CLIENT_COMBAT_EFFECTS_TUNING = {
 	maximumActive: 32,

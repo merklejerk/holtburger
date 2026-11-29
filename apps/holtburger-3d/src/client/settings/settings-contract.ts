@@ -3,6 +3,7 @@ import { packAffinitiesSchema } from "./pack-affinity-contract.js";
 import { uiThemeIdSchema } from "../../app/theme/ui-theme-contract.js";
 import { entityAlertRulesSchema } from "../world/entity-alerts.js";
 import { loadoutActionContentSchema } from "../inventory/loadout.js";
+import { chatMacroActionContentSchema } from "../hud/chat-macro.js";
 
 import {
 	normalizeSpellTab,
@@ -390,6 +391,7 @@ const itemActionContentSchema = z
 const actionContentSchema = z.union([
 	itemActionContentSchema,
 	loadoutActionContentSchema,
+	chatMacroActionContentSchema,
 ]);
 
 const actionSlotsSchema = z

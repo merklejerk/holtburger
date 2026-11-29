@@ -7,11 +7,13 @@ import type {
 import { EQUIPMENT_SLOTS } from "./inventory-equipment";
 import {
 	captureLoadout,
-	chooseLoadoutIcon,
-	LOADOUT_ICONS,
+	createLoadoutDraft,
+	editLoadoutBindings,
+	editLoadoutDraft,
 	loadoutActionContentSchema,
 	loadoutTooltip,
 } from "./loadout";
+import { ACTION_BADGE_ICONS, chooseActionBadgeIcon } from "../hud/action-badge";
 import {
 	bindActionCell,
 	cloneActionBar,
@@ -47,7 +49,7 @@ const saved = () =>
 		bindings: [{ slot: slot("Left ring"), item: 91, name: "Silver Ring" }],
 	});
 
-describe("immutable loadout action cells", () => {
+describe("loadout action cells", () => {
 	it("captures confirmed equipment and repeats full armor across its display rows", () => {
 		const armor = entityFacts(2, {
 			ownedByPlayer: true,
@@ -154,11 +156,56 @@ describe("immutable loadout action cells", () => {
 		expect(removed[1]?.slots[0]).toEqual(saved());
 		expect(defaults.actionBars[0]?.slots[0]).toBeNull();
 	});
+	it("builds in-place create and edit drafts preserving saved slots and filling unchecked slots from current gear", () => {
+		const ringSlot = slot("Left ring");
+		const mainHandSlot = slot("Main hand");
+		const headSlot = slot("Head");
+		const current = editLoadoutBindings(
+			[
+				{ slot: ringSlot, item: 11, name: "Equipped Ring" },
+				{ slot: mainHandSlot, item: 22, name: "Equipped Sword" },
+			],
+			null,
+		);
+		const created = createLoadoutDraft(current, "🔥", { bar: 1, slot: 3 });
+		expect(created.mode).toBe("create");
+		expect(created.target).toEqual({ bar: 1, slot: 3 });
+		expect(created.included).toEqual([mainHandSlot, ringSlot]);
+
+		const existing = loadoutActionContentSchema.parse({
+			kind: "loadout",
+			name: "Boss",
+			icon: "⚔️",
+			bindings: [
+				{ slot: ringSlot, item: 91, name: "Saved Ring" },
+				{ slot: headSlot, item: null, name: null },
+			],
+		});
+		const edited = editLoadoutDraft({ bar: 1, slot: 3 }, existing, current);
+		expect(edited.mode).toBe("edit");
+		expect(edited.name).toBe("Boss");
+		expect(edited.icon).toBe("⚔️");
+		expect(edited.included).toEqual([ringSlot, headSlot]);
+		expect(
+			edited.bindings.find((binding) => binding.slot === ringSlot),
+		).toEqual({ slot: ringSlot, item: 91, name: "Saved Ring" });
+		expect(
+			edited.bindings.find((binding) => binding.slot === headSlot),
+		).toEqual({ slot: headSlot, item: null, name: null });
+		expect(
+			edited.bindings.find((binding) => binding.slot === mainHandSlot),
+		).toEqual({ slot: mainHandSlot, item: 22, name: "Equipped Sword" });
+
+		const offlineEdit = editLoadoutDraft({ bar: 1, slot: 3 }, existing, null);
+		expect(
+			offlineEdit.bindings.find((binding) => binding.slot === mainHandSlot),
+		).toEqual({ slot: mainHandSlot, item: null, name: null });
+	});
 });
 
-describe("new loadout icons", () => {
+describe("new action badge icons", () => {
 	afterEach(() => vi.restoreAllMocks());
-	function barsUsing(icons: readonly (typeof LOADOUT_ICONS)[number][]) {
+	function barsUsing(icons: readonly (typeof ACTION_BADGE_ICONS)[number][]) {
 		let bars = createDefaultClientCharacterSettings().actionBars;
 		for (const [index, icon] of icons.entries()) {
 			const id = Math.floor(index / ACTION_SLOT_INDICES.length) + 1;
@@ -183,17 +230,17 @@ describe("new loadout icons", () => {
 			.mockReturnValueOnce(0)
 			.mockReturnValueOnce(1 - Number.EPSILON);
 		const bars = createDefaultClientCharacterSettings().actionBars;
-		expect(chooseLoadoutIcon(bars)).toBe(LOADOUT_ICONS[0]);
-		expect(chooseLoadoutIcon(bars)).toBe(LOADOUT_ICONS.at(-1));
+		expect(chooseActionBadgeIcon(bars)).toBe(ACTION_BADGE_ICONS[0]);
+		expect(chooseActionBadgeIcon(bars)).toBe(ACTION_BADGE_ICONS.at(-1));
 	});
 	it("excludes icons saved across every character bar", () => {
-		const bars = barsUsing(LOADOUT_ICONS.slice(0, -1));
-		expect(chooseLoadoutIcon(bars)).toBe(LOADOUT_ICONS.at(-1));
+		const bars = barsUsing(ACTION_BADGE_ICONS.slice(0, -1));
+		expect(chooseActionBadgeIcon(bars)).toBe(ACTION_BADGE_ICONS.at(-1));
 	});
 	it("permits a random reused icon when the entire palette is saved", () => {
 		vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
-		expect(chooseLoadoutIcon(barsUsing(LOADOUT_ICONS))).toBe(
-			LOADOUT_ICONS.at(-1),
+		expect(chooseActionBadgeIcon(barsUsing(ACTION_BADGE_ICONS))).toBe(
+			ACTION_BADGE_ICONS.at(-1),
 		);
 	});
 });

@@ -1,7 +1,11 @@
 import { dragEdgeScrollFactor } from "../../app/ui/drag-edge-scroll";
 import { pulseItemCell } from "../widgets/item-cell-pulse";
 import { bindingAction } from "../hud/action-item";
-import type { ActionCellAddress, ActionContent } from "../hud/action-bar-state";
+import {
+	isItemActionContent,
+	type ActionCellAddress,
+	type ActionContent,
+} from "../hud/action-bar-state";
 import { filterDraggedEquipment } from "./equipment-strip-filter";
 import type { ClientHouseCrystalState } from "../housing/house-crystal-state";
 import {
@@ -956,11 +960,7 @@ export class ClientItemDrag {
 			const source = phase.source.origin;
 			// Automatic supply replacement may change the binding during this pointer gesture.
 			const current = this.bindings.read(source);
-			if (
-				current === null ||
-				current.kind === "loadout" ||
-				current.item !== phase.source.item
-			) {
+			if (!isItemActionContent(current) || current.item !== phase.source.item) {
 				this.#cancel();
 				this.reportFailure("The action cell changed while dragging.");
 				return;

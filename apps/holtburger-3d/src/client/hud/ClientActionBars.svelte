@@ -26,8 +26,11 @@
 		cycleActionBar,
 		cloneActionBar,
 		deleteActionBar,
+		isItemActionContent,
+		type ActionCellAddress,
 		type ClientActionBar,
 	} from "./action-bar-state";
+	import type { ChatMacroActionContent } from "./chat-macro";
 	import type { ClientInventoryState } from "../inventory/inventory-state";
 	import {
 		anchorClientHudPlacement,
@@ -73,6 +76,13 @@
 		worldContainer: ClientWorldContainerPanelState | null;
 		/** Session use flow shared with inventory and selected-entity controls. */
 		interactions: ClientItemInteractions;
+		/** Execute a bound canned chat sequence without blocking action-bar ownership. */
+		readonly onRunChatMacro: (macro: ChatMacroActionContent) => void;
+		/** Open a custom action editor targeting an empty, chat-macro, or loadout cell. */
+		readonly onEditAction: (
+			address: ActionCellAddress,
+			kind: "chat-macro" | "loadout",
+		) => void;
 		/** Current layout editing policy and usable extent. */
 		editable: boolean;
 		viewport: ClientHudViewport;
@@ -93,6 +103,8 @@
 		salvage,
 		trade,
 		interactions,
+		onRunChatMacro,
+		onEditAction,
 		editable,
 		viewport,
 		onSelectDragItem,
@@ -185,7 +197,7 @@
 		const targeting = interactions.snapshot();
 		if (targeting.kind === "acquiring") {
 			const content = requireActionBar(bars, id).slots[slot];
-			if (content !== null && content.kind !== "loadout")
+			if (isItemActionContent(content))
 				interactions.target(content.item, targeting.generation);
 			return;
 		}
@@ -200,6 +212,10 @@
 						`Equipment submission failed: ${String(error)}`,
 					),
 				);
+			return;
+		}
+		if (content.kind === "chat-macro") {
+			onRunChatMacro(content);
 			return;
 		}
 		if (content.replacement !== null) {
@@ -226,9 +242,7 @@
 			!bars.some((bar) =>
 				bar.slots.some(
 					(content) =>
-						content !== null &&
-						content.kind !== "loadout" &&
-						content.replacement !== null,
+						isItemActionContent(content) && content.replacement !== null,
 				),
 			)
 		)
@@ -287,11 +301,7 @@
 				const next = new Map<number, ActionItemDisplay>();
 				for (const bar of bars)
 					for (const content of bar.slots) {
-						if (
-							content === null ||
-							content.kind === "loadout" ||
-							next.has(content.item)
-						)
+						if (!isItemActionContent(content) || next.has(content.item))
 							continue;
 						const facts = view.items.get(content.item);
 						const key = view.iconKeys.get(content.item);
@@ -391,6 +401,7 @@
 		onchange={change}
 		onmenu={(operation) => menu(bar.id, operation)}
 		onactivate={(slot, alternate) => activate(bar.id, slot, alternate)}
+		oneditaction={(slot, kind) => onEditAction({ bar: bar.id, slot }, kind)}
 	/>
 {/each}
 

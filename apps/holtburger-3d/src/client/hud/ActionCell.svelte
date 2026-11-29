@@ -3,8 +3,9 @@
 		useItemCooldown,
 		type ItemCooldownDefinition,
 	} from "../widgets/item-cooldowns.svelte";
-	import ClientLoadoutVisual from "../inventory/ClientLoadoutVisual.svelte";
+	import ActionBadgeVisual from "./ActionBadgeVisual.svelte";
 	import { loadoutTooltip } from "../inventory/loadout";
+	import { chatMacroTooltip } from "./chat-macro";
 	import ActionAlternateIcon from "../../assets/icons/action-alternate.svg?component";
 	import { useClientInput } from "../session/input-context";
 	import { useItemCantrips } from "../widgets/item-cantrips";
@@ -14,7 +15,7 @@
 	import type { ItemStructure } from "../widgets/item-structure";
 	import type { ItemCapacity } from "../widgets/item-capacity";
 	import type { UiIconDisplay } from "../widgets/ui-icon-repository";
-	import type { ActionContent } from "./action-bar-state";
+	import { isItemActionContent, type ActionContent } from "./action-bar-state";
 	const itemCantrips = useItemCantrips();
 	const clientInput = useClientInput();
 	interface Props {
@@ -54,6 +55,8 @@
 		alternateLabel: string | null;
 		/** Execute content through the collection's session capability. */
 		onactivate: (alternate: boolean) => void;
+		/** Optional cell-level context menu handler for empty and chat-macro slots. */
+		oncontextmenu?: (event: MouseEvent) => void;
 	}
 	let {
 		bar,
@@ -74,6 +77,7 @@
 		selected,
 		alternateLabel,
 		onactivate,
+		oncontextmenu,
 	}: Props = $props();
 	const anchorName = $derived(`--action-cell-${bar}-${digit}`);
 	const cooldownStatus = useItemCooldown(() => cooldown, "tooltip");
@@ -94,7 +98,13 @@
 	const activeAlternate = $derived(available ? alternateLabel : null);
 	const tooltip = $derived(
 		[
-			`${digit}: ${content?.kind === "loadout" ? loadoutTooltip(content) : presentation.label}`,
+			`${digit}: ${
+				content?.kind === "loadout"
+					? loadoutTooltip(content)
+					: content?.kind === "chat-macro"
+						? chatMacroTooltip(content)
+						: presentation.label
+			}`,
 			`Key (focused bar): ${bindingDescription}`,
 			...(alternateAction === null
 				? []
@@ -102,7 +112,7 @@
 		].join("\n"),
 	);
 	const cantripTier = $derived(
-		content !== null && content.kind !== "loadout"
+		isItemActionContent(content)
 			? itemCantrips.tierFor(content.item)
 			: undefined,
 	);
@@ -114,9 +124,7 @@
 	data-action-bar={bar}
 	data-action-cell={digit}
 	style:anchor-name={anchorName}
-	data-action-item={content !== null && content.kind !== "loadout"
-		? content.item
-		: undefined}
+	data-action-item={isItemActionContent(content) ? content.item : undefined}
 	data-cantrip-tier={cantripTier}
 	data-empty={content === null}
 	data-dimmed={content !== null && !available}
@@ -124,10 +132,11 @@
 	title=""
 	data-ui-tooltip={tooltip}
 	aria-pressed={selected}
+	{oncontextmenu}
 	onclick={(event) => onactivate(clientInput.actionBarAlternate(event))}
 >
-	{#if content?.kind === "loadout"}
-		<ClientLoadoutVisual icon={content.icon} />
+	{#if content?.kind === "loadout" || content?.kind === "chat-macro"}
+		<ActionBadgeVisual kind={content.kind} icon={content.icon} />
 	{:else if content !== null}
 		<ItemCellVisual
 			cooldownAnimation={cooldownStatus.animation}

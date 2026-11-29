@@ -24,6 +24,7 @@ import { clientWeatherPresets } from "../src/client/settings/environment";
 
 import { EQUIPMENT_SLOTS } from "../src/client/inventory/inventory-equipment";
 import { loadoutActionContentSchema } from "../src/client/inventory/loadout";
+import { chatMacroActionContentSchema } from "../src/client/hud/chat-macro";
 import { bindActionCell } from "../src/client/hud/action-bar-state";
 
 const userContext = {
@@ -753,6 +754,33 @@ describe("ClientSettingsStore", () => {
 				(await removed.loadCharacter(second, defaultCharacter, "persisted"))
 					.sections.actionBars,
 			).toEqual(secondBars);
+		} finally {
+			await rm(dirname(path), { recursive: true, force: true });
+		}
+	});
+
+	it("reloads character-scoped chat macros and preserves leading spaces", async () => {
+		const path = await temporarySettingsPath();
+		try {
+			const defaults = createDefaultClientCharacterSettings();
+			const macro = chatMacroActionContentSchema.parse({
+				kind: "chat-macro",
+				name: "Recall Bye",
+				icon: "🌙",
+				lines: ["*wave*", "  /literal", "/f Leaving %s", "/ls"],
+			});
+			const address = { bar: defaults.actionBars[0].id, slot: 1 } as const;
+			const character = "example:9000/0x50000001";
+			const bars = bindActionCell(defaults.actionBars, address, macro);
+			const store = new ClientSettingsStore(path, initialWindow);
+			await store.load();
+			await store.saveCharacterPatch(character, { actionBars: bars });
+			const reloaded = new ClientSettingsStore(path, initialWindow);
+			await reloaded.load();
+			expect(
+				(await reloaded.loadCharacter(character, defaultCharacter, "persisted"))
+					.sections.actionBars,
+			).toEqual(bars);
 		} finally {
 			await rm(dirname(path), { recursive: true, force: true });
 		}

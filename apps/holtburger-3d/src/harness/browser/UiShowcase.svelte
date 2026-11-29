@@ -39,7 +39,15 @@
 		ClientBookReader,
 		type ClientBookReaderState,
 	} from "../../client/inventory/book-reader";
-	import { serverCommandRequest } from "../../client/social/chat-compose";
+	import {
+		resolveChatCompose,
+		serverCommandRequest,
+		type ChatSendDestination,
+	} from "../../client/social/chat-compose";
+	import {
+		expandChatTemplates,
+		resolveChatTemplateEntity,
+	} from "../../client/social/chat-templates";
 	import { ClientChatComposer } from "../../client/social/chat-composer.svelte";
 	import { recordSentChat } from "../../client/social/chat-input-history";
 	import {
@@ -2282,6 +2290,81 @@
 		},
 	};
 
+	async function executeShowcaseChatLine(
+		rawMessage: string,
+		destination: ChatSendDestination,
+		recordHistory: boolean,
+	): Promise<void> {
+		const generation = chatComposer.generation;
+		if (recordHistory) {
+			sentChatHistory = recordSentChat(
+				sentChatHistory,
+				rawMessage,
+				chatHistoryLimit,
+			);
+		}
+		const entities = interactionLifecycle.entities.read();
+		const state = interactionLifecycle.state();
+		const message = expandChatTemplates(rawMessage, {
+			selected: resolveChatTemplateEntity(selection.selectedGuid(), entities),
+			combatTarget: resolveChatTemplateEntity(
+				state.combat.desired?.target ?? null,
+				entities,
+			),
+			self: resolveChatTemplateEntity(
+				state.playerGuid,
+				entities,
+				state.playerName,
+			),
+		});
+		const resolution = resolveChatCompose(message, {
+			destination,
+			reply: chatComposer.reply,
+			retell: chatComposer.retell,
+			selection: chatComposer.selection,
+			emotes: chatComposer.emotes,
+		});
+		if (resolution.kind === "error") throw new Error(resolution.message);
+		if (resolution.kind === "send" || resolution.kind === "sequence") {
+			await emoteController.sendAll(
+				resolution.kind === "send" ? [resolution.request] : resolution.requests,
+				{
+					sendAll: (requests, send) =>
+						chatComposer.sendAll(requests, async (request) => {
+							await send(request);
+						}),
+				},
+			);
+		} else if (isLogopolisCommand(message)) {
+			logopolisLaunchRevision += 1;
+		} else if (runClientHelpCommand(message, appendChat)) {
+			return;
+		} else if (runClientVersionCommand(message, appendChat)) {
+			return;
+		} else if (
+			runClientScanCommand(
+				message,
+				() => nearbyOwner.read().rows,
+				(guid) => selection.selectKnownEntity(guid),
+				appendChat,
+			)
+		) {
+			return;
+		} else if (
+			await runClientCopyEntityCommand(
+				message,
+				readSelectedEntity,
+				(notice) => {
+					if (chatComposer.generation === generation) appendChat(notice);
+				},
+			)
+		) {
+			return;
+		} else {
+			await interactionLifecycle.sendChat(serverCommandRequest(message));
+		}
+	}
+
 	const gameplaySocial: ClientGameplaySocialSurface = {
 		get chatMessages() {
 			return messages;
@@ -2292,54 +2375,22 @@
 		get sentChatHistory() {
 			return sentChatHistory;
 		},
-		async onSendChat(message, resolution) {
-			const generation = chatComposer.generation;
-			sentChatHistory = recordSentChat(
-				sentChatHistory,
-				message,
-				chatHistoryLimit,
-			);
-			if (resolution.kind === "error") throw new Error(resolution.message);
-			if (resolution.kind === "send" || resolution.kind === "sequence") {
-				await emoteController.sendAll(
-					resolution.kind === "send"
-						? [resolution.request]
-						: resolution.requests,
-					{
-						sendAll: (requests, send) =>
-							chatComposer.sendAll(requests, async (request) => {
-								await send(request);
-							}),
-					},
-				);
-			} else if (isLogopolisCommand(message)) {
-				logopolisLaunchRevision += 1;
-			} else if (runClientHelpCommand(message, appendChat)) {
-				return;
-			} else if (runClientVersionCommand(message, appendChat)) {
-				return;
-			} else if (
-				runClientScanCommand(
-					message,
-					() => nearbyOwner.read().rows,
-					(guid) => selection.selectKnownEntity(guid),
-					appendChat,
-				)
-			) {
-				return;
-			} else if (
-				await runClientCopyEntityCommand(
-					message,
-					readSelectedEntity,
-					(notice) => {
-						if (chatComposer.generation === generation) appendChat(notice);
-					},
-				)
-			) {
-				return;
-			} else {
-				await interactionLifecycle.sendChat(serverCommandRequest(message));
-			}
+		async onSendChat(message) {
+			await executeShowcaseChatLine(message, chatComposer.destination, true);
+		},
+		onRunChatMacro(macro) {
+			void (async () => {
+				for (const line of macro.lines) {
+					try {
+						await executeShowcaseChatLine(line, { kind: "speech" }, false);
+					} catch (error) {
+						appendChat({
+							kind: "error",
+							message: error instanceof Error ? error.message : String(error),
+						});
+					}
+				}
+			})();
 		},
 		onSendChatError(message) {
 			appendChat({ kind: "error", message });

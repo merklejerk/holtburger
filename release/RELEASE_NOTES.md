@@ -2,11 +2,7 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## In this beta
 
-- **3D client:** Terrain no longer shows depth cracks when viewed at grazing angles.
-- **3D client:** Objects that use a simple single-mesh setup now display correctly, and a server-specific missing asset no longer disrupts the rest of the scene.
-- **3D client:** Vendor windows show currency with a name when its icon is unavailable, and offer tooltips and rows are shorter.
-- **3D client:** Chat scrollbar hover and the minimap compass "N" marker are steadier.
-- **Both clients:** The Live API now has a published reference, and the player guides have been refreshed.
+- **Both clients:** Chat input history no longer stores consecutive duplicate entries, so repeating a message does not clutter Up-arrow recall.
 
 ## Known issues
 

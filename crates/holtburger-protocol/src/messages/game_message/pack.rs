@@ -252,6 +252,11 @@ impl ProtocolPack for GameMessage {
                     .unwrap();
                 data.pack(buf);
             }
+            GameMessage::PlayScriptId(data) => {
+                buf.write_u32::<LittleEndian>(GameOpcode::PlayScriptId as u32)
+                    .unwrap();
+                data.pack(buf);
+            }
             GameMessage::PlayScript(data) => {
                 buf.write_u32::<LittleEndian>(GameOpcode::PlayScript as u32)
                     .unwrap();

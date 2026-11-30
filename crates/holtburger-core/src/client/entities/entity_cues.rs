@@ -46,8 +46,7 @@ pub(in crate::client) fn collision_script_cues(
         cues.push(crate::ClientDynamicScriptCue {
             guid,
             generation: u64::from(entity.instance_sequence()),
-            cue,
-            intensity,
+            invocation: crate::ClientDynamicScriptInvocation::TableCue { cue, intensity },
         });
     }
     Ok(cues)
@@ -58,8 +57,8 @@ const RETAIL_MISSING_OBJECT_LIFETIME: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::client) enum PendingEntityCue {
-    /// Physics-script key and intensity interpreted by simulation and presentation.
-    Script { cue: u32, intensity: f32 },
+    /// Physics-script invocation interpreted by simulation and presentation.
+    Script(crate::ClientDynamicScriptInvocation),
     /// Sound-table key and explicit packet gain interpreted by presentation.
     Sound { sound_id: u32, volume: f32 },
 }
@@ -153,12 +152,11 @@ impl ClientRuntime {
                 .instance_sequence(),
         );
         let event = match cue {
-            PendingEntityCue::Script { cue, intensity } => {
+            PendingEntityCue::Script(invocation) => {
                 return self.dispatch_script_cue(crate::ClientDynamicScriptCue {
                     guid,
                     generation,
-                    cue,
-                    intensity,
+                    invocation,
                 });
             }
             PendingEntityCue::Sound { sound_id, volume } => {
@@ -193,7 +191,7 @@ impl ClientRuntime {
         {
             return Ok(());
         }
-        self.play_dynamic_script_cue(cue.guid, cue.cue, cue.intensity)?;
+        self.play_dynamic_script_cue(cue.guid, cue.invocation)?;
         let _ = self
             .client_view_event_tx
             .send(ClientViewEvent::DynamicScriptCue(cue));
@@ -211,7 +209,7 @@ mod tests {
         PhysicsState, PropertyDataId, PropertyFloat, WorldObjectPropertyAccessorsMut,
     };
     use holtburger_protocol::{
-        messages::{GameMessage, PlaySoundData},
+        messages::{GameMessage, PlayScriptIdData, PlaySoundData},
         traits::ProtocolPack,
     };
     use holtburger_world::entity::Entity;
@@ -246,8 +244,15 @@ mod tests {
         let (mut client, report) = scripted_entity_client();
         let cue = collision_script_cues(&client.world, &[report]).unwrap()[0];
         assert_eq!(
-            (cue.guid, cue.generation, cue.cue, cue.intensity),
-            (Guid(7), 0, 0x5a, 0.0)
+            cue,
+            crate::ClientDynamicScriptCue {
+                guid: Guid(7),
+                generation: 0,
+                invocation: crate::ClientDynamicScriptInvocation::TableCue {
+                    cue: 0x5a,
+                    intensity: 0.0,
+                },
+            }
         );
         client
             .world
@@ -266,7 +271,13 @@ mod tests {
             2,
             "distinct callback starts each invoke the script"
         );
-        assert!(cues.iter().all(|cue| cue.intensity == 0.75));
+        assert!(cues.iter().all(|cue| {
+            cue.invocation
+                == crate::ClientDynamicScriptInvocation::TableCue {
+                    cue: 0x5a,
+                    intensity: 0.75,
+                }
+        }));
         let ended = CollisionReportOutcome {
             phase: CollisionReportPhase::Ended,
             ..report
@@ -347,7 +358,7 @@ mod tests {
         client.dispatch_script_cue(cue).unwrap();
         assert!(
             matches!(events.try_recv().unwrap(), ClientViewEvent::DynamicScriptCue(actual)
-            if actual.guid == cue.guid && actual.generation == cue.generation && actual.cue == cue.cue)
+            if actual == cue)
         );
         let entity = client.world.entities.get_mut(cue.guid).unwrap();
         entity.apply_remote_position_sample(entity.position, 1, 0, 0);
@@ -515,10 +526,10 @@ mod tests {
         let mut inbox = ClientEntityCueInbox::default();
         inbox.queue(
             guid,
-            PendingEntityCue::Script {
+            PendingEntityCue::Script(crate::ClientDynamicScriptInvocation::TableCue {
                 cue: 10,
                 intensity: 0.5,
-            },
+            }),
             started,
         );
         inbox.queue(
@@ -534,7 +545,13 @@ mod tests {
         assert_eq!(
             cues.into_iter()
                 .map(|cue| match cue {
-                    PendingEntityCue::Script { cue, .. } => cue,
+                    PendingEntityCue::Script(crate::ClientDynamicScriptInvocation::TableCue {
+                        cue,
+                        ..
+                    }) => cue,
+                    PendingEntityCue::Script(
+                        crate::ClientDynamicScriptInvocation::DirectScript { script_id },
+                    ) => script_id,
                     PendingEntityCue::Sound { sound_id, .. } => sound_id,
                 })
                 .collect::<Vec<_>>(),
@@ -549,10 +566,10 @@ mod tests {
         let mut inbox = ClientEntityCueInbox::default();
         inbox.queue(
             guid,
-            PendingEntityCue::Script {
+            PendingEntityCue::Script(crate::ClientDynamicScriptInvocation::TableCue {
                 cue: 10,
                 intensity: 0.5,
-            },
+            }),
             started,
         );
 
@@ -569,10 +586,10 @@ mod tests {
         client
             .route_entity_cue(
                 guid,
-                PendingEntityCue::Script {
+                PendingEntityCue::Script(crate::ClientDynamicScriptInvocation::TableCue {
                     cue: 10,
                     intensity: 0.5,
-                },
+                }),
             )
             .unwrap();
         assert!(events.try_recv().is_err());
@@ -592,8 +609,47 @@ mod tests {
             ClientViewEvent::DynamicScriptCue(crate::ClientDynamicScriptCue {
                 guid: event_guid,
                 generation: 0,
-                cue: 10,
-                intensity: 0.5,
+                invocation: crate::ClientDynamicScriptInvocation::TableCue {
+                    cue: 10,
+                    intensity: 0.5,
+                },
+            }) if event_guid == guid
+        ));
+    }
+
+    #[tokio::test]
+    async fn wire_play_script_id_queues_until_admission_then_dispatches_direct_script() {
+        let guid = Guid(0x8014_6D3B);
+        let mut client = builder::build_test_client(ClientState::InWorld);
+        let mut events = client.subscribe_client_view_events();
+
+        let mut bytes = Vec::new();
+        GameMessage::PlayScriptId(Box::new(PlayScriptIdData {
+            target: guid,
+            script_id: 0x3300_0F23,
+        }))
+        .pack(&mut bytes);
+        client.handle_message(&bytes).await.unwrap();
+        assert!(events.try_recv().is_err());
+
+        client.world.add_entity(Entity::new(
+            guid,
+            "Scripted target".to_owned(),
+            WorldPosition {
+                landblock_id: Guid(0xda55_0001),
+                ..WorldPosition::default()
+            },
+        ));
+        client.replay_entity_cues(guid).unwrap();
+
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            ClientViewEvent::DynamicScriptCue(crate::ClientDynamicScriptCue {
+                guid: event_guid,
+                generation: 0,
+                invocation: crate::ClientDynamicScriptInvocation::DirectScript {
+                    script_id: 0x3300_0F23,
+                },
             }) if event_guid == guid
         ));
     }

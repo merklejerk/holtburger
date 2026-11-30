@@ -774,8 +774,11 @@ describe("GamePresentationRuntime view and interest control", () => {
 		runtime.playDynamicEntityScriptCue({
 			guid: 7,
 			generation: 3,
-			cue: 7,
-			intensity: 1,
+			invocation: {
+				kind: "table-cue",
+				cue: 7,
+				intensity: 1,
+			},
 		});
 		await settleSoundCues();
 		setTestCamera(runtime, SPAWN_TEST_CAMERA);
@@ -2225,8 +2228,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 		runtime.playDynamicEntityScriptCue({
 			guid: 7,
 			generation: 3,
-			cue: 7,
-			intensity: 0.5,
+			invocation: {
+				kind: "table-cue",
+				cue: 7,
+				intensity: 0.5,
+			},
 		});
 		await runtime.replaceDynamicEntitySnapshot([
 			withPhysicsEffectTable(spawnedEntity(7, 3), tableId),
@@ -2304,8 +2310,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 			runtime.playDynamicEntityScriptCue({
 				guid: 7,
 				generation: 3,
-				cue: 7,
-				intensity: 1,
+				invocation: {
+					kind: "table-cue",
+					cue: 7,
+					intensity: 1,
+				},
 			});
 			await settleSoundCues();
 			expect(
@@ -2322,8 +2331,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 			runtime.playDynamicEntityScriptCue({
 				guid: 7,
 				generation: 3,
-				cue: 7,
-				intensity: 1,
+				invocation: {
+					kind: "table-cue",
+					cue: 7,
+					intensity: 1,
+				},
 			});
 			await vi.waitFor(() =>
 				expect(
@@ -2378,8 +2390,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 			runtime.playDynamicEntityScriptCue({
 				guid: 7,
 				generation: 3,
-				cue: explodeCue,
-				intensity: 1,
+				invocation: {
+					kind: "table-cue",
+					cue: explodeCue,
+					intensity: 1,
+				},
 			});
 			await settleSoundCues();
 			setTestCamera(runtime, SPAWN_TEST_CAMERA);
@@ -2554,8 +2569,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 			runtime.playDynamicEntityScriptCue({
 				guid: 7,
 				generation: 3,
-				cue: 0x74,
-				intensity: 1,
+				invocation: {
+					kind: "table-cue",
+					cue: 0x74,
+					intensity: 1,
+				},
 			});
 			if (scenario === "startup") {
 				const hiding = runtime.upsertDynamicEntity(entity(true));
@@ -2604,8 +2622,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 				runtime.playDynamicEntityScriptCue({
 					guid: 7,
 					generation: scenario === "replacement" ? 4 : 3,
-					cue: RETAIL_UNHIDE_PHYSICS_SCRIPT_CUE,
-					intensity: 1,
+					invocation: {
+						kind: "table-cue",
+						cue: RETAIL_UNHIDE_PHYSICS_SCRIPT_CUE,
+						intensity: 1,
+					},
 				});
 				await settleSoundCues();
 				runtime.render(0.05);
@@ -2933,7 +2954,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 					loadPhysicsScriptTable: loadTable,
 				},
 			});
-			const cue = { guid: 7, generation: 3, cue: 7, intensity: 0.5 };
+			const cue = {
+				guid: 7,
+				generation: 3,
+				invocation: { kind: "table-cue" as const, cue: 7, intensity: 0.5 },
+			};
 			runtime.playDynamicEntityScriptCue(cue);
 			const installation = runtime.replaceDynamicEntitySnapshot([
 				spawnedEntity(7, 3),
@@ -3010,14 +3035,20 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 		runtime.playDynamicEntityScriptCue({
 			guid: 7,
 			generation: 3,
-			cue: 7,
-			intensity: 0.5,
+			invocation: {
+				kind: "table-cue",
+				cue: 7,
+				intensity: 0.5,
+			},
 		});
 		runtime.playDynamicEntityScriptCue({
 			guid: 7,
 			generation: 3,
-			cue: 8,
-			intensity: 0.5,
+			invocation: {
+				kind: "table-cue",
+				cue: 8,
+				intensity: 0.5,
+			},
 		});
 		await vi.waitFor(() =>
 			expect(requestedScripts).toEqual([firstScriptId, secondScriptId]),
@@ -3075,8 +3106,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 		runtime.playDynamicEntityScriptCue({
 			guid: 7,
 			generation: 3,
-			cue: 7,
-			intensity: 0.5,
+			invocation: {
+				kind: "table-cue",
+				cue: 7,
+				intensity: 0.5,
+			},
 		});
 		await vi.waitFor(() => expect(scriptRequested).toBe(true));
 		await runtime.replaceDynamicEntitySnapshot([withTable(4)]);
@@ -3088,6 +3122,51 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 		).toBe(0);
 
 		// Repository teardown rejects referenced closures, so this also proves the stale handle left.
+		await runtime.destroy();
+	});
+
+	it("plays a direct PlayScriptId root without a PhysicsScriptTable and ignores zero DIDs", async () => {
+		const scriptId = "0x33000f23" as DatAssetId;
+		const emitterId = "0x32000001" as DatAssetId;
+		const meshId = "0x01000001" as DatAssetId;
+		const loadTable = vi.fn();
+		const innerScriptSource = particleScriptSource(scriptId, emitterId);
+		const loadScript = vi.fn((id: DatAssetId) =>
+			innerScriptSource.loadPhysicsScript(id),
+		);
+		const runtime = await buildSpawnRuntime({
+			setupVisualSource: { load: async () => spawnedVisual() },
+			physicsScriptSource: { destroy() {}, loadPhysicsScript: loadScript },
+			physicsScriptTableSource: {
+				destroy() {},
+				loadPhysicsScriptTable: loadTable,
+			},
+			particleEmitterSource: singleEmitterSource(emitterId, meshId),
+			particleMeshSource: singleMeshSource(meshId),
+		});
+		await runtime.replaceDynamicEntitySnapshot([spawnedEntity(7, 3)]);
+
+		runtime.playDynamicEntityScriptCue({
+			guid: 7,
+			generation: 3,
+			invocation: { kind: "direct-script", scriptId: 0 },
+		});
+		runtime.playDynamicEntityScriptCue({
+			guid: 7,
+			generation: 3,
+			invocation: { kind: "direct-script", scriptId: 0x3300_0f23 },
+		});
+
+		await vi.waitFor(() =>
+			expect(
+				runtime.getAuthoredDynamicRuntimeDiagnostics().worldOwnedPhysicsScripts
+					.activeOwnerCount,
+			).toBe(1),
+		);
+		expect(loadScript).toHaveBeenCalledTimes(1);
+		expect(loadScript).toHaveBeenCalledWith(scriptId);
+		expect(loadTable).not.toHaveBeenCalled();
+
 		await runtime.destroy();
 	});
 
@@ -3301,8 +3380,11 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 			runtime.playDynamicEntityScriptCue({
 				guid: 7,
 				generation: 3,
-				cue: 7,
-				intensity: 0.5,
+				invocation: {
+					kind: "table-cue",
+					cue: 7,
+					intensity: 0.5,
+				},
 			});
 			await vi.waitFor(() => expect(emitterRequested).toBe(true));
 			expect(

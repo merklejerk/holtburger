@@ -87,12 +87,23 @@ import {
 } from "./owner-ids";
 import type { PresentationAssetService } from "./presentation-asset-service";
 
-/** Transient high-level PlayScript input bound to one authoritative entity generation. */
+/** How a transient dynamic script cue identifies its 0x33 PhysicsScript root. */
+type DynamicEntityScriptInvocation =
+	| {
+			readonly kind: "table-cue";
+			readonly cue: number;
+			readonly intensity: number;
+	  }
+	| {
+			readonly kind: "direct-script";
+			readonly scriptId: number;
+	  };
+
+/** Transient dynamic script invocation bound to one authoritative entity generation. */
 export interface DynamicEntityScriptCue {
 	readonly guid: number;
 	readonly generation: number;
-	readonly cue: number;
-	readonly intensity: number;
+	readonly invocation: DynamicEntityScriptInvocation;
 }
 
 /** Transient sound-table input admitted to an exact entity incarnation. */
@@ -554,20 +565,27 @@ export class BehaviorCueAndEffectsCoordinator {
 		return this.#scriptMeshesReady(closure);
 	}
 
-	/** Queue one server or locally triggered PlayScript cue for the exact entity generation. */
+	/** Queue one server or locally triggered script invocation for the exact entity generation. */
 	playDynamicEntityScriptCue(cue: DynamicEntityScriptCue): void {
 		if (this.#context.isDestroyed())
 			throw new Error(
 				"Cannot play a dynamic script cue after runtime shutdown.",
 			);
+		const invocationValid =
+			cue.invocation.kind === "table-cue"
+				? Number.isInteger(cue.invocation.cue) &&
+					cue.invocation.cue >= 0 &&
+					cue.invocation.cue <= 0xffff_ffff &&
+					Number.isFinite(cue.invocation.intensity)
+				: Number.isInteger(cue.invocation.scriptId) &&
+					cue.invocation.scriptId >= 0 &&
+					cue.invocation.scriptId <= 0xffff_ffff;
 		if (
 			!Number.isInteger(cue.guid) ||
 			cue.guid < 0 ||
 			!Number.isInteger(cue.generation) ||
 			cue.generation < 0 ||
-			!Number.isInteger(cue.cue) ||
-			cue.cue < 0 ||
-			!Number.isFinite(cue.intensity)
+			!invocationValid
 		) {
 			throw new Error("Dynamic script cue is outside its typed domain.");
 		}
@@ -1121,13 +1139,23 @@ export class BehaviorCueAndEffectsCoordinator {
 		tableId: DatAssetId | null,
 		cue: DynamicEntityScriptCue,
 	): Promise<DynamicCueAssets | null> {
+		if (cue.invocation.kind === "direct-script") {
+			if (cue.invocation.scriptId === 0) return null;
+			return this.#prepareDirectDynamicScript(
+				datAssetId(cue.invocation.scriptId),
+			);
+		}
 		if (tableId === null) return null;
 		const tableHandle =
 			await this.#physicsScriptTables.acquireOptional(tableId);
 		if (tableHandle === null) return null;
 		let rootId: DatAssetId | null;
 		try {
-			rootId = selectPhysicsScript(tableHandle.asset, cue.cue, cue.intensity);
+			rootId = selectPhysicsScript(
+				tableHandle.asset,
+				cue.invocation.cue,
+				cue.invocation.intensity,
+			);
 		} finally {
 			tableHandle.release();
 		}
@@ -1222,10 +1250,13 @@ export class BehaviorCueAndEffectsCoordinator {
 			kind: "script",
 			guid: entity.identity.guid,
 			generation: entity.generation,
-			cue: hidden
-				? RETAIL_HIDDEN_PHYSICS_SCRIPT_CUE
-				: RETAIL_UNHIDE_PHYSICS_SCRIPT_CUE,
-			intensity: INTRINSIC_STATE_CUE_INTENSITY,
+			invocation: {
+				kind: "table-cue",
+				cue: hidden
+					? RETAIL_HIDDEN_PHYSICS_SCRIPT_CUE
+					: RETAIL_UNHIDE_PHYSICS_SCRIPT_CUE,
+				intensity: INTRINSIC_STATE_CUE_INTENSITY,
+			},
 		});
 	}
 

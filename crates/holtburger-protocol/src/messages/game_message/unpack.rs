@@ -26,12 +26,19 @@ impl ProtocolUnpack for GameMessage {
 
         let op = GameOpcode::from_repr(opcode_raw);
         if op.is_none() {
-            log::warn!(
-                "<<< Unknown Opcode: {:08X} Data Len: {}",
-                opcode_raw,
-                data.len() - *offset
-            );
             let remaining = data[*offset..].to_vec();
+            let preview_len = remaining.len().min(64);
+            log::warn!(
+                "<<< Unknown Opcode: {:08X} Data Len: {} Bytes: {:02X?}{}",
+                opcode_raw,
+                remaining.len(),
+                &remaining[..preview_len],
+                if remaining.len() > preview_len {
+                    "..."
+                } else {
+                    ""
+                }
+            );
             *offset = data.len();
             return Some(GameMessage::Unknown(opcode_raw, remaining));
         }
@@ -190,6 +197,9 @@ impl ProtocolUnpack for GameMessage {
             GameOpcode::Sound => Some(GameMessage::PlaySound(Box::new(PlaySoundData::unpack(
                 data, offset,
             )?))),
+            GameOpcode::PlayScriptId => Some(GameMessage::PlayScriptId(Box::new(
+                PlayScriptIdData::unpack(data, offset)?,
+            ))),
             GameOpcode::PlayScript => Some(GameMessage::PlayScript(Box::new(
                 PlayScriptData::unpack(data, offset)?,
             ))),

@@ -65,6 +65,13 @@ fn test_dispatch_play_script() {
 }
 
 #[test]
+fn test_dispatch_play_script_id() {
+    assert_dispatch_match(test_fixtures::PLAY_SCRIPT_ID, |msg| {
+        matches!(msg, GameMessage::PlayScriptId(_))
+    });
+}
+
+#[test]
 fn test_dispatch_hear_speech() {
     assert_dispatch_match(test_fixtures::HEAR_SPEECH, |msg| {
         matches!(msg, GameMessage::HearSpeech(_))

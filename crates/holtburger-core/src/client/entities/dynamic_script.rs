@@ -48,6 +48,9 @@ pub trait ClientDynamicScriptSource: Send + Sync + 'static {
         cue: u32,
         intensity: f32,
     ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>>;
+
+    fn prepare_script(&self, script_did: u32)
+    -> Result<Option<Arc<PreparedDynamicScriptTimeline>>>;
 }
 
 /// Content-service implementation with immutable decoded script/table reuse.
@@ -181,6 +184,17 @@ impl ClientDynamicScriptSource for ContentClientDynamicScriptSource {
         let timeline = self.timeline(script_did)?;
         Ok((!timeline.is_empty()).then_some(timeline))
     }
+
+    fn prepare_script(
+        &self,
+        script_did: u32,
+    ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
+        if script_did == 0 {
+            return Ok(None);
+        }
+        let timeline = self.timeline(script_did)?;
+        Ok((!timeline.is_empty()).then_some(timeline))
+    }
 }
 
 /// Extracts script preparation facts from one current authoritative entity.
@@ -228,17 +242,20 @@ enum PreparationCompletion {
 
 #[derive(Debug, Clone, Copy)]
 struct QueuedCue {
-    cue: u32,
-    intensity: f32,
-    /// Retained across both the table-readiness queue and asynchronous root preparation.
+    invocation: crate::ClientDynamicScriptInvocation,
+    /// Retained across both generation readiness and asynchronous root preparation.
     physics_revision: u64,
+}
+
+enum GenerationReadiness {
+    Preparing(tokio::task::JoinHandle<()>),
+    Ready { effective_table_did: Option<u32> },
 }
 
 struct GenerationDemand {
     facts: ClientDynamicScriptFacts,
-    effective_table_did: Option<u32>,
+    readiness: GenerationReadiness,
     queued_cues: VecDeque<QueuedCue>,
-    worker: Option<tokio::task::JoinHandle<()>>,
 }
 
 struct CueWorker {
@@ -327,37 +344,45 @@ impl ClientDynamicScriptCoordinator {
             guid,
             GenerationDemand {
                 facts,
-                effective_table_did: None,
+                readiness: GenerationReadiness::Preparing(worker),
                 queued_cues: VecDeque::new(),
-                worker: Some(worker),
             },
         );
         Ok(())
     }
 
-    /// Queues an entity cue until the exact instance's effective table is known.
+    /// Queues a script invocation until the exact instance's generation preparation completes.
     pub fn play_cue(
         &mut self,
         world: &holtburger_world::WorldState,
         guid: Guid,
-        cue: u32,
-        intensity: f32,
+        invocation: crate::ClientDynamicScriptInvocation,
     ) -> Result<()> {
         self.observe_entity(world, guid)?;
-        self.demands
+        let demand = self
+            .demands
             .get_mut(&guid)
-            .expect("observed dynamic script demand disappeared")
-            .queued_cues
-            .push_back(QueuedCue {
-                cue,
-                intensity,
-                physics_revision: world
-                    .entities
-                    .get(guid)
-                    .expect("observed script target is registered")
-                    .physics
-                    .authoritative_revision(),
-            });
+            .expect("observed dynamic script demand disappeared");
+        if matches!(
+            (&demand.readiness, invocation),
+            (
+                GenerationReadiness::Ready {
+                    effective_table_did: None
+                },
+                crate::ClientDynamicScriptInvocation::TableCue { .. }
+            )
+        ) {
+            return Ok(());
+        }
+        demand.queued_cues.push_back(QueuedCue {
+            invocation,
+            physics_revision: world
+                .entities
+                .get(guid)
+                .expect("observed script target is registered")
+                .physics
+                .authoritative_revision(),
+        });
         self.start_next_cue_preparation(guid);
         Ok(())
     }
@@ -374,8 +399,10 @@ impl ClientDynamicScriptCoordinator {
     }
 
     fn retire_guid(&mut self, guid: Guid) {
-        let target = self.demands.remove(&guid).map(|mut demand| {
-            demand.worker.take().inspect(|worker| worker.abort());
+        let target = self.demands.remove(&guid).map(|demand| {
+            if let GenerationReadiness::Preparing(worker) = demand.readiness {
+                worker.abort();
+            }
             demand.facts.target
         });
         self.cue_workers
@@ -420,12 +447,18 @@ impl ClientDynamicScriptCoordinator {
                             .demands
                             .get_mut(&prepared.target.guid)
                             .expect("validated dynamic script demand disappeared");
-                        demand.worker = None;
-                        demand.effective_table_did = prepared.physics_script_table_did;
-                        if demand.effective_table_did.is_none() {
-                            // The generation has definitively resolved no table; its queued high-level
-                            // cues have no host-owned object-state work.
-                            demand.queued_cues.clear();
+                        demand.readiness = GenerationReadiness::Ready {
+                            effective_table_did: prepared.physics_script_table_did,
+                        };
+                        if prepared.physics_script_table_did.is_none() {
+                            // The generation has definitively resolved no table; drop queued
+                            // table cues while retaining direct-DID PlayScriptId invocations.
+                            demand.queued_cues.retain(|queued| {
+                                matches!(
+                                    queued.invocation,
+                                    crate::ClientDynamicScriptInvocation::DirectScript { .. }
+                                )
+                            });
                         }
                     }
                     for timeline in prepared.timelines {
@@ -538,18 +571,59 @@ impl ClientDynamicScriptCoordinator {
         let Some(demand) = self.demands.get_mut(&guid) else {
             return;
         };
-        let Some(table_did) = demand.effective_table_did else {
+        let GenerationReadiness::Ready {
+            effective_table_did,
+        } = demand.readiness
+        else {
             return;
         };
+        enum ResolvedQueuedWork {
+            TableCue {
+                table_did: u32,
+                cue: u32,
+                intensity: f32,
+            },
+            DirectScript {
+                script_id: u32,
+            },
+        }
         let target = demand.facts.target;
-        let Some(cue) = demand.queued_cues.pop_front() else {
-            return;
+        let (physics_revision, work) = loop {
+            let Some(queued) = demand.queued_cues.pop_front() else {
+                return;
+            };
+            match queued.invocation {
+                crate::ClientDynamicScriptInvocation::TableCue { cue, intensity } => {
+                    let Some(table_did) = effective_table_did else {
+                        continue;
+                    };
+                    break (
+                        queued.physics_revision,
+                        ResolvedQueuedWork::TableCue {
+                            table_did,
+                            cue,
+                            intensity,
+                        },
+                    );
+                }
+                crate::ClientDynamicScriptInvocation::DirectScript { script_id } => {
+                    break (
+                        queued.physics_revision,
+                        ResolvedQueuedWork::DirectScript { script_id },
+                    );
+                }
+            }
         };
         let source = Arc::clone(&self.source);
         let completion_tx = self.completion_tx.clone();
         let worker = tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                source.prepare_cue(table_did, cue.cue, cue.intensity)
+            let result = tokio::task::spawn_blocking(move || match work {
+                ResolvedQueuedWork::TableCue {
+                    table_did,
+                    cue,
+                    intensity,
+                } => source.prepare_cue(table_did, cue, intensity),
+                ResolvedQueuedWork::DirectScript { script_id } => source.prepare_script(script_id),
             })
             .await
             .map_err(|error| format!("dynamic script cue preparation task failed: {error}"))
@@ -557,7 +631,7 @@ impl ClientDynamicScriptCoordinator {
             let _ = completion_tx.send(PreparationCompletion::Cue(CueCompletion {
                 activation: DynamicScriptActivation {
                     target,
-                    physics_revision: cue.physics_revision,
+                    physics_revision,
                 },
                 result,
             }));
@@ -599,11 +673,10 @@ impl crate::client::ClientRuntime {
     pub(in crate::client) fn play_dynamic_script_cue(
         &mut self,
         guid: Guid,
-        cue: u32,
-        intensity: f32,
+        invocation: crate::ClientDynamicScriptInvocation,
     ) -> Result<()> {
         if let Some(coordinator) = self.dynamic_script_coordinator.as_mut() {
-            coordinator.play_cue(&self.world, guid, cue, intensity)?;
+            coordinator.play_cue(&self.world, guid, invocation)?;
         }
         Ok(())
     }
@@ -679,6 +752,13 @@ mod tests {
                 .collect(),
             };
             Ok(Some(Arc::new(prepare_dynamic_script_timeline(&root)?)))
+        }
+
+        fn prepare_script(
+            &self,
+            _script_did: u32,
+        ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
+            Ok(None)
         }
     }
 
@@ -913,6 +993,13 @@ mod tests {
         ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
             Ok(None)
         }
+
+        fn prepare_script(
+            &self,
+            _script_did: u32,
+        ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
+            Ok(None)
+        }
     }
 
     struct ImmediateScaleSource;
@@ -945,6 +1032,13 @@ mod tests {
             _table_did: u32,
             _cue: u32,
             _intensity: f32,
+        ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
+            Ok(None)
+        }
+
+        fn prepare_script(
+            &self,
+            _script_did: u32,
         ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
             Ok(None)
         }
@@ -981,6 +1075,14 @@ mod tests {
                     released = wake.wait(released).unwrap();
                 }
             }
+            Ok(None)
+        }
+
+        fn prepare_script(
+            &self,
+            script_did: u32,
+        ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
+            self.calls.lock().unwrap().push(script_did);
             Ok(None)
         }
     }
@@ -1047,7 +1149,7 @@ mod tests {
                 if coordinator
                     .demands
                     .values()
-                    .all(|demand| demand.worker.is_none())
+                    .all(|demand| matches!(demand.readiness, GenerationReadiness::Ready { .. }))
                 {
                     break;
                 }
@@ -1057,8 +1159,35 @@ mod tests {
         .await
         .unwrap();
 
-        coordinator.play_cue(&world, guid, 7, 0.5).unwrap();
-        coordinator.play_cue(&world, guid, 8, 0.5).unwrap();
+        coordinator
+            .play_cue(
+                &world,
+                guid,
+                crate::ClientDynamicScriptInvocation::TableCue {
+                    cue: 7,
+                    intensity: 0.5,
+                },
+            )
+            .unwrap();
+        coordinator
+            .play_cue(
+                &world,
+                guid,
+                crate::ClientDynamicScriptInvocation::DirectScript {
+                    script_id: 0x3300_0F23,
+                },
+            )
+            .unwrap();
+        coordinator
+            .play_cue(
+                &world,
+                guid,
+                crate::ClientDynamicScriptInvocation::TableCue {
+                    cue: 8,
+                    intensity: 0.5,
+                },
+            )
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             while calls.lock().unwrap().as_slice() != [7] {
                 tokio::task::yield_now().await;
@@ -1066,7 +1195,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(coordinator.demands[&guid].queued_cues.len(), 1);
+        assert_eq!(coordinator.demands[&guid].queued_cues.len(), 2);
 
         let (released, wake) = &*first_release;
         *released.lock().unwrap() = true;
@@ -1074,7 +1203,81 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 coordinator.poll(&world, Duration::ZERO);
-                if calls.lock().unwrap().as_slice() == [7, 8] {
+                if calls.lock().unwrap().as_slice() == [7, 0x3300_0F23, 8] {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn direct_script_prepares_without_a_physics_script_table() {
+        let guid = Guid(0x7000_0002);
+        let mut world = holtburger_world::WorldState::synthetic();
+        let mut entity = Entity::new(guid, "tableless".to_owned(), WorldPosition::default());
+        entity.set_property(PropertyUpdate::DataId(
+            PropertyDataId::Setup,
+            Guid(0x0200_0001),
+        ));
+        world.entities.insert(entity);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let first_release = Arc::new((Mutex::new(true), Condvar::new()));
+        let mut coordinator = ClientDynamicScriptCoordinator::new(Arc::new(OrderedCueSource {
+            calls: Arc::clone(&calls),
+            first_release,
+        }));
+
+        // Queue both a table cue (should drop once table resolves to None) and a direct script
+        // while generation preparation is still in flight.
+        coordinator
+            .play_cue(
+                &world,
+                guid,
+                crate::ClientDynamicScriptInvocation::TableCue {
+                    cue: 7,
+                    intensity: 1.0,
+                },
+            )
+            .unwrap();
+        coordinator
+            .play_cue(
+                &world,
+                guid,
+                crate::ClientDynamicScriptInvocation::DirectScript {
+                    script_id: 0x3300_0F23,
+                },
+            )
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                coordinator.poll(&world, Duration::ZERO);
+                if calls.lock().unwrap().as_slice() == [0x3300_0F23] {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // A subsequent direct script after generation completion also runs without a table.
+        coordinator
+            .play_cue(
+                &world,
+                guid,
+                crate::ClientDynamicScriptInvocation::DirectScript {
+                    script_id: 0x3300_1186,
+                },
+            )
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                coordinator.poll(&world, Duration::ZERO);
+                if calls.lock().unwrap().as_slice() == [0x3300_0F23, 0x3300_1186] {
                     break;
                 }
                 tokio::task::yield_now().await;

@@ -607,16 +607,38 @@ describe("ClientGameplayPresentation", () => {
 		transport.emit("client-dynamic-script-cue", {
 			guid: playerGuid,
 			generation: 4,
-			cue: 7,
-			intensity: 0.5,
+			invocation: {
+				kind: "table-cue",
+				cue: 7,
+				intensity: 0.5,
+			},
+		});
+		transport.emit("client-dynamic-script-cue", {
+			guid: playerGuid,
+			generation: 4,
+			invocation: {
+				kind: "direct-script",
+				scriptId: 0x3300_0f23,
+			},
 		});
 
 		expect(runtime.dynamicScriptCues).toEqual([
 			{
 				guid: playerGuid,
 				generation: 4,
-				cue: 7,
-				intensity: 0.5,
+				invocation: {
+					kind: "table-cue",
+					cue: 7,
+					intensity: 0.5,
+				},
+			},
+			{
+				guid: playerGuid,
+				generation: 4,
+				invocation: {
+					kind: "direct-script",
+					scriptId: 0x3300_0f23,
+				},
 			},
 		]);
 	});

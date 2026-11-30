@@ -36,6 +36,32 @@ impl ProtocolPack for PlaySoundData {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayScriptIdData {
+    pub target: Guid,
+    /// Direct `0x33` PhysicsScript DataID played without PhysicsScriptTable resolution.
+    pub script_id: u32,
+}
+
+impl ProtocolUnpack for PlayScriptIdData {
+    fn unpack(data: &[u8], offset: &mut usize) -> Option<Self> {
+        let target = Guid::unpack(data, offset)?;
+        if *offset + 4 > data.len() {
+            return None;
+        }
+        let script_id = LittleEndian::read_u32(&data[*offset..*offset + 4]);
+        *offset += 4;
+        Some(PlayScriptIdData { target, script_id })
+    }
+}
+
+impl ProtocolPack for PlayScriptIdData {
+    fn pack(&self, buf: &mut Vec<u8>) {
+        self.target.pack(buf);
+        buf.write_u32::<LittleEndian>(self.script_id).unwrap();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayScriptData {
     pub target: Guid,
     /// Raw retail `PlayScript` cue resolved through the target's PhysicsScriptTable.
@@ -119,5 +145,31 @@ mod tests {
             panic!("Expected PlayScript");
         };
         assert_eq!(*msg, expected);
+    }
+
+    #[test]
+    fn test_play_script_id_roundtrip() {
+        let expected = PlayScriptIdData {
+            target: Guid(0x80146D3B),
+            script_id: 0x33000F23,
+        };
+        let wire = test_fixtures::PLAY_SCRIPT_ID;
+
+        assert_pack_unpack_parity::<PlayScriptIdData>(&wire[4..], &expected);
+
+        let mut offset = 0;
+        let GameMessage::PlayScriptId(msg) = GameMessage::unpack(wire, &mut offset).unwrap() else {
+            panic!("Expected PlayScriptId");
+        };
+        assert_eq!(offset, wire.len());
+        assert_eq!(*msg, expected);
+
+        let mut repacked = Vec::new();
+        GameMessage::PlayScriptId(Box::new(expected)).pack(&mut repacked);
+        assert_eq!(repacked, wire);
+
+        // Truncated payloads (fewer than 8 bytes after the opcode) must fail cleanly.
+        let mut truncated_offset = 0;
+        assert!(PlayScriptIdData::unpack(&wire[4..11], &mut truncated_offset).is_none());
     }
 }

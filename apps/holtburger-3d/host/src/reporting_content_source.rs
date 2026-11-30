@@ -37,6 +37,14 @@ impl<T: ClientDynamicScriptSource> ClientDynamicScriptSource for ReportingConten
         self.failures
             .required(self.inner.prepare_cue(table_did, cue, intensity))
     }
+
+    fn prepare_script(
+        &self,
+        script_did: u32,
+    ) -> Result<Option<Arc<PreparedDynamicScriptTimeline>>> {
+        self.failures
+            .required(self.inner.prepare_script(script_did))
+    }
 }
 
 impl<T> ReportingContentSource<T> {

@@ -95,6 +95,7 @@ pub enum GameMessage {
     SetStackSize(Box<SetStackSizeData>),
     SetState(Box<SetStateData>),
     PlaySound(Box<PlaySoundData>),
+    PlayScriptId(Box<PlayScriptIdData>),
     PlayScript(Box<PlayScriptData>),
 
     Unknown(u32, Vec<u8>),

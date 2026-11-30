@@ -690,12 +690,27 @@ export function decodeClientDynamicSoundCue(
 	return dynamicSoundCueSchema.parse(value);
 }
 
+const dynamicScriptInvocationSchema = z.discriminatedUnion("kind", [
+	z
+		.object({
+			kind: z.literal("table-cue"),
+			cue: z.number().int().nonnegative().max(0xffff_ffff),
+			intensity: finiteNumber,
+		})
+		.strict(),
+	z
+		.object({
+			kind: z.literal("direct-script"),
+			scriptId: z.number().int().nonnegative().max(0xffff_ffff),
+		})
+		.strict(),
+]);
+
 const dynamicScriptCueSchema = z
 	.object({
 		guid,
 		generation: z.number().int().nonnegative(),
-		cue: z.number().int().nonnegative(),
-		intensity: finiteNumber,
+		invocation: dynamicScriptInvocationSchema,
 	})
 	.strict();
 

@@ -90,9 +90,9 @@ pub use client::types::{
     ClientCharacterMotionCapabilities, ClientCharacterMotionFeedback, ClientCharacterMotionOutcome,
     ClientCharacterMotionRejection, ClientCharacterSummary, ClientCombatControlState,
     ClientCombatEngagement, ClientCombatRefillEstimate, ClientCombatStatus, ClientCommand,
-    ClientDynamicScriptCue, ClientDynamicSoundCue, ClientExitCause, ClientLifecycleState,
-    ClientLocalMovementTargets, ClientPresentationDiscontinuityKind, ClientState, ClientViewEvent,
-    ClientWorldActivationCause, RetryState,
+    ClientDynamicScriptCue, ClientDynamicScriptInvocation, ClientDynamicSoundCue, ClientExitCause,
+    ClientLifecycleState, ClientLocalMovementTargets, ClientPresentationDiscontinuityKind,
+    ClientState, ClientViewEvent, ClientWorldActivationCause, RetryState,
 };
 pub use client::{
     ClientCameraClearance, ClientCameraClearanceRequest, ClientCameraCollisionProof,

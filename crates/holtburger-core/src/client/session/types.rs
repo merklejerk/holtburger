@@ -1077,15 +1077,27 @@ pub struct ClientDynamicSoundCue {
     pub volume: f32,
 }
 
-/// One transient high-level script cue bound to the exact entity generation that received it.
+/// How a transient dynamic script cue identifies its `0x33` PhysicsScript root.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ClientDynamicScriptInvocation {
+    /// Raw retail `PlayScript` cue resolved through the entity's effective table by each domain.
+    TableCue { cue: u32, intensity: f32 },
+    /// Direct `0x33` PhysicsScript DataID (`PlayScriptId`), played without table resolution.
+    DirectScript { script_id: u32 },
+}
+
+/// One transient script invocation bound to the exact entity generation that received it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientDynamicScriptCue {
     pub guid: Guid,
     pub generation: u64,
-    /// Raw retail `PlayScript` cue resolved through the entity's effective table by each domain.
-    pub cue: u32,
-    pub intensity: f32,
+    pub invocation: ClientDynamicScriptInvocation,
 }
 
 #[derive(Debug, Clone)]

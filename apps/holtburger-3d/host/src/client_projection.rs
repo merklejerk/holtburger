@@ -3138,19 +3138,30 @@ mod tests {
 
     #[test]
     fn dynamic_script_cue_retains_generation_and_authored_values() {
-        let cue = holtburger_core::ClientDynamicScriptCue {
-            guid: Guid(0x5000_0008),
-            generation: 17,
-            cue: 7,
-            intensity: 0.625,
-        };
+        for cue in [
+            holtburger_core::ClientDynamicScriptCue {
+                guid: Guid(0x5000_0008),
+                generation: 17,
+                invocation: holtburger_core::ClientDynamicScriptInvocation::TableCue {
+                    cue: 7,
+                    intensity: 0.625,
+                },
+            },
+            holtburger_core::ClientDynamicScriptCue {
+                guid: Guid(0x8014_6D3B),
+                generation: 18,
+                invocation: holtburger_core::ClientDynamicScriptInvocation::DirectScript {
+                    script_id: 0x3300_0F23,
+                },
+            },
+        ] {
+            let projected = project_client_event(ClientViewEvent::DynamicScriptCue(cue));
 
-        let projected = project_client_event(ClientViewEvent::DynamicScriptCue(cue));
-
-        assert!(matches!(
-            projected,
-            Some(ClientHostEvent::DynamicScriptCue(projected)) if projected == cue
-        ));
+            assert!(matches!(
+                projected,
+                Some(ClientHostEvent::DynamicScriptCue(projected)) if projected == cue
+            ));
+        }
     }
 
     #[test]

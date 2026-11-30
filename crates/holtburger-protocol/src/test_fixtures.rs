@@ -68,6 +68,10 @@ pub const DDD_INTERROGATION_RESPONSE: &[u8] =
     include_bytes!("../tests/fixtures/ddd_interrogation_response.bin");
 pub const SOUND: &[u8] = include_bytes!("../tests/fixtures/sound.bin");
 pub const PLAY_SCRIPT: &[u8] = include_bytes!("../tests/fixtures/play_script.bin");
+/// Live wire capture of `GameOpcode::PlayScriptId` (`0x0000F754`, target `0x80146D3B`, script `0x33000F23`).
+pub const PLAY_SCRIPT_ID: &[u8] = &[
+    0x54, 0xF7, 0x00, 0x00, 0x3B, 0x6D, 0x14, 0x80, 0x23, 0x0F, 0x00, 0x33,
+];
 pub const ACTION_IDENTIFY: &[u8] = include_bytes!("../tests/fixtures/action_identify.bin");
 pub const ACTION_LOGIN_COMPLETE: &[u8] =
     include_bytes!("../tests/fixtures/action_login_complete.bin");

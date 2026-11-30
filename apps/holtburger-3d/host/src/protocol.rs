@@ -1434,8 +1434,10 @@ mod tests {
             event: HostEvent::ClientDynamicScriptCue(holtburger_core::ClientDynamicScriptCue {
                 guid: holtburger_common::Guid(0x5000_0008),
                 generation: 17,
-                cue: 7,
-                intensity: 0.625,
+                invocation: holtburger_core::ClientDynamicScriptInvocation::TableCue {
+                    cue: 7,
+                    intensity: 0.625,
+                },
             }),
         })
         .unwrap();
@@ -1449,8 +1451,40 @@ mod tests {
                     "payload": {
                         "guid": 0x5000_0008u64,
                         "generation": 17,
-                        "cue": 7,
-                        "intensity": 0.625,
+                        "invocation": {
+                            "kind": "table-cue",
+                            "cue": 7,
+                            "intensity": 0.625,
+                        },
+                    },
+                },
+            })
+        );
+
+        let direct_encoded = encode_frame(&ProtocolFrame::Event {
+            event: HostEvent::ClientDynamicScriptCue(holtburger_core::ClientDynamicScriptCue {
+                guid: holtburger_common::Guid(0x8014_6D3B),
+                generation: 18,
+                invocation: holtburger_core::ClientDynamicScriptInvocation::DirectScript {
+                    script_id: 0x3300_0F23,
+                },
+            }),
+        })
+        .unwrap();
+        let direct_decoded: Value = rmp_serde::from_slice(&direct_encoded[4..]).unwrap();
+        assert_eq!(
+            direct_decoded,
+            serde_json::json!({
+                "kind": "event",
+                "event": {
+                    "event": "client-dynamic-script-cue",
+                    "payload": {
+                        "guid": 0x8014_6D3Bu64,
+                        "generation": 18,
+                        "invocation": {
+                            "kind": "direct-script",
+                            "scriptId": 0x3300_0F23u64,
+                        },
                     },
                 },
             })

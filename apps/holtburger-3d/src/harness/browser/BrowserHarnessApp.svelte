@@ -1877,8 +1877,11 @@
 		const cue = {
 			guid: entity.identity.guid,
 			generation: entity.generation,
-			cue: 0x5a,
-			intensity: 1,
+			invocation: {
+				kind: "table-cue" as const,
+				cue: 0x5a,
+				intensity: 1,
+			},
 		};
 		try {
 			const lit = {
@@ -1945,7 +1948,10 @@
 					"Projected collision state did not hide geometry and extinguish lights.",
 				);
 			// ACE sends Explode independently. Its root is different from the local collision cue.
-			activeRuntime.playDynamicEntityScriptCue({ ...cue, cue: 5 });
+			activeRuntime.playDynamicEntityScriptCue({
+				...cue,
+				invocation: { kind: "table-cue", cue: 5, intensity: 1 },
+			});
 			while (
 				!activeRuntime
 					.getAuthoredDynamicRuntimeDiagnostics()

@@ -1971,8 +1971,11 @@ describe("ClientLifecycleSession", () => {
 		transport.emit("client-dynamic-script-cue", {
 			guid: 9,
 			generation: 3,
-			cue: 7,
-			intensity: 0.5,
+			invocation: {
+				kind: "table-cue",
+				cue: 7,
+				intensity: 0.5,
+			},
 		});
 		transport.emit("client-local-movement-displaced", null);
 		transport.emit("client-presentation-discontinuity", {

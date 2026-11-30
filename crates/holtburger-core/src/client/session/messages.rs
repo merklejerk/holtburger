@@ -1058,12 +1058,22 @@ impl ClientRuntime {
                     },
                 )
             }
+            GameMessage::PlayScriptId(data) => self.route_entity_cue(
+                data.target,
+                crate::client::entity_cues::PendingEntityCue::Script(
+                    crate::ClientDynamicScriptInvocation::DirectScript {
+                        script_id: data.script_id,
+                    },
+                ),
+            ),
             GameMessage::PlayScript(data) => self.route_entity_cue(
                 data.target,
-                crate::client::entity_cues::PendingEntityCue::Script {
-                    cue: data.script_cue,
-                    intensity: data.intensity,
-                },
+                crate::client::entity_cues::PendingEntityCue::Script(
+                    crate::ClientDynamicScriptInvocation::TableCue {
+                        cue: data.script_cue,
+                        intensity: data.intensity,
+                    },
+                ),
             ),
             GameMessage::GameAction(data) => self.handle_game_action(&data.action).await,
             GameMessage::ServerMessage(data) => {

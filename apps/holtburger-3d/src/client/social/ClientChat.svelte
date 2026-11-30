@@ -554,32 +554,6 @@
 		);
 	}
 
-	function updateBufferHover(event: PointerEvent): void {
-		if (bufferElement === null) return;
-		if (event.pointerType === "touch") {
-			setBufferHovered(false);
-			return;
-		}
-		const bounds = bufferElement.getBoundingClientRect();
-		setBufferHovered(
-			event.clientX >= bounds.left &&
-				event.clientX <= bounds.right &&
-				event.clientY >= bounds.top &&
-				event.clientY <= bounds.bottom,
-		);
-	}
-
-	function setBufferHovered(hovered: boolean): void {
-		if (bufferElement === null) return;
-		const next = String(hovered);
-		if (bufferElement.dataset.pointerHovered !== next)
-			bufferElement.dataset.pointerHovered = next;
-	}
-
-	function clearBufferHover(): void {
-		setBufferHovered(false);
-	}
-
 	function selectEntity(line: ClientChatLine, guid: number): void {
 		if (line.generation !== composer.generation) {
 			onNotice("This entity link belongs to a previous character or session.");
@@ -607,14 +581,7 @@
 	}}
 />
 
-<svelte:window
-	onpointermove={updateBufferHover}
-	onpointerleave={clearBufferHover}
-	onblur={() => {
-		clearBufferHover();
-		endHeldHistory();
-	}}
-/>
+<svelte:window onblur={endHeldHistory} />
 
 <section class="chat-panel" class:interactive={historyInteractive}>
 	<div class="chat-content" inert={recipientOpen}>
@@ -622,7 +589,6 @@
 			<div
 				bind:this={bufferElement}
 				class="chat-buffer ui-hud-surface"
-				data-pointer-hovered="false"
 				tabindex="-1"
 				role="log"
 				aria-live="polite"
@@ -1047,22 +1013,16 @@
 			background-color: transparent;
 			transition: background-color 160ms ease-out;
 		}
-		/* Pointer hover is measured without making the click-through buffer a hit target. */
-		:global(.chat-buffer[data-pointer-hovered="true"]),
 		.chat-panel:focus-within .chat-buffer,
 		.chat-history.interactive .chat-buffer {
 			--chat-buffer-focus: 100%;
 			--chat-buffer-middle-opacity: 100%;
 			scrollbar-color: var(--ui-color-border) transparent;
 		}
-		:global(.chat-buffer[data-pointer-hovered="true"]::-webkit-scrollbar-thumb),
 		.chat-panel:focus-within .chat-buffer::-webkit-scrollbar-thumb,
 		.chat-history.interactive .chat-buffer::-webkit-scrollbar-thumb {
 			background-color: var(--ui-color-border);
 		}
-		:global(
-			.chat-buffer[data-pointer-hovered="true"]::-webkit-scrollbar-thumb:hover
-		),
 		.chat-panel:focus-within .chat-buffer::-webkit-scrollbar-thumb:hover,
 		.chat-history.interactive .chat-buffer::-webkit-scrollbar-thumb:hover {
 			background-color: var(--ui-color-accent);

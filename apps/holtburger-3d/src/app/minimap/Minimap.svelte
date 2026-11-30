@@ -1335,6 +1335,9 @@
 			/* Cardinal letters are drawn past the viewBox on purpose; see CARDINAL_RADIUS. */
 			overflow: visible;
 			pointer-events: none;
+			/* Isolate compass SVG on its own composited layer so canvas repaints beneath cannot re-snap filtered cardinal glyphs. */
+			isolation: isolate;
+			transform: translateZ(0);
 		}
 
 		.minimap-cardinal {
@@ -1344,6 +1347,7 @@
 			font-weight: bold;
 			text-anchor: middle;
 			dominant-baseline: central;
+			text-rendering: geometricPrecision;
 			/* Outline protects cardinal readability over map imagery. */
 			paint-order: stroke;
 			stroke: rgb(0 0 0 / 0.85);

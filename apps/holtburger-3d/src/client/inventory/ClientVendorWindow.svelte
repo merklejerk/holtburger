@@ -185,12 +185,13 @@
 			capacity: null,
 		});
 	}
+	const LOADING_ICON: UiIconDisplay = { kind: "loading" };
 	function currencyDisplay(
 		current: VendorView,
 		wcid: number,
-	): UiIconDisplay | undefined {
+	): UiIconDisplay | null {
 		const key = current.currencyIconKeys.get(wcid);
-		return key === undefined ? undefined : displays.get(key);
+		return key === undefined ? null : (displays.get(key) ?? LOADING_ICON);
 	}
 	onMount(() => {
 		const display = startUiIconDisplay({
@@ -261,7 +262,7 @@
 											offer.price.kind === "quoted" &&
 											availableCurrency !== undefined &&
 											offer.price.amount > availableCurrency}
-										{@const label = `${cell.name}\nPrice: ${price}\nStock: ${offer.supply === null ? "unlimited" : offer.supply.toLocaleString()}${unaffordable ? `\nNot enough ${current.currency.name} for this offer.` : ""}\nDouble-click or Enter to ${offer.stackable ? "choose a buying quantity" : "buy"}.\nExamine (${examineShortcut.description}) or right-click to inspect.`}
+										{@const label = `${cell.name}\nPrice: ${price}\nDouble-click or Enter to ${offer.stackable ? "choose a buying quantity" : "buy"}.\nExamine (${examineShortcut.description}) or right-click to inspect.`}
 										<button
 											type="button"
 											class="vendor-offer-row ui-item-selection"
@@ -309,17 +310,11 @@
 													/>
 												{:else}Unavailable{/if}
 											</span>
-											{#if offer.supply !== null || offer.price.kind !== "quoted" || unaffordable}
+											{#if offer.price.kind !== "quoted"}
 												<span class="offer-details">
-													{#if offer.supply !== null}<span
-															>Stock: {offer.supply.toLocaleString()}</span
-														>{/if}
-													{#if offer.price.kind !== "quoted"}<span
-															class="vendor-problem">{offer.price.reason}</span
-														>
-													{:else if unaffordable}<span class="vendor-problem"
-															>Not enough {current.currency.name} for this offer.</span
-														>{/if}
+													<span class="vendor-problem"
+														>{offer.price.reason}</span
+													>
 												</span>
 											{/if}
 										</button>
@@ -345,6 +340,7 @@
 										display={currencyDisplay(current, currency.wcid)}
 										amount={currency.current}
 										projected={currency.projected}
+										showNameWhenIconMissing
 									/>
 								{/each}
 								{#if current.pending}<span>Updating…</span>{/if}
@@ -376,6 +372,7 @@
 											name={currency.name}
 											display={currencyDisplay(current, currency.wcid)}
 											amount={cells.reduce((sum, cell) => sum + cell.total, 0)}
+											showNameWhenIconMissing
 										/>
 									</h3>
 									<div class="queue-grid">
@@ -608,7 +605,7 @@
 		}
 		.vendor-currencies {
 			flex: none;
-			overflow-x: auto;
+			overflow: hidden;
 			border-top: 1px solid var(--ui-color-border);
 			margin: 0 var(--ui-vendor-inset);
 			padding: 8px 0 0;
@@ -618,8 +615,8 @@
 			align-items: center;
 			justify-content: flex-end;
 			gap: 12px;
-			width: max-content;
-			min-width: 100%;
+			min-width: 0;
+			max-width: 100%;
 			white-space: nowrap;
 		}
 		.vendor-problem {
@@ -652,6 +649,8 @@
 			display: flex;
 			align-items: center;
 			gap: 4px;
+			min-width: 0;
+			white-space: nowrap;
 		}
 		.buy,
 		.buy :global(.item-queue-cell) {

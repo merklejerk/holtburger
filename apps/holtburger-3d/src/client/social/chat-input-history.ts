@@ -6,13 +6,15 @@ export interface ChatInputRecall {
 	readonly draft: string;
 }
 
-/** Retain locally queued input in order, including repeats, up to a nonnegative entry limit. */
+/** Retain locally queued input in order, skipping consecutive repeats, up to a nonnegative entry limit. */
 export function recordSentChat(
 	history: readonly string[],
 	message: string,
 	limit: number,
 ): readonly string[] {
-	return [...history, message].slice(Math.max(0, history.length + 1 - limit));
+	const next =
+		history[history.length - 1] === message ? history : [...history, message];
+	return next.slice(Math.max(0, next.length - limit));
 }
 
 function entryAt(history: readonly string[], index: number): string {

@@ -6,7 +6,6 @@ pub struct ChatInputState {
     pub input_history: Vec<String>,
     pub history_index: Option<usize>,
     pub history_draft: Option<String>,
-    pub pending_history_submission: Option<String>,
 }
 
 impl ChatInputState {
@@ -21,10 +20,11 @@ impl ChatInputState {
     }
 
     pub fn record_history_submission(&mut self, command: &str) {
-        self.input_history.push(command.to_string());
+        if self.input_history.last().map(String::as_str) != Some(command) {
+            self.input_history.push(command.to_string());
+        }
         self.history_index = None;
         self.history_draft = None;
-        self.pending_history_submission = Some(command.to_string());
     }
 
     pub fn restore_history_draft(&mut self) {

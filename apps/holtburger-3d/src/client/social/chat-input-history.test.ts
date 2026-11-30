@@ -13,14 +13,20 @@ describe("sent chat input history", () => {
 	it.each([
 		{ limit: 0, expected: [] },
 		{ limit: 1, expected: ["repeated"] },
-		{ limit: 2, expected: ["repeated", "repeated"] },
-		{ limit: 3, expected: ["second", "repeated", "repeated"] },
-		{ limit: 5, expected: ["first", "second", "repeated", "repeated"] },
+		{ limit: 2, expected: ["first", "repeated"] },
+		{ limit: 3, expected: ["second", "first", "repeated"] },
+		{ limit: 5, expected: ["first", "second", "first", "repeated"] },
 	])(
-		"retains ordered input, including repeats, with limit $limit",
+		"retains ordered input, skipping consecutive repeats, with limit $limit",
 		({ limit, expected }) => {
 			let history: readonly string[] = [];
-			for (const message of ["first", "second", "repeated", "repeated"])
+			for (const message of [
+				"first",
+				"second",
+				"first",
+				"repeated",
+				"repeated",
+			])
 				history = recordSentChat(history, message, limit);
 			expect(history).toEqual(expected);
 		},

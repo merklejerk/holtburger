@@ -70,3 +70,23 @@ fn chat_history_navigation_restores_the_current_draft() {
     assert_eq!(state.chat_input.history_index, None);
     assert_eq!(state.chat_input.history_draft, None);
 }
+
+#[test]
+fn chat_history_dedupes_consecutive_submissions_and_keeps_non_consecutive_repeats() {
+    let player_guid = Guid(0x50000001);
+    let mut state = GameState::new(player_guid, "Player".to_string(), "World".to_string());
+    state.view.focused_pane = FocusedPane::Input;
+    state.view.previous_focused_pane = FocusedPane::Dashboard;
+
+    for command in ["/loc", "/loc", "/who", "/loc"] {
+        state.chat_input.record_history_submission(command);
+        apply_queued_ui_action(
+            &mut state,
+            AppUiAction::FinishInputCommandSubmission {
+                command: command.to_string(),
+            },
+        );
+    }
+
+    assert_eq!(state.chat_input.input_history, ["/loc", "/who", "/loc"]);
+}

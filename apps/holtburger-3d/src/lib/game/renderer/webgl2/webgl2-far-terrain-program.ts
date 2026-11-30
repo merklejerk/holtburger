@@ -7,6 +7,8 @@ import {
 } from "../../webgl/shader-program";
 
 export const WEBGL2_FAR_TERRAIN_VERTEX_SHADER = `#version 300 es
+// Match near-terrain invariance so shared near/far landblock edges remain watertight.
+invariant gl_Position;
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 3) in uint aTerrainColorCode;

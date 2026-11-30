@@ -112,8 +112,15 @@ export const EMPTY_PARTICLE_RECORDS: ParticleRecordFrame = {
 	dirtyRows: null,
 };
 
-/** Keep terrain behind authored outdoor geometry at near-coplanar depth intersections. */
-export const TERRAIN_DEPTH_OFFSET = { factor: 1, units: 1 } as const;
+/**
+ * Keep terrain behind authored outdoor geometry at near-coplanar depth intersections.
+ *
+ * Slope factor stays zero: on grazing terrain triangles, a non-zero slope factor multiplies a
+ * steep window-space dz/dy gradient and clamps offset depth to 1.0, causing terrain pixels to fail
+ * `gl.LESS` against the cleared depth buffer (sky cracks) or distant terrain behind a foreground
+ * slope.
+ */
+export const TERRAIN_DEPTH_OFFSET = { factor: 0, units: 2 } as const;
 
 /**
  * Convert a canonical scene position into the frame's anchor-relative render frame.

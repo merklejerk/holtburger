@@ -24,6 +24,9 @@ export type TerrainEntityShadowMode =
 	"none" | "pssm" | "directional" | "hybrid";
 
 const TERRAIN_VERTEX_SHADER = `#version 300 es
+// Guarantee bit-identical clip positions across near, shadow-variant, and far terrain programs
+// so shared landblock edges stay watertight across shader program boundaries.
+invariant gl_Position;
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTextureCoordinate;

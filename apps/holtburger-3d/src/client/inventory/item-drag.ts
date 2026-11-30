@@ -16,7 +16,6 @@ import {
 import {
 	canPayCrystal,
 	canQueueVendor,
-	canSalvageItem,
 	isEquipmentAvailable,
 	readContentsViews,
 	resolveActionCell,
@@ -131,7 +130,7 @@ export class ClientItemDrag {
 		/** Salvage queue edits remain local; drag-out captures its exact draft lifetime. */
 		private readonly salvage: Pick<
 			ClientSalvageState,
-			"acceptsDrop" | "add" | "captureRemoval"
+			"visible" | "acceptsDrop" | "add" | "captureRemoval"
 		> | null,
 		/** Confirmed P2P offers use their own guarded command path. */
 		private readonly trade: Pick<
@@ -919,10 +918,16 @@ export class ClientItemDrag {
 
 		if (phase.target?.kind === "salvage") {
 			const source = phase.source;
-			const accepted = canSalvageItem(this.#adapters, source);
 			this.#finishToIdle();
-			if (accepted) this.salvage?.add(source.item);
-			else this.reportNotice("That item cannot join the salvage queue.");
+			if (
+				typeof source.origin === "string" &&
+				source.origin !== "vendor" &&
+				this.salvage?.visible === true
+			) {
+				this.salvage.add(source.item);
+			} else {
+				this.reportNotice("That item cannot join the salvage queue.");
+			}
 			return;
 		}
 

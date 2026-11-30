@@ -153,7 +153,7 @@ export type DragFeatureAdapters = {
 	> | null;
 	readonly salvage: Pick<
 		ClientSalvageState,
-		"acceptsDrop" | "add" | "captureRemoval"
+		"visible" | "acceptsDrop" | "add" | "captureRemoval"
 	> | null;
 	readonly trade: Pick<
 		ClientTradeState,
@@ -268,7 +268,7 @@ export function canPayCrystal(
 }
 
 /** Only owned inventory gestures can contribute to the local salvage draft. */
-export function canSalvageItem(
+function canSalvageItem(
 	adapters: DragFeatureAdapters,
 	source: DragSource,
 ): boolean {
@@ -328,7 +328,7 @@ export function resolveHitTarget(options: {
 	if (
 		source.origin === "main-pack" &&
 		!hit?.closest(
-			"[data-trade-offer], [data-vendor-queue], [data-vendor-catalog]",
+			"[data-salvage-queue], [data-trade-offer], [data-vendor-queue], [data-vendor-catalog]",
 		)
 	) {
 		return { kind: "none" };

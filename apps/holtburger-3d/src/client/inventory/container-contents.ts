@@ -106,7 +106,10 @@ export function sortContentsItems(
 }
 
 /** Compare received slot order without guessing placement for incomplete declarations. */
-function compareSlot(a: ClientEntityFacts, b: ClientEntityFacts): number {
+export function compareSlot(
+	a: ClientEntityFacts,
+	b: ClientEntityFacts,
+): number {
 	const aSlot = a.location.kind === "contained" ? a.location.slot : null;
 	const bSlot = b.location.kind === "contained" ? b.location.slot : null;
 	if (aSlot === null || bSlot === null) return a.guid - b.guid;

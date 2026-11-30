@@ -2,6 +2,7 @@ import type {
 	ClientEntityFacts,
 	ClientEntityRead,
 } from "../world/entity-mirror";
+import { compareSlot } from "./container-contents";
 
 /** A selected source carries its proven description for vendor artwork without another lookup. */
 type ClientOfferItem = ClientEntityFacts & {
@@ -36,7 +37,7 @@ export function selectOfferItems(
 	if (source === undefined || (!mainPack && !source.ownedByPlayer))
 		return {
 			kind: "unavailable",
-			reason: "Only your own inventory items can be offered.",
+			reason: "Only your own inventory items can be selected.",
 		};
 	let candidates = [source];
 	if (mainPack || source.storage.kind === "container") {
@@ -48,14 +49,16 @@ export function selectOfferItems(
 				kind: "unavailable",
 				reason: "Wait for the pack contents to finish loading.",
 			};
-		const children = [...read.level.entities.values()].filter(
-			(entity) =>
-				entity.ownedByPlayer &&
-				entity.location.kind === "contained" &&
-				entity.location.parentGuid === item &&
-				// Main Pack's page excludes carried packs and foci in the navigation strip.
-				(!mainPack || entity.location.slot.kind !== "pack"),
-		);
+		const children = [...read.level.entities.values()]
+			.filter(
+				(entity) =>
+					entity.ownedByPlayer &&
+					entity.location.kind === "contained" &&
+					entity.location.parentGuid === item &&
+					// Main Pack's page excludes carried packs and foci in the navigation strip.
+					(!mainPack || entity.location.slot.kind !== "pack"),
+			)
+			.sort(compareSlot);
 		// The character root is never an offer, including when its page is empty.
 		// Other non-empty packs never fall back to themselves when contents are ineligible.
 		if (mainPack || children.length > 0) candidates = children;

@@ -3,10 +3,19 @@
 	import { useClientInput } from "../session/input-context";
 	import ItemCellVisual from "../widgets/ItemCellVisual.svelte";
 	import ItemQueueCell from "../widgets/ItemQueueCell.svelte";
+	import UiIcon from "../widgets/UiIcon.svelte";
 	import { itemCellPresentation } from "../widgets/item-cell-presentation";
 	import { startUiIconDisplay } from "../widgets/ui-icon-display";
 	import type { UiIconDisplay } from "../widgets/ui-icon-repository";
-	import type { ClientSalvageState, SalvageView } from "./salvage-state";
+	import {
+		formatSalvageMaterialName,
+		salvageBagIconSpec,
+		sortSalvageOutputBags,
+		type ClientSalvageState,
+		type SalvageEvaluation,
+		type SalvagePreviewBag,
+		type SalvageView,
+	} from "./salvage-state";
 	import type { ClientInventoryState } from "./inventory-state";
 	import { CLIENT_TUNING } from "../settings/tuning";
 
@@ -32,26 +41,83 @@
 	let items = $state<ReturnType<ClientInventoryState["readItems"]> | null>(
 		null,
 	);
+	let outputBags = $state<readonly SalvagePreviewBag[]>([]);
+	let bagIconKeys = $state<ReadonlyMap<string, string>>(new Map());
 	let displays = $state<ReadonlyMap<string, UiIconDisplay>>(new Map());
 	let refresh: (() => void) | null = null;
 	$effect(() => {
 		if (!visible) {
 			view = null;
 			items = null;
+			outputBags = [];
+			bagIconKeys = new Map();
 			return;
 		}
+		const bagIconOwner = inventory.icons.createOwner("persistent");
+		let retainedBagKeys = new Set<string>();
+		let lastEvaluation: SalvageEvaluation | null = null;
+		let lastInventoryItems:
+			ReturnType<ClientInventoryState["readItems"]>["items"] | null = null;
+		let cachedOutputBags: readonly SalvagePreviewBag[] = [];
+		let cachedBagIconKeys: ReadonlyMap<string, string> = new Map();
 		const display = startUiIconDisplay({
 			repository: inventory.icons,
 			intervalMs: CLIENT_TUNING.inventory.displayIntervalMs,
-			read: () => ({ draft: model.read(), items: inventory.readItems() }),
-			keys: (snapshot) =>
-				(snapshot.draft?.items ?? []).flatMap((guid) => {
+			read: () => {
+				const draft = model.read();
+				const nextItems = inventory.readItems();
+				const evaluation = draft?.evaluation ?? null;
+				if (evaluation !== lastEvaluation) {
+					cachedOutputBags =
+						evaluation?.kind === "ready"
+							? sortSalvageOutputBags(evaluation.bags)
+							: [];
+				}
+				if (
+					evaluation !== lastEvaluation ||
+					nextItems.items !== lastInventoryItems
+				) {
+					lastEvaluation = evaluation;
+					lastInventoryItems = nextItems.items;
+					const nextBagIconKeys = new Map<string, string>();
+					const nextRetained = new Set<string>();
+					for (const bag of cachedOutputBags) {
+						if (nextBagIconKeys.has(bag.materialType)) continue;
+						const spec = salvageBagIconSpec(
+							bag.materialType,
+							nextItems.items.values(),
+						);
+						if (spec === null) continue;
+						const key = inventory.icons.retain(bagIconOwner, spec);
+						nextBagIconKeys.set(bag.materialType, key);
+						nextRetained.add(key);
+					}
+					for (const key of retainedBagKeys) {
+						if (!nextRetained.has(key))
+							inventory.icons.release(bagIconOwner, key);
+					}
+					retainedBagKeys = nextRetained;
+					cachedBagIconKeys = nextBagIconKeys;
+				}
+				return {
+					draft,
+					items: nextItems,
+					outputBags: cachedOutputBags,
+					bagIconKeys: cachedBagIconKeys,
+				};
+			},
+			keys: (snapshot) => [
+				...(snapshot.draft?.items ?? []).flatMap((guid) => {
 					const key = snapshot.items.iconKeys.get(guid);
 					return key === undefined ? [] : [key];
 				}),
+				...snapshot.bagIconKeys.values(),
+			],
 			publish: (snapshot, images) => {
 				view = snapshot.draft;
 				items = snapshot.items;
+				outputBags = snapshot.outputBags;
+				bagIconKeys = snapshot.bagIconKeys;
 				displays = images;
 			},
 		});
@@ -59,6 +125,7 @@
 		return () => {
 			refresh = null;
 			display.destroy();
+			inventory.icons.releaseOwner(bagIconOwner);
 		};
 	});
 	function act(action: () => void): void {
@@ -187,10 +254,22 @@
 							></thead
 						>
 						<tbody
-							>{#each view.evaluation.bags as bag}<tr
+							>{#each outputBags as bag}
+								{@const bagIconKey = bagIconKeys.get(bag.materialType)}
+								<tr
 									><td
-										>{bag.materialType.replace(/([a-z])([A-Z])/g, "$1 $2")}</td
-									><td>{bag.units}</td><td>{bag.workmanship.toFixed(2)}</td></tr
+										><span class="salvage-material"
+											>{#if bagIconKey !== undefined}<span
+													class="salvage-bag-icon"
+													aria-hidden="true"
+													><UiIcon display={displays.get(bagIconKey)} /></span
+												>{/if}<span
+												>{formatSalvageMaterialName(bag.materialType)}</span
+											></span
+										></td
+									><td class="salvage-numeric">{bag.units}</td><td
+										class="salvage-numeric">{bag.workmanship.toFixed(2)}</td
+									></tr
 								>{/each}</tbody
 						>
 					</table>
@@ -292,6 +371,29 @@
 		.salvage-output th,
 		.salvage-output td {
 			padding: 3px;
+			vertical-align: middle;
+		}
+		.salvage-material {
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+		}
+		.salvage-bag-icon {
+			container: salvage-bag-art / inline-size;
+			width: var(--ui-salvage-output-icon-size);
+			height: var(--ui-salvage-output-icon-size);
+			flex: none;
+		}
+		.salvage-bag-icon :global(.ui-icon) {
+			--ui-icon-rendering: var(--ui-salvage-output-icon-upsample-filter);
+		}
+		@container salvage-bag-art (width < 32px) {
+			.salvage-bag-icon :global(.ui-icon) {
+				--ui-icon-rendering: var(--ui-salvage-output-icon-downsample-filter);
+			}
+		}
+		.salvage-numeric {
+			font-variant-numeric: tabular-nums;
 		}
 		.salvage-footer {
 			display: flex;

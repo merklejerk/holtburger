@@ -209,7 +209,7 @@
 							(item) =>
 								vendor?.inventoryItemUnavailable(item.guid) === true ||
 								trade?.inventoryItemUnavailable(item.guid) === true ||
-								(salvage?.visible === true && !salvage.canQueue(item.guid)),
+								salvage?.inventoryItemUnavailable(item.guid) === true,
 						)
 						.map((item) => item.guid),
 				);

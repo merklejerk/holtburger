@@ -67,3 +67,24 @@ npm run generate:housing-payment-icons -- /tmp/housing-payment-icons.tsv
 ```
 
 The generator rejects malformed/duplicate rows, missing composition inputs, and invalid base icon DIDs. It retains names as source comments, includes the full effects/overlay/underlay composition, and uses the app formatter. It adds no runtime database connection or catalog dependency.
+
+## Salvage bag artwork
+
+`salvage-bag-icons.sql` selects all 72 concrete tinkering-material salvage bag templates (WCIDs 20980–21089), together with their `MaterialType` discriminant and complete item-icon composition inputs. The generated table is app-local presentation reference data used by the Salvaging output estimate; live exact-WCID inventory artwork takes precedence when a matching bag is carried.
+
+Run the read-only query with an authorized database connection, checking success before generation:
+
+```sh
+mysql --host=127.0.0.1 --user=YOUR_USER --password --database=ace_world \
+  --batch --raw --skip-column-names \
+  < apps/holtburger-tools/sql/salvage-bag-icons.sql \
+  > /tmp/salvage-bag-icons.tsv
+```
+
+From `apps/holtburger-3d`:
+
+```sh
+npm run generate:salvage-bag-icons -- /tmp/salvage-bag-icons.tsv
+```
+
+The generator verifies complete 1-to-1 coverage of all 72 concrete `MaterialType` values, rejects duplicate WCIDs or malformed DIDs, and formats the output with the app formatter.

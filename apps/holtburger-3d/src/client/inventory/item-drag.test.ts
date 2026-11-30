@@ -133,6 +133,46 @@ function dispatchFake(
 	target.dispatch(type, event);
 }
 
+function stubDragEnvironment() {
+	const windowListeners = new Map<string, Set<(event: unknown) => void>>();
+	const fakeWindow = {
+		addEventListener(
+			type: string,
+			listener: (event: unknown) => void,
+			options?: { signal?: AbortSignal },
+		) {
+			let set = windowListeners.get(type);
+			if (!set) {
+				set = new Set();
+				windowListeners.set(type, set);
+			}
+			set.add(listener);
+			options?.signal?.addEventListener("abort", () => set.delete(listener), {
+				once: true,
+			});
+		},
+	};
+	let currentHit: FakeDOMElement | null = null;
+	vi.stubGlobal("window", fakeWindow);
+	vi.stubGlobal("Element", FakeDOMElement);
+	vi.stubGlobal("HTMLElement", FakeDOMElement);
+	vi.stubGlobal("requestAnimationFrame", () => 1);
+	vi.stubGlobal("cancelAnimationFrame", () => {});
+	vi.stubGlobal("document", {
+		createElement: (tag: string) =>
+			makeFakeElement(tag, (s) => s.includes(".ui-drag-ghost")),
+		elementFromPoint: () => currentHit,
+	});
+	return {
+		emitWindow(type: string, event: unknown) {
+			for (const fn of windowListeners.get(type) ?? []) fn(event);
+		},
+		setHit(element: FakeDOMElement | null) {
+			currentHit = element;
+		},
+	};
+}
+
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
@@ -142,29 +182,7 @@ describe("ClientItemDrag", () => {
 	it("runs polling timer only during active dragging-item and retires dragging visuals on async release", () => {
 		vi.useFakeTimers();
 
-		const windowListeners = new Map<string, Set<(event: unknown) => void>>();
-		const fakeWindow = {
-			addEventListener(
-				type: string,
-				listener: (event: unknown) => void,
-				options?: { signal?: AbortSignal },
-			) {
-				let set = windowListeners.get(type);
-				if (!set) {
-					set = new Set();
-					windowListeners.set(type, set);
-				}
-				set.add(listener);
-				options?.signal?.addEventListener("abort", () => set.delete(listener), {
-					once: true,
-				});
-			},
-		};
-		const emitWindow = (type: string, event: unknown) => {
-			for (const fn of windowListeners.get(type) ?? []) fn(event);
-		};
-
-		let currentHit: FakeDOMElement | null = null;
+		const env = stubDragEnvironment();
 		const root = makeFakeElement("div");
 		const contentsRoot = makeFakeElement("div", (s) =>
 			s.includes("[data-contents-root]"),
@@ -187,17 +205,6 @@ describe("ClientItemDrag", () => {
 		targetCell.dataset.itemGuid = "11";
 		contentsRoot.append(sourceCell, targetCell);
 		root.append(contentsRoot);
-
-		vi.stubGlobal("window", fakeWindow);
-		vi.stubGlobal("Element", FakeDOMElement);
-		vi.stubGlobal("HTMLElement", FakeDOMElement);
-		vi.stubGlobal("requestAnimationFrame", () => 1);
-		vi.stubGlobal("cancelAnimationFrame", () => {});
-		vi.stubGlobal("document", {
-			createElement: (tag: string) =>
-				makeFakeElement(tag, (s) => s.includes(".ui-drag-ghost")),
-			elementFromPoint: () => currentHit,
-		});
 
 		const listeners = new Set<(event: unknown) => void>();
 		const previewRequests: number[] = [];
@@ -294,8 +301,8 @@ describe("ClientItemDrag", () => {
 		expect(vi.getTimerCount()).toBe(0);
 
 		// Cross threshold -> dragging-item starts polling timer and sets itemDragging.
-		currentHit = targetCell;
-		emitWindow("pointermove", {
+		env.setHit(targetCell);
+		env.emitWindow("pointermove", {
 			pointerId: 1,
 			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 5,
 			clientY: 10,
@@ -308,7 +315,7 @@ describe("ClientItemDrag", () => {
 
 		// Release over target -> awaiting-release stops polling timer and retires itemDragging,
 		// while preserving targetCell pending highlight until preview resolves.
-		emitWindow("pointerup", {
+		env.emitWindow("pointerup", {
 			pointerId: 1,
 			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 5,
 			clientY: 10,
@@ -332,5 +339,109 @@ describe("ClientItemDrag", () => {
 
 		drag.destroy();
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("allows dragging Main Pack onto the salvage queue", () => {
+		const env = stubDragEnvironment();
+		const root = makeFakeElement("div");
+		const contentsRoot = makeFakeElement("div", (s) =>
+			s.includes("[data-contents-root]"),
+		);
+		contentsRoot.dataset.contentsRoot = "1";
+		const mainPackCell = makeFakeElement("button", (s) =>
+			s.startsWith(".item-grid-cell"),
+		);
+		mainPackCell.dataset.itemGuid = "1";
+		mainPackCell.attributes["aria-label"] = "Main Pack";
+		const mainPackHeader = makeFakeElement("button", (s) =>
+			s.includes(".contents-header"),
+		);
+		mainPackHeader.dataset.itemGuid = "1";
+		mainPackHeader.attributes["aria-label"] = "Main Pack";
+		contentsRoot.append(mainPackCell, mainPackHeader);
+		const salvageQueue = makeFakeElement(
+			"div",
+			(s, e) =>
+				s.includes("[data-salvage-queue]") ||
+				(s.includes("[data-inventory-drop]") && "inventoryDrop" in e.dataset),
+		);
+		salvageQueue.attributes["data-salvage-queue"] = "";
+		root.append(contentsRoot, salvageQueue);
+
+		const salvage = {
+			visible: true,
+			acceptsDrop: vi.fn((guid: number) => guid === 1),
+			add: vi.fn(),
+			captureRemoval: vi.fn(() => null),
+		};
+		const session: ItemDragSession = {
+			state: () => ({ lifecycle: { kind: "in-world" } }) as never,
+			entities: {
+				read: () => ({
+					kind: "current",
+					level: {
+						revision: 1,
+						playerGuid: 1,
+						worldContainer: { kind: "closed" },
+						projectileSupply: { kind: "not-applicable" },
+						player: {} as never,
+						entities: new Map([[1, entityFacts(1)]]),
+					},
+				}),
+			},
+			previewInventory: vi.fn().mockResolvedValue(undefined),
+			submitInventory: vi.fn().mockResolvedValue(undefined),
+			applyEquipmentSet: vi.fn(),
+			subscribe: () => () => {},
+		};
+
+		const drag = new ClientItemDrag(
+			root as unknown as HTMLElement,
+			session,
+			() => ({ pending: false, sortMode: "native" }),
+			() => {},
+			{ read: () => null, bind: () => {}, transfer: () => {} },
+			() => false,
+			() => {},
+			() => {},
+			() => {},
+			null,
+			salvage,
+			null,
+			null,
+			() => {},
+		);
+
+		dispatchFake(root, "pointerdown", {
+			button: 0,
+			isPrimary: true,
+			pointerId: 1,
+			clientX: 10,
+			clientY: 10,
+			target: mainPackHeader,
+			stopPropagation: () => {},
+		});
+		env.setHit(salvageQueue);
+		env.emitWindow("pointermove", {
+			pointerId: 1,
+			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 5,
+			clientY: 10,
+			preventDefault: () => {},
+			stopPropagation: () => {},
+		});
+		expect(salvageQueue.dataset.inventoryDrop).toBe("accepted");
+		expect(salvage.acceptsDrop).toHaveBeenCalledWith(1);
+
+		env.emitWindow("pointerup", {
+			pointerId: 1,
+			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 5,
+			clientY: 10,
+			preventDefault: () => {},
+			stopPropagation: () => {},
+		});
+		expect(salvage.add).toHaveBeenCalledExactlyOnceWith(1);
+		expect(salvageQueue.dataset.inventoryDrop).toBeUndefined();
+
+		drag.destroy();
 	});
 });

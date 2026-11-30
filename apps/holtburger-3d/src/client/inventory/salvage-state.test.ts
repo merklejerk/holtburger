@@ -6,13 +6,17 @@ import { describe, expect, it, vi } from "vitest";
 import salvageWireFixture from "../fixtures/salvage-wire.json";
 import {
 	ClientSalvageState,
+	formatSalvageMaterialName,
+	salvageBagIconSpec,
 	salvageCandidateSchema,
 	salvagePreviewResultSchema,
 	salvageSubmitRequestSchema,
 	salvageSubmitResultSchema,
+	sortSalvageOutputBags,
 	type SalvageEvaluation,
 	type SalvageSession,
 } from "./salvage-state";
+import { salvageBagIcons } from "./salvage-bag-icons";
 import {
 	ClientEntityMirror,
 	type ClientEntityFacts,
@@ -20,6 +24,7 @@ import {
 import {
 	entityDelta,
 	entityFacts,
+	knownDescription,
 	playerEntitySnapshot,
 } from "../world/entity-mirror.test-support";
 import type { ClientLifecycleSessionEvent } from "../session/lifecycle-session";
@@ -812,6 +817,152 @@ describe("salvage draft", () => {
 		f.model.confirm();
 		expect(f.model.captureRemoval(3)).toBeNull();
 	});
+
+	it("expands a carried pack into eligible direct contents in slot order and deduplicates queued items", () => {
+		const f = fixture();
+		const pack: ClientEntityFacts = entityFacts(20, {
+			ownedByPlayer: true,
+			location: {
+				kind: "contained",
+				parentGuid: 1,
+				slot: { kind: "pack", index: 0, entryKind: "container" },
+			},
+			storage: {
+				kind: "container",
+				roster: "announced",
+				itemCapacity: 24,
+				packCapacity: 0,
+			},
+		});
+		const slotSource = (
+			guid: number,
+			index: number,
+			material = "Steel",
+		): ClientEntityFacts => ({
+			...source(guid, material),
+			location: {
+				kind: "contained",
+				parentGuid: pack.guid,
+				slot: { kind: "item", index },
+			},
+		});
+		const ineligible = entityFacts(23, {
+			ownedByPlayer: true,
+			location: {
+				kind: "contained",
+				parentGuid: pack.guid,
+				slot: { kind: "item", index: 1 },
+			},
+			salvage: {
+				kind: "ineligible",
+				reason: "Retained items cannot be salvaged.",
+			},
+		});
+		const emptyPack: ClientEntityFacts = entityFacts(25, {
+			ownedByPlayer: true,
+			location: {
+				kind: "contained",
+				parentGuid: 1,
+				slot: { kind: "pack", index: 1, entryKind: "container" },
+			},
+			storage: {
+				kind: "container",
+				roster: "announced",
+				itemCapacity: 24,
+				packCapacity: 0,
+			},
+		});
+		f.records.push(
+			pack,
+			slotSource(22, 2, "Oak"),
+			ineligible,
+			slotSource(21, 0, "Steel"),
+			emptyPack,
+		);
+		f.replace();
+		f.model.openTool(2);
+		f.reply();
+
+		expect(f.model.inventoryItemUnavailable(pack.guid)).toBe(false);
+		expect(f.model.inventoryItemUnavailable(emptyPack.guid)).toBe(true);
+		expect(f.model.acceptsDrop(pack.guid)).toBe(true);
+		expect(f.model.acceptsDrop(emptyPack.guid)).toBe(false);
+
+		// Pre-queue one child so pack drop appends only the remaining eligible child.
+		f.model.add(21);
+		f.reply();
+		f.model.add(pack.guid);
+		expect(f.request().items).toEqual([21, 22]);
+		f.reply();
+		expect(f.model.read()?.items).toEqual([21, 22]);
+
+		// Re-dropping a pack whose eligible items are already queued is a no-op.
+		const previews = f.preview.mock.calls.length;
+		f.model.add(pack.guid);
+		expect(f.preview).toHaveBeenCalledTimes(previews);
+		expect(f.notice).not.toHaveBeenCalled();
+
+		// Dropping an empty ineligible pack reports a clear pack-level notice.
+		f.model.add(emptyPack.guid);
+		expect(f.notice).toHaveBeenLastCalledWith(
+			"No eligible items to add to the salvage queue.",
+		);
+
+		// Dropping a single ineligible item keeps its specific world rejection reason.
+		f.model.add(ineligible.guid);
+		expect(f.notice).toHaveBeenLastCalledWith(
+			"Retained items cannot be salvaged.",
+		);
+	});
+
+	it("expands Main Pack page contents without including the active Ust, equipment, or carried packs", () => {
+		const f = fixture();
+		const mainPackStorage = {
+			kind: "container" as const,
+			roster: "announced" as const,
+			itemCapacity: 102,
+			packCapacity: 7,
+		};
+		const subPack = entityFacts(30, {
+			ownedByPlayer: true,
+			location: {
+				kind: "contained",
+				parentGuid: 1,
+				slot: { kind: "pack", index: 0, entryKind: "container" },
+			},
+			storage: {
+				kind: "container",
+				roster: "awaiting",
+				itemCapacity: 24,
+				packCapacity: 0,
+			},
+		});
+		const equipped = entityFacts(31, {
+			ownedByPlayer: true,
+			location: { kind: "equipped", wearerGuid: 1, mask: 1 },
+			salvage: { kind: "ready", material: "Steel" },
+		});
+		f.records[0] = entityFacts(1, { storage: mainPackStorage });
+		f.records.push(subPack, equipped);
+		f.replace();
+		f.model.openTool(2);
+		f.reply();
+
+		expect(f.model.acceptsDrop(1)).toBe(true);
+		expect(f.model.acceptsDrop(subPack.guid)).toBe(false);
+		expect(f.model.inventoryItemUnavailable(subPack.guid)).toBe(true);
+
+		f.model.add(1);
+		expect(f.request().items).toEqual([3, 4]);
+		f.reply();
+		expect(f.model.read()?.items).toEqual([3, 4]);
+
+		// Refuses a pack whose contents roster has not arrived yet.
+		f.model.add(subPack.guid);
+		expect(f.notice).toHaveBeenLastCalledWith(
+			"Wait for the pack contents to finish loading.",
+		);
+	});
 });
 
 it("accepts the exact world/core wire fixture verified by the Rust host", () => {
@@ -827,4 +978,57 @@ it("accepts the exact world/core wire fixture verified by the Rust host", () => 
 	expect(salvageSubmitResultSchema.parse(salvageWireFixture.result)).toEqual(
 		salvageWireFixture.result,
 	);
+});
+
+describe("salvage bag reference artwork", () => {
+	it("covers all 72 concrete materials and prefers live exact-WCID inventory artwork", () => {
+		expect(salvageBagIcons.size).toBe(72);
+		const steelReference = salvageBagIcons.get("Steel");
+		if (steelReference === undefined)
+			throw new Error("Expected Steel salvage bag reference.");
+		expect(salvageBagIconSpec("Steel", [])).toEqual(steelReference.spec);
+		expect(salvageBagIconSpec("UnknownMaterial", [])).toBeNull();
+
+		const customBag = entityFacts(90, {
+			ownedByPlayer: true,
+			description: knownDescription("Custom Salvaged Steel", {
+				wcid: steelReference.wcid,
+				itemType: 0x4000_0000,
+				icon: {
+					base: 0x0600_1111,
+					overlay: 0x0600_2222,
+					underlay: 0x0600_3333,
+					uiEffects: 1,
+				},
+			}),
+		});
+		expect(salvageBagIconSpec("Steel", [customBag])).toEqual({
+			kind: "item",
+			base: 0x0600_1111,
+			overlay: 0x0600_2222,
+			underlay: 0x0600_3333,
+			uiEffects: 1,
+			itemType: 0x4000_0000,
+		});
+	});
+
+	it("sorts estimated output bags by material name, workmanship descending, then units descending", () => {
+		const input = [
+			{ materialType: "Steel", units: 40, workmanship: 7.5 },
+			{ materialType: "Brass", units: 25, workmanship: 8.0 },
+			{ materialType: "BlackGarnet", units: 10, workmanship: 9.0 },
+			{ materialType: "Steel", units: 100, workmanship: 7.5 },
+			{ materialType: "Steel", units: 60, workmanship: 9.25 },
+		];
+		expect(formatSalvageMaterialName("BlackGarnet")).toBe("Black Garnet");
+		expect(sortSalvageOutputBags(input)).toEqual([
+			{ materialType: "BlackGarnet", units: 10, workmanship: 9.0 },
+			{ materialType: "Brass", units: 25, workmanship: 8.0 },
+			{ materialType: "Steel", units: 60, workmanship: 9.25 },
+			{ materialType: "Steel", units: 100, workmanship: 7.5 },
+			{ materialType: "Steel", units: 40, workmanship: 7.5 },
+		]);
+		// Preserves original bag order without mutating the evaluation snapshot.
+		expect(input[0]?.materialType).toBe("Steel");
+	});
 });

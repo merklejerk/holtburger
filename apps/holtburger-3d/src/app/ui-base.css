@@ -549,6 +549,10 @@
 		/* Rail readiness and Reset share a control size; the surround provides breathing room. */
 		--ui-trade-reset-size: 32px;
 		--ui-trade-reset-inset: 4px;
+		/* Estimated salvage bag icon sizing and filtering in the output preview table. */
+		--ui-salvage-output-icon-size: 24px;
+		--ui-salvage-output-icon-upsample-filter: pixelated;
+		--ui-salvage-output-icon-downsample-filter: auto;
 	}
 	@supports (backdrop-filter: blur(1px)) {
 		:root,

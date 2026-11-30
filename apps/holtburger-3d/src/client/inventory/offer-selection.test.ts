@@ -141,6 +141,20 @@ describe("inventory offer selection", () => {
 			selectOfferItems({ kind: "pending" }, pack.guid, () => true),
 		).toMatchObject({ kind: "unavailable" });
 	});
+	it("orders pack contents by native slot index regardless of map insertion order", () => {
+		const slot = (guid: number, index: number): ClientEntityFacts => ({
+			...child(guid, pack.guid, true),
+			location: {
+				kind: "contained",
+				parentGuid: pack.guid,
+				slot: { kind: "item", index },
+			},
+		});
+		expect(select([pack, slot(30, 2), slot(11, 0), slot(20, 1)])).toEqual({
+			kind: "selected",
+			items: [11, 20, 30],
+		});
+	});
 	it("rejects unowned sources", () => {
 		expect(
 			select([{ ...pack, ownedByPlayer: false, location: { kind: "none" } }]),

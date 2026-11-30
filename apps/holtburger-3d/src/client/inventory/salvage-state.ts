@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { ClientConfirmationSuppression } from "../settings/confirmation-suppression";
+import type { UiIconSpec } from "../widgets/ui-icon-source";
+import type { ClientEntityFacts } from "../world/entity-mirror";
 import type { AppraisalRequest } from "./appraisal-requests";
 import { nextInventoryPreviewSequence } from "./inventory-state";
+import { selectOfferItems, type ClientOfferSelection } from "./offer-selection";
+import { salvageBagIcons } from "./salvage-bag-icons";
 import type { ClientLifecycle } from "../session/host-contract";
 import type {
 	LocalConfirmationRequest,
@@ -87,11 +91,57 @@ export const salvageSubmitResultSchema = z
 		]),
 	})
 	.strict();
+export type SalvagePreviewBag = z.infer<typeof bagSchema>;
 export type SalvageEvaluation = z.infer<typeof salvageEvaluationSchema>;
 export type SalvagePreviewRequest = z.infer<typeof salvagePreviewRequestSchema>;
 export type SalvagePreviewResult = z.infer<typeof salvagePreviewResultSchema>;
 export type SalvageSubmitRequest = z.infer<typeof salvageSubmitRequestSchema>;
 export type SalvageSubmitResult = z.infer<typeof salvageSubmitResultSchema>;
+
+const materialNames = new Intl.Collator(undefined, {
+	sensitivity: "base",
+	numeric: true,
+});
+
+/** Format a serialized MaterialType variant name for display and alphabetical sorting. */
+export function formatSalvageMaterialName(materialType: string): string {
+	return materialType.replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+
+/** Sort estimated output bags for presentation: material name, workmanship desc, units desc. */
+export function sortSalvageOutputBags(
+	bags: readonly SalvagePreviewBag[],
+): readonly SalvagePreviewBag[] {
+	return [...bags].sort(
+		(a, b) =>
+			materialNames.compare(
+				formatSalvageMaterialName(a.materialType),
+				formatSalvageMaterialName(b.materialType),
+			) ||
+			b.workmanship - a.workmanship ||
+			b.units - a.units,
+	);
+}
+
+/** Prefer live exact-WCID inventory artwork over the bundled default-world salvage bag recipe. */
+export function salvageBagIconSpec(
+	materialType: string,
+	items: Iterable<ClientEntityFacts>,
+): UiIconSpec | null {
+	const reference = salvageBagIcons.get(materialType);
+	if (reference === undefined) return null;
+	for (const item of items) {
+		const description = item.description;
+		if (description.kind === "known" && description.wcid === reference.wcid) {
+			return {
+				kind: "item",
+				...description.icon,
+				itemType: description.itemType,
+			};
+		}
+	}
+	return reference.spec;
+}
 
 /** Accepted frontend draft; failed proposals never replace this value. */
 interface Draft {
@@ -197,9 +247,30 @@ export class ClientSalvageState implements LocalDialogSource {
 		return candidate !== undefined && candidate.kind !== "ineligible";
 	}
 
+	/** Pack gestures share one selection rule across dimming, hover admission, and release. */
+	#selection(item: number): ClientOfferSelection {
+		const tool = this.#state.kind === "closed" ? null : this.#state.draft.tool;
+		return selectOfferItems(
+			this.#session.entities.read(),
+			item,
+			(facts) =>
+				facts.salvage.kind !== "ineligible" &&
+				(tool === null || facts.guid !== tool),
+		);
+	}
+
+	/** Inventory dimming describes eligible contents for non-empty packs. */
+	inventoryItemUnavailable(item: number): boolean {
+		if (!this.visible) return false;
+		const selection = this.#selection(item);
+		return selection.kind !== "selected" || selection.items.length === 0;
+	}
+
 	/** Eligible duplicates are accepted as no-ops; membership does not make a source ineligible. */
 	acceptsDrop(item: number): boolean {
-		return this.#state.kind === "editing" && this.canQueue(item);
+		if (this.#state.kind !== "editing") return false;
+		const selection = this.#selection(item);
+		return selection.kind === "selected" && selection.items.length > 0;
 	}
 	openTool(tool: number): void {
 		this.#enqueue({ kind: "tool", tool });
@@ -361,18 +432,30 @@ export class ClientSalvageState implements LocalDialogSource {
 		const draft = this.#state.kind === "editing" ? this.#state.draft : null;
 		let items = draft?.items ?? [];
 		if (action.kind === "add") {
-			if (items.includes(action.item)) {
-				this.#raise();
+			const selection = this.#selection(action.item);
+			if (selection.kind === "unavailable") {
+				this.#notice(selection.reason);
 				this.#drain();
 				return;
 			}
-			if (!this.canQueue(action.item)) {
-				const candidate = read.level.entities.get(action.item)?.salvage;
+			if (selection.items.length === 0) {
+				const source = read.level.entities.get(action.item);
+				const isPack =
+					action.item === read.level.playerGuid ||
+					source?.storage.kind === "container";
 				this.#notice(
-					candidate?.kind === "ineligible"
-						? candidate.reason
-						: "Item details are unavailable.",
+					!isPack && source?.salvage.kind === "ineligible"
+						? source.salvage.reason
+						: "No eligible items to add to the salvage queue.",
 				);
+				this.#drain();
+				return;
+			}
+			const additions = selection.items
+				.map((entry) => entry.guid)
+				.filter((guid) => !items.includes(guid));
+			if (additions.length === 0) {
+				this.#raise();
 				this.#drain();
 				return;
 			}
@@ -380,7 +463,7 @@ export class ClientSalvageState implements LocalDialogSource {
 			// SalvageMultiple. We allow them so every queued material can be reviewed
 			// together. Restoring the gate would reject valid batches: census found one retail
 			// suitability gate and no option check in ACE HandleSalvaging.
-			items = [...items, action.item];
+			items = [...items, ...additions];
 		} else if (action.kind === "remove")
 			items = items.filter((item) => item !== action.item);
 		else if (action.kind === "clear") items = [];

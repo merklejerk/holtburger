@@ -268,7 +268,10 @@ pub fn resolve_gfx_obj_collision_shape(
     gfx_obj_id: u32,
     gfx_obj: &GfxObj,
 ) -> Result<Option<Arc<CollisionShape>>> {
-    match (&gfx_obj.physics_bsp, bsp_root_sphere(&gfx_obj.physics_bsp)) {
+    match (
+        &gfx_obj.physics_bsp,
+        gfx_obj.physics_bsp.as_ref().and_then(BspNode::sphere),
+    ) {
         (Some(bsp), Some(bounds)) => {
             let box_bounds = CollisionBox::from_points(
                 gfx_obj
@@ -942,8 +945,7 @@ impl LandblockRoomShellAssembler {
             let shape = match shapes.get(&key) {
                 Some(cached) => cached.clone(),
                 None => {
-                    let resolved =
-                        bsp_root_sphere(&Some(structure.physics_bsp.clone())).map(|bounds| -> Result<Arc<CollisionShape>> {
+                    let resolved = structure.physics_bsp.sphere().map(|bounds| -> Result<Arc<CollisionShape>> {
                             let box_bounds = CollisionBox::from_points(
                                 structure
                                     .vertex_array
@@ -1335,14 +1337,6 @@ fn compose(
 /// Whether every component of a vector is finite.
 fn vector_is_finite(vector: Vector3) -> bool {
     vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
-}
-
-fn bsp_root_sphere(node: &Option<BspNode>) -> Option<Sphere> {
-    match node.as_ref()? {
-        BspNode::Port(portal) => portal.sphere,
-        BspNode::Leaf(leaf) => leaf.sphere,
-        BspNode::Internal(internal) => internal.sphere,
-    }
 }
 
 #[cfg(test)]

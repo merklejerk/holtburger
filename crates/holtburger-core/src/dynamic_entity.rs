@@ -15,7 +15,7 @@ use holtburger_content::{
 };
 use holtburger_dat::file_type::setup_model::{AnimationFrame, AnimationHookPayload};
 use holtburger_dat::file_type::{
-    Animation, AnimationPartChange, GfxObj, ObjDesc, PhysicsScript, SetupModel, SubPalette,
+    Animation, AnimationPartChange, ObjDesc, PhysicsScript, SetupModel, SubPalette,
     TextureMapChange,
 };
 use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey};
@@ -839,7 +839,7 @@ fn prepare_dynamic_entity_physical_facts(
         );
     }
 
-    let setup = read_setup(content, wcid, setup_did)?;
+    let setup = read_setup(content, Some(cache), wcid, setup_did)?;
     let setup_preparation = prepare_setup(wcid, setup_did, &setup, content)?;
     let movement_spheres = setup_preparation.movement_spheres;
     let response_policy = PhysicalBodyResponsePolicy {
@@ -918,7 +918,7 @@ pub fn prepare_dynamic_entity_setup(
     setup_did: u32,
     content: &ContentRepository,
 ) -> Result<DynamicEntitySetupPreparation, DynamicEntityPhysicalPreparationError> {
-    let setup = read_setup(content, wcid, setup_did)?;
+    let setup = read_setup(content, None, wcid, setup_did)?;
     prepare_setup(wcid, setup_did, &setup, content)
 }
 
@@ -1178,16 +1178,18 @@ fn unsupported_collision_hook(hook_type: u32) -> bool {
 
 fn read_setup(
     content: &ContentRepository,
+    cache: Option<&holtburger_content::ContentDecodeCache>,
     wcid: u32,
     setup_did: u32,
-) -> Result<SetupModel, DynamicEntityPhysicalPreparationError> {
-    let resource = read_resource(content, wcid, setup_did)?;
-    SetupModel::unpack(&mut Cursor::new(resource.bytes)).map_err(|source| {
-        DynamicEntityPhysicalPreparationError::Content {
-            wcid,
-            resource_did: setup_did,
-            source: source.into(),
-        }
+) -> Result<Arc<SetupModel>, DynamicEntityPhysicalPreparationError> {
+    match cache {
+        Some(cache) => cache.setup_model(content, setup_did),
+        None => content.read_setup_model(setup_did).map(Arc::new),
+    }
+    .map_err(|source| DynamicEntityPhysicalPreparationError::Content {
+        wcid,
+        resource_did: setup_did,
+        source,
     })
 }
 
@@ -1196,12 +1198,11 @@ fn read_gfx_shape(
     wcid: u32,
     gfx_obj_did: u32,
 ) -> Result<Option<Arc<CollisionShape>>, DynamicEntityPhysicalPreparationError> {
-    let resource = read_resource(content, wcid, gfx_obj_did)?;
-    let gfx_obj = GfxObj::unpack(&mut Cursor::new(resource.bytes)).map_err(|source| {
+    let gfx_obj = content.read_gfx_obj(gfx_obj_did).map_err(|source| {
         DynamicEntityPhysicalPreparationError::Content {
             wcid,
             resource_did: gfx_obj_did,
-            source: source.into(),
+            source,
         }
     })?;
     resolve_gfx_obj_collision_shape(gfx_obj_did, &gfx_obj).map_err(|source| {

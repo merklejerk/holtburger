@@ -68,7 +68,7 @@ pub fn compute_selection_envelope_radius(
             Ok(gfx
                 .drawing_bsp
                 .as_ref()
-                .and_then(bsp_root_sphere)
+                .and_then(BspNode::sphere)
                 .map(|sphere| {
                     rotation_invariant_part_radius(sphere, setup_part_scale(setup, index))
                 }))
@@ -156,14 +156,6 @@ fn stable_pose(
         }
     }
     Ok(pose)
-}
-
-fn bsp_root_sphere(node: &BspNode) -> Option<Sphere> {
-    match node {
-        BspNode::Port(portal) => portal.sphere,
-        BspNode::Leaf(leaf) => leaf.sphere,
-        BspNode::Internal(internal) => internal.sphere,
-    }
 }
 
 fn setup_part_scale(setup: &SetupModel, part_index: usize) -> Vector3 {

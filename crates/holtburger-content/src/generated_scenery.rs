@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use holtburger_common::math::{Quaternion, Vector3};
 use holtburger_dat::EOR_PORTAL_NAMESPACE;
 use holtburger_dat::file_type::{GfxObj, RegionDesc, SceneObjectTemplate, SetupModel};
-use holtburger_dat::physics::BspNode;
 use std::collections::HashSet;
 
 use crate::ContentRepository;
@@ -479,7 +478,7 @@ fn setup_model_boundary_within_landblock(
 
 fn gfx_obj_within_landblock(gfx_obj: &GfxObj, frame: &LandblockPlacement) -> Result<bool> {
     if let Some(physics_bsp) = &gfx_obj.physics_bsp {
-        let sphere = bsp_root_sphere(physics_bsp).with_context(|| {
+        let sphere = physics_bsp.sphere().with_context(|| {
             format!(
                 "GfxObj 0x{:08X} physics BSP root has no sorting sphere",
                 gfx_obj.id
@@ -494,14 +493,6 @@ fn gfx_obj_within_landblock(gfx_obj: &GfxObj, frame: &LandblockPlacement) -> Res
         // Retail's synthetic simple setup has no sphere/cylinder arrays in this branch, so
         // obj_within_block tests the unscaled object origin. The drawing BSP sphere is irrelevant.
         Ok(point_inside_landblock(frame.origin.x, frame.origin.y))
-    }
-}
-
-fn bsp_root_sphere(node: &BspNode) -> Option<&holtburger_common::Sphere> {
-    match node {
-        BspNode::Port(portal) => portal.sphere.as_ref(),
-        BspNode::Leaf(leaf) => leaf.sphere.as_ref(),
-        BspNode::Internal(internal) => internal.sphere.as_ref(),
     }
 }
 
@@ -644,7 +635,7 @@ mod tests {
     use holtburger_common::Sphere;
     use holtburger_common::properties::GfxObjFlags;
     use holtburger_dat::file_type::setup_model::CylSphere;
-    use holtburger_dat::physics::BspLeaf;
+    use holtburger_dat::physics::{BspLeaf, BspNode};
     use std::collections::HashMap;
 
     #[test]

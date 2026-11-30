@@ -1,10 +1,9 @@
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+use holtburger_dat::ResourceKey;
 use holtburger_dat::file_type::{GfxObj, Scene, SetupModel};
-use holtburger_dat::{EOR_PORTAL_NAMESPACE, ResourceKey};
 
 use crate::ContentDecodeCache;
 use crate::ContentRepository;
@@ -52,22 +51,7 @@ impl<'a> ContentSourceReader<'a> {
 
         let scene = match self.decode_cache {
             Some(cache) => cache.scene(self.content, scene_id)?,
-            None => {
-                let resource = self
-                    .content
-                    .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, scene_id))
-                    .with_context(|| {
-                        format!(
-                            "Could not read {}:0x{scene_id:08X} from content repository",
-                            EOR_PORTAL_NAMESPACE
-                        )
-                    })?;
-                Arc::new(
-                    resource
-                        .decode(|bytes| Ok(Scene::unpack(&bytes)?))
-                        .with_context(|| format!("Could not decode Scene 0x{scene_id:08X}"))?,
-                )
-            }
+            None => Arc::new(self.content.read_scene(scene_id)?),
         };
         self.scenes.insert(scene_id, scene.clone());
         Ok(scene)
@@ -80,24 +64,7 @@ impl<'a> ContentSourceReader<'a> {
 
         let setup_model = match self.decode_cache {
             Some(cache) => cache.setup_model(self.content, setup_model_id)?,
-            None => {
-                let resource = self
-                    .content
-                    .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, setup_model_id))
-                    .with_context(|| {
-                        format!(
-                            "Could not read {}:0x{setup_model_id:08X} from content repository",
-                            EOR_PORTAL_NAMESPACE
-                        )
-                    })?;
-                Arc::new(
-                    resource
-                        .decode(|bytes| Ok(SetupModel::unpack(&mut Cursor::new(bytes))?))
-                        .with_context(|| {
-                            format!("Could not decode SetupModel 0x{setup_model_id:08X}")
-                        })?,
-                )
-            }
+            None => Arc::new(self.content.read_setup_model(setup_model_id)?),
         };
         self.setup_models
             .insert(setup_model_id, setup_model.clone());
@@ -111,22 +78,7 @@ impl<'a> ContentSourceReader<'a> {
 
         let gfx_obj = match self.decode_cache {
             Some(cache) => cache.gfx_obj(self.content, gfx_obj_id)?,
-            None => {
-                let resource = self
-                    .content
-                    .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, gfx_obj_id))
-                    .with_context(|| {
-                        format!(
-                            "Could not read {}:0x{gfx_obj_id:08X} from content repository",
-                            EOR_PORTAL_NAMESPACE
-                        )
-                    })?;
-                Arc::new(
-                    resource
-                        .decode(|bytes| Ok(GfxObj::unpack(&mut Cursor::new(bytes))?))
-                        .with_context(|| format!("Could not decode GfxObj 0x{gfx_obj_id:08X}"))?,
-                )
-            }
+            None => Arc::new(self.content.read_gfx_obj(gfx_obj_id)?),
         };
         self.gfx_objs.insert(gfx_obj_id, gfx_obj.clone());
         Ok(gfx_obj)

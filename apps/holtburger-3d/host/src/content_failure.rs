@@ -97,8 +97,15 @@ pub enum SelectionFailureReason {
 impl ContentFailure {
     /// Classifies retained causes, without parsing formatted error messages.
     pub fn from_error(error: &anyhow::Error) -> Option<Self> {
+        Self::classify(error, true)
+    }
+
+    fn classify(error: &anyhow::Error, include_missing: bool) -> Option<Self> {
         for cause in error.chain() {
             if let Some(resource) = cause.downcast_ref::<ContentResourceError>() {
+                if !include_missing && matches!(resource.kind, ContentResourceErrorKind::Missing) {
+                    return None;
+                }
                 return Some(Self::Resource {
                     namespace: resource.namespace.clone(),
                     file_id: resource.file_id,
@@ -132,14 +139,22 @@ impl ContentFailure {
             }
             // Clothing's callback contract retains palette identity in its own error type.
             // Invalid user shades and incompatible clothing choices are application errors.
-            if let Some(
-                ClothingBuildObjDescError::MissingPaletteSet { palette_set_id }
-                | ClothingBuildObjDescError::InvalidPaletteSet { palette_set_id, .. },
-            ) = cause.downcast_ref::<ClothingBuildObjDescError>()
-            {
+            if let Some(clothing_error) = cause.downcast_ref::<ClothingBuildObjDescError>() {
+                let palette_set_id = match clothing_error {
+                    ClothingBuildObjDescError::MissingPaletteSet { palette_set_id } => {
+                        if !include_missing {
+                            return None;
+                        }
+                        *palette_set_id
+                    }
+                    ClothingBuildObjDescError::InvalidPaletteSet { palette_set_id, .. } => {
+                        *palette_set_id
+                    }
+                    _ => continue,
+                };
                 return Some(Self::Resource {
                     namespace: holtburger_dat::EOR_PORTAL_NAMESPACE.to_owned(),
-                    file_id: *palette_set_id,
+                    file_id: palette_set_id,
                     source: None,
                     message: format!("{error:#}"),
                 });
@@ -162,13 +177,23 @@ impl ContentFailureReporter {
     /// Reports only classified content failures; expected optional absence is handled upstream.
     pub fn required<T>(&self, result: Result<T>) -> Result<T> {
         if let Err(error) = &result {
-            self.report_error(error)?;
+            self.report_error(error, true)?;
         }
         result
     }
 
-    fn report_error(&self, error: &anyhow::Error) -> Result<()> {
-        if let Some(failure) = ContentFailure::from_error(error)
+    /// Reports installation-level content defects (`Pruned`, `Invalid`, or integrity failures)
+    /// while letting server-driven `Missing` DIDs degrade per-entity without poisoning the user's
+    /// saved asset location.
+    pub fn dynamic_entity<T>(&self, result: Result<T>) -> Result<T> {
+        if let Err(error) = &result {
+            self.report_error(error, false)?;
+        }
+        result
+    }
+
+    fn report_error(&self, error: &anyhow::Error, include_missing: bool) -> Result<()> {
+        if let Some(failure) = ContentFailure::classify(error, include_missing)
             && let Self::Stdio(sender) = self
         {
             sender
@@ -180,7 +205,7 @@ impl ContentFailureReporter {
 
     /// Keeps the ordinary command rejection while also notifying native persistence.
     pub fn command_error(&self, error: anyhow::Error) -> ProtocolError {
-        if let Err(report_error) = self.report_error(&error) {
+        if let Err(report_error) = self.report_error(&error, true) {
             return application_error(format!("{report_error:#}; original failure: {error:#}"));
         }
         application_error(format!("{error:#}"))
@@ -269,5 +294,47 @@ mod tests {
             ContentFailureReporter::startup_frame(&anyhow::anyhow!("host configuration invalid"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn dynamic_entity_ignores_missing_dids_but_escalates_pruned_and_invalid_resources() {
+        let (sender, receiver) = mpsc::sync_channel(8);
+        let reporter = ContentFailureReporter::Stdio(sender);
+
+        let missing = anyhow::Error::new(ContentResourceError {
+            kind: ContentResourceErrorKind::Missing,
+            namespace: EOR_PORTAL_NAMESPACE.into(),
+            file_id: 0x0200_9999,
+            source_description: None,
+            source: anyhow::anyhow!("custom server DID absent from EoR DAT"),
+        });
+        assert!(reporter.dynamic_entity::<()>(Err(missing)).is_err());
+        assert!(
+            receiver.try_recv().is_err(),
+            "missing dynamic-entity DID must not poison saved installation health"
+        );
+
+        for (kind, file_id) in [
+            (ContentResourceErrorKind::Pruned, 0x0200_0001),
+            (ContentResourceErrorKind::Invalid, 0x0200_0002),
+        ] {
+            let error = anyhow::Error::new(ContentResourceError {
+                kind,
+                namespace: EOR_PORTAL_NAMESPACE.into(),
+                file_id,
+                source_description: None,
+                source: anyhow::anyhow!("archive defect"),
+            });
+            assert!(reporter.dynamic_entity::<()>(Err(error)).is_err());
+            assert!(matches!(
+                receiver.try_recv().unwrap(),
+                ProtocolFrame::ContentFailed {
+                    failure: ContentFailure::Resource {
+                        file_id: reported_id,
+                        ..
+                    }
+                } if reported_id == file_id
+            ));
+        }
     }
 }

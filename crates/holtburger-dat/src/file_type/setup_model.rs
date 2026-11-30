@@ -1,10 +1,11 @@
+use crate::file_type::GfxObj;
 use crate::graphics::Frame;
 use crate::utils::align_boundary;
 use binrw::{
     BinRead, BinResult, BinWrite,
     io::{Read, Seek, Write},
 };
-use holtburger_common::{ParentLocation, Placement, Sphere, Vector3};
+use holtburger_common::{ParentLocation, Placement, Quaternion, Sphere, Vector3};
 use std::collections::HashMap;
 
 /// Report a decode rejection at the reader's current position without losing the seek failure.
@@ -725,6 +726,62 @@ pub struct SetupModel {
 }
 
 impl SetupModel {
+    /// Synthesizes a single-part setup wrapping one `GfxObj` (`0x01xxxxxx`).
+    ///
+    /// Retail behavior synthesizes an in-memory setup for objects whose setup ID references a
+    /// `GfxObj` directly: one part pointing at the mesh, sorting sphere copied from the mesh's
+    /// physics BSP (falling back to its drawing BSP), and a single identity `Default` placement
+    /// frame.
+    pub fn from_simple_gfx_obj(gfx_obj: &GfxObj) -> Self {
+        let zero_sphere = Sphere {
+            center: Vector3::default(),
+            radius: 0.0,
+        };
+        let sorting_sphere = gfx_obj
+            .physics_bsp
+            .as_ref()
+            .and_then(|node| node.sphere())
+            .or_else(|| gfx_obj.drawing_bsp.as_ref().and_then(|node| node.sphere()))
+            .unwrap_or(zero_sphere);
+        let mut placement_frames = HashMap::with_capacity(1);
+        placement_frames.insert(
+            Placement::Default,
+            PlacementType {
+                anim_frame: AnimationFrame {
+                    frames: vec![Frame {
+                        origin: Vector3::default(),
+                        orientation: Quaternion::identity(),
+                    }],
+                    hooks: Vec::new(),
+                },
+            },
+        );
+        Self {
+            id: gfx_obj.id,
+            flags: 0,
+            parts: vec![gfx_obj.id],
+            parent_index: Vec::new(),
+            default_scale: Vec::new(),
+            holding_locations: HashMap::new(),
+            connection_points: HashMap::new(),
+            placement_frames,
+            cyl_spheres: Vec::new(),
+            spheres: Vec::new(),
+            height: 0.0,
+            radius: 0.0,
+            step_up: 0.0,
+            step_down: 0.0,
+            sorting_sphere,
+            selection_sphere: zero_sphere,
+            lights: Vec::new(),
+            default_animation: None,
+            default_script_did: None,
+            default_motion_table: None,
+            default_sound_table: None,
+            default_script_table: None,
+        }
+    }
+
     pub fn read<R: Read + Seek>(reader: &mut R) -> BinResult<Self> {
         Self::unpack(reader)
     }
@@ -1384,6 +1441,73 @@ mod tests {
                 u_speed: 0.125,
                 v_speed: 0.25
             })
+        );
+    }
+
+    #[test]
+    fn from_simple_gfx_obj_synthesizes_single_part_setup_with_sphere_precedence() {
+        use crate::graphics::CVertexArray;
+        use crate::physics::{BspLeaf, BspNode};
+        use holtburger_common::properties::GfxObjFlags;
+
+        let physics_sphere = Sphere {
+            center: Vector3 {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+            },
+            radius: 4.5,
+        };
+        let drawing_sphere = Sphere {
+            center: Vector3 {
+                x: -1.0,
+                y: 0.0,
+                z: 0.5,
+            },
+            radius: 2.25,
+        };
+        let make_leaf = |sphere| {
+            BspNode::Leaf(BspLeaf {
+                index: 0,
+                solid: 0,
+                sphere: Some(sphere),
+                poly_ids: Vec::new(),
+            })
+        };
+        let mut gfx_obj = GfxObj {
+            id: 0x0100_28F6,
+            flags: GfxObjFlags::empty(),
+            surfaces: Vec::new(),
+            vertex_array: CVertexArray {
+                vertex_type: 1,
+                vertices: HashMap::new(),
+            },
+            physics_polygons: HashMap::new(),
+            physics_bsp: Some(make_leaf(physics_sphere)),
+            sort_center: Vector3::default(),
+            polygons: HashMap::new(),
+            drawing_bsp: Some(make_leaf(drawing_sphere)),
+            did_degrade: None,
+        };
+
+        let setup = SetupModel::from_simple_gfx_obj(&gfx_obj);
+        assert_eq!(setup.id, 0x0100_28F6);
+        assert_eq!(setup.parts, vec![0x0100_28F6]);
+        assert_eq!(setup.sorting_sphere.center, physics_sphere.center);
+        assert_eq!(setup.sorting_sphere.radius, physics_sphere.radius);
+        let default_frame = &setup.placement_frames[&Placement::Default].anim_frame;
+        assert_eq!(default_frame.frames.len(), 1);
+        assert_eq!(default_frame.frames[0].orientation, Quaternion::identity());
+
+        gfx_obj.physics_bsp = None;
+        let drawing_fallback = SetupModel::from_simple_gfx_obj(&gfx_obj);
+        assert_eq!(
+            drawing_fallback.sorting_sphere.center,
+            drawing_sphere.center
+        );
+        assert_eq!(
+            drawing_fallback.sorting_sphere.radius,
+            drawing_sphere.radius
         );
     }
 }

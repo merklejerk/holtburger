@@ -5,9 +5,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use holtburger_dat::file_type::{
     AnimationPartChange, CSurface, CSurfaceSource, ClothingBuildObjDescError, ClothingTable,
-    EnvCell, GfxObj, ObjDesc, Palette, PaletteCompositeError, PaletteRange, PaletteSet,
-    REGION_DESC_FILE_ID, RegionDesc, RenderSurface, SetupModel, SubPalette, SurfaceTexture,
-    SurfaceType, TextureMapChange,
+    EnvCell, ObjDesc, Palette, PaletteCompositeError, PaletteRange, PaletteSet,
+    REGION_DESC_FILE_ID, RegionDesc, RenderSurface, SubPalette, SurfaceTexture, SurfaceType,
+    TextureMapChange,
 };
 use holtburger_dat::{EOR_CELL_NAMESPACE, EOR_PORTAL_NAMESPACE, ResourceKey};
 
@@ -466,12 +466,7 @@ impl ContentRepository {
         &self,
         gfx_obj_id: u32,
     ) -> Result<Vec<ResolvedMaterialSlot>> {
-        let resource = self
-            .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, gfx_obj_id))
-            .with_context(|| format!("failed to read GfxObj 0x{gfx_obj_id:08X}"))?;
-        let gfx_obj = resource
-            .decode(|bytes| Ok(GfxObj::unpack(&mut Cursor::new(bytes))?))
-            .with_context(|| format!("failed to parse GfxObj 0x{gfx_obj_id:08X}"))?;
+        let gfx_obj = self.read_gfx_obj(gfx_obj_id)?;
 
         self.resolve_material_slots(gfx_obj.surfaces)
             .with_context(|| format!("failed to resolve GfxObj 0x{gfx_obj_id:08X} materials"))
@@ -650,12 +645,7 @@ impl ContentRepository {
         setup_model_id: u32,
         input: MaterialAppearanceInput,
     ) -> Result<ResolvedSetupAppearance> {
-        let resource = self
-            .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, setup_model_id))
-            .with_context(|| format!("failed to read SetupModel 0x{setup_model_id:08X}"))?;
-        let setup_model = resource
-            .decode(|bytes| Ok(SetupModel::unpack(&mut Cursor::new(bytes))?))
-            .with_context(|| format!("failed to parse SetupModel 0x{setup_model_id:08X}"))?;
+        let setup_model = self.read_setup_model(setup_model_id)?;
 
         let appearance = input.obj_desc.as_ref();
         let selected_parts = crate::resolve_setup_parts(
@@ -753,12 +743,7 @@ impl ContentRepository {
         texture_changes: &[TextureMapChange],
         palette_composite: Option<&ResolvedPaletteComposite>,
     ) -> Result<Vec<ResolvedMaterialSlot>> {
-        let resource = self
-            .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, gfx_obj_id))
-            .with_context(|| format!("failed to read GfxObj 0x{gfx_obj_id:08X}"))?;
-        let gfx_obj = resource
-            .decode(|bytes| Ok(GfxObj::unpack(&mut Cursor::new(bytes))?))
-            .with_context(|| format!("failed to parse GfxObj 0x{gfx_obj_id:08X}"))?;
+        let gfx_obj = self.read_gfx_obj(gfx_obj_id)?;
 
         let mut part_base_palette_id = None;
         let mut slots = Vec::with_capacity(gfx_obj.surfaces.len());

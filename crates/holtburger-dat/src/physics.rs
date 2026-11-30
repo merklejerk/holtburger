@@ -57,6 +57,15 @@ pub struct PortalPoly {
 }
 
 impl BspNode {
+    /// Returns the bounding sphere authored on this BSP node, if present.
+    pub fn sphere(&self) -> Option<Sphere> {
+        match self {
+            BspNode::Port(p) => p.sphere,
+            BspNode::Leaf(l) => l.sphere,
+            BspNode::Internal(i) => i.sphere,
+        }
+    }
+
     pub fn read<R: Read + Seek>(reader: &mut R, tree_type: BspType) -> BinResult<Self> {
         let mut tag = [0u8; 4];
         reader.read_exact(&mut tag)?;

@@ -65,11 +65,18 @@ await runCli(
 				'fonts/charm/',
 				files
 			);
-			// Script examples and types have one maintained source and an ignored download copy.
+			// Script examples, types, and OpenAPI schema have one maintained source and an ignored download copy.
 			files.set(
 				'scripting/holtburger.d.ts',
 				new URL(
 					'../../crates/holtburger-scripting/holtburger.d.ts',
+					import.meta.url
+				)
+			);
+			files.set(
+				'live-api/openapi.json',
+				new URL(
+					'../../crates/holtburger-live-api/openapi.json',
 					import.meta.url
 				)
 			);

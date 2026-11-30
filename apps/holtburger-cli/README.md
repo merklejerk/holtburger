@@ -12,8 +12,11 @@ For day-to-day development, run the root npm launcher from a terminal (after `np
 ```bash
 # see help
 npm run dev:cli -- --help
-# connect (use dev:cli:release for an optimized build)
+# connect (use dev:cli:release for an optimized build; add --api / --api-port PORT for the localhost Live API)
 npm run dev:cli -- -s SERVER_ADDRESS:PORT -a ACCOUNT_NAME -P PASSWORD
+# discover running Live API instances or print the offline agent guide (no --account required)
+npm run dev:cli -- api instances --json
+npm run dev:cli -- api guide
 ```
 
 The development runner selects `local/scripts/` for writable scripts and preferences,

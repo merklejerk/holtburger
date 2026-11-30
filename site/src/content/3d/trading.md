@@ -25,6 +25,18 @@ Wait for the result before preparing another trade. If the price, stock, range o
 
 <Media id="vendor" detail />
 
+## Restock spell components
+
+At vendors that sell spell components, **Fill Components** queues the difference between your carried stock (plus queued buys and sells) and your saved per-character component targets:
+
+1. Open the **Fill Components** dropdown and choose **Configure…** to set desired stock levels. Components are grouped by type, showing your currently owned count and markers for spells that use each component.
+2. Click **Fill Components** (or run `/fillcomps [category] [pyreal budget]` in chat) to stage the top-up in the vendor queue.
+3. Review the queued items and total cost, then press **Trade** to buy.
+
+Use `/fillcomps clear` to reset this character's saved component targets.
+
+<Media id="component-targets" detail />
+
 ## Trade with another player
 
 Select the other player and interact to open a trade. Add your items and inspect both offers before confirming.

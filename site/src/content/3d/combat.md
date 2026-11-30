@@ -39,7 +39,7 @@ In magic stance, use your [spell bar](/holtburger/3d/spells/) instead.
 
 ## Use Smart Tab in combat
 
-Tap **Tab** to cycle targets, or hold it to acquire an immediate target. **Shift+Tab** cycles in reverse. Use the hostile-only and in-view options to keep the selection useful for your current fight.
+Tap **Tab** to cycle targets, or hold it to acquire an immediate target. **Shift+Tab** cycles in reverse. Use the hostile-only and in-view options to keep the selection useful for your current fight; when no live targets match an immediate hold, Smart Tab falls back to nearby corpses so looting stays quick.
 
 Looking for a specific target? Use the [Nearby panel or `/scan NAME`](/holtburger/3d/nearby/).
 

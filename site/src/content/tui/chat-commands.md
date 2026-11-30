@@ -90,17 +90,28 @@ Recorded locations can be approximate or stale. They do not confirm that a corps
 
 Example: `/run hello a first test` with the [hello example](/holtburger/tui/scripting/). See [run and manage scripts](/holtburger/tui/scripting/#run-and-manage-scripts) for startup and local-file precedence.
 
+## Spell component restocking
+
+| Command                                 | Action                                                                                        |
+| --------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `/fillcomps [CATEGORY] [BUDGET]`        | Preview a component top-up at an open vendor, optionally limited by category or pyreal budget |
+| `/fillcomps list [SEARCH]`              | Show saved component targets and owned stock, or search the component catalog by name/WCID    |
+| `/fillcomps set NAME_OR_#WCID QUANTITY` | Set a saved component target by name or `#WCID` (`0` removes the target)                      |
+| `/fillcomps clear`                      | Clear this character's saved component targets                                                |
+
+Example: `/fillcomps list scarab`, then `/fillcomps set Iron Scarab 200` (or `/fillcomps set #689 200`). Confirm the previewed purchase when prompted.
+
 ## Client and character options
 
-| Command                                             | Action                                                                                                                                        |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/options`, `/option`                               | List supported character options                                                                                                              |
-| `/option SETTING on` / `/option SETTING off`        | Change one option                                                                                                                             |
-| `/api [status\|pause\|resume\|prompt\|say MESSAGE]` | Inspect localhost [Live API](/holtburger/live-api/) status, pause/resume automation, print the agent prompt, or message connected API clients |
-| `/bot MESSAGE`                                      | Shorthand alias for `/api say MESSAGE` (local only; never sent to the game server)                                                            |
-| `/version`                                          | Show build version and revision                                                                                                               |
-| `/clear`                                            | Clear chat and the current input line                                                                                                         |
-| `/quit`, `/exit`                                    | Exit the client                                                                                                                               |
-| `/logopolis`                                        | Open Logopolis                                                                                                                                |
+| Command                                                             | Action                                                                                                                                               |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/options`, `/option`                                               | List supported character options                                                                                                                     |
+| `/option SETTING on` / `/option SETTING off`                        | Change one option                                                                                                                                    |
+| `/api [status\|on [PORT]\|off\|pause\|resume\|prompt\|say MESSAGE]` | Toggle or inspect the localhost [Live API](/holtburger/live-api/), pause/resume automation, print the agent prompt, or message connected API clients |
+| `/bot MESSAGE`                                                      | Shorthand alias for `/api say MESSAGE` (local only; never sent to the game server)                                                                   |
+| `/version`                                                          | Show build version and revision                                                                                                                      |
+| `/clear`                                                            | Clear chat and the current input line                                                                                                                |
+| `/quit`, `/exit`                                                    | Exit the client                                                                                                                                      |
+| `/logopolis`                                                        | Open Logopolis                                                                                                                                       |
 
 Examples: `/option trade-chat on`, `/option share-xp off`. Use `/options` for the current setting names.

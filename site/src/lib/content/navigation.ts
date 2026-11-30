@@ -162,6 +162,10 @@ export const navigation = [
 			{
 				slug: 'live-api',
 				label: 'Live API & AI agents'
+			},
+			{
+				slug: 'live-api/reference',
+				label: 'API reference'
 			}
 		]
 	},

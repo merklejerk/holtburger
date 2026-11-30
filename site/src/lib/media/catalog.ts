@@ -507,11 +507,11 @@ export const media = {
 		title: 'Review a mixed salvage batch',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/salvage-v1.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/salvage-v2.webp'
 		},
-		alt: 'Salvage review listing items and estimated Steel and Sapphire output.',
-		width: 341,
-		height: 395
+		alt: 'Salvaging window with seventeen queued items and sorted estimated output rows showing inline salvage bag icons for Ebony, Fire Opal, and Gold.',
+		width: 403,
+		height: 490
 	},
 	vendor: {
 		kind: 'image',
@@ -971,6 +971,72 @@ export const media = {
 		alt: 'A spawned Drudge posed reclining on a red tufted couch with the 6-DOF translate arrows and rotation rings centered over the selection.',
 		width: 521,
 		height: 473
+	},
+	'theme-travelers-kit': {
+		kind: 'image',
+		title: 'Traveler’s Kit theme',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/theme-travelers-kit-v1.webp'
+		},
+		alt: 'The 3D client using the default Traveler’s Kit theme with stitched leather panels, copper trim, and warm parchment accents.',
+		width: 1484,
+		height: 981
+	},
+	'theme-obsidian-forge': {
+		kind: 'image',
+		title: 'Obsidian Forge theme',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/theme-obsidian-forge-v1.webp'
+		},
+		alt: 'The same 3D client scene using the Obsidian Forge theme with dark forged-iron frames and glowing ember accents.',
+		width: 1484,
+		height: 981
+	},
+	'theme-berry-pop-neko': {
+		kind: 'image',
+		title: 'Berry Pop Neko theme',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/theme-berry-pop-neko-v1.webp'
+		},
+		alt: 'The same 3D client scene using the Berry Pop Neko theme with pastel pink chrome, cat-ear HUD badges, bows, and paw charms.',
+		width: 1484,
+		height: 981
+	},
+	'chat-macro-editor': {
+		kind: 'image',
+		title: 'Create or edit a chat macro',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/chat-macro-editor-v1.webp'
+		},
+		alt: 'Create chat macro window showing an optional name, custom badge picker, multi-line chat and command input, collapsible Templates & help, and Test, Cancel, and Save buttons.',
+		width: 477,
+		height: 418
+	},
+	'component-targets': {
+		kind: 'image',
+		title: 'Configure spell component targets',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/component-targets-v1.webp'
+		},
+		alt: 'Component Targets window with search, a Used by assigned spells filter, grouped Scarabs rows showing owned counts and target inputs, and quick copy buttons.',
+		width: 563,
+		height: 578
+	},
+	'live-api-overlays': {
+		kind: 'image',
+		title: 'Live API 3D overlays and HUD feedback',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/live-api-overlays-v1.webp'
+		},
+		alt: 'The 3D client with the Live API active, showing entity-anchored 3D beacons and nameplate badges on a Banderling Guard and Banderling Raider, a cyan 3D route polyline with spinning ground rings, a synced Camp Ridge waypoint under the minimap, and local chat lines with clickable entity and coordinate links.',
+		width: 1484,
+		height: 981
 	}
 } satisfies Record<string, MediaAsset>;
 

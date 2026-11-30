@@ -609,6 +609,54 @@
 			"framing": "Tight crop around the posed entity and its colored translate arrows and rotation rings.",
 			"expected": "Shows the 6-DOF transform gizmo clearly over a posed scene.",
 			"priority": "first"
+		},
+		"theme-travelers-kit": {
+			"owner": "user",
+			"session": "setup",
+			"setup": "In-world gameplay scene with Traveler’s Kit selected and the Character panel open.",
+			"framing": "Full client window matching the framing used for the other bundled themes.",
+			"expected": "Shows the default Traveler’s Kit leather-and-copper HUD styling.",
+			"priority": "first"
+		},
+		"theme-obsidian-forge": {
+			"owner": "user",
+			"session": "setup",
+			"setup": "The same in-world gameplay scene with Obsidian Forge selected.",
+			"framing": "Full client window matching Traveler’s Kit for direct comparison.",
+			"expected": "Shows Obsidian Forge’s dark iron frames and ember highlights.",
+			"priority": "first"
+		},
+		"theme-berry-pop-neko": {
+			"owner": "user",
+			"session": "setup",
+			"setup": "The same in-world gameplay scene with Berry Pop Neko selected.",
+			"framing": "Full client window matching Traveler’s Kit for direct comparison.",
+			"expected": "Shows Berry Pop Neko’s pastel frames, cat-ear HUD buttons, and charms.",
+			"priority": "first"
+		},
+		"chat-macro-editor": {
+			"owner": "user",
+			"session": "gear",
+			"setup": "Open Create chat macro from an action-bar cell context menu with sample multi-line input.",
+			"framing": "Tight crop of the Create chat macro window showing name, badge selector, multi-line input, Templates & help, and Test/Save controls.",
+			"expected": "Shows how multi-line chat and command macros are authored and tested.",
+			"priority": "first"
+		},
+		"component-targets": {
+			"owner": "user",
+			"session": "gear",
+			"setup": "Open Fill Components → Configure… at a vendor.",
+			"framing": "Tight crop of the Component Targets window showing search, Used by assigned spells filter, grouped component rows, owned counts, and target inputs.",
+			"expected": "Shows how per-character spell component stock targets are configured.",
+			"priority": "first"
+		},
+		"live-api-overlays": {
+			"owner": "user",
+			"session": "controls",
+			"setup": "Connect to a running 3D client with the Live API active and upsert entity callouts, a 3D polyline, spinning ground rings, a synced outdoor waypoint, and local chat links.",
+			"framing": "Full client window showing the Live API badge, 3D beacons and nameplate pills, route polyline, ground rings, minimap waypoint, and clickable chat links.",
+			"expected": "Demonstrates Live API 3D overlays and HUD feedback working together in a live session.",
+			"priority": "first"
 		}
 	}
 }

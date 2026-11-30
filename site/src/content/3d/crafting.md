@@ -29,9 +29,9 @@ Read the result in chat and inspect the resulting item. For breaking items down 
 
 ### Choose items to salvage
 
-Use an **Ust**, or select a carried item and choose **Salvage**. Drag more items into **Items to salvage**.
+Use an **Ust**, or select a carried item and choose **Salvage**. Drag individual items—or an entire carried pack or **Main Pack**—into **Items to salvage**. Dropping a pack adds its salvageable contents in slot order without duplicating items already queued; packs containing eligible items stay un-dimmed in inventory while salvaging.
 
-You can include different materials in one batch. Each material has its own estimated output row, showing units and workmanship.
+You can include different materials in one batch. Each material has its own estimated output row with a salvage bag icon, showing units and workmanship, sorted by material name, workmanship, and quantity.
 
 Items stay in your inventory while you prepare the batch. Use an item's remove button or drag it out of the queue to remove it; **Clear** empties the queue.
 

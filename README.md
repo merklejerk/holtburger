@@ -34,8 +34,11 @@ establishing the shared Rust systems that now power both clients.
   Release bundles include prepared reference/navigation data and fully functional
   fighter and mage combat bots as examples to study and adapt.
 
-h3d has no plugin system yet. Plugins and scripting are planned, including
-support for automation. Existing Decal plugins and profiles cannot be imported.
+Both clients include an opt-in, localhost-only
+[Live API](https://merklejerk.github.io/holtburger/live-api/) (REST, WebSocket,
+and OpenAPI 3.1) for external bots, companion tools, and AI agents. In-client
+h3d plugins and embedded 3D scripting remain future direction. Existing Decal
+plugins and profiles cannot be imported.
 
 ## Download and connect
 
@@ -79,7 +82,8 @@ boundaries. The main layers are:
 | [`protocol`](crates/holtburger-protocol) and [`session`](crates/holtburger-session) | Wire formats, UDP transport, sequencing, fragmentation, and encryption |
 | [`dat`](crates/holtburger-dat) and [`content`](crates/holtburger-content) | Asset decoding, content discovery, and static reference data |
 | [`world`](crates/holtburger-world) and [`core`](crates/holtburger-core) | World state, simulation, client lifecycle, and reusable gameplay behavior |
-| [`scripting`](crates/holtburger-scripting) | JavaScript runtime and typed script integration boundaries |
+| [`live-api`](crates/holtburger-live-api) | Shared localhost automation API engine, REST/WebSocket/OpenAPI server, and CLI discovery |
+| [`scripting`](crates/holtburger-scripting) | JavaScript runtime and typed script integration boundaries over `live-api` |
 | [`3D`](apps/holtburger-3d) and [`CLI`](apps/holtburger-cli) | Frontend presentation, input, and interaction policy |
 
 The 3D app also includes an offline Explorer for inspecting environments, assets,
@@ -94,7 +98,7 @@ and the bundled [example combat bots](apps/holtburger-cli/scripts).
 
 Website authoring and local preview are covered in [site/AUTHORING.md](site/AUTHORING.md).
 
-Install a current stable Rust toolchain and compatible Node.js/npm versions as listed below.
+Install the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) (`rustup` selects it automatically) and compatible Node.js/npm versions as listed below.
 Start by cloning the repository:
 
 ```bash

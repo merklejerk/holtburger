@@ -29,7 +29,8 @@ pub use hooks::{
 pub use server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
 #[cfg(feature = "server")]
 pub use server::{
-    LiveApiServerBindConfig, LiveApiServerConfig, LiveApiServerHandle, attach_server, start_server,
+    LiveApiServerBindConfig, LiveApiServerConfig, LiveApiServerHandle, attach_server,
+    build_openapi, render_openapi_json, start_server,
 };
 pub use types::{
     ApiCommand, ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest,

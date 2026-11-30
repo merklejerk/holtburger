@@ -58,7 +58,7 @@ Unlike retail, you can **cast directly from the list**. In magic stance, select 
 
 ## Cast on the move
 
-Keep moving through spell windups with your normal controls. Reposition without retail’s sliding key combinations.
+Keep moving through spell windups with your normal controls. Reposition without retail’s sliding key combinations. Pressing another spell during a cast windup or recovery queues that next spell automatically so back-to-back casts chain smoothly.
 
 <Media id="run-casting" />
 

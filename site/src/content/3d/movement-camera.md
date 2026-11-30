@@ -11,7 +11,7 @@ import Media from '#lib/components/Media.svelte';
 
 ## Look around or steer
 
-Left-drag orbits the camera without turning your character. With mouse movement enabled, hold the right button to steer; hold the middle button or both buttons to move forward.
+Left-drag orbits the camera without turning your character. With mouse movement enabled, hold the right button to steer; hold the middle button or both buttons to move forward. After standing idle in the world (60 seconds by default, configurable in settings), the camera gently orbits your character until you move or interact again.
 
 <Media id="camera" />
 

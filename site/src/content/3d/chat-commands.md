@@ -11,6 +11,19 @@ Use `/help` (alias `/?`) for the command list, and `/help COMMAND` for a topic. 
 
 Unhandled commands are sent as local speech with a leading `/` converted to `@`. A leading space bypasses local commands and emotes; only that first space is removed. If `/` or `@` is then the first character, the command goes to the server regardless of the selected chat destination.
 
+## Chat templates
+
+Use templates in live chat or [chat macros](/holtburger/3d/action-bars/#chat-macros) to insert entity mentions:
+
+| Template | Expands to                              |
+| -------- | --------------------------------------- |
+| `%s`     | Currently selected entity (or `<none>`) |
+| `%c`     | Active combat target (or `<none>`)      |
+| `%m`     | Your own character                      |
+| `%%`     | A literal `%` character                 |
+
+Templates expand to clickable `[Name](0xHEX)` entity tags in chat messages. Name-taking commands (`/tell`, `/permit`, `/unpermit`, `/consent remove`) automatically unwrap entity tags to the plain name.
+
 ## Tell and reply
 
 | Command                 | Alias | Action                                                         |
@@ -89,16 +102,19 @@ Death may drop items and cause vitae. For recovery and location limitations, see
 
 ## Local utilities
 
-| Command                                             | Action                                                                                                                                       |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/version`                                          | Show client version and build revision                                                                                                       |
-| `/fps`                                              | Toggle the FPS display                                                                                                                       |
-| `/ui-showcase`                                      | Toggle conditional HUD previews without layout editing controls                                                                              |
-| `/assets`                                           | Show the active content location                                                                                                             |
-| `/assets retry`                                     | Retry failed content loading                                                                                                                 |
-| `/loc`                                              | Print and copy character/camera location details for diagnostics                                                                             |
-| `/api [status\|pause\|resume\|prompt\|say MESSAGE]` | Inspect localhost [Live API](/holtburger/live-api/) status, pause/resume automation, copy the agent prompt, or message connected API clients |
-| `/bot MESSAGE`                                      | Shorthand alias for `/api say MESSAGE` (local only; never sent to the game server)                                                           |
-| `/logopolis`                                        | Open Logopolis                                                                                                                               |
+| Command                                                                                    | Action                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/fillcomps [CATEGORY] [BUDGET]`                                                           | Queue spell components up to your saved targets at an open vendor, optionally limited by category or pyreal budget; see [restocking](/holtburger/3d/trading/#restock-spell-components) |
+| `/fillcomps clear`                                                                         | Clear this character's saved spell component targets                                                                                                                                   |
+| `/version`                                                                                 | Show client version and build revision                                                                                                                                                 |
+| `/fps`                                                                                     | Toggle the FPS display                                                                                                                                                                 |
+| `/ui-showcase`                                                                             | Toggle conditional HUD previews without layout editing controls                                                                                                                        |
+| `/assets`                                                                                  | Show the active content location                                                                                                                                                       |
+| `/assets retry`                                                                            | Retry failed content loading                                                                                                                                                           |
+| `/loc`                                                                                     | Print and copy character/camera location details for diagnostics                                                                                                                       |
+| `/copyent`                                                                                 | Copy a JSON debugging report for the selected world or inventory entity                                                                                                                |
+| `/api [status\|on [PORT]\|off\|pause\|resume\|clear\|mute [on\|off]\|prompt\|say MESSAGE]` | Toggle or inspect the localhost [Live API](/holtburger/live-api/), pause/resume automation, clear overlays, mute chimes, copy the agent prompt, or message clients                     |
+| `/bot MESSAGE`                                                                             | Shorthand alias for `/api say MESSAGE` (local only; never sent to the game server)                                                                                                     |
+| `/logopolis`                                                                               | Open Logopolis                                                                                                                                                                         |
 
 Replacing the game-data files while the client is running still requires restarting with the repaired folder; `/assets retry` only retries loading.

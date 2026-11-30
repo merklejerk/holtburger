@@ -58,8 +58,12 @@ npm --prefix apps/holtburger-3d run dev:ui
 | `--settings-file <path>`        | Override the `client-settings.json` path (useful for worktree-isolated settings).                                                         |
 | `--ignore-world-map-cache`      | Regenerate the 2048×2048 world map on first open and atomically replace `<userData>/cache/world-map`.                                     |
 | `--uncapped`                    | Disable Chromium frame-rate limit and GPU vsync (`--enable-vsync` overrides `--uncapped` and saved prefs).                                |
+| `--gl-error-checks`             | Enable synchronous per-upload `gl.getError()` diagnostics (disabled by default during normal Client/Explorer play to avoid stalls).       |
+| `--api` / `--api-port <port>`   | Enable the opt-in localhost Live API for this launch, optionally binding to a fixed loopback port (`0` selects an ephemeral port).        |
 | `--dev` / `--debug-port <port>` | Enable renderer diagnostics (`Ctrl+Shift+I` toggles DevTools) and expose Chrome remote debugging (`9222` default; `0` picks a free port). |
 | `--vite-port <port>`            | Pin the development Vite server port (or set `HOLTBURGER_VITE_PORT`).                                                                     |
+
+Subcommands: `explorer` launches offline World Explorer directly; `api [instances|guide] [--json]` probes running localhost Live API instances (default) or prints the offline agent guide without opening a window.
 
 ---
 
@@ -81,8 +85,9 @@ In-game `/assets` (or `@assets`) prints the active content directory to chat.
 ### User-Data Files & Graphics Preferences
 
 - **`app-settings.json`**: Process-wide graphics backend (`Direct3D 11` / `OpenGL` on Windows,
-  `Metal` on macOS, `Automatic` / `OpenGL` on Linux), GPU compositing, and vsync preferences
-  configured from the launcher gear modal (**Copy hardware info** exports a sanitized JSON report).
+  `Metal` on macOS, `Automatic` / `OpenGL` on Linux), GPU compositing, vsync, and opt-in localhost
+  Live API preferences configured from the launcher gear modal (**Copy hardware info** exports a
+  sanitized JSON report).
 - **`launcher-settings.json`**: Saved server list, TreeStats directory imports, launcher window
   geometry, and obfuscated credential profiles.
 - **`client-settings.json`**: Normalized versioned sections for UI/text scaling (`ui.uiScale`,

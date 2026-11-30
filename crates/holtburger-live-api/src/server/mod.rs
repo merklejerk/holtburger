@@ -216,30 +216,11 @@ pub async fn attach_server(
         })
     });
 
-    let mut api = OpenApi {
-        info: Info {
-            title: "Holtburger Live API".into(),
-            version: LIVE_API_VERSION.into(),
-            description: Some(
-                "Localhost automation and inspection API for Holtburger clients (h3d and TUI). \
-                 All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; \
-                 WebSocket clients connect to `/v1/ws` using the same schemas."
-                    .into(),
-            ),
-            ..Info::default()
-        },
-        ..OpenApi::default()
-    };
-
+    let (router, api) = build_api_router_with_openapi();
     let state = ServerState {
         engine: engine.clone(),
-        openapi: Arc::new(OpenApi::default()),
-        shutdown_rx: shutdown_rx.clone(),
-    };
-    let router = build_api_router().finish_api(&mut api);
-    let state = ServerState {
         openapi: Arc::new(api),
-        ..state
+        shutdown_rx: shutdown_rx.clone(),
     };
     let router = router
         .layer(middleware::from_fn_with_state(
@@ -292,6 +273,41 @@ pub async fn start_server(
         },
     )
     .await
+}
+
+/// Builds the authoritative OpenAPI 3.1 contract for the Live API without starting a server.
+pub fn build_openapi() -> OpenApi {
+    let (_, api) = build_api_router_with_openapi();
+    api
+}
+
+/// Renders the authoritative OpenAPI 3.1 contract as deterministic pretty-printed JSON.
+pub fn render_openapi_json() -> String {
+    let api = build_openapi();
+    let value = serde_json::to_value(&api).expect("OpenAPI spec serializes to JSON value");
+    let mut json =
+        serde_json::to_string_pretty(&value).expect("OpenAPI JSON value serializes to string");
+    json.push('\n');
+    json
+}
+
+fn build_api_router_with_openapi() -> (axum::Router<ServerState>, OpenApi) {
+    let mut api = OpenApi {
+        info: Info {
+            title: "Holtburger Live API".into(),
+            version: LIVE_API_VERSION.into(),
+            description: Some(
+                "Localhost automation and inspection API for Holtburger clients (h3d and TUI). \
+                 All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; \
+                 WebSocket clients connect to `/v1/ws` using the same schemas."
+                    .into(),
+            ),
+            ..Info::default()
+        },
+        ..OpenApi::default()
+    };
+    let router = build_api_router().finish_api(&mut api);
+    (router, api)
 }
 
 fn build_api_router() -> ApiRouter<ServerState> {

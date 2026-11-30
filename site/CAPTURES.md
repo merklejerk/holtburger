@@ -127,6 +127,15 @@ Use a safe outdoor area with several nearby creatures or objects, a short practi
 - Expected result: Several combat-relevant enemies have visible health bars at different levels without requiring each one to be selected. A still is sufficient.
 - Used in: [3d/combat/#read-health-and-damage-in-the-world](https://merklejerk.github.io/holtburger/3d/combat/#read-health-and-damage-in-the-world)
 
+### Live API 3D overlays and HUD feedback
+
+**First · user · available · still** — ID: `live-api-overlays`
+
+- Setup: Connect to a running 3D client with the Live API active and upsert entity callouts, a 3D polyline, spinning ground rings, a synced outdoor waypoint, and local chat links.
+- Frame: Full client window showing the Live API badge, 3D beacons and nameplate pills, route polyline, ground rings, minimap waypoint, and clickable chat links.
+- Expected result: Demonstrates Live API 3D overlays and HUD feedback working together in a live session.
+- Used in: [live-api/](https://merklejerk.github.io/holtburger/live-api/)
+
 ### Choose an emote
 
 **Later · agent · available · still** — ID: `emotes`
@@ -292,6 +301,24 @@ Use a character with two gear choices, stackable supplies, an Ust, two expendabl
 - Frame: A compact row of six different equipment icons with labels Feeble through Legendary; no containing window frame or title.
 - Expected result: All six ranked borders are readable, including the Legendary specular highlight.
 - Used in: [3d/inventory/#recognize-cantrip-tiers](https://merklejerk.github.io/holtburger/3d/inventory/#recognize-cantrip-tiers)
+
+### Create or edit a chat macro
+
+**First · user · available · still** — ID: `chat-macro-editor`
+
+- Setup: Open Create chat macro from an action-bar cell context menu with sample multi-line input.
+- Frame: Tight crop of the Create chat macro window showing name, badge selector, multi-line input, Templates & help, and Test/Save controls.
+- Expected result: Shows how multi-line chat and command macros are authored and tested.
+- Used in: [3d/action-bars/#chat-macros](https://merklejerk.github.io/holtburger/3d/action-bars/#chat-macros)
+
+### Configure spell component targets
+
+**First · user · available · still** — ID: `component-targets`
+
+- Setup: Open Fill Components → Configure… at a vendor.
+- Frame: Tight crop of the Component Targets window showing search, Used by assigned spells filter, grouped component rows, owned counts, and target inputs.
+- Expected result: Shows how per-character spell component stock targets are configured.
+- Used in: [3d/trading/#restock-spell-components](https://merklejerk.github.io/holtburger/3d/trading/#restock-spell-components)
 
 ### Open a locked container
 
@@ -552,6 +579,33 @@ Use sample server/account names. Hide passwords and personal paths. Choose a com
 - Frame: Full viewport with the HUD components visible and no layout controls.
 - Expected result: Introduce the HUD and connect each component to its player guide.
 - Used in: [3d/#your-hud-at-a-glance](https://merklejerk.github.io/holtburger/3d/#your-hud-at-a-glance)
+
+### Traveler’s Kit theme
+
+**First · user · available · still** — ID: `theme-travelers-kit`
+
+- Setup: In-world gameplay scene with Traveler’s Kit selected and the Character panel open.
+- Frame: Full client window matching the framing used for the other bundled themes.
+- Expected result: Shows the default Traveler’s Kit leather-and-copper HUD styling.
+- Used in: [3d/interface/#choose-fonts-and-themes](https://merklejerk.github.io/holtburger/3d/interface/#choose-fonts-and-themes)
+
+### Obsidian Forge theme
+
+**First · user · available · still** — ID: `theme-obsidian-forge`
+
+- Setup: The same in-world gameplay scene with Obsidian Forge selected.
+- Frame: Full client window matching Traveler’s Kit for direct comparison.
+- Expected result: Shows Obsidian Forge’s dark iron frames and ember highlights.
+- Used in: [3d/interface/#choose-fonts-and-themes](https://merklejerk.github.io/holtburger/3d/interface/#choose-fonts-and-themes)
+
+### Berry Pop Neko theme
+
+**First · user · available · still** — ID: `theme-berry-pop-neko`
+
+- Setup: The same in-world gameplay scene with Berry Pop Neko selected.
+- Frame: Full client window matching Traveler’s Kit for direct comparison.
+- Expected result: Shows Berry Pop Neko’s pastel frames, cat-ear HUD buttons, and charms.
+- Used in: [3d/interface/#choose-fonts-and-themes](https://merklejerk.github.io/holtburger/3d/interface/#choose-fonts-and-themes)
 
 ### Choose your game data
 

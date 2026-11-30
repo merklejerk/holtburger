@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { compile } from 'mdsvex';
 import { prepareQuickstarts } from './prepare-quickstarts.mjs';
 import { prepareCaptures } from './prepare-captures.mjs';
+import { prepareLiveApiReference } from './prepare-live-api.mjs';
 
 await runCli(
 	commandLine('npm run prepare:content --').command(
@@ -13,6 +14,7 @@ await runCli(
 		{},
 		async () => {
 			await prepareQuickstarts();
+			await prepareLiveApiReference();
 			await prepareCaptures();
 
 			// Publication supplies a verified snapshot; offline previews can explicitly have no release.

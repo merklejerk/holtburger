@@ -2871,3 +2871,23 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
     let _ = shutdown_tx.send(());
     let _ = task.await;
 }
+
+#[test]
+fn openapi_snapshot_is_up_to_date() {
+    let generated = holtburger_live_api::render_openapi_json();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("openapi.json");
+    if std::env::var_os("UPDATE_LIVE_API_OPENAPI").is_some() {
+        std::fs::write(&path, &generated).expect("write crates/holtburger-live-api/openapi.json");
+        return;
+    }
+    let existing = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "missing {} ({err}); run `npm run generate:live-api-docs` to generate it",
+            path.display()
+        )
+    });
+    assert_eq!(
+        existing, generated,
+        "crates/holtburger-live-api/openapi.json is out of date; run `npm run generate:live-api-docs`"
+    );
+}

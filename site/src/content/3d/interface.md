@@ -7,6 +7,7 @@ section: '3D client'
 <script>
 import IllustratedProse from '#lib/components/IllustratedProse.svelte';
 import Media from '#lib/components/Media.svelte';
+import MediaCarousel from '#lib/components/MediaCarousel.svelte';
 </script>
 
 ## Move and resize the HUD
@@ -33,11 +34,16 @@ Use **Settings → UI → HUD windows → Window background opacity** to make fl
 
 h3d is an Electron desktop app with a browser-based interface. Its UI uses HTML and CSS, giving themes the expressive range of web interfaces: custom typography, textures, gradients, transparency and animation.
 
-Open **Settings → UI** to choose **Traveler’s Kit**, **Base** or an installed custom theme. Body text, headings and monospace text each have a font choice; **Theme default** follows the theme’s typography.
+Open **Settings → UI** to choose **Traveler’s Kit**, **Obsidian Forge**, **Berry Pop Neko**, **Base** or an installed custom theme. Body text, headings and monospace text each have a font choice; **Theme default** follows the theme’s typography.
 
 Themes can change much more than colors: window textures and frames, buttons, tabs, fonts, HUD styling and feedback animations. A theme can give the interface a different visual character while keeping the same controls and gameplay.
 
 </IllustratedProse>
+
+<MediaCarousel
+label="Bundled 3D client themes"
+images={['theme-travelers-kit', 'theme-obsidian-forge', 'theme-berry-pop-neko']}
+/>
 
 ## Install or make a theme
 

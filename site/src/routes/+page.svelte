@@ -144,15 +144,15 @@
 			<h2>Built for bots, tools,<br />and AI agents</h2>
 			<p>
 				Both the 3D and terminal clients include an opt-in, localhost-only Live
-				API with typed state snapshots, spatial previews, real-time events, and
-				3D overlays (ground rings, route polylines, and HUD toasts) over REST
-				and WebSocket.
+				API with typed state snapshots, spatial and jump previews, real-time
+				events, and 3D overlays (ground rings, route polylines, entity callouts,
+				synced waypoints, audio cues, and HUD toasts) over REST and WebSocket.
 			</p>
 			<p>
-				It was designed from the start to be agent-friendly: type
-				<code>/api prompt</code> in chat, paste the copied line into your AI agent,
-				and it discovers the client through a token-efficient guide and OpenAPI 3.1
-				schema.
+				It was designed from the start to be agent-friendly: toggle it anytime
+				with <code>/api on</code>, type <code>/api prompt</code> in chat, and
+				paste the copied line into your AI agent—or discover running sessions
+				from the shell with <code>holtburger-3d api</code>.
 			</p>
 			<p><a href={guide('live-api')}>Explore the Live API →</a></p>
 		</div>

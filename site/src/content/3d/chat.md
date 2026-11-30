@@ -40,6 +40,8 @@ Input history lets you reuse commands you have already sent. Chat entry, drafts 
 
 Type `/help` for the command list or `/help COMMAND` for one command. Both `/` and `@` can introduce commands. Chat commands also include utilities such as waypoints, recalls and corpse permissions.
 
+In both live chat and [chat macros](/holtburger/3d/action-bars/#chat-macros), templates expand to your current targets: `%s` (selected), `%c` (combat target), `%m` (self), and `%%` for a literal `%`. See [chat templates](/holtburger/3d/chat-commands/#chat-templates) for details.
+
 </IllustratedProse>
 
 <Media id="chat-completion" detail />
@@ -49,7 +51,7 @@ Type `/help` for the command list or `/help COMMAND` for one command. Both `/` a
 With chat history interactive, click:
 
 - **Coordinates** to set a [waypoint](/holtburger/3d/maps-travel/#follow-a-waypoint).
-- **A linked name in an entity alert** to select that creature or object. You can then [inspect it](/holtburger/3d/inspecting/) or interact as usual.
+- **A linked entity name** (in entity alerts, `[Name](0xHEX)` chat mentions, or expanded templates) to select that creature or object. You can then [inspect it](/holtburger/3d/inspecting/) or interact as usual.
 
 <Media id="chat-links" detail />
 

@@ -27,13 +27,13 @@ Confirm size and fullscreen changes when prompted to keep them. Window sizing is
 
 ## General and character preferences
 
-| Saved for this local installation    | Saved per character              |
-| ------------------------------------ | -------------------------------- |
-| HUD placement and overall appearance | Action-bar contents and loadouts |
-| Keybindings and mouse preferences    | Spell bindings                   |
-| Graphics and audio preferences       | Name-alert rules                 |
-| Chat presentation and theme          | Combat controls                  |
-| Spell-bar display shape              | —                                |
+| Saved for this local installation    | Saved per character                      |
+| ------------------------------------ | ---------------------------------------- |
+| HUD placement and overall appearance | Action-bar contents, loadouts and macros |
+| Keybindings and mouse preferences    | Spell bindings and component targets     |
+| Graphics and audio preferences       | Name-alert rules                         |
+| Chat presentation and theme          | Combat controls                          |
+| Spell-bar display shape              | —                                        |
 
 Changing an interface theme is different from changing a character's bars or alert rules. Preferences are local; there is no automatic cross-computer synchronization.
 

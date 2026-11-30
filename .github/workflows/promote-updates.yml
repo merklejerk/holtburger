@@ -7,6 +7,8 @@ on:
       - 'site/**'
       - 'release/quickstarts/**'
       - 'crates/holtburger-scripting/holtburger.d.ts'
+      - 'crates/holtburger-live-api/openapi.json'
+      - 'crates/holtburger-live-api/src/server/agent_guide.md'
       - 'assets/branding/**'
       - 'assets/screenshots/**'
       - 'scripts/**'

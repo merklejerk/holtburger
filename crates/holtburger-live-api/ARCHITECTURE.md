@@ -2,6 +2,8 @@
 
 `holtburger-live-api` provides a shared, transport-neutral Live Automation API engine (`LiveApiEngine`) plus an opt-in localhost-only HTTP/WebSocket/OpenAPI 3.1 server (`axum` + `aide` + `schemars`). It serves three equal consumers over one typed contract: external WebSocket bots, REST/agent clients, and in-process V8 scripts (`holtburger-scripting`).
 
+See [`API_REFERENCE.md`](API_REFERENCE.md) (generated from [`openapi.json`](openapi.json) via `npm run generate:live-api-docs`) for the complete endpoint, command, preview, event, WebSocket, and schema reference.
+
 ## Design Principles
 
 - **Core-Owned Authority, Zero State Duplication**: `LiveApiEngine` holds only a `ClientRuntimeHandle` (`holtburger-core`), a bounded `seq`-indexed semantic `EventLog` (2,048 entries), and optional frontend hooks. All snapshot queries execute read-only closures on the `ClientRuntime` event loop via `ClientRuntimeHandle::read(...)`, avoiding shared mutable locks over `WorldState`.

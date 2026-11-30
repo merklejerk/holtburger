@@ -41,6 +41,8 @@ In **Spells**, filter the list, select a spell and press **C** to cast on yourse
 
 Select a vendor in **Nearby** and choose **Shop** to open its stock in **Trade**. Select an item and press **B** to buy one immediately. To sell, switch to **Inventory**, select an eligible item and press **S** to sell one. These actions submit directly, with no quantity prompt or review step. Use **Exit** in the vendor's Trade tab to close the shop.
 
+To top up spell components at an open vendor, set per-character targets with `/fillcomps list [search]` and `/fillcomps set NAME_OR_#WCID QUANTITY`, then run `/fillcomps [category] [pyreal budget]` to preview and confirm the purchase. See [spell component restocking](/holtburger/tui/chat-commands/#spell-component-restocking) for the full command syntax.
+
 <Media id="tui-vendor" detail />
 
 ## Trade with a player

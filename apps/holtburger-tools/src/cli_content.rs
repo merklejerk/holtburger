@@ -18,7 +18,7 @@ use holtburger_content::navigation_bundle::{
 use holtburger_content::{
     ContentDecodeCache, ContentRepository, LandblockAsset, LandblockAssetAssembler,
     LandblockCellStructureRef, LandblockInteriorSystemAssembler, LandblockInteriorSystemAsset,
-    LandblockPortalEndpoint, LandblockRoomShellAssembler, StaticColliderPlacement,
+    LandblockPortalEndpoint, LandblockRoomShellAssembler, ResolvedContent, StaticColliderPlacement,
 };
 use holtburger_dat::{
     EOR_CELL_NAMESPACE, EOR_PORTAL_NAMESPACE, HbaStreamWriter, ResourceKey,
@@ -26,6 +26,36 @@ use holtburger_dat::{
     manifest::StripperManifest,
 };
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
+
+/// Subset of CLI content archives to build when installing into a content directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum ContentSelection {
+    /// Build both `bootstrap.hba` and `navigation.hnav`.
+    #[default]
+    #[value(skip)]
+    All,
+    /// Build only `bootstrap.hba`.
+    Bootstrap,
+    /// Build only `navigation.hnav`.
+    Navigation,
+}
+
+impl ContentSelection {
+    fn includes_bootstrap(self) -> bool {
+        matches!(self, Self::All | Self::Bootstrap)
+    }
+
+    fn includes_navigation(self) -> bool {
+        matches!(self, Self::All | Self::Navigation)
+    }
+}
+
+/// Summary statistics from building a navigation archive.
+struct NavigationStats {
+    owners: usize,
+    cells: u64,
+    room_structures: u64,
+}
 
 /// Prepared facts for one owner, ready for streaming cells and merging shared structures.
 struct PreparedOwner {
@@ -51,44 +81,137 @@ pub fn generate(source: &Path, output: &Path) -> Result<()> {
         .tempdir_in(parent)?;
     let content_dir = staging.path().join("content");
     fs::create_dir(&content_dir)?;
-    let content = ContentRepository::from_hba_path(source).context("open source HBA")?;
-    let owners = content
+    let content = open_source(source)?;
+    let owners = landblock_owners(&content)?;
+    build_bootstrap(&content, &content_dir.join(BOOTSTRAP_FILE))?;
+    let stats = build_navigation(&content, &owners, &content_dir.join(NAVIGATION_FILE))?;
+    write_zip(&content_dir, &staging.path().join("cli-content.zip"))?;
+    fs::rename(staging.path(), output).context("publish complete generated output")?;
+    log::info!(
+        "Generated CLI content: {} owners, {} cells, {} shared room structures",
+        stats.owners,
+        stats.cells,
+        stats.room_structures
+    );
+    Ok(())
+}
+
+/// Builds selected CLI content archive(s) and replaces each target file atomically in `output`
+/// after validation. Creates `output` if absent and preserves sibling files.
+pub fn install(source: &Path, output: &Path, selection: ContentSelection) -> Result<()> {
+    let output_exists = output.try_exists()?;
+    if output_exists {
+        ensure!(
+            output.is_dir(),
+            "output exists and is not a directory: {}",
+            output.display()
+        );
+    }
+    let content = open_source(source)?;
+    let owners = if selection.includes_navigation() {
+        Some(landblock_owners(&content)?)
+    } else {
+        None
+    };
+    if !output_exists {
+        fs::create_dir_all(output)
+            .with_context(|| format!("create output directory {}", output.display()))?;
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".cli-content-")
+        .tempdir_in(output)?;
+    let mut staged_files = Vec::new();
+    if selection.includes_bootstrap() {
+        let bootstrap = staging.path().join(BOOTSTRAP_FILE);
+        build_bootstrap(&content, &bootstrap)?;
+        staged_files.push(BOOTSTRAP_FILE);
+    }
+    let nav_stats = if let Some(owners) = owners {
+        let navigation = staging.path().join(NAVIGATION_FILE);
+        let stats = build_navigation(&content, &owners, &navigation)?;
+        staged_files.push(NAVIGATION_FILE);
+        Some(stats)
+    } else {
+        None
+    };
+    for name in &staged_files {
+        let destination = output.join(name);
+        fs::rename(staging.path().join(name), &destination)
+            .with_context(|| format!("install {}", destination.display()))?;
+    }
+    match nav_stats {
+        Some(stats) => log::info!(
+            "Installed CLI content ({}) into {}: {} owners, {} cells, {} shared room structures",
+            staged_files.join(", "),
+            output.display(),
+            stats.owners,
+            stats.cells,
+            stats.room_structures
+        ),
+        None => log::info!(
+            "Installed CLI content ({}) into {}",
+            staged_files.join(", "),
+            output.display()
+        ),
+    }
+    Ok(())
+}
+
+fn open_source(source: &Path) -> Result<ContentRepository> {
+    ResolvedContent::open_preferred(source, |repo| landblock_entry_ids(repo).next().is_some())
+        .map(|resolved| resolved.repository)
+        .with_context(|| format!("open source content {}", source.display()))
+}
+
+fn landblock_entry_ids(content: &ContentRepository) -> impl Iterator<Item = u32> + '_ {
+    content
         .resource_index()
         .iter()
         .filter(|entry| {
             entry.namespace == EOR_CELL_NAMESPACE && entry.type_id == DatFileType::Landblock as u32
         })
         .map(|entry| entry.file_id)
-        .collect::<BTreeSet<_>>();
+}
+
+fn landblock_owners(content: &ContentRepository) -> Result<BTreeSet<u32>> {
+    let owners = landblock_entry_ids(content).collect::<BTreeSet<_>>();
     ensure!(
         !owners.is_empty(),
-        "source has no landblock records; provide a full content HBA"
+        "source has no landblock records; provide a full content HBA or retail DAT directory"
     );
-    let bootstrap = content_dir.join(BOOTSTRAP_FILE);
-    generate_bootstrap(&content, &bootstrap)?;
-    let parsed = ContentRepository::from_hba_path(&bootstrap)?;
+    Ok(owners)
+}
+
+fn build_bootstrap(content: &ContentRepository, output: &Path) -> Result<()> {
+    generate_bootstrap(content, output)?;
+    let parsed = ContentRepository::from_hba_path(output)?;
     parsed
         .read_character_gen_catalog()
         .context("validate complete character-creation catalog")?;
     parsed
         .read_motion_reference_data()
         .context("validate bootstrap motion closure")?;
-
     holtburger_content::spells::spell_components(&parsed)
         .context("validate bootstrap spell components and item templates")?;
+    Ok(())
+}
 
+fn build_navigation(
+    content: &ContentRepository,
+    owners: &BTreeSet<u32>,
+    output: &Path,
+) -> Result<NavigationStats> {
     let cache = ContentDecodeCache::new();
-    let region = cache.active_region_data(&content)?;
-    let navigation = content_dir.join(NAVIGATION_FILE);
-    let mut writer = NavigationArchiveWriter::create(&navigation)?;
+    let region = cache.active_region_data(content)?;
+    let mut writer = NavigationArchiveWriter::create(output)?;
     let mut shared: BTreeMap<u32, BTreeMap<u32, NavigationRoomGeometry>> = BTreeMap::new();
     let mut cell_count = 0;
     for (index, owner) in owners.iter().copied().enumerate() {
         let landblock = LandblockAssetAssembler
-            .assemble(&content, &cache, &region, owner)?
+            .assemble(content, &cache, &region, owner)?
             .with_context(|| format!("missing source landblock 0x{owner:08X}"))?;
         let interior = LandblockInteriorSystemAssembler
-            .assemble(&content, &cache, &landblock)
+            .assemble(content, &cache, &landblock)
             .with_context(|| format!("assemble source topology 0x{owner:08X}"))?;
         let prepared = prepare_owner(&landblock, &interior)?;
         if !prepared.cells.is_empty() {
@@ -121,13 +244,11 @@ pub fn generate(source: &Path, output: &Path) -> Result<()> {
         writer.add_room_geometry(environment, &rooms)?;
     }
     writer.finish()?;
-    write_zip(&content_dir, &staging.path().join("cli-content.zip"))?;
-    fs::rename(staging.path(), output).context("publish complete generated output")?;
-    log::info!(
-        "Generated CLI content: {} owners, {cell_count} cells, {room_structures} shared room structures",
-        owners.len()
-    );
-    Ok(())
+    Ok(NavigationStats {
+        owners: owners.len(),
+        cells: cell_count,
+        room_structures,
+    })
 }
 
 fn generate_bootstrap(content: &ContentRepository, output: &Path) -> Result<()> {
@@ -135,6 +256,9 @@ fn generate_bootstrap(content: &ContentRepository, output: &Path) -> Result<()> 
     let mut writer = HbaStreamWriter::create(output)?;
     let mut entries = content.resource_index().iter().collect::<Vec<_>>();
     entries.sort_by(|a, b| (&a.namespace, a.file_id).cmp(&(&b.namespace, b.file_id)));
+    // Multi-mount sources (such as retail highres + base portal DATs) list shared keys once per
+    // mount; read_resource resolves mount precedence, so emit each key only once.
+    entries.dedup_by(|a, b| a.namespace == b.namespace && a.file_id == b.file_id);
     for entry in entries {
         let kind = DatFileType::from_namespaced_id(&entry.namespace, entry.file_id);
         let keep = manifest.should_keep_entry(&entry.namespace, entry.file_id, kind)
@@ -338,6 +462,119 @@ mod tests {
             fs::read(output.join("preserved")).unwrap(),
             b"existing output"
         );
+    }
+
+    #[test]
+    fn install_refuses_a_file_output_path() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let output = dir.path().join("not-a-dir");
+        fs::write(&output, b"existing file").unwrap();
+        let error = install(
+            &dir.path().join("missing-source.hba"),
+            &output,
+            ContentSelection::All,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("not a directory"), "{error}");
+        assert_eq!(fs::read(&output).unwrap(), b"existing file");
+    }
+
+    #[test]
+    fn install_does_not_create_output_directory_when_source_is_invalid() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let output = dir.path().join("new-content");
+        assert!(
+            install(
+                &dir.path().join("missing-source.hba"),
+                &output,
+                ContentSelection::All,
+            )
+            .is_err()
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn install_failure_leaves_existing_files_and_directory_clean() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let source = dir.path().join("empty.hba");
+        HbaStreamWriter::create(&source).unwrap().finish().unwrap();
+        let output = dir.path().join("content");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join(BOOTSTRAP_FILE), b"old bootstrap").unwrap();
+        fs::write(output.join(NAVIGATION_FILE), b"old navigation").unwrap();
+        fs::write(output.join("assets.hba"), b"untouched sibling").unwrap();
+
+        for selection in [
+            ContentSelection::All,
+            ContentSelection::Bootstrap,
+            ContentSelection::Navigation,
+        ] {
+            assert!(install(&source, &output, selection).is_err());
+        }
+
+        assert_eq!(
+            fs::read(output.join(BOOTSTRAP_FILE)).unwrap(),
+            b"old bootstrap"
+        );
+        assert_eq!(
+            fs::read(output.join(NAVIGATION_FILE)).unwrap(),
+            b"old navigation"
+        );
+        assert_eq!(
+            fs::read(output.join("assets.hba")).unwrap(),
+            b"untouched sibling"
+        );
+        // Staging tempdirs must be cleaned up on failure.
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn generate_bootstrap_deduplicates_multi_mount_keys() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let source_dir = dir.path().join("multi-mount");
+        fs::create_dir(&source_dir).unwrap();
+
+        // Higher-precedence archive has two namespaces; lower-precedence archive has one.
+        let mut wide = HbaStreamWriter::create(source_dir.join("wide.hba")).unwrap();
+        wide.add(
+            EOR_PORTAL_NAMESPACE,
+            0x1000_0001,
+            DatFileType::Clothing as u32,
+            b"wide-clothing".to_vec(),
+        )
+        .unwrap();
+        wide.add(
+            EOR_CELL_NAMESPACE,
+            0x0001_FFFF,
+            DatFileType::Landblock as u32,
+            b"landblock".to_vec(),
+        )
+        .unwrap();
+        wide.finish().unwrap();
+
+        let mut narrow = HbaStreamWriter::create(source_dir.join("narrow.hba")).unwrap();
+        narrow
+            .add(
+                EOR_PORTAL_NAMESPACE,
+                0x1000_0001,
+                DatFileType::Clothing as u32,
+                b"narrow-clothing".to_vec(),
+            )
+            .unwrap();
+        narrow.finish().unwrap();
+
+        let repo = open_source(&source_dir).unwrap();
+        let bootstrap = dir.path().join(BOOTSTRAP_FILE);
+        generate_bootstrap(&repo, &bootstrap).unwrap();
+
+        let written = ContentRepository::from_hba_path(&bootstrap).unwrap();
+        assert_eq!(written.resource_index().len(), 1);
+        let clothing = written
+            .read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, 0x1000_0001))
+            .unwrap();
+        assert_eq!(clothing.bytes, b"wide-clothing");
     }
 
     #[test]

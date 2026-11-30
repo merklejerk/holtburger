@@ -144,7 +144,8 @@ source inspection and restriction metadata. Source builds and
 release inputs must use matching navigation formats; a format change requires regenerating the
 content pair and selecting a fresh approved ZIP through the descriptor above.
 
-Generate and inspect locally when the data or format changes:
+Generate and inspect locally when the data or format changes (`--source` accepts a full HBA or a
+retail DAT directory):
 
 ```sh
 cargo run --locked --release -p holtburger-tools --bin cli-content -- generate \

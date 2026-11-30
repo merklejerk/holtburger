@@ -87,9 +87,27 @@ insufficient candidates may fall through; corrupt or unreadable content is repor
 The CLI requires `navigation.hnav` alongside `bootstrap.hba` (preferred when present) or
 `assets.hba`. The environment setting changes discovery only; it never overrides `--content`.
 
-Development runners default to ignored `local/content/`. Machine-local provisioning and
-archive-generation instructions belong in `local/AGENTS.md`, when available. For a manual
-PowerShell development launch, set absolute paths before running Cargo:
+Development runners default to ignored `local/content/`. Generate or update `bootstrap.hba` and
+`navigation.hnav` in place from either a retail DAT directory or a full HBA archive:
+
+```bash
+# Generate both bootstrap.hba and navigation.hnav into local/content/
+npm run tool:cli-content -- --release install --source /path/to/retail-dats-or-assets.hba
+
+# Rebuild only one archive (preserving the other and any sibling files)
+npm run tool:cli-content -- --release install --source /path/to/retail-dats-or-assets.hba --only bootstrap
+npm run tool:cli-content -- --release install --source /path/to/retail-dats-or-assets.hba --only navigation
+```
+
+Pass `--output DIR` to target a directory other than `local/content/`. If you have GitHub CLI
+configured and only need the repository's pinned prebuilt pair, you can fetch it instead:
+
+```bash
+npm run content:fetch -- /tmp/holtburger-cli-content
+cp /tmp/holtburger-cli-content/bootstrap.hba /tmp/holtburger-cli-content/navigation.hnav local/content/
+```
+
+For a manual PowerShell development launch, set absolute paths before running Cargo:
 
 ```powershell
 $env:HOLTBURGER_DEFAULT_CONTENT = Join-Path $PWD 'local/content'

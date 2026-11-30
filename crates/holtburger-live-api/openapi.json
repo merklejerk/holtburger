@@ -88,11 +88,11 @@
           }
         },
         "required": [
+          "contributedXp",
           "guid",
           "name",
-          "rank",
           "online",
-          "contributedXp"
+          "rank"
         ],
         "type": "object"
       },
@@ -155,11 +155,11 @@
           }
         },
         "required": [
+          "directVassals",
           "name",
           "rank",
-          "totalMembers",
           "totalDescendants",
-          "directVassals"
+          "totalMembers"
         ],
         "type": "object"
       },
@@ -194,8 +194,8 @@
           }
         },
         "required": [
-          "refreshing",
-          "canSwear"
+          "canSwear",
+          "refreshing"
         ],
         "type": "object"
       },
@@ -214,8 +214,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -249,9 +249,9 @@
               }
             },
             "required": [
+              "accepted",
               "kind",
-              "requestId",
-              "accepted"
+              "requestId"
             ],
             "type": "object"
           },
@@ -267,8 +267,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -284,8 +284,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -301,8 +301,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -318,8 +318,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -335,8 +335,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -352,8 +352,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -371,8 +371,8 @@
               }
             },
             "required": [
-              "kind",
-              "id"
+              "id",
+              "kind"
             ],
             "type": "object"
           },
@@ -391,9 +391,9 @@
               }
             },
             "required": [
-              "kind",
+              "changes",
               "character",
-              "changes"
+              "kind"
             ],
             "type": "object"
           },
@@ -451,8 +451,8 @@
             },
             "required": [
               "kind",
-              "target",
-              "profile"
+              "profile",
+              "target"
             ],
             "type": "object"
           },
@@ -503,9 +503,9 @@
               }
             },
             "required": [
+              "aim",
               "kind",
-              "spellId",
-              "aim"
+              "spellId"
             ],
             "type": "object"
           },
@@ -551,8 +551,8 @@
               }
             },
             "required": [
-              "kind",
-              "destination"
+              "destination",
+              "kind"
             ],
             "type": "object"
           },
@@ -573,8 +573,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -595,8 +595,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -612,8 +612,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -634,8 +634,8 @@
               }
             },
             "required": [
-              "kind",
               "book",
+              "kind",
               "pageIndex"
             ],
             "type": "object"
@@ -695,8 +695,8 @@
               }
             },
             "required": [
-              "kind",
-              "items"
+              "items",
+              "kind"
             ],
             "type": "object"
           },
@@ -725,8 +725,8 @@
               }
             },
             "required": [
-              "kind",
               "item",
+              "kind",
               "target"
             ],
             "type": "object"
@@ -746,8 +746,8 @@
               }
             },
             "required": [
-              "kind",
-              "bindings"
+              "bindings",
+              "kind"
             ],
             "type": "object"
           },
@@ -763,8 +763,8 @@
               }
             },
             "required": [
-              "kind",
-              "container"
+              "container",
+              "kind"
             ],
             "type": "object"
           },
@@ -780,8 +780,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -797,8 +797,8 @@
               }
             },
             "required": [
-              "kind",
-              "action"
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -863,8 +863,8 @@
               }
             },
             "required": [
-              "kind",
-              "goal"
+              "goal",
+              "kind"
             ],
             "type": "object"
           },
@@ -937,8 +937,8 @@
               }
             },
             "required": [
-              "kind",
-              "durationMs"
+              "durationMs",
+              "kind"
             ],
             "type": "object"
           },
@@ -955,8 +955,8 @@
               }
             },
             "required": [
-              "kind",
-              "heading"
+              "heading",
+              "kind"
             ],
             "type": "object"
           },
@@ -1153,8 +1153,8 @@
               }
             },
             "required": [
-              "kind",
-              "cue"
+              "cue",
+              "kind"
             ],
             "type": "object"
           }
@@ -1301,8 +1301,8 @@
             },
             "required": [
               "kind",
-              "source",
-              "message"
+              "message",
+              "source"
             ],
             "type": "object"
           },
@@ -1385,8 +1385,8 @@
               }
             },
             "required": [
-              "kind",
               "guid",
+              "kind",
               "name"
             ],
             "type": "object"
@@ -1402,8 +1402,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -1428,8 +1428,8 @@
             },
             "required": [
               "kind",
-              "upserted",
-              "removed"
+              "removed",
+              "upserted"
             ],
             "type": "object"
           },
@@ -1448,9 +1448,9 @@
               }
             },
             "required": [
-              "kind",
               "guid",
-              "healthFraction"
+              "healthFraction",
+              "kind"
             ],
             "type": "object"
           },
@@ -1487,9 +1487,9 @@
               }
             },
             "required": [
-              "kind",
-              "guid",
               "factsOnly",
+              "guid",
+              "kind",
               "status"
             ],
             "type": "object"
@@ -1521,8 +1521,8 @@
               }
             },
             "required": [
-              "kind",
-              "detail"
+              "detail",
+              "kind"
             ],
             "type": "object"
           },
@@ -1591,8 +1591,8 @@
             },
             "required": [
               "kind",
-              "sequence",
-              "outcome"
+              "outcome",
+              "sequence"
             ],
             "type": "object"
           },
@@ -1613,8 +1613,8 @@
             },
             "required": [
               "kind",
-              "sequence",
-              "outcome"
+              "outcome",
+              "sequence"
             ],
             "type": "object"
           },
@@ -1712,8 +1712,8 @@
               }
             },
             "required": [
-              "kind",
               "channel",
+              "kind",
               "message"
             ],
             "type": "object"
@@ -1733,8 +1733,8 @@
             },
             "required": [
               "kind",
-              "speaker",
-              "message"
+              "message",
+              "speaker"
             ],
             "type": "object"
           },
@@ -1755,10 +1755,10 @@
               }
             },
             "required": [
-              "kind",
               "channel",
-              "speaker",
-              "message"
+              "kind",
+              "message",
+              "speaker"
             ],
             "type": "object"
           },
@@ -1789,8 +1789,8 @@
               }
             },
             "required": [
-              "kind",
-              "finished"
+              "finished",
+              "kind"
             ],
             "type": "object"
           },
@@ -1805,8 +1805,8 @@
               }
             },
             "required": [
-              "kind",
-              "finished"
+              "finished",
+              "kind"
             ],
             "type": "object"
           },
@@ -1843,8 +1843,8 @@
               }
             },
             "required": [
-              "kind",
               "guid",
+              "kind",
               "position"
             ],
             "type": "object"
@@ -1950,10 +1950,10 @@
           }
         },
         "required": [
+          "event",
           "seq",
           "timestampMs",
-          "topic",
-          "event"
+          "topic"
         ],
         "type": "object"
       },
@@ -2049,15 +2049,15 @@
           }
         },
         "required": [
-          "apiVersion",
-          "client",
-          "capabilities",
-          "lifecycle",
-          "worldGeneration",
           "accountName",
+          "apiVersion",
           "automationPaused",
+          "capabilities",
+          "client",
           "entityCollisionEnabled",
-          "latestEventSeq"
+          "latestEventSeq",
+          "lifecycle",
+          "worldGeneration"
         ],
         "type": "object"
       },
@@ -2111,8 +2111,8 @@
               }
             },
             "required": [
-              "kind",
-              "items"
+              "items",
+              "kind"
             ],
             "type": "object"
           },
@@ -2507,8 +2507,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -2710,8 +2710,8 @@
               }
             },
             "required": [
-              "kind",
-              "id"
+              "id",
+              "kind"
             ],
             "type": "object"
           },
@@ -2778,8 +2778,8 @@
           }
         },
         "required": [
-          "guid",
           "factsOnly",
+          "guid",
           "status"
         ],
         "type": "object"
@@ -2840,8 +2840,8 @@
               }
             },
             "required": [
-              "kind",
               "height",
+              "kind",
               "power"
             ],
             "type": "object"
@@ -2862,9 +2862,9 @@
               }
             },
             "required": [
-              "kind",
+              "accuracy",
               "height",
-              "accuracy"
+              "kind"
             ],
             "type": "object"
           }
@@ -2913,8 +2913,8 @@
           }
         },
         "required": [
-          "status",
-          "slotsFreed"
+          "slotsFreed",
+          "status"
         ],
         "type": "object"
       },
@@ -3023,8 +3023,8 @@
           }
         },
         "required": [
-          "isOutdoor",
           "center",
+          "isOutdoor",
           "vertices"
         ],
         "type": "object"
@@ -3057,9 +3057,9 @@
         "required": [
           "cellId",
           "origin",
+          "portals",
           "seenOutside",
-          "visibleCells",
-          "portals"
+          "visibleCells"
         ],
         "type": "object"
       },
@@ -3147,9 +3147,9 @@
           }
         },
         "required": [
+          "options",
           "options1Mask",
-          "options2Mask",
-          "options"
+          "options2Mask"
         ],
         "type": "object"
       },
@@ -3197,8 +3197,8 @@
               }
             },
             "required": [
-              "kind",
-              "components"
+              "components",
+              "kind"
             ],
             "type": "object"
           },
@@ -3213,8 +3213,8 @@
               }
             },
             "required": [
-              "kind",
-              "detail"
+              "detail",
+              "kind"
             ],
             "type": "object"
           }
@@ -3326,8 +3326,8 @@
             },
             "required": [
               "kind",
-              "target",
-              "message"
+              "message",
+              "target"
             ],
             "type": "object"
           },
@@ -3345,8 +3345,8 @@
               }
             },
             "required": [
-              "kind",
               "channel",
+              "kind",
               "message"
             ],
             "type": "object"
@@ -3431,8 +3431,8 @@
               }
             },
             "required": [
-              "kind",
               "guid",
+              "kind",
               "name"
             ],
             "type": "object"
@@ -3468,10 +3468,10 @@
           }
         },
         "required": [
+          "deleteTime",
           "guid",
           "name",
-          "slot",
-          "deleteTime"
+          "slot"
         ],
         "type": "object"
       },
@@ -3511,8 +3511,8 @@
               }
             },
             "required": [
-              "kind",
               "error",
+              "kind",
               "ok"
             ],
             "type": "object"
@@ -3555,12 +3555,12 @@
               }
             },
             "required": [
-              "kind",
-              "defenderName",
-              "damageType",
-              "healthPercent",
+              "criticalHit",
               "damage",
-              "criticalHit"
+              "damageType",
+              "defenderName",
+              "healthPercent",
+              "kind"
             ],
             "type": "object"
           },
@@ -3593,13 +3593,13 @@
               }
             },
             "required": [
-              "kind",
               "attackerName",
-              "damageType",
-              "healthPercent",
+              "criticalHit",
               "damage",
               "damageLocation",
-              "criticalHit"
+              "damageType",
+              "healthPercent",
+              "kind"
             ],
             "type": "object"
           },
@@ -3614,8 +3614,8 @@
               }
             },
             "required": [
-              "kind",
-              "defenderName"
+              "defenderName",
+              "kind"
             ],
             "type": "object"
           },
@@ -3630,8 +3630,8 @@
               }
             },
             "required": [
-              "kind",
-              "attackerName"
+              "attackerName",
+              "kind"
             ],
             "type": "object"
           },
@@ -3646,8 +3646,8 @@
               }
             },
             "required": [
-              "kind",
-              "deathMessage"
+              "deathMessage",
+              "kind"
             ],
             "type": "object"
           },
@@ -3662,8 +3662,8 @@
               }
             },
             "required": [
-              "kind",
-              "deathMessage"
+              "deathMessage",
+              "kind"
             ],
             "type": "object"
           },
@@ -3684,10 +3684,10 @@
               }
             },
             "required": [
-              "kind",
               "deathMessage",
-              "victimId",
-              "killerId"
+              "killerId",
+              "kind",
+              "victimId"
             ],
             "type": "object"
           }
@@ -3706,8 +3706,8 @@
           }
         },
         "required": [
-          "mode",
-          "matched"
+          "matched",
+          "mode"
         ],
         "type": "object"
       },
@@ -3991,9 +3991,9 @@
         },
         "required": [
           "accepted",
+          "latestEventSeq",
           "settled",
-          "timedOut",
-          "latestEventSeq"
+          "timedOut"
         ],
         "type": "object"
       },
@@ -4106,8 +4106,8 @@
         },
         "required": [
           "character",
-          "targets",
-          "maxTarget"
+          "maxTarget",
+          "targets"
         ],
         "type": "object"
       },
@@ -4145,9 +4145,9 @@
           }
         },
         "required": [
-          "requestId",
           "confirmationType",
           "context",
+          "requestId",
           "text"
         ],
         "type": "object"
@@ -4297,8 +4297,8 @@
           }
         },
         "required": [
-          "summary",
-          "spellBook"
+          "spellBook",
+          "summary"
         ],
         "type": "object"
       },
@@ -4400,17 +4400,17 @@
           }
         },
         "required": [
-          "useCapability",
           "blocksMovement",
-          "ownedByPlayer",
+          "canOfferTrade",
           "canPickUp",
-          "worldContainerContent",
           "canReceiveGive",
           "canTrade",
-          "canOfferTrade",
-          "isHostile",
+          "corpseOpen",
           "isCorpse",
-          "corpseOpen"
+          "isHostile",
+          "ownedByPlayer",
+          "useCapability",
+          "worldContainerContent"
         ],
         "type": "object"
       },
@@ -4541,13 +4541,13 @@
           }
         },
         "required": [
-          "ints",
-          "int64s",
-          "floats",
           "bools",
-          "strings",
           "dids",
-          "iids"
+          "floats",
+          "iids",
+          "int64s",
+          "ints",
+          "strings"
         ],
         "type": "object"
       },
@@ -4644,12 +4644,12 @@
           }
         },
         "required": [
-          "guid",
-          "name",
           "category",
-          "isHostile",
+          "guid",
           "isDead",
+          "isHostile",
           "isVendor",
+          "name",
           "position"
         ],
         "type": "object"
@@ -4718,8 +4718,8 @@
           }
         },
         "required": [
-          "guid",
           "equipMask",
+          "guid",
           "slots"
         ],
         "type": "object"
@@ -4745,8 +4745,8 @@
           }
         },
         "required": [
-          "name",
-          "kind"
+          "kind",
+          "name"
         ],
         "type": "object"
       },
@@ -4971,15 +4971,15 @@
           }
         },
         "required": [
+          "currentHealth",
+          "currentMana",
+          "currentStamina",
           "guid",
-          "name",
           "level",
           "maxHealth",
-          "maxStamina",
           "maxMana",
-          "currentHealth",
-          "currentStamina",
-          "currentMana",
+          "maxStamina",
+          "name",
           "shareLoot"
         ],
         "type": "object"
@@ -5020,12 +5020,12 @@
           }
         },
         "required": [
-          "name",
-          "shareXp",
           "evenShare",
-          "open",
           "isLocked",
-          "members"
+          "members",
+          "name",
+          "open",
+          "shareXp"
         ],
         "type": "object"
       },
@@ -5078,8 +5078,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           }
@@ -5132,8 +5132,8 @@
               }
             },
             "required": [
-              "shape",
-              "position"
+              "position",
+              "shape"
             ],
             "type": "object"
           },
@@ -5152,8 +5152,8 @@
               }
             },
             "required": [
-              "shape",
-              "points"
+              "points",
+              "shape"
             ],
             "type": "object"
           },
@@ -5187,8 +5187,8 @@
               }
             },
             "required": [
-              "shape",
-              "guid"
+              "guid",
+              "shape"
             ],
             "type": "object"
           }
@@ -5237,8 +5237,8 @@
           }
         },
         "required": [
-          "id",
-          "geometry"
+          "geometry",
+          "id"
         ],
         "type": "object"
       },
@@ -5317,10 +5317,10 @@
           }
         },
         "required": [
-          "lat",
-          "lon",
           "coords",
           "label",
+          "lat",
+          "lon",
           "position"
         ],
         "type": "object"
@@ -5371,9 +5371,9 @@
           }
         },
         "required": [
+          "container",
           "guid",
-          "name",
-          "container"
+          "name"
         ],
         "type": "object"
       },
@@ -5426,10 +5426,10 @@
           }
         },
         "required": [
+          "category",
+          "container",
           "guid",
           "name",
-          "container",
-          "category",
           "useCapability"
         ],
         "type": "object"
@@ -5543,8 +5543,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -5573,8 +5573,8 @@
               }
             },
             "required": [
-              "kind",
-              "amount"
+              "amount",
+              "kind"
             ],
             "type": "object"
           },
@@ -5590,8 +5590,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -5616,8 +5616,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -5633,8 +5633,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -5686,8 +5686,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           }
@@ -5870,8 +5870,8 @@
           }
         },
         "required": [
-          "sequence",
-          "completion"
+          "completion",
+          "sequence"
         ],
         "type": "object"
       },
@@ -5964,8 +5964,8 @@
           }
         },
         "required": [
-          "reachable",
-          "attempts"
+          "attempts",
+          "reachable"
         ],
         "type": "object"
       },
@@ -6047,9 +6047,9 @@
               }
             },
             "required": [
+              "characters",
               "kind",
-              "maxSlots",
-              "characters"
+              "maxSlots"
             ],
             "type": "object"
           },
@@ -6064,8 +6064,8 @@
               }
             },
             "required": [
-              "kind",
-              "characterGuid"
+              "characterGuid",
+              "kind"
             ],
             "type": "object"
           },
@@ -6085,9 +6085,9 @@
               }
             },
             "required": [
+              "cause",
               "kind",
-              "worldGeneration",
-              "cause"
+              "worldGeneration"
             ],
             "type": "object"
           },
@@ -6207,8 +6207,8 @@
               }
             },
             "required": [
-              "kind",
-              "destination"
+              "destination",
+              "kind"
             ],
             "type": "object"
           },
@@ -6288,8 +6288,8 @@
               }
             },
             "required": [
-              "kind",
-              "heading"
+              "heading",
+              "kind"
             ],
             "type": "object"
           },
@@ -6341,8 +6341,8 @@
         },
         "required": [
           "correlationId",
-          "origin",
           "goal",
+          "origin",
           "settled"
         ],
         "type": "object"
@@ -6442,10 +6442,10 @@
           }
         },
         "required": [
+          "details",
           "guid",
-          "name",
           "kind",
-          "details"
+          "name"
         ],
         "type": "object"
       },
@@ -6474,8 +6474,8 @@
           }
         },
         "required": [
-          "position",
           "outdoorCoords",
+          "position",
           "terrainResident"
         ],
         "type": "object"
@@ -6504,10 +6504,10 @@
           }
         },
         "required": [
-          "lat",
-          "lon",
           "alt",
-          "label"
+          "label",
+          "lat",
+          "lon"
         ],
         "type": "object"
       },
@@ -6564,8 +6564,8 @@
               }
             },
             "required": [
-              "kind",
-              "count"
+              "count",
+              "kind"
             ],
             "type": "object"
           },
@@ -6662,8 +6662,8 @@
           }
         },
         "required": [
-          "hit",
           "anchor",
+          "hit",
           "uncovered"
         ],
         "type": "object"
@@ -6782,9 +6782,9 @@
           }
         },
         "required": [
+          "container",
           "guid",
-          "name",
-          "container"
+          "name"
         ],
         "type": "object"
       },
@@ -6817,9 +6817,9 @@
               }
             },
             "required": [
+              "bags",
               "kind",
-              "tool",
-              "bags"
+              "tool"
             ],
             "type": "object"
           },
@@ -6840,9 +6840,9 @@
               }
             },
             "required": [
+              "items",
               "kind",
-              "tool",
-              "items"
+              "tool"
             ],
             "type": "object"
           },
@@ -6917,8 +6917,8 @@
               }
             },
             "required": [
-              "kind",
-              "evaluation"
+              "evaluation",
+              "kind"
             ],
             "type": "object"
           },
@@ -7135,15 +7135,15 @@
           }
         },
         "required": [
+          "airborne",
+          "combatMode",
           "guid",
           "health",
           "healthMax",
-          "stamina",
-          "staminaMax",
           "mana",
           "manaMax",
-          "combatMode",
-          "airborne"
+          "stamina",
+          "staminaMax"
         ],
         "type": "object"
       },
@@ -7171,11 +7171,11 @@
           }
         },
         "required": [
+          "description",
           "id",
           "name",
-          "description",
-          "trainedCost",
-          "specializedCost"
+          "specializedCost",
+          "trainedCost"
         ],
         "type": "object"
       },
@@ -7472,20 +7472,20 @@
           }
         },
         "required": [
-          "id",
-          "name",
-          "description",
-          "school",
-          "iconId",
-          "category",
-          "bitfield",
-          "isBeneficial",
-          "castingRoute",
           "baseMana",
           "baseRangeConstant",
           "baseRangeMod",
+          "bitfield",
+          "castingRoute",
+          "category",
+          "components",
+          "description",
+          "iconId",
+          "id",
+          "isBeneficial",
+          "name",
           "power",
-          "components"
+          "school"
         ],
         "type": "object"
       },
@@ -7533,8 +7533,8 @@
               }
             },
             "required": [
-              "kind",
-              "components"
+              "components",
+              "kind"
             ],
             "type": "object"
           },
@@ -7549,8 +7549,8 @@
               }
             },
             "required": [
-              "kind",
-              "detail"
+              "detail",
+              "kind"
             ],
             "type": "object"
           }
@@ -7661,9 +7661,9 @@
               }
             },
             "required": [
+              "formula",
               "kind",
               "rangeMetres",
-              "formula",
               "readiness"
             ],
             "type": "object"
@@ -7790,8 +7790,8 @@
           }
         },
         "required": [
-          "blocked",
           "anchor",
+          "blocked",
           "fraction",
           "point",
           "uncovered"
@@ -7821,10 +7821,10 @@
           }
         },
         "required": [
-          "guid",
-          "name",
           "account",
-          "coverage"
+          "coverage",
+          "guid",
+          "name"
         ],
         "type": "object"
       },
@@ -7857,8 +7857,8 @@
               }
             },
             "required": [
-              "kind",
-              "guid"
+              "guid",
+              "kind"
             ],
             "type": "object"
           }
@@ -7875,8 +7875,8 @@
           }
         },
         "required": [
-          "name",
-          "coverage"
+          "coverage",
+          "name"
         ],
         "type": "object"
       },
@@ -7971,9 +7971,9 @@
           }
         },
         "required": [
+          "matchedTarget",
           "origin",
-          "outcome",
-          "matchedTarget"
+          "outcome"
         ],
         "type": "object"
       },
@@ -8012,8 +8012,8 @@
         },
         "required": [
           "correlationId",
-          "target",
-          "power"
+          "power",
+          "target"
         ],
         "type": "object"
       },
@@ -8084,10 +8084,10 @@
               }
             },
             "required": [
+              "items",
               "kind",
               "partner",
-              "revision",
-              "items"
+              "revision"
             ],
             "type": "object"
           },
@@ -8194,11 +8194,11 @@
           }
         },
         "required": [
-          "revision",
           "initiatorGuid",
           "partnerGuid",
-          "selfSide",
-          "partnerSide"
+          "partnerSide",
+          "revision",
+          "selfSide"
         ],
         "type": "object"
       },
@@ -8219,8 +8219,8 @@
           }
         },
         "required": [
-          "guid",
           "accepted",
+          "guid",
           "items"
         ],
         "type": "object"
@@ -8316,10 +8316,10 @@
           }
         },
         "required": [
-          "wcid",
-          "name",
           "current",
-          "projected"
+          "name",
+          "projected",
+          "wcid"
         ],
         "type": "object"
       },
@@ -8349,10 +8349,10 @@
           }
         },
         "required": [
+          "affordable",
           "buys",
-          "sells",
           "currencies",
-          "affordable"
+          "sells"
         ],
         "type": "object"
       },
@@ -8407,9 +8407,9 @@
           }
         },
         "required": [
+          "budgetReached",
           "draft",
-          "shortfalls",
-          "budgetReached"
+          "shortfalls"
         ],
         "type": "object"
       },
@@ -8469,12 +8469,12 @@
           }
         },
         "required": [
+          "category",
           "guid",
           "name",
-          "wcid",
-          "category",
+          "stackCount",
           "value",
-          "stackCount"
+          "wcid"
         ],
         "type": "object"
       },
@@ -8504,8 +8504,8 @@
           }
         },
         "required": [
-          "item",
           "amount",
+          "item",
           "total"
         ],
         "type": "object"
@@ -8522,8 +8522,8 @@
           }
         },
         "required": [
-          "item",
-          "amount"
+          "amount",
+          "item"
         ],
         "type": "object"
       },
@@ -8590,9 +8590,9 @@
           }
         },
         "required": [
+          "outcome",
           "sequence",
-          "vendor",
-          "outcome"
+          "vendor"
         ],
         "type": "object"
       },
@@ -8626,8 +8626,8 @@
             },
             "required": [
               "kind",
-              "phase",
-              "message"
+              "message",
+              "phase"
             ],
             "type": "object"
           }
@@ -8669,10 +8669,10 @@
           }
         },
         "required": [
+          "outcome",
           "sequence",
-          "vendor",
           "sold",
-          "outcome"
+          "vendor"
         ],
         "type": "object"
       },
@@ -8767,15 +8767,15 @@
           }
         },
         "required": [
-          "vendorGuid",
-          "buyMultiplier",
-          "sellMultiplier",
-          "merchandiseItemTypes",
-          "valueLimits",
-          "alternateCurrencyWcid",
           "alternateCurrencyAmount",
           "alternateCurrencyName",
-          "items"
+          "alternateCurrencyWcid",
+          "buyMultiplier",
+          "items",
+          "merchandiseItemTypes",
+          "sellMultiplier",
+          "valueLimits",
+          "vendorGuid"
         ],
         "type": "object"
       },
@@ -8890,17 +8890,17 @@
           }
         },
         "required": [
+          "damage",
+          "damageMod",
           "damageType",
           "damageTypes",
-          "weaponTime",
-          "weaponSkill",
-          "damage",
           "damageVariance",
-          "damageMod",
-          "weaponLength",
           "maxVelocity",
+          "maxVelocityEstimated",
+          "weaponLength",
           "weaponOffense",
-          "maxVelocityEstimated"
+          "weaponSkill",
+          "weaponTime"
         ],
         "type": "object"
       },
@@ -8954,9 +8954,9 @@
           }
         },
         "required": [
-          "landblockId",
+          "cells",
           "isOutdoor",
-          "cells"
+          "landblockId"
         ],
         "type": "object"
       },
@@ -8983,8 +8983,8 @@
           }
         },
         "required": [
-          "landblockId",
-          "coords"
+          "coords",
+          "landblockId"
         ],
         "type": "object"
       },
@@ -9007,8 +9007,8 @@
               }
             },
             "required": [
-              "kind",
               "id",
+              "kind",
               "query"
             ],
             "type": "object"
@@ -9029,8 +9029,8 @@
               }
             },
             "required": [
-              "kind",
               "id",
+              "kind",
               "preview"
             ],
             "type": "object"
@@ -9062,9 +9062,9 @@
               }
             },
             "required": [
-              "kind",
+              "command",
               "id",
-              "command"
+              "kind"
             ],
             "type": "object"
           },
@@ -9110,8 +9110,8 @@
               }
             },
             "required": [
-              "kind",
-              "id"
+              "id",
+              "kind"
             ],
             "type": "object"
           }
@@ -9135,8 +9135,8 @@
               "result": true
             },
             "required": [
-              "kind",
               "id",
+              "kind",
               "result"
             ],
             "type": "object"
@@ -9157,9 +9157,9 @@
               }
             },
             "required": [
-              "kind",
+              "error",
               "id",
-              "error"
+              "kind"
             ],
             "type": "object"
           },
@@ -9174,8 +9174,8 @@
               }
             },
             "required": [
-              "kind",
-              "envelope"
+              "envelope",
+              "kind"
             ],
             "type": "object"
           },

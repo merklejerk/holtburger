@@ -2886,8 +2886,22 @@ fn openapi_snapshot_is_up_to_date() {
             path.display()
         )
     });
-    assert_eq!(
-        existing, generated,
-        "crates/holtburger-live-api/openapi.json is out of date; run `npm run generate:live-api-docs`"
-    );
+    if existing != generated {
+        let first_diff = existing
+            .lines()
+            .zip(generated.lines())
+            .enumerate()
+            .find(|(_, (a, b))| a != b)
+            .map(|(idx, (a, b))| format!("line {}: existing={a:?}, generated={b:?}", idx + 1))
+            .unwrap_or_else(|| {
+                format!(
+                    "line count differs: existing={}, generated={}",
+                    existing.lines().count(),
+                    generated.lines().count()
+                )
+            });
+        panic!(
+            "crates/holtburger-live-api/openapi.json is out of date ({first_diff}); run `npm run generate:live-api-docs`"
+        );
+    }
 }

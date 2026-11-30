@@ -282,13 +282,58 @@ pub fn build_openapi() -> OpenApi {
 }
 
 /// Renders the authoritative OpenAPI 3.1 contract as deterministic pretty-printed JSON.
+///
+/// Object keys are explicitly sorted so output stays identical whether or not another workspace
+/// crate enables `serde_json/preserve_order` during Cargo feature unification.
 pub fn render_openapi_json() -> String {
     let api = build_openapi();
-    let value = serde_json::to_value(&api).expect("OpenAPI spec serializes to JSON value");
+    let value = canonicalize_json_value(
+        serde_json::to_value(&api).expect("OpenAPI spec serializes to JSON value"),
+    );
     let mut json =
         serde_json::to_string_pretty(&value).expect("OpenAPI JSON value serializes to string");
     json.push('\n');
     json
+}
+
+fn canonicalize_json_value(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let sorted: std::collections::BTreeMap<String, serde_json::Value> = map
+                .into_iter()
+                .map(|(k, v)| {
+                    let v = canonicalize_json_value(v);
+                    let v = match (k.as_str(), v) {
+                        // `aide` / `schemars` populate `parameters` and `required` by iterating
+                        // `serde_json::Map`, whose order flips under `serde_json/preserve_order`.
+                        ("parameters", serde_json::Value::Array(mut items)) => {
+                            fn param_key(v: &serde_json::Value) -> (&str, &str) {
+                                (
+                                    v.get("in").and_then(|s| s.as_str()).unwrap_or(""),
+                                    v.get("name").and_then(|s| s.as_str()).unwrap_or(""),
+                                )
+                            }
+                            items.sort_by(|a, b| param_key(a).cmp(&param_key(b)));
+                            serde_json::Value::Array(items)
+                        }
+                        ("required", serde_json::Value::Array(mut items))
+                            if items.iter().all(|v| v.is_string()) =>
+                        {
+                            items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                            serde_json::Value::Array(items)
+                        }
+                        (_, other) => other,
+                    };
+                    (k, v)
+                })
+                .collect();
+            serde_json::Value::Object(sorted.into_iter().collect())
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(canonicalize_json_value).collect())
+        }
+        other => other,
+    }
 }
 
 fn build_api_router_with_openapi() -> (axum::Router<ServerState>, OpenApi) {

@@ -2,7 +2,9 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## In this beta
 
-- **Both clients:** Chat input history no longer stores consecutive duplicate entries, so repeating a message does not clutter Up-arrow recall.
+- **3D client:** The rear-follow camera now recenters consistently during all kinds of movement, including steered, server-directed and targeted-jump movement.
+- **Both clients:** The live API now has expanded typed contracts, spatial queries, a jump solver and updated reference documentation for tools and scripts.
+- **Terminal client:** Content setup instructions now cover generating game data from retail DAT files.
 
 ## Known issues
 

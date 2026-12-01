@@ -175,6 +175,18 @@ impl ServerDirectedMotionState {
             ServerDirectedMotionKind::MoveTo(_) | ServerDirectedMotionKind::TurnTo(_) => None,
         }
     }
+
+    /// Fixed target position carried by an admitted position move, including object-lookup
+    /// fallbacks.
+    pub const fn target_position(self) -> Option<WorldPosition> {
+        match self.kind {
+            ServerDirectedMotionKind::MoveTo(MoveToState {
+                target: MoveToTarget::Position(pose),
+                ..
+            }) => Some(pose),
+            ServerDirectedMotionKind::MoveTo(_) | ServerDirectedMotionKind::TurnTo(_) => None,
+        }
+    }
 }
 
 /// Why a retained directive could no longer execute.
@@ -489,7 +501,20 @@ fn resolve_move_to(
     object_target: Option<ServerDirectedTarget>,
 ) -> ServerDirectedMotionResolution {
     let (target_pose, distance) = match state.target {
-        MoveToTarget::Position(pose) => (pose, Some(current_pose.distance_to(&pose))),
+        MoveToTarget::Position(pose) => {
+            // Retail position approach also applies `UseSpheres` against a zero-radius,
+            // zero-height target cylinder so zero-distance moves (such as portal entry) complete
+            // when the actor's cylinder overlaps the authored point. Fall back to origin distance
+            // when cylinder geometry is unavailable for this actor.
+            let distance = if state.params.flags & USE_SPHERES != 0 {
+                object_target
+                    .and_then(|target| target.cylinder_distance)
+                    .unwrap_or_else(|| current_pose.distance_to(&pose))
+            } else {
+                current_pose.distance_to(&pose)
+            };
+            (pose, Some(distance))
+        }
         MoveToTarget::Object { guid } => {
             let Some(target) = object_target else {
                 return ServerDirectedMotionResolution::Failed(
@@ -1764,5 +1789,74 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn move_to_position_with_use_spheres_completes_within_actor_cylinder() {
+        let mut params = move_params(CAN_WALK | MOVE_TOWARDS | USE_SPHERES);
+        params.distance_to_object = scalar(0.0);
+        let target_pose = WorldPosition {
+            landblock_id: Guid(0x0007_0124),
+            coords: holtburger_common::Vector3::new(4.0, 0.0, -0.063),
+            rotation: Quaternion::identity(),
+        };
+        let heading_deg = WorldPosition {
+            landblock_id: target_pose.landblock_id,
+            ..WorldPosition::default()
+        }
+        .heading_to(&target_pose)
+        .to_degrees();
+        let start = WorldPosition {
+            landblock_id: target_pose.landblock_id,
+            coords: holtburger_common::Vector3::zero(),
+            rotation: Quaternion::from_heading(heading_deg.to_radians()),
+        };
+        let directive = EntityMotionDirective::MoveToPosition {
+            admission: admission(),
+            target: OrderedMotionPosition {
+                cell_id: target_pose.landblock_id,
+                x: scalar(target_pose.coords.x),
+                y: scalar(target_pose.coords.y),
+                z: scalar(target_pose.coords.z),
+            },
+            params,
+            run_rate: scalar(0.0),
+        };
+        let state = begin_server_directed_motion(directive, start, None);
+        let far_target = ServerDirectedTarget::new(target_pose, Some(3.75)).unwrap();
+        let ServerDirectedMotionResolution::Active(moving) = resolve_server_directed_motion(
+            state,
+            steady(),
+            start,
+            DirectedMotionSupport::PositionOnly,
+            Some(far_target),
+        ) else {
+            panic!("distant UseSpheres MoveToPosition should stay active");
+        };
+        assert_eq!(
+            moving.order.forward,
+            Some((MotionCommand::WALK_FORWARD, 1.0))
+        );
+
+        // Standing directly above the subfloor target point has nonzero 3D point distance,
+        // but negative cylinder separation once the actor cylinder overlaps the target point.
+        let arrived = WorldPosition {
+            landblock_id: Guid(0x0007_0124),
+            coords: holtburger_common::Vector3::new(3.9, 0.0, 0.0065),
+            rotation: Quaternion::from_heading(90.0_f32.to_radians()),
+        };
+        let overlapping = ServerDirectedTarget::new(target_pose, Some(-0.12)).unwrap();
+        assert_eq!(
+            resolve_server_directed_motion(
+                moving.state,
+                steady(),
+                arrived,
+                DirectedMotionSupport::PositionOnly,
+                Some(overlapping),
+            ),
+            ServerDirectedMotionResolution::Complete {
+                sticky_target: None
+            },
+        );
     }
 }

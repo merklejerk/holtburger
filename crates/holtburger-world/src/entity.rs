@@ -357,6 +357,16 @@ impl EntityMotionDirective {
             Self::MoveToPosition { .. } | Self::TurnToHeading { .. } => None,
         }
     }
+
+    /// Fixed world target carried by position-target directives.
+    pub fn target_position(self) -> Option<WorldPosition> {
+        match self {
+            Self::MoveToPosition { target, .. } => Some(target.world_position()),
+            Self::MoveToObject { .. } | Self::TurnToHeading { .. } | Self::TurnToObject { .. } => {
+                None
+            }
+        }
+    }
 }
 
 impl EntityMotionSnapshot {

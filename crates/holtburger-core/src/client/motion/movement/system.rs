@@ -1242,9 +1242,7 @@ impl MovementSystem {
                 .player_entity()
                 .and_then(|entity| entity.network_motion.snapshot());
             let steady_order = snapshot.map(MotionOrder::from_snapshot).unwrap_or_default();
-            let target = state
-                .target_guid()
-                .and_then(|target| world.server_directed_target(guid, target));
+            let target = world.server_directed_target_for_state(guid, state);
             let contact = world
                 .player_entity()
                 .ok_or_else(|| anyhow::anyhow!("server-directed player entity is unavailable"))?

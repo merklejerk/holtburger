@@ -895,8 +895,7 @@ impl WorldState {
             contact: entity.motion_contact(body.map_or(ContactState::Unknown, |body| body.contact)),
             target: snapshot
                 .directive
-                .and_then(|directive| directive.target_guid())
-                .and_then(|target| self.server_directed_target(guid, target)),
+                .and_then(|directive| self.server_directed_target_for_directive(guid, directive)),
             frame_policy: body.map_or(RemoteFramePolicy::Body, SpatialBody::remote_frame_policy),
             omega: body.map_or(entity.omega, |body| body.nominal.omega),
         })
@@ -1246,8 +1245,7 @@ impl WorldState {
         let pose = body.map_or(entity.position, |body| body.pose);
         let target = snapshot
             .directive
-            .and_then(|directive| directive.target_guid())
-            .and_then(|target| self.server_directed_target(guid, target));
+            .and_then(|directive| self.server_directed_target_for_directive(guid, directive));
         let Some(table) = self
             .motion_sequences
             .table(motion_table_id_for_source(source))
@@ -1312,6 +1310,58 @@ impl WorldState {
                 super::world_container::cylinder_distance_between(actor, (pose, target_dimensions))
             });
         ServerDirectedTarget::new(pose, distance)
+    }
+
+    /// Samples retail cylinder separation from `actor` to a fixed world position (`MoveToPosition`),
+    /// treating the target point as a zero-radius, zero-height cylinder when `UseSpheres` is set.
+    fn server_directed_position_target(
+        &self,
+        actor: Guid,
+        pose: holtburger_common::position::WorldPosition,
+    ) -> Option<ServerDirectedTarget> {
+        let distance = self.interaction_cylinder(actor).map(|actor| {
+            super::world_container::cylinder_distance_between(
+                actor,
+                (
+                    pose,
+                    holtburger_content::SetupDimensions {
+                        radius: 0.0,
+                        height: 0.0,
+                    },
+                ),
+            )
+        });
+        ServerDirectedTarget::new(pose, distance)
+    }
+
+    /// Resolves either the object or fixed-position cylinder sample for a server directive.
+    pub fn server_directed_target_for_directive(
+        &self,
+        actor: Guid,
+        directive: crate::entity::EntityMotionDirective,
+    ) -> Option<ServerDirectedTarget> {
+        if let Some(target) = directive.target_guid() {
+            self.server_directed_target(actor, target)
+        } else if let Some(pose) = directive.target_position() {
+            self.server_directed_position_target(actor, pose)
+        } else {
+            None
+        }
+    }
+
+    /// Resolves either the object or fixed-position cylinder sample for an admitted directed motion.
+    pub fn server_directed_target_for_state(
+        &self,
+        actor: Guid,
+        state: crate::motion::ServerDirectedMotionState,
+    ) -> Option<ServerDirectedTarget> {
+        if let Some(target) = state.target_guid() {
+            self.server_directed_target(actor, target)
+        } else if let Some(pose) = state.target_position() {
+            self.server_directed_position_target(actor, pose)
+        } else {
+            None
+        }
     }
 
     /// Resolves the motion table every playback and presentation consumer must use for an entity.

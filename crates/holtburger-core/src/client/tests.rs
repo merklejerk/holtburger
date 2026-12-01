@@ -828,14 +828,7 @@ fn seed_test_jump_authority(client: &mut ClientRuntime) {
     );
 }
 
-async fn receive_matching_cast_turn(client: &mut ClientRuntime) {
-    let before_motion = client
-        .world
-        .motion_runtimes
-        .motion_playback(client.world.player.guid);
-    let before_pose = client.world.local_player_runtime_pose();
-    let before_snapshot = client.world.player_entity().unwrap().network_motion;
-    let was_manual = client.movement.has_active_manual_drive();
+async fn send_matching_cast_turn(client: &mut ClientRuntime) -> u16 {
     let sequence = client.world.player.server_control_sequence.wrapping_add(1);
     let packet = GameMessage::UpdateMotion(Box::new(MovementEventData {
         guid: client.world.player.guid,
@@ -859,6 +852,18 @@ async fn receive_matching_cast_turn(client: &mut ClientRuntime) {
     let mut bytes = Vec::new();
     packet.pack(&mut bytes);
     client.handle_message(&bytes).await.unwrap();
+    sequence
+}
+
+async fn receive_matching_cast_turn(client: &mut ClientRuntime) {
+    let before_motion = client
+        .world
+        .motion_runtimes
+        .motion_playback(client.world.player.guid);
+    let before_pose = client.world.local_player_runtime_pose();
+    let before_snapshot = client.world.player_entity().unwrap().network_motion;
+    let was_manual = client.movement.has_active_manual_drive();
+    let sequence = send_matching_cast_turn(client).await;
     assert_eq!(client.world.player.server_control_sequence, sequence);
     assert_eq!(
         client
@@ -1306,7 +1311,11 @@ async fn manual_movement_preserves_windup_and_applies_one_locomotion_and_stop_di
     assert!(client.arm_busy_operation(PendingOperation::SpellCast {
         target: Some(CAST_TURN_TARGET)
     }));
-    receive_matching_cast_turn(&mut client).await;
+    // Stationary, grounded spell casts retain retail TurnToObject so the caster turns smoothly
+    // toward the target; moving/manual/airborne casts below still suppress it.
+    let stationary_seq = send_matching_cast_turn(&mut client).await;
+    assert_eq!(client.world.player.server_control_sequence, stationary_seq);
+    assert!(client.movement.has_server_controlled_motion());
     let message = update_motion_packet(
         guid,
         client.world.player.movement_sequence.wrapping_add(1),

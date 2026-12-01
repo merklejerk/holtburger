@@ -179,18 +179,12 @@ fn is_indoor_cell(landblock_id: Guid) -> bool {
     low >= 0x0100 && low != 0xffff
 }
 
-/// Resolves a navigation step against resident cell volumes:
-/// - Prefers `target_hint` over `committed` on overlapping cell boundaries.
-/// - Enters an indoor target cell once XY enters its horizontal footprint even if linear 3D
-///   interpolation is still slightly below the indoor floor plane.
-fn resolve_navigation_placement(
-    scene: &CollisionScene,
+fn select_point_placement(
+    placement: PointPlacement,
     committed: WorldPosition,
-    next: WorldPosition,
     target_hint: Option<WorldPosition>,
-) -> Result<NavigationPlacementResolution> {
-    let initial = scene.point_placement(next)?;
-    let (resolved, was_outside) = match initial {
+) -> (Option<WorldPosition>, bool) {
+    match placement {
         PointPlacement::Unique(pose) => (Some(pose), false),
         PointPlacement::Overlapping { candidates } => (
             target_hint
@@ -209,7 +203,24 @@ fn resolve_navigation_placement(
         ),
         PointPlacement::Outside => (None, true),
         PointPlacement::Unavailable { .. } => (None, false),
-    };
+    }
+}
+
+/// Resolves a navigation step against resident cell volumes:
+/// - Prefers `target_hint` over `committed` on overlapping cell boundaries.
+/// - Enters an indoor target cell once XY enters its horizontal footprint even if linear 3D
+///   interpolation is still slightly below the indoor floor plane.
+/// - Retains the committed indoor elevation when linear 3D interpolation toward a slightly
+///   sunk or elevated indoor target (e.g. a portal authored below the floor plane) exits the
+///   containing cell volume before horizontal travel finishes.
+fn resolve_navigation_placement(
+    scene: &CollisionScene,
+    committed: WorldPosition,
+    next: WorldPosition,
+    target_hint: Option<WorldPosition>,
+) -> Result<NavigationPlacementResolution> {
+    let (resolved, was_outside) =
+        select_point_placement(scene.point_placement(next)?, committed, target_hint);
 
     // When approaching an indoor cell from outdoors (or across an elevation step), linear 3D
     // interpolation often stops below the room's floor plane and falls back to an outdoor cell
@@ -220,6 +231,36 @@ fn resolve_navigation_placement(
         && let Some(indoor) = probe_indoor_target_entry(scene, next, target)?
     {
         Some(indoor)
+    } else {
+        resolved
+    };
+
+    // Indoor targets (notably portals) are frequently authored slightly below the EnvCell floor
+    // plane (e.g. z = -0.063 on a z = 0.0 floor). Linear 3D interpolation dips below the floor
+    // plane on the first step and either leaves the dungeon volume (`Outside`) or drops into the
+    // outdoor terrain beneath a building. Keep advancing horizontally at the committed elevation
+    // while that horizontal step remains inside a valid containing cell.
+    let moved_horizontally =
+        next.coords.x != committed.coords.x || next.coords.y != committed.coords.y;
+    let fell_out_of_indoor_domain = is_indoor_cell(committed.landblock_id)
+        && target_hint.is_some_and(|target| is_indoor_cell(target.landblock_id))
+        && resolved.is_none_or(|pose| !is_indoor_cell(pose.landblock_id));
+    let resolved = if moved_horizontally
+        && next.coords.z != committed.coords.z
+        && ((resolved.is_none() && was_outside) || fell_out_of_indoor_domain)
+    {
+        let horizontal = WorldPosition {
+            coords: Vector3::new(next.coords.x, next.coords.y, committed.coords.z),
+            ..next
+        };
+        let (fallback, _) =
+            select_point_placement(scene.point_placement(horizontal)?, committed, target_hint);
+        match fallback {
+            Some(pose) if !fell_out_of_indoor_domain || is_indoor_cell(pose.landblock_id) => {
+                Some(pose)
+            }
+            _ => resolved,
+        }
     } else {
         resolved
     };

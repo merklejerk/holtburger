@@ -800,3 +800,190 @@ fn elevated_outdoor_balcony_arrival_retains_elevation_on_idle_stop_tick() {
         settled.coords.z
     );
 }
+
+#[test]
+fn indoor_move_to_position_toward_subfloor_portal_completes_on_floor_plane() {
+    use crate::client::movement::MovementSystem;
+    use crate::client::movement_types::ClientMovementPolicy;
+    use holtburger_common::properties::{
+        ItemType, PropertyDataId, PropertyInt, WorldObjectPropertyAccessorsMut,
+    };
+    use holtburger_content::{SetupDimensionCatalog, SetupDimensions};
+    use holtburger_world::WorldState;
+    use holtburger_world::entity::{
+        EntityMotionAdmission, EntityMotionDirective, EntityMoveToParameters,
+        OrderedMotionPosition, OrderedMotionScalar,
+    };
+    use holtburger_world::motion::{MotionCommand, begin_server_directed_motion};
+    use holtburger_world::state::motion_resolution::test_support::{
+        FixtureCycle, explicit_motion_catalog,
+    };
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let cell_a = 0x0007_0131u32;
+    let cell_b = 0x0007_0124u32;
+    let owner = (cell_a & 0xffff_0000) | 0xffff;
+    let make_room = |cell: u32, min_x: f32, max_x: f32| CellVolume {
+        visibility: holtburger_content::CellVisibility {
+            visible_cell_selectors: Vec::new(),
+            seen_outside: false,
+        },
+        cell_selector: cell as u16,
+        placement: LandblockPlacement {
+            origin: Vector3::zero(),
+            orientation: Quaternion::identity(),
+        },
+        planes: vec![
+            Plane {
+                normal: Vector3::new(1.0, 0.0, 0.0),
+                d: -min_x,
+            },
+            Plane {
+                normal: Vector3::new(-1.0, 0.0, 0.0),
+                d: max_x,
+            },
+            Plane {
+                normal: Vector3::new(0.0, 1.0, 0.0),
+                d: 5.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, -1.0, 0.0),
+                d: 5.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                d: 0.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, 0.0, -1.0),
+                d: 4.0,
+            },
+        ],
+        portals: Vec::new(),
+    };
+    let mut collision = CollisionScene::new();
+    collision
+        .insert(LandblockCollisionAsset {
+            landblock_id: owner,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                Vec::new(),
+                vec![make_room(cell_a, 0.0, 2.5), make_room(cell_b, 2.5, 6.0)],
+            ),
+        })
+        .unwrap();
+
+    let guid = Guid(0x5000_0013);
+    let setup_id = 0x0200_0001u32;
+    let motion_table = 0x0900_0001u32;
+    // Portal authored 6.3cm below the indoor floor plane in the adjacent room.
+    let portal_target = WorldPosition {
+        landblock_id: Guid(cell_b),
+        coords: Vector3::new(4.5, 0.0, -0.063),
+        rotation: Quaternion::identity(),
+    };
+    let mut start = WorldPosition {
+        landblock_id: Guid(cell_a),
+        coords: Vector3::new(0.5, 0.0, 0.0065),
+        rotation: Quaternion::identity(),
+    };
+    start.rotation = Quaternion::from_heading(start.heading_to(&portal_target));
+
+    let mut world = WorldState::synthetic();
+    world.seed_local_player_entity(guid, "+Chonk", start);
+    world.setup_dimensions = Arc::new(SetupDimensionCatalog::new([(
+        setup_id,
+        SetupDimensions {
+            radius: 0.25,
+            height: 1.8,
+        },
+    )]));
+    world.set_motion_sequences(explicit_motion_catalog(
+        motion_table,
+        holtburger_protocol::messages::movement::MotionStance::NonCombat as u32,
+        [FixtureCycle::moving(
+            MotionCommand::WALK_FORWARD.raw(),
+            Vector3::new(0.0, 2.5, 0.0),
+        )],
+        [],
+    ));
+    let entity = world.entities.get_mut(guid).unwrap();
+    entity.set_did_prop(PropertyDataId::Setup, Guid(setup_id));
+    entity.set_did_prop(PropertyDataId::MotionTable, Guid(motion_table));
+    entity.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+
+    let scalar = |value| OrderedMotionScalar::from_f32(value).unwrap();
+    let directive = EntityMotionDirective::MoveToPosition {
+        admission: EntityMotionAdmission {
+            object_instance_sequence: 1,
+            movement_sequence: 1,
+            server_control_sequence: 1,
+            is_autonomous: false,
+        },
+        target: OrderedMotionPosition {
+            cell_id: portal_target.landblock_id,
+            x: scalar(portal_target.coords.x),
+            y: scalar(portal_target.coords.y),
+            z: scalar(portal_target.coords.z),
+        },
+        params: EntityMoveToParameters {
+            // Retail default MoveToPosition flags including UseSpheres (0x400) with zero distance.
+            flags: 0x0001_EE0F,
+            distance_to_object: scalar(0.0),
+            min_distance: scalar(0.0),
+            fail_distance: scalar(f32::MAX),
+            speed: scalar(1.0),
+            walk_run_threshold: scalar(15.0),
+            desired_heading_degrees: scalar(0.0),
+        },
+        run_rate: scalar(0.0),
+    };
+
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    movement.admit_server_controlled_motion(
+        Some(begin_server_directed_motion(directive, start, None)),
+        Instant::now(),
+        &mut world,
+    );
+
+    let dt = Duration::from_millis(30);
+    for _ in 0..80 {
+        let tick = movement
+            .advance_local_authored_motion(&mut world, dt)
+            .unwrap()
+            .unwrap();
+        movement
+            .advance_navigation(
+                &mut world,
+                &collision,
+                LocalNavigationInput {
+                    interval: dt,
+                    facing_rotation: None,
+                    authored_offset: Some(tick.offset),
+                    sticky_target: None,
+                },
+            )
+            .unwrap();
+        if !movement.has_server_controlled_motion() {
+            break;
+        }
+    }
+
+    assert!(
+        !movement.has_server_controlled_motion(),
+        "MoveToPosition toward a subfloor indoor portal must complete instead of stalling"
+    );
+    let final_pose = world.local_player_runtime_pose().unwrap();
+    assert_eq!(final_pose.landblock_id, Guid(cell_b));
+    assert!(
+        (final_pose.coords.x - portal_target.coords.x).abs() <= 0.3,
+        "player must reach the portal horizontally, got x={}",
+        final_pose.coords.x
+    );
+    assert!(
+        final_pose.coords.z >= -0.001,
+        "player must remain on the indoor floor plane, got z={}",
+        final_pose.coords.z
+    );
+}

@@ -2881,7 +2881,7 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
 async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
     use holtburger_common::position::WorldPosition;
     use holtburger_common::properties::{
-        ObjectDescriptionFlag, PhysicsState, PropertyFloat, PropertyInt,
+        ObjectDescriptionFlag, PhysicsState, PropertyBool, PropertyFloat, PropertyInt,
         WorldObjectPropertyAccessorsMut as _,
     };
     use holtburger_core::client::types::{BusyOperationKind, BusyOperationResult};
@@ -2917,6 +2917,10 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
 
         let mut closed_door = Entity::new(closed_door_guid, "Iron Door".into(), pos);
         closed_door.flags = ObjectDescriptionFlag::DOOR;
+        // Stale appraised `PropertyBool::Open = true` must not override live solid collision.
+        closed_door
+            .properties
+            .set_bool_prop(PropertyBool::Open, true);
         closed_door.physics = EntityPhysicsRuntimeState::reconciled(
             resolve_effective_entity_physics_state(PhysicsState::empty()),
         );
@@ -2924,6 +2928,10 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
 
         let mut open_door = Entity::new(open_door_guid, "Open Door".into(), pos);
         open_door.flags = ObjectDescriptionFlag::DOOR;
+        // Stale appraised `PropertyBool::Open = false` must not override live ethereal state.
+        open_door
+            .properties
+            .set_bool_prop(PropertyBool::Open, false);
         open_door.physics = EntityPhysicsRuntimeState::reconciled(
             resolve_effective_entity_physics_state(PhysicsState::ETHEREAL),
         );

@@ -1,6 +1,6 @@
 The ultimate goal of this project is to develop a third-party client for Asheron's Call.
 - Reverse engineer the Asheron's Call protocol and file formats, recording established behavior in source types, codec comments, and focused tests. Do not guess; establish behavior from available evidence and preserve uncertainty where evidence is incomplete.
-- DO NOT RUN THE TUI CLIENT for diagnostics/testing. It is interactive so will just hang. That's for me to use. Use a headless client in the ignored `local/probes/` scratch package for live data; see the [harness guide](crates/holtburger-debug-harness/ARCHITECTURE.md) for setup.
+- The `holtburger-cli` TUI is a long-running interactive application, not a one-shot CLI: do not invoke it synchronously expecting immediate exit. When running the TUI for live testing or Live API automation, launch it as a background daemon (with a PTY if needed) and control it over its Live API, or use a headless client in the ignored `local/probes/` scratch package for one-off protocol probes (see the [harness guide](crates/holtburger-debug-harness/ARCHITECTURE.md)).
 - Temporary planning docs can go into the [local plan folder](local/plans/). Plan docs are working notes, not durable project artifacts. Non-active plans do not need to be maintained or retroactively updated when the code changes unless explicitly requested; stale plans may be removed during routine cleanup.
 
 ## Diagnostic lifecycle

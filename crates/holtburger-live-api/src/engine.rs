@@ -64,20 +64,21 @@ use crate::types::{
     ApiQuery, AppraisalOutcome, AttackHeightSpec, AttackProfileSpec, BusyOperationOutcome,
     CellPortalView, CellTopologyView, CharacterOptionsView, CharacterSpellFormulaView,
     ChatCommandSpec, CombatModeOutcome, CombatModeSpec, CombatView, CommandOutcome,
-    CommandResponse, ContainerView, CorpseConsentCommandSpec, DEFAULT_SPHERE_SWEEP_RADIUS,
-    DeathLocationsView, EntityDetail, EntityFactsView, EntityFilter, EntityPropertiesView,
-    EntitySummary, EquipmentView, EquippedItemView, EventsPage, FellowshipCommandSpec,
-    FellowshipMemberView, FellowshipView, FriendView, FriendsCommandSpec, InventoryItemDeltaView,
-    InventoryItemView, InventoryOutcome, InventoryView, ItemUseCapabilityView, ItemUseOutcome,
-    ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION, LifecycleOutcome, LifecyclePhase,
-    LifecyclePhaseView, LockToolView, MAX_DRIVE_PULSE_MS, MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS,
-    OutdoorCoordsPreview, OutdoorCoordsView, ProjectileSupplyView, RaycastHitView, RaycastPreview,
-    RaycastSpec, RemovedInventoryItemView, RestPostureSpec, SelectionView, SelfView,
-    SkillDefinitionView, SocialView, SpellCastReadinessView, SpellCastingRouteView,
-    SpellComponentView, SpellDefinitionView, SpellFormulaPreview, SpellInclude,
-    SpellIngredientView, SpellInspectionPreview, SpellListFilter, SpellbookView,
-    SphereSweepPreview, SquelchCharacterView, SquelchCommandSpec, SquelchGlobalView, SquelchView,
-    TradeView, VendorView, WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView,
+    CommandResponse, ContactStateView, ContainerView, CorpseConsentCommandSpec,
+    DEFAULT_SPHERE_SWEEP_RADIUS, DeathLocationsView, EntityDetail, EntityFactsView, EntityFilter,
+    EntityPropertiesView, EntitySummary, EquipmentView, EquippedItemView, EventsPage,
+    FellowshipCommandSpec, FellowshipMemberView, FellowshipView, FriendView, FriendsCommandSpec,
+    InventoryItemDeltaView, InventoryItemView, InventoryOutcome, InventoryView,
+    ItemUseCapabilityView, ItemUseOutcome, ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION,
+    LifecycleOutcome, LifecyclePhase, LifecyclePhaseView, LockToolView, MAX_DRIVE_PULSE_MS,
+    MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview, OutdoorCoordsView,
+    PortalTraversalKind, ProjectileSupplyView, RaycastHitView, RaycastPreview, RaycastSpec,
+    RemovedInventoryItemView, RestPostureSpec, SelectionView, SelfView, SkillDefinitionView,
+    SocialView, SpellCastReadinessView, SpellCastingRouteView, SpellComponentView,
+    SpellDefinitionView, SpellFormulaPreview, SpellInclude, SpellIngredientView,
+    SpellInspectionPreview, SpellListFilter, SpellbookView, SphereSweepPreview,
+    SquelchCharacterView, SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView,
+    VendorView, WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView,
     to_camel_json,
 };
 
@@ -356,6 +357,12 @@ impl LiveApiEngine {
                 let (health, health_max) = vital(VitalType::Health);
                 let (stamina, stamina_max) = vital(VitalType::Stamina);
                 let (mana, mana_max) = vital(VitalType::Mana);
+                let contact = world
+                    .scene
+                    .body(holtburger_world::SpatialBodyId::LocalPlayer(guid))
+                    .map_or(ContactStateView::Unknown, |body| {
+                        project_contact_state(body.contact)
+                    });
                 SelfView {
                     guid,
                     name: entity.map(|e| e.name().to_string()),
@@ -378,6 +385,7 @@ impl LiveApiEngine {
                     navigation: ctx.navigation(),
                     jump: ctx.active_targeted_jump(),
                     airborne: ctx.player_is_airborne(),
+                    contact,
                     server_time: ctx.server_time(),
                 }
             })
@@ -793,7 +801,7 @@ impl LiveApiEngine {
                                 normalized_owner.0
                             ))
                         })?;
-                let cells = project_cell_topology(raw_cells);
+                let cells = project_cell_topology(raw_cells, Some(scene.as_ref()));
                 Ok(WorldCellsView {
                     landblock_id: normalized_owner,
                     current_cell_id,
@@ -1075,7 +1083,10 @@ impl LiveApiEngine {
                     ),
                 })
             }
-            ApiPreviewRequest::Raycast { rays } => {
+            ApiPreviewRequest::Raycast {
+                rays,
+                include_dynamic_doors,
+            } => {
                 if rays.is_empty() || rays.len() > MAX_RAYCAST_BATCH {
                     return Err(ApiError::invalid(format!(
                         "raycast batch size must be in 1..={MAX_RAYCAST_BATCH}"
@@ -1091,6 +1102,50 @@ impl LiveApiEngine {
                             p.coords.z += 1.5;
                             p
                         });
+                        let solid_doors: Vec<(Guid, holtburger_common::position::WorldPosition, f32)> =
+                            if include_dynamic_doors {
+                                let world = ctx.world();
+                                world
+                                    .entities
+                                    .iter()
+                                    .filter_map(|entity| {
+                                        let pos = entity.position;
+                                        if pos.landblock_id.is_null() {
+                                            return None;
+                                        }
+                                        let is_world_placed = world
+                                            .client_entity_facts(entity.guid)
+                                            .ok()
+                                            .flatten()
+                                            .is_none_or(|facts| {
+                                                matches!(
+                                                    facts.location,
+                                                    holtburger_world::entity_facts::EntityStorageLocation::None
+                                                )
+                                            });
+                                        let dynamic_collision =
+                                            entity.physics.effective().dynamic_collision;
+                                        let blocks_movement = is_world_placed
+                                            && !dynamic_collision.missile
+                                            && dynamic_collision.target
+                                                == holtburger_world::EntityCollisionParticipation::Solid;
+                                        let is_door = holtburger_world::entity_classification::classify_entity(
+                                            entity,
+                                        ) == holtburger_world::entity_classification::EntityClass::Door;
+                                        if !blocks_movement || !is_door {
+                                            return None;
+                                        }
+                                        let scale = entity
+                                            .get_float_prop(PropertyFloat::DefaultScale)
+                                            .unwrap_or(1.0)
+                                            .clamp(0.5, 4.0)
+                                            as f32;
+                                        Some((entity.guid, pos, scale))
+                                    })
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
                         let mut results = Vec::with_capacity(rays.len());
                         for RaycastSpec { from, to } in rays {
                             let origin = from.or(default_origin).ok_or_else(|| {
@@ -1103,7 +1158,8 @@ impl LiveApiEngine {
                                     "raycast `from` and `to` require non-null landblockId",
                                 ));
                             }
-                            let displacement = to.global_coords() - origin.global_coords();
+                            let origin_global = origin.global_coords();
+                            let displacement = to.global_coords() - origin_global;
                             let distance = displacement.length();
                             if !distance.is_finite() {
                                 return Err(ApiError::invalid("raycast coordinates must be finite"));
@@ -1117,14 +1173,16 @@ impl LiveApiEngine {
                                     point: None,
                                     normal: None,
                                     cell_id: None,
+                                    entity_guid: None,
                                     uncovered: false,
                                 });
                                 continue;
                             }
+                            let direction = displacement * (1.0 / distance);
                             let req = holtburger_world::StaticSurfaceRayRequest {
                                 anchor,
                                 start: origin.coords,
-                                direction: displacement * (1.0 / distance),
+                                direction,
                                 maximum_distance: distance,
                                 previous_cell,
                                 filter: holtburger_world::PhysicalCollisionFilter::ALL,
@@ -1135,7 +1193,7 @@ impl LiveApiEngine {
                                     holtburger_world::CollisionQueryPolicy::AllowUncoveredQuery,
                                 )
                                 .map_err(|e| ApiError::invalid(e.to_string()))?;
-                            let entry = match query.value {
+                            let mut entry = match query.value {
                                 Some(hit) => RaycastHitView {
                                     hit: true,
                                     anchor,
@@ -1143,6 +1201,7 @@ impl LiveApiEngine {
                                     point: Some(hit.point),
                                     normal: Some(hit.normal),
                                     cell_id: hit.placement.committed_cell(),
+                                    entity_guid: None,
                                     uncovered: query.unavailable_owner.is_some(),
                                 },
                                 None => RaycastHitView {
@@ -1152,9 +1211,40 @@ impl LiveApiEngine {
                                     point: None,
                                     normal: None,
                                     cell_id: None,
+                                    entity_guid: None,
                                     uncovered: query.unavailable_owner.is_some(),
                                 },
                             };
+                            if include_dynamic_doors && !solid_doors.is_empty() {
+                                let max_door_dist = entry.distance.unwrap_or(distance);
+                                let mut closest_door: Option<(f32, Vector3, Guid, Guid)> = None;
+                                for &(door_guid, door_pos, scale) in &solid_doors {
+                                    if let Some((hit_t, normal)) = ray_intersects_vertical_cylinder(
+                                        origin_global,
+                                        direction,
+                                        max_door_dist,
+                                        door_pos.global_coords(),
+                                        DYNAMIC_DOOR_RAY_RADIUS * scale,
+                                        DYNAMIC_DOOR_RAY_HEIGHT * scale,
+                                    ) && closest_door.is_none_or(|(best_t, ..)| hit_t < best_t)
+                                    {
+                                        closest_door =
+                                            Some((hit_t, normal, door_guid, door_pos.landblock_id));
+                                    }
+                                }
+                                if let Some((hit_t, normal, door_guid, door_cell)) = closest_door {
+                                    entry = RaycastHitView {
+                                        hit: true,
+                                        anchor,
+                                        distance: Some(hit_t),
+                                        point: Some(origin.coords + direction * hit_t),
+                                        normal: Some(normal),
+                                        cell_id: Some(door_cell),
+                                        entity_guid: Some(door_guid),
+                                        uncovered: false,
+                                    };
+                                }
+                            }
                             results.push(entry);
                         }
                         Ok(ApiPreviewResponse::Raycast(RaycastPreview { results }))
@@ -1506,6 +1596,24 @@ impl LiveApiEngine {
                 hud.play_cue(request).await?;
                 Ok(immediate_accepted(self.inner.event_log.latest_seq()))
             }
+            ApiCommand::SnapFacing {
+                heading,
+                target,
+                target_position,
+            } => {
+                let resolved_heading = self
+                    .resolve_snap_facing_heading(heading, target, target_position)
+                    .await?;
+                self.execute_core_command(
+                    ApiCommand::SnapFacing {
+                        heading: Some(resolved_heading),
+                        target: None,
+                        target_position: None,
+                    },
+                    wait,
+                )
+                .await
+            }
             ApiCommand::JumpTo {
                 target,
                 normal,
@@ -1513,6 +1621,57 @@ impl LiveApiEngine {
             } => self.execute_jump_to(target, normal, power, wait).await,
             other => self.execute_core_command(other, wait).await,
         }
+    }
+
+    async fn resolve_snap_facing_heading(
+        &self,
+        heading: Option<f32>,
+        target: Option<Guid>,
+        target_position: Option<holtburger_common::position::WorldPosition>,
+    ) -> ApiResult<f32> {
+        let count = usize::from(heading.is_some())
+            + usize::from(target.is_some())
+            + usize::from(target_position.is_some());
+        if count != 1 {
+            return Err(ApiError::invalid(
+                "snap-facing requires exactly one of `heading`, `target`, or `targetPosition`",
+            ));
+        }
+        if let Some(h) = heading {
+            if !h.is_finite() {
+                return Err(ApiError::invalid("heading must be finite"));
+            }
+            return Ok(h);
+        }
+        self.inner
+            .handle
+            .read(move |ctx| -> ApiResult<f32> {
+                let origin = local_player_pose(ctx.world()).ok_or_else(|| {
+                    ApiError::invalid("local player position is unavailable for snap-facing")
+                })?;
+                let dest = if let Some(guid) = target {
+                    ctx.world()
+                        .runtime_pose_for_guid(guid)
+                        .filter(|p| !p.landblock_id.is_null())
+                        .ok_or_else(|| {
+                            ApiError::not_found(format!(
+                                "target entity {guid:?} is not visible or has no position"
+                            ))
+                        })?
+                } else {
+                    target_position.expect("checked count == 1")
+                };
+                let origin_global = origin.global_coords();
+                let dest_global = dest.global_coords();
+                let dx = dest_global.x - origin_global.x;
+                let dy = dest_global.y - origin_global.y;
+                if dx * dx + dy * dy < 1e-6 {
+                    return Ok(origin.rotation.to_heading());
+                }
+                Ok(origin_global.heading_to(&dest_global))
+            })
+            .await
+            .map_err(|e| ApiError::runtime(e.to_string()))?
     }
 
     fn rejected_jump_response(
@@ -2418,11 +2577,18 @@ impl LiveApiEngine {
                     duration: Duration::from_millis(u64::from(duration_ms)),
                 })
             }
-            ApiCommand::SnapFacing { heading } => {
+            ApiCommand::SnapFacing {
+                heading: Some(heading),
+                target: None,
+                target_position: None,
+            } => {
                 if !heading.is_finite() {
                     return Err(ApiError::invalid("heading must be finite"));
                 }
                 ClientCommand::DriveSelf(PlayerDriveIntent::SnapFacing { heading })
+            }
+            ApiCommand::SnapFacing { .. } => {
+                unreachable!("snap-facing targets resolved before translate_command")
             }
             ApiCommand::JumpTo { .. }
             | ApiCommand::SetSelection { .. }
@@ -3210,11 +3376,15 @@ fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -> EntityFac
     let is_world_door = is_world_placed
         && holtburger_world::entity_classification::classify_entity(entity)
             == holtburger_world::entity_classification::EntityClass::Door;
-    // Retail AC does not broadcast `PropertyBool::Open` until appraisal, but opening a door
-    // immediately clears solid dynamic collision (`PhysicsState::ETHEREAL`).
-    let is_open = entity
-        .get_bool_prop_opt(PropertyBool::Open)
-        .or_else(|| is_world_door.then_some(!blocks_movement));
+    // Retail AC does not broadcast `PropertyBool::Open` until appraisal, and does not
+    // re-broadcast it when a door toggles open or closed remotely. On world-placed doors,
+    // live dynamic collision (`PhysicsState::ETHEREAL` clearing solid collision) is the
+    // authoritative open/closed state; fall back to `PropertyBool::Open` for non-door entities.
+    let is_open = if is_world_door {
+        Some(!blocks_movement)
+    } else {
+        entity.get_bool_prop_opt(PropertyBool::Open)
+    };
     EntityFactsView {
         use_capability,
         is_locked: facts.is_locked,
@@ -3435,32 +3605,207 @@ fn project_squelch(squelch: &holtburger_world::state::squelch::SquelchState) -> 
     }
 }
 
-/// Minimum portal aperture height (meters) to classify as a walkable doorway.
+/// Horizontal occlusion cylinder radius (meters) approximated for a closed dynamic door at scale 1.0.
+const DYNAMIC_DOOR_RAY_RADIUS: f32 = 1.35;
+/// Vertical occlusion cylinder height (meters) approximated for a closed dynamic door at scale 1.0.
+const DYNAMIC_DOOR_RAY_HEIGHT: f32 = 3.6;
+
+/// Intersects a finite ray `(origin, dir, max_dist)` against a vertical cylinder centered at
+/// `base` with horizontal `radius` and vertical span `[base.z - 0.1, base.z + height]`.
+/// Returns `(hit_distance, outward_normal)` for the nearest valid entry hit in `(0.05, max_dist]`.
+fn ray_intersects_vertical_cylinder(
+    origin: Vector3,
+    dir: Vector3,
+    max_dist: f32,
+    base: Vector3,
+    radius: f32,
+    height: f32,
+) -> Option<(f32, Vector3)> {
+    let ox = origin.x - base.x;
+    let oy = origin.y - base.y;
+    let a = dir.x * dir.x + dir.y * dir.y;
+    if a <= 1e-8 {
+        return None;
+    }
+    let b = 2.0 * (ox * dir.x + oy * dir.y);
+    let c = ox * ox + oy * oy - radius * radius;
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sqrt_disc = disc.sqrt();
+    let t0 = (-b - sqrt_disc) / (2.0 * a);
+    let t1 = (-b + sqrt_disc) / (2.0 * a);
+    for t in [t0, t1] {
+        if t <= 0.05 || t > max_dist {
+            continue;
+        }
+        let z = origin.z + t * dir.z;
+        if z < base.z - 0.1 || z > base.z + height {
+            continue;
+        }
+        let hx = origin.x + t * dir.x - base.x;
+        let hy = origin.y + t * dir.y - base.y;
+        let len = (hx * hx + hy * hy).sqrt();
+        let normal = if len > 1e-5 {
+            Vector3::new(hx / len, hy / len, 0.0)
+        } else {
+            Vector3::new(-dir.x, -dir.y, 0.0).normalize()
+        };
+        return Some((t, normal));
+    }
+    None
+}
+
+/// Minimum portal aperture height (meters) to classify as a vertical doorway.
 const WALKABLE_PORTAL_MIN_HEIGHT: f32 = 1.8;
-/// Minimum horizontal aperture span (meters) to classify as a walkable doorway.
+/// Maximum portal aperture height (meters) to classify as a horizontal floor/ceiling opening.
+const HORIZONTAL_PORTAL_MAX_HEIGHT: f32 = 0.05;
+/// Maximum Z offset (meters) above the owning cell origin for a horizontal floor opening.
+const HORIZONTAL_FLOOR_MAX_OFFSET: f32 = 0.5;
+/// Minimum horizontal aperture span (meters) to classify as a traversable doorway or drop opening.
 const WALKABLE_PORTAL_MIN_WIDTH: f32 = 0.8;
-/// Maximum sill elevation (meters) above connecting cell floors to classify as walkable.
+/// Maximum sill/step-up elevation (meters) above connecting floors to classify as walkable.
 const WALKABLE_PORTAL_MAX_SILL_OFFSET: f32 = 0.65;
+/// Maximum downward step (meters) a grounded actor can walk off before retail edge protection blocks.
+/// Mirrors `holtburger-world`'s grounded `step_down_height` (1.5m).
+const PORTAL_MAX_STEP_DOWN: f32 = 1.5;
+/// Horizontal offset (meters) on either side of a vertical portal for floor-continuity probing.
+const PORTAL_FLOOR_PROBE_OFFSET: f32 = 0.4;
+/// Maximum downward probe distance (meters) when measuring floor elevation across a portal.
+const MAX_PORTAL_DROP_PROBE_DISTANCE: f32 = 32.0;
+/// Minimum upward normal Z component required for a probed surface to count as a floor/ramp.
+const MIN_FLOOR_PROBE_NORMAL_Z: f32 = 0.1;
 /// Vertical lift above portal `minZ` for doorway `floorCenter` waypoints.
 const PORTAL_FLOOR_CENTER_LIFT: f32 = 0.15;
 
-/// Projects raw collision cell topology into Live API views with derived doorway walkability
-/// and floor-projected threshold centers.
-fn project_cell_topology(cells: Vec<holtburger_world::CellTopology>) -> Vec<CellTopologyView> {
+/// Sampled floor elevation and resident cell returned by a static downward floor probe.
+#[derive(Debug, Clone, Copy)]
+struct FloorProbeSample {
+    z: f32,
+    cell_id: Option<Guid>,
+}
+
+/// Computes the 2D unit normal perpendicular to a vertical portal's widest horizontal span,
+/// oriented from `from_origin` toward `other_origin` (or outward from `from_origin` through
+/// `center` when both cells share an origin).
+fn portal_outward_normal_2d(
+    vertices: &[Vector3],
+    from_origin: Vector3,
+    other_origin: Option<Vector3>,
+    center: Vector3,
+) -> Option<(f32, f32)> {
+    let mut best_dx = 0.0_f32;
+    let mut best_dy = 0.0_f32;
+    let mut best_len_sq = 0.0_f32;
+    for (i, a) in vertices.iter().enumerate() {
+        for b in &vertices[i + 1..] {
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len_sq = dx * dx + dy * dy;
+            if len_sq > best_len_sq {
+                best_len_sq = len_sq;
+                best_dx = dx;
+                best_dy = dy;
+            }
+        }
+    }
+    let len = best_len_sq.sqrt();
+    if len <= 1e-4 {
+        return None;
+    }
+    let mut nx = -best_dy / len;
+    let mut ny = best_dx / len;
+    let ref_vec = match other_origin {
+        Some(other) => {
+            let ox = other.x - from_origin.x;
+            let oy = other.y - from_origin.y;
+            if ox * ox + oy * oy > 1e-4 {
+                (ox, oy)
+            } else {
+                (center.x - from_origin.x, center.y - from_origin.y)
+            }
+        }
+        None => (center.x - from_origin.x, center.y - from_origin.y),
+    };
+    if ref_vec.0 * nx + ref_vec.1 * ny < 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+    Some((nx, ny))
+}
+
+fn probe_scene_floor_z(
+    scene: &holtburger_world::CollisionScene,
+    cell_id: Guid,
+    x: f32,
+    y: f32,
+    start_z: f32,
+) -> Option<FloorProbeSample> {
+    let (anchor, previous_cell) = spatial_anchor_and_cell(cell_id);
+    let req = holtburger_world::StaticSurfaceRayRequest {
+        anchor,
+        start: Vector3::new(x, y, start_z),
+        direction: Vector3::new(0.0, 0.0, -1.0),
+        maximum_distance: MAX_PORTAL_DROP_PROBE_DISTANCE,
+        previous_cell,
+        filter: holtburger_world::PhysicalCollisionFilter::ALL,
+    };
+    let hit = scene
+        .cast_static_surface_ray_with_policy(
+            req,
+            holtburger_world::CollisionQueryPolicy::AllowUncoveredQuery,
+        )
+        .ok()?
+        .value?;
+    if hit.normal.z < MIN_FLOOR_PROBE_NORMAL_Z {
+        return None;
+    }
+    Some(FloorProbeSample {
+        z: hit.point.z,
+        cell_id: hit.placement.committed_cell(),
+    })
+}
+
+/// Projects raw collision cell topology into Live API views with derived doorway walkability,
+/// drop-off classification, and floor-projected threshold centers.
+fn project_cell_topology(
+    cells: Vec<holtburger_world::CellTopology>,
+    scene: Option<&holtburger_world::CollisionScene>,
+) -> Vec<CellTopologyView> {
+    project_cell_topology_with_probe(cells, |cell_id, x, y, start_z| {
+        scene.and_then(|s| probe_scene_floor_z(s, cell_id, x, y, start_z))
+    })
+}
+
+fn project_cell_topology_with_probe<F>(
+    cells: Vec<holtburger_world::CellTopology>,
+    mut probe_floor: F,
+) -> Vec<CellTopologyView>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
     let origins: HashMap<Guid, Vector3> = cells.iter().map(|c| (c.cell_id, c.origin)).collect();
     cells
         .into_iter()
         .map(|cell| {
-            let from_origin_z = cell.origin.z;
+            let from_cell_id = cell.cell_id;
+            let from_origin = cell.origin;
             let portals = cell
                 .portals
                 .into_iter()
                 .map(|portal| {
-                    let other_origin_z = portal
+                    let other_origin = portal
                         .other_cell_id
                         .and_then(|id| origins.get(&id))
-                        .map(|origin| origin.z);
-                    project_cell_portal(portal, from_origin_z, other_origin_z)
+                        .copied();
+                    project_cell_portal(
+                        portal,
+                        from_cell_id,
+                        from_origin,
+                        other_origin,
+                        &mut probe_floor,
+                    )
                 })
                 .collect();
             CellTopologyView {
@@ -3474,11 +3819,16 @@ fn project_cell_topology(cells: Vec<holtburger_world::CellTopology>) -> Vec<Cell
         .collect()
 }
 
-fn project_cell_portal(
+fn project_cell_portal<F>(
     portal: holtburger_world::CellPortalTopology,
-    from_origin_z: f32,
-    other_origin_z: Option<f32>,
-) -> CellPortalView {
+    from_cell_id: Guid,
+    from_origin: Vector3,
+    other_origin: Option<Vector3>,
+    probe_floor: &mut F,
+) -> CellPortalView
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
     if portal.vertices.is_empty() {
         return CellPortalView {
             other_cell_id: portal.other_cell_id,
@@ -3489,6 +3839,8 @@ fn project_cell_portal(
             height: 0.0,
             width: 0.0,
             walkable: false,
+            traversal: PortalTraversalKind::None,
+            drop_height: None,
             vertices: portal.vertices,
         };
     }
@@ -3510,10 +3862,44 @@ fn project_cell_portal(
         }
     }
 
+    let from_origin_z = from_origin.z;
+    let other_origin_z = other_origin.map(|o| o.z);
     let ref_floor_z = other_origin_z.map_or(from_origin_z, |z| from_origin_z.max(z));
-    let walkable = height >= WALKABLE_PORTAL_MIN_HEIGHT
+    let vertical_aperture = height >= WALKABLE_PORTAL_MIN_HEIGHT
         && width >= WALKABLE_PORTAL_MIN_WIDTH
         && min_z <= ref_floor_z + WALKABLE_PORTAL_MAX_SILL_OFFSET;
+    let horizontal_floor_opening = height <= HORIZONTAL_PORTAL_MAX_HEIGHT
+        && width >= WALKABLE_PORTAL_MIN_WIDTH
+        && min_z <= from_origin_z + HORIZONTAL_FLOOR_MAX_OFFSET
+        && other_origin_z.is_some_and(|oz| oz < from_origin_z);
+
+    let (traversal, drop_height) = if horizontal_floor_opening {
+        let target_cell = portal.other_cell_id.unwrap_or(from_cell_id);
+        let far_z = probe_floor(target_cell, portal.center.x, portal.center.y, min_z + 0.5)
+            .map(|sample| sample.z)
+            .or(other_origin_z)
+            .unwrap_or(min_z);
+        let drop = (min_z - far_z).max(0.0);
+        if drop > PORTAL_MAX_STEP_DOWN {
+            (PortalTraversalKind::Drop, Some(drop))
+        } else {
+            (PortalTraversalKind::Walk, None)
+        }
+    } else if vertical_aperture {
+        classify_vertical_portal_traversal(
+            &portal,
+            from_cell_id,
+            from_origin,
+            other_origin,
+            min_z,
+            max_z,
+            probe_floor,
+        )
+    } else {
+        (PortalTraversalKind::None, None)
+    };
+
+    let walkable = traversal == PortalTraversalKind::Walk;
     let floor_center = Vector3::new(
         portal.center.x,
         portal.center.y,
@@ -3529,7 +3915,58 @@ fn project_cell_portal(
         height,
         width,
         walkable,
+        traversal,
+        drop_height,
         vertices: portal.vertices,
+    }
+}
+
+fn classify_vertical_portal_traversal<F>(
+    portal: &holtburger_world::CellPortalTopology,
+    from_cell_id: Guid,
+    from_origin: Vector3,
+    other_origin: Option<Vector3>,
+    min_z: f32,
+    max_z: f32,
+    probe_floor: &mut F,
+) -> (PortalTraversalKind, Option<f32>)
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    let Some(other_cell_id) = portal.other_cell_id else {
+        return (PortalTraversalKind::Walk, None);
+    };
+    let Some((nx, ny)) =
+        portal_outward_normal_2d(&portal.vertices, from_origin, other_origin, portal.center)
+    else {
+        return (PortalTraversalKind::Walk, None);
+    };
+    let probe_start_z = (min_z + 1.0).min(max_z - 0.1).max(min_z + 0.25);
+    let near_x = portal.center.x - nx * PORTAL_FLOOR_PROBE_OFFSET;
+    let near_y = portal.center.y - ny * PORTAL_FLOOR_PROBE_OFFSET;
+    let far_x = portal.center.x + nx * PORTAL_FLOOR_PROBE_OFFSET;
+    let far_y = portal.center.y + ny * PORTAL_FLOOR_PROBE_OFFSET;
+
+    let mut near = probe_floor(from_cell_id, near_x, near_y, probe_start_z);
+    let mut far = probe_floor(other_cell_id, far_x, far_y, probe_start_z);
+
+    // When subdivided cells share an origin, verify side orientation against reported cells.
+    if near.and_then(|s| s.cell_id) == Some(other_cell_id)
+        && far.and_then(|s| s.cell_id) == Some(from_cell_id)
+    {
+        std::mem::swap(&mut near, &mut far);
+    }
+
+    let (Some(near_sample), Some(far_sample)) = (near, far) else {
+        return (PortalTraversalKind::Walk, None);
+    };
+    let drop = near_sample.z - far_sample.z;
+    if drop > PORTAL_MAX_STEP_DOWN {
+        (PortalTraversalKind::Drop, Some(drop))
+    } else if -drop > WALKABLE_PORTAL_MAX_SILL_OFFSET {
+        (PortalTraversalKind::None, None)
+    } else {
+        (PortalTraversalKind::Walk, None)
     }
 }
 
@@ -3552,6 +3989,15 @@ fn normalize_chat_text(text: String) -> String {
         }
     }
     out
+}
+
+fn project_contact_state(contact: holtburger_world::ContactState) -> ContactStateView {
+    match contact {
+        holtburger_world::ContactState::Unknown => ContactStateView::Unknown,
+        holtburger_world::ContactState::Airborne => ContactStateView::Airborne,
+        holtburger_world::ContactState::Sliding => ContactStateView::Sliding,
+        holtburger_world::ContactState::Grounded => ContactStateView::Grounded,
+    }
 }
 
 fn project_outdoor_coords(
@@ -3773,12 +4219,14 @@ mod tests {
             },
         ];
 
-        let projected = project_cell_topology(raw);
+        let projected = project_cell_topology(raw, None);
         let portals = &projected[0].portals;
         assert!(
             portals[0].walkable,
             "floor-level doorway should be walkable"
         );
+        assert_eq!(portals[0].traversal, PortalTraversalKind::Walk);
+        assert_eq!(portals[0].drop_height, None);
         assert!((portals[0].floor_center.z - 12.15).abs() < 1e-4);
         assert!((portals[0].height - 3.0).abs() < 1e-4);
         assert!((portals[0].width - 2.4).abs() < 1e-4);
@@ -3787,19 +4235,224 @@ mod tests {
             !portals[1].walkable,
             "elevated window (+1.0m sill) must not be walkable"
         );
+        assert_eq!(portals[1].traversal, PortalTraversalKind::None);
         assert!(
             !portals[2].walkable,
             "horizontal ceiling hole must not be walkable"
         );
+        assert_eq!(portals[2].traversal, PortalTraversalKind::None);
         assert!(
             !portals[3].walkable,
             "0.4m transom sliver must not be walkable"
         );
+        assert_eq!(portals[3].traversal, PortalTraversalKind::None);
         assert!(
             portals[4].walkable,
             "outdoor building doorway should be walkable"
         );
+        assert_eq!(portals[4].traversal, PortalTraversalKind::Walk);
         assert!(portals[4].other_cell_id.is_none());
+
+        let floor_drop_room = Guid(0x02ef_0117);
+        let projected_drop = project_cell_topology(
+            vec![
+                holtburger_world::CellTopology {
+                    cell_id: room_a,
+                    origin: Vector3::new(110.0, -80.0, -18.0),
+                    seen_outside: false,
+                    visible_cells: vec![floor_drop_room],
+                    portals: vec![holtburger_world::CellPortalTopology {
+                        other_cell_id: Some(floor_drop_room),
+                        is_outdoor: false,
+                        center: Vector3::new(110.0, -80.0, -18.0),
+                        vertices: vec![
+                            Vector3::new(115.0, -85.0, -18.0),
+                            Vector3::new(115.0, -75.0, -18.0),
+                            Vector3::new(105.0, -75.0, -18.0),
+                            Vector3::new(105.0, -85.0, -18.0),
+                        ],
+                    }],
+                },
+                holtburger_world::CellTopology {
+                    cell_id: floor_drop_room,
+                    origin: Vector3::new(110.0, -80.0, -24.0),
+                    seen_outside: false,
+                    visible_cells: vec![room_a],
+                    portals: vec![holtburger_world::CellPortalTopology {
+                        other_cell_id: Some(room_a),
+                        is_outdoor: false,
+                        center: Vector3::new(110.0, -80.0, -18.0),
+                        vertices: vec![
+                            Vector3::new(115.0, -85.0, -18.0),
+                            Vector3::new(115.0, -75.0, -18.0),
+                            Vector3::new(105.0, -75.0, -18.0),
+                            Vector3::new(105.0, -85.0, -18.0),
+                        ],
+                    }],
+                },
+            ],
+            None,
+        );
+        assert!(
+            !projected_drop[0].portals[0].walkable,
+            "6m downward horizontal pit opening requires jumping off edge protection"
+        );
+        assert_eq!(
+            projected_drop[0].portals[0].traversal,
+            PortalTraversalKind::Drop
+        );
+        assert!(
+            (projected_drop[0].portals[0].drop_height.unwrap_or(0.0) - 6.0).abs() < 1e-4,
+            "dropHeight should report 6.0m"
+        );
+        assert!(
+            !projected_drop[1].portals[0].walkable,
+            "upward horizontal ceiling opening 6m overhead must not be walkable"
+        );
+        assert_eq!(
+            projected_drop[1].portals[0].traversal,
+            PortalTraversalKind::None
+        );
+    }
+
+    #[test]
+    fn project_cell_topology_classifies_vertical_pit_drops_and_ramps_using_floor_probes() {
+        let south_ledge = Guid(0x02ef_0128);
+        let air_pit = Guid(0x02ef_0127);
+        let ramp_cell = Guid(0x02ef_0121);
+        let lower_hall = Guid(0x02ef_0115);
+
+        let pit_portal_verts = vec![
+            Vector3::new(105.0, -85.0, -18.0),
+            Vector3::new(115.0, -85.0, -18.0),
+            Vector3::new(115.0, -85.0, -12.0),
+            Vector3::new(105.0, -85.0, -12.0),
+        ];
+        let ramp_portal_verts = vec![
+            Vector3::new(98.0, -95.0, -24.0),
+            Vector3::new(102.0, -95.0, -24.0),
+            Vector3::new(102.0, -95.0, -21.0),
+            Vector3::new(98.0, -95.0, -21.0),
+        ];
+
+        let raw = vec![
+            holtburger_world::CellTopology {
+                cell_id: south_ledge,
+                origin: Vector3::new(110.0, -90.0, -18.0),
+                seen_outside: false,
+                visible_cells: vec![air_pit],
+                portals: vec![holtburger_world::CellPortalTopology {
+                    other_cell_id: Some(air_pit),
+                    is_outdoor: false,
+                    center: Vector3::new(110.0, -85.0, -15.0),
+                    vertices: pit_portal_verts.clone(),
+                }],
+            },
+            holtburger_world::CellTopology {
+                cell_id: air_pit,
+                origin: Vector3::new(110.0, -80.0, -18.0),
+                seen_outside: false,
+                visible_cells: vec![south_ledge],
+                portals: vec![holtburger_world::CellPortalTopology {
+                    other_cell_id: Some(south_ledge),
+                    is_outdoor: false,
+                    center: Vector3::new(110.0, -85.0, -15.0),
+                    vertices: pit_portal_verts,
+                }],
+            },
+            holtburger_world::CellTopology {
+                cell_id: ramp_cell,
+                origin: Vector3::new(100.0, -100.0, -18.0),
+                seen_outside: false,
+                visible_cells: vec![lower_hall],
+                portals: vec![holtburger_world::CellPortalTopology {
+                    other_cell_id: Some(lower_hall),
+                    is_outdoor: false,
+                    center: Vector3::new(100.0, -95.0, -22.5),
+                    vertices: ramp_portal_verts,
+                }],
+            },
+            holtburger_world::CellTopology {
+                cell_id: lower_hall,
+                origin: Vector3::new(100.0, -90.0, -24.0),
+                seen_outside: false,
+                visible_cells: vec![ramp_cell],
+                portals: vec![],
+            },
+        ];
+
+        let projected = project_cell_topology_with_probe(raw, |cell_id, _x, y, _start_z| {
+            let z = if cell_id == south_ledge || (y < -85.0 && y > -94.0) {
+                -18.0
+            } else if cell_id == air_pit {
+                -24.0
+            } else if cell_id == ramp_cell {
+                -23.75
+            } else {
+                -24.0
+            };
+            Some(FloorProbeSample {
+                z,
+                cell_id: Some(cell_id),
+            })
+        });
+
+        let ledge_to_pit = &projected[0].portals[0];
+        assert!(!ledge_to_pit.walkable);
+        assert_eq!(ledge_to_pit.traversal, PortalTraversalKind::Drop);
+        assert!((ledge_to_pit.drop_height.unwrap_or(0.0) - 6.0).abs() < 1e-4);
+
+        let pit_to_ledge = &projected[1].portals[0];
+        assert!(!pit_to_ledge.walkable);
+        assert_eq!(pit_to_ledge.traversal, PortalTraversalKind::None);
+        assert_eq!(pit_to_ledge.drop_height, None);
+
+        let ramp_to_hall = &projected[2].portals[0];
+        assert!(ramp_to_hall.walkable);
+        assert_eq!(ramp_to_hall.traversal, PortalTraversalKind::Walk);
+        assert_eq!(ramp_to_hall.drop_height, None);
+    }
+
+    #[test]
+    fn ray_intersects_vertical_cylinder_detects_blocking_door_and_skips_miss() {
+        let door_base = Vector3::new(10.0, 0.0, 0.0);
+        let dir_x = Vector3::new(1.0, 0.0, 0.0);
+        let hit = ray_intersects_vertical_cylinder(
+            Vector3::new(0.0, 0.0, 1.2),
+            dir_x,
+            20.0,
+            door_base,
+            DYNAMIC_DOOR_RAY_RADIUS,
+            DYNAMIC_DOOR_RAY_HEIGHT,
+        );
+        let (t, normal) = hit.expect("ray through closed door should hit");
+        assert!((t - (10.0 - DYNAMIC_DOOR_RAY_RADIUS)).abs() < 1e-4);
+        assert!((normal.x - (-1.0)).abs() < 1e-4);
+
+        // Ray passing above the door height misses cleanly.
+        assert!(
+            ray_intersects_vertical_cylinder(
+                Vector3::new(0.0, 0.0, 5.0),
+                dir_x,
+                20.0,
+                door_base,
+                DYNAMIC_DOOR_RAY_RADIUS,
+                DYNAMIC_DOOR_RAY_HEIGHT,
+            )
+            .is_none()
+        );
+        // Ray stopping before the door misses cleanly.
+        assert!(
+            ray_intersects_vertical_cylinder(
+                Vector3::new(0.0, 0.0, 1.2),
+                dir_x,
+                5.0,
+                door_base,
+                DYNAMIC_DOOR_RAY_RADIUS,
+                DYNAMIC_DOOR_RAY_HEIGHT,
+            )
+            .is_none()
+        );
     }
 
     #[test]

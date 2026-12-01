@@ -167,6 +167,21 @@ pub struct OutdoorCoordsView {
     pub label: String,
 }
 
+/// Physical surface-contact classification for the local player's runtime body (`GET /v1/self`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ContactStateView {
+    /// Contact has not been classified yet (for example in reduced `Navigation` mode or before the
+    /// first physics solve).
+    Unknown,
+    /// Player body is currently airborne (jumping or falling).
+    Airborne,
+    /// Player body is contacting a slope steeper than the walkable threshold and sliding down it.
+    Sliding,
+    /// Player body is supported on a walkable floor or terrain surface.
+    Grounded,
+}
+
 /// Current local-player vitals, pose, combat stance, busy state, and economy summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +194,8 @@ pub struct SelfView {
     pub authoritative_position: Option<WorldPosition>,
     /// Outdoor AC map coordinates when outdoors; `null` indoors or when position is unavailable.
     pub outdoor_coords: Option<OutdoorCoordsView>,
+    /// Current facing heading in AC radians (`0 = West`, `PI/2 = North`, `PI = East`,
+    /// `3*PI/2 = South`, increasing clockwise).
     pub heading: Option<f32>,
     pub health: u32,
     pub health_max: u32,
@@ -197,6 +214,9 @@ pub struct SelfView {
     pub jump: Option<TargetedJumpStatus>,
     /// Whether the local player's physical body is currently airborne.
     pub airborne: bool,
+    /// Current surface-contact state (`"grounded"`, `"sliding"`, `"airborne"`, or `"unknown"`).
+    /// Useful for distinguishing steep-slope sliding from flat-ground obstacles after `steer` stalls.
+    pub contact: ContactStateView,
     pub server_time: Option<f64>,
 }
 
@@ -308,8 +328,10 @@ pub enum LockToolView {
 pub struct EntityFactsView {
     pub use_capability: ItemUseCapabilityView,
     pub is_locked: Option<bool>,
-    /// Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls
-    /// back to `!blocksMovement` prior to appraisal).
+    /// Open state on doors and containers. On world-placed doors this is derived from live
+    /// `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without
+    /// re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses
+    /// `PropertyBool::Open` when present.
     pub is_open: Option<bool>,
     /// `true` when the entity is physically solid to dynamic collision; flips to `false` when a
     /// door opens or an object becomes ethereal/hidden.
@@ -700,6 +722,19 @@ pub struct DeathLocationsView {
     pub recent: Option<Value>,
 }
 
+/// How a grounded actor can traverse an indoor cell portal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PortalTraversalKind {
+    /// Continuous floor within step-up/step-down tolerance; `steer (move-to)` can walk across.
+    Walk,
+    /// Open aperture with a vertical drop deeper than step-down height; retail edge protection
+    /// blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.
+    Drop,
+    /// Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).
+    None,
+}
+
 /// One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -718,10 +753,17 @@ pub struct CellPortalView {
     pub height: f32,
     /// Maximum horizontal width span of the portal aperture in meters.
     pub width: f32,
-    /// Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill
-    /// within step-up height of the connecting cell floors), excluding elevated windows, ceiling
-    /// visibility openings, and narrow transom slivers.
+    /// True strictly when `traversal == "walk"` (continuous floor within step-up/step-down
+    /// tolerance so `steer` can cross without hitting ledge edge protection). Drop-offs (`"drop"`),
+    /// windows, transom slivers, and ceiling shafts report `false`.
     pub walkable: bool,
+    /// Derived traversal classification (`"walk"`, `"drop"`, or `"none"`) combining aperture
+    /// dimensions with floor-continuity probing in the resident collision scene.
+    pub traversal: PortalTraversalKind,
+    /// Downward vertical drop distance in meters when `traversal == "drop"`, allowing callers to
+    /// distinguish safe short hops from tall pit drops. Omitted for `"walk"` and `"none"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_height: Option<f32>,
     /// Ordered doorway polygon corners in landblock-local coordinates.
     pub vertices: Vec<Vector3>,
 }
@@ -1096,9 +1138,16 @@ pub enum ApiPreviewRequest {
     /// Evaluates castability, components, mana cost, and range for `spellId`.
     #[serde(rename_all = "camelCase")]
     SpellInspection { spell_id: u32 },
-    /// Casts up to 64 finite static-surface rays (terrain, dungeon shells, and in h3d static objects such as stairs/pillars/rocks; excludes dynamic entities like closed doors).
+    /// Casts up to 64 finite rays against static world geometry (terrain, dungeon shells, and in
+    /// h3d static objects such as stairs/pillars/rocks). Set `includeDynamicDoors: true` to also
+    /// test occlusion against solid closed dynamic doors (`category == door && blocksMovement`).
     #[serde(rename_all = "camelCase")]
-    Raycast { rays: Vec<RaycastSpec> },
+    Raycast {
+        rays: Vec<RaycastSpec>,
+        /// When `true`, also tests ray occlusion against solid closed dynamic doors.
+        #[serde(default)]
+        include_dynamic_doors: bool,
+    },
     /// Sweeps a collision sphere from `from` (defaults to player position + 0.5m) to `to` against static world geometry (terrain, shells, and in h3d static objects; excludes dynamic doors).
     #[serde(rename_all = "camelCase")]
     SphereSweep {
@@ -1252,6 +1301,9 @@ pub struct RaycastHitView {
     pub point: Option<holtburger_common::math::Vector3>,
     pub normal: Option<holtburger_common::math::Vector3>,
     pub cell_id: Option<Guid>,
+    /// Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_guid: Option<Guid>,
     pub uncovered: bool,
 }
 
@@ -1581,9 +1633,21 @@ pub enum ApiCommand {
         #[serde(flatten)]
         pulse: DrivePulseSpec,
     },
-    /// Immediately turns the character to face `heading` (radians).
+    /// Immediately turns the character to face an explicit AC `heading` (radians; `0 = West`,
+    /// `PI/2 = North`, `PI = East`, `3*PI/2 = South`, clockwise), a visible entity `target` GUID,
+    /// or a `targetPosition`. Supply exactly one of `heading`, `target`, or `targetPosition`.
     #[serde(rename_all = "camelCase")]
-    SnapFacing { heading: f32 },
+    SnapFacing {
+        /// Explicit AC heading in radians (`0 = West`, `PI/2 = North`, clockwise).
+        #[serde(default)]
+        heading: Option<f32>,
+        /// Visible entity GUID to turn toward.
+        #[serde(default)]
+        target: Option<Guid>,
+        /// World position to turn toward.
+        #[serde(default)]
+        target_position: Option<WorldPosition>,
+    },
     /// Performs a retail-legal targeted jump to `target` (preserving current heading; indoor
     /// `landblockId` may be any resident cell or normalized landblock). When `power` is omitted,
     /// core auto-solves the lowest collision-verified arc and returns `accepted: false`,

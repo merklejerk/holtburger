@@ -51,7 +51,14 @@ impl ClientRuntime {
             .sent_engagement()
             .filter(|engagement| matches!(engagement.profile, ClientAttackProfile::Missile { .. }))
             .map(|engagement| engagement.target);
-        casting_target == Some(turn.target) || missile_target == Some(turn.target)
+        // Stationary, grounded spell casts retain retail animated TurnToObject so the caster turns
+        // smoothly toward the target; suppress only when turning would interrupt active movement
+        // or jumping (or mobile missile fire).
+        let suppress_cast_turn = casting_target == Some(turn.target)
+            && (self.movement.has_active_locomotion()
+                || self.movement.has_active_manual_drive()
+                || self.player_is_airborne());
+        suppress_cast_turn || missile_target == Some(turn.target)
     }
 
     fn apply_local_position_authority(
@@ -506,9 +513,10 @@ impl ClientRuntime {
             && self.suppresses_local_target_turn(data)
         {
             // RETAIL DIVERGENCE: Retail behavior is to install non-autonomous target turns.
-            // Installing them interrupts held movement/jump during casting or mobile missile
-            // fire. Scope: local TurnToObject matching an outstanding cast or sent missile
-            // target; no asset layout is involved. World death policy takes precedence.
+            // Installing them interrupts held movement/jump during mobile casting or mobile
+            // missile fire. Scope: local TurnToObject matching an outstanding cast while actively
+            // moving/airborne, or a sent missile target; stationary grounded casts retain retail
+            // animated TurnToObject. World death policy takes precedence.
             let mut events = Vec::new();
             self.world.admit_self_motion(data, true, &mut events);
             events
@@ -2425,6 +2433,24 @@ mod tests {
                 params: params.clone(),
             }),
         };
+        // Stationary grounded casts retain retail animated TurnToObject instead of suppressing it.
+        assert!(
+            !client.suppresses_local_target_turn(&turn),
+            "stationary grounded spell cast should let ACE's smooth TurnToObject through"
+        );
+
+        // Engage an active manual forward drive so TurnToObject would interrupt mobile casting.
+        let now = Instant::now();
+        client.movement.enqueue_drive_intent(
+            crate::client::movement_types::PlayerDriveIntent::ManualHeld(
+                crate::client::movement_types::CharacterDrive::builder()
+                    .run()
+                    .forward()
+                    .build(),
+            ),
+            now,
+        );
+        let _ = client.movement.prepare_tick(now, &mut client.world);
         assert!(client.suppresses_local_target_turn(&turn));
         for unrelated in [
             MovementEventData {

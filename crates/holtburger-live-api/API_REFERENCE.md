@@ -626,11 +626,15 @@ Applies a bounded manual movement pulse that auto-expires after `durationMs`.
 
 ### `snap-facing`
 
-Immediately turns the character to face `heading` (radians).
+Immediately turns the character to face an explicit AC `heading` (radians; `0 = West`,
+ `PI/2 = North`, `PI = East`, `3*PI/2 = South`, clockwise), a visible entity `target` GUID,
+ or a `targetPosition`. Supply exactly one of `heading`, `target`, or `targetPosition`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `heading` | `number` (float) | Yes | — |
+| `heading` | `number` (float) \| `null` | No | Explicit AC heading in radians (`0 = West`, `PI/2 = North`, clockwise). (default `null`) |
+| `target` | [`Guid`](#guid) \| `null` | No | Visible entity GUID to turn toward. (default `null`) |
+| `targetPosition` | [`WorldPosition`](#worldposition) \| `null` | No | World position to turn toward. (default `null`) |
 
 ### `jump-to`
 
@@ -755,10 +759,13 @@ Evaluates castability, components, mana cost, and range for `spellId`.
 
 ### `raycast`
 
-Casts up to 64 finite static-surface rays (terrain, dungeon shells, and in h3d static objects such as stairs/pillars/rocks; excludes dynamic entities like closed doors).
+Casts up to 64 finite rays against static world geometry (terrain, dungeon shells, and in
+ h3d static objects such as stairs/pillars/rocks). Set `includeDynamicDoors: true` to also
+ test occlusion against solid closed dynamic doors (`category == door && blocksMovement`).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `includeDynamicDoors` | `boolean` | No | When `true`, also tests ray occlusion against solid closed dynamic doors. (default `false`) |
 | `rays` | [`RaycastSpec`](#raycastspec)[] | Yes | — |
 
 ### `sphere-sweep`
@@ -1492,13 +1499,15 @@ One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surfa
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `center` | [`Vector3`](#vector3) | Yes | Geometric centroid of the portal aperture polygon in landblock-local coordinates. |
+| `dropHeight` | `number` (float) \| `null` | No | Downward vertical drop distance in meters when `traversal == "drop"`, allowing callers to distinguish safe short hops from tall pit drops. Omitted for `"walk"` and `"none"`. |
 | `floorCenter` | [`Vector3`](#vector3) | Yes | Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`). |
 | `height` | `number` (float) | Yes | Vertical height span (`maxZ - minZ`) of the portal aperture in meters. |
 | `isOutdoor` | `boolean` | Yes | True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`). |
 | `minZ` | `number` (float) | Yes | Minimum Z elevation among the portal aperture vertices (sill elevation). |
 | `otherCellId` | [`Guid`](#guid) \| `null` | No | Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`. |
+| `traversal` | [`PortalTraversalKind`](#portaltraversalkind) | Yes | Derived traversal classification (`"walk"`, `"drop"`, or `"none"`) combining aperture dimensions with floor-continuity probing in the resident collision scene. |
 | `vertices` | [`Vector3`](#vector3)[] | Yes | Ordered doorway polygon corners in landblock-local coordinates. |
-| `walkable` | `boolean` | Yes | Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill within step-up height of the connecting cell floors), excluding elevated windows, ceiling visibility openings, and narrow transom slivers. |
+| `walkable` | `boolean` | Yes | True strictly when `traversal == "walk"` (continuous floor within step-up/step-down tolerance so `steer` can cross without hitting ledge edge protection). Drop-offs (`"drop"`), windows, transom slivers, and ceiling shafts report `false`. |
 | `width` | `number` (float) | Yes | Maximum horizontal width span of the portal aperture in meters. |
 
 ### CellTopologyView
@@ -1821,6 +1830,15 @@ Active server confirmation dialog requiring explicit acceptance or denial.
 | `requestId` | `integer` (uint64) | Yes | — |
 | `text` | `string` | Yes | — |
 
+### ContactStateView
+
+Physical surface-contact classification for the local player's runtime body (`GET /v1/self`).
+
+- `"unknown"` — Contact has not been classified yet (for example in reduced `Navigation` mode or before the first physics solve).
+- `"airborne"` — Player body is currently airborne (jumping or falling).
+- `"sliding"` — Player body is contacting a slope steeper than the walkable threshold and sliding down it.
+- `"grounded"` — Player body is supported on a walkable floor or terrain surface.
+
 ### ContainerView
 
 Carried container and its direct contents.
@@ -1995,7 +2013,7 @@ Derived client gameplay facts on an entity (`EntityDetail.facts`).
 | `isCorpse` | `boolean` | Yes | — |
 | `isHostile` | `boolean` | Yes | — |
 | `isLocked` | `boolean` \| `null` | No | — |
-| `isOpen` | `boolean` \| `null` | No | Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls back to `!blocksMovement` prior to appraisal). |
+| `isOpen` | `boolean` \| `null` | No | Open state on doors and containers. On world-placed doors this is derived from live `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses `PropertyBool::Open` when present. |
 | `itemCapacity` | `integer` (uint32) \| `null` | No | — |
 | `lockTool` | [`LockToolView`](#locktoolview) \| `null` | No | — |
 | `ownedByPlayer` | `boolean` | Yes | — |
@@ -2569,6 +2587,14 @@ Outdoor AC map coordinates corresponding to an outdoor `WorldPosition`.
 | `lat` | `number` (float) | Yes | Signed unbiased latitude in degrees (North positive, South negative). |
 | `lon` | `number` (float) | Yes | Signed unbiased longitude in degrees (East positive, West negative). |
 
+### PortalTraversalKind
+
+How a grounded actor can traverse an indoor cell portal.
+
+- `"walk"` — Continuous floor within step-up/step-down tolerance; `steer (move-to)` can walk across.
+- `"drop"` — Open aperture with a vertical drop deeper than step-down height; retail edge protection blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.
+- `"none"` — Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).
+
 ### ProjectileSupplyView
 
 Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`).
@@ -2598,6 +2624,7 @@ One ray result within `RaycastPreview`.
 | `anchor` | [`Guid`](#guid) | Yes | — |
 | `cellId` | [`Guid`](#guid) \| `null` | No | — |
 | `distance` | `number` (float) \| `null` | No | — |
+| `entityGuid` | [`Guid`](#guid) \| `null` | No | Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door. |
 | `hit` | `boolean` | Yes | — |
 | `normal` | [`Vector3`](#vector3) \| `null` | No | — |
 | `point` | [`Vector3`](#vector3) \| `null` | No | — |
@@ -2756,8 +2783,9 @@ Current local-player vitals, pose, combat stance, busy state, and economy summar
 | `busy` | [`BusyOperationKind`](#busyoperationkind) \| `null` | No | — |
 | `combatMode` | `string` | Yes | — |
 | `confirmation` | [`ConfirmationView`](#confirmationview) \| `null` | No | — |
+| `contact` | [`ContactStateView`](#contactstateview) | Yes | Current surface-contact state (`"grounded"`, `"sliding"`, `"airborne"`, or `"unknown"`). Useful for distinguishing steep-slope sliding from flat-ground obstacles after `steer` stalls. |
 | `guid` | [`Guid`](#guid) | Yes | — |
-| `heading` | `number` (float) \| `null` | No | — |
+| `heading` | `number` (float) \| `null` | No | Current facing heading in AC radians (`0 = West`, `PI/2 = North`, `PI = East`, `3*PI/2 = South`, increasing clockwise). |
 | `health` | `integer` (uint32) | Yes | — |
 | `healthMax` | `integer` (uint32) | Yes | — |
 | `jump` | [`TargetedJumpStatus`](#targetedjumpstatus) \| `null` | No | Active queued or in-flight targeted jump, if any. |

@@ -205,8 +205,13 @@ export type ApiCommand = {
 	longitudinal?: LongitudinalMotion | null;
 	turning?: Turn | null;
 } | {
-	heading: number;
+	/** Explicit AC heading in radians (`0 = West`, `PI/2 = North`, clockwise). */
+	heading?: number | null;
 	kind: "snap-facing";
+	/** Visible entity GUID to turn toward. */
+	target?: Guid | null;
+	/** World position to turn toward. */
+	targetPosition?: WorldPosition | null;
 } | {
 	kind: "jump-to";
 	/** Optional walkable surface normal (e.g. from `raycast`); defaults to `(0, 0, 1)`. */
@@ -432,6 +437,8 @@ export type ApiPreviewRequest = {
 	kind: "spell-inspection";
 	spellId: number;
 } | {
+	/** When `true`, also tests ray occlusion against solid closed dynamic doors. */
+	includeDynamicDoors?: boolean;
 	kind: "raycast";
 	rays: RaycastSpec[];
 } | {
@@ -628,6 +635,8 @@ export interface BusyOperationOutcome {
 export interface CellPortalView {
 	/** Geometric centroid of the portal aperture polygon in landblock-local coordinates. */
 	center: Vector3;
+	/** Downward vertical drop distance in meters when `traversal == "drop"`, allowing callers to distinguish safe short hops from tall pit drops. Omitted for `"walk"` and `"none"`. */
+	dropHeight?: number | null;
 	/** Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`). */
 	floorCenter: Vector3;
 	/** Vertical height span (`maxZ - minZ`) of the portal aperture in meters. */
@@ -638,9 +647,11 @@ export interface CellPortalView {
 	minZ: number;
 	/** Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`. */
 	otherCellId?: Guid | null;
+	/** Derived traversal classification (`"walk"`, `"drop"`, or `"none"`) combining aperture dimensions with floor-continuity probing in the resident collision scene. */
+	traversal: PortalTraversalKind;
 	/** Ordered doorway polygon corners in landblock-local coordinates. */
 	vertices: Vector3[];
-	/** Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill within step-up height of the connecting cell floors), excluding elevated windows, ceiling visibility openings, and narrow transom slivers. */
+	/** True strictly when `traversal == "walk"` (continuous floor within step-up/step-down tolerance so `steer` can cross without hitting ledge edge protection). Drop-offs (`"drop"`), windows, transom slivers, and ceiling shafts report `false`. */
 	walkable: boolean;
 	/** Maximum horizontal width span of the portal aperture in meters. */
 	width: number;
@@ -945,6 +956,9 @@ export interface ConfirmationView {
 	text: string;
 }
 
+/** Physical surface-contact classification for the local player's runtime body (`GET /v1/self`). */
+export type ContactStateView = "unknown" | "airborne" | "sliding" | "grounded";
+
 /** Carried container and its direct contents. */
 export interface ContainerView {
 	guid: Guid;
@@ -1112,7 +1126,7 @@ export interface EntityFactsView {
 	isCorpse: boolean;
 	isHostile: boolean;
 	isLocked?: boolean | null;
-	/** Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls back to `!blocksMovement` prior to appraisal). */
+	/** Open state on doors and containers. On world-placed doors this is derived from live `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses `PropertyBool::Open` when present. */
 	isOpen?: boolean | null;
 	itemCapacity?: number | null;
 	lockTool?: LockToolView | null;
@@ -1663,6 +1677,9 @@ export interface OutdoorCoordsView {
 	lon: number;
 }
 
+/** How a grounded actor can traverse an indoor cell portal. */
+export type PortalTraversalKind = "walk" | "drop" | "none";
+
 /** Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`). */
 export type ProjectileSupplyView = {
 	appraisal?: Guid | null;
@@ -1688,6 +1705,8 @@ export interface RaycastHitView {
 	anchor: Guid;
 	cellId?: Guid | null;
 	distance?: number | null;
+	/** Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door. */
+	entityGuid?: Guid | null;
 	hit: boolean;
 	normal?: Vector3 | null;
 	point?: Vector3 | null;
@@ -1815,7 +1834,10 @@ export interface SelfView {
 	busy?: BusyOperationKind | null;
 	combatMode: string;
 	confirmation?: ConfirmationView | null;
+	/** Current surface-contact state (`"grounded"`, `"sliding"`, `"airborne"`, or `"unknown"`). Useful for distinguishing steep-slope sliding from flat-ground obstacles after `steer` stalls. */
+	contact: ContactStateView;
 	guid: Guid;
+	/** Current facing heading in AC radians (`0 = West`, `PI/2 = North`, `PI = East`, `3*PI/2 = South`, increasing clockwise). */
 	heading?: number | null;
 	health: number;
 	healthMax: number;

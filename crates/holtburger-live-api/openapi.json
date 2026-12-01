@@ -1121,19 +1121,47 @@
             "type": "object"
           },
           {
-            "description": "Immediately turns the character to face `heading` (radians).",
+            "description": "Immediately turns the character to face an explicit AC `heading` (radians; `0 = West`,\n `PI/2 = North`, `PI = East`, `3*PI/2 = South`, clockwise), a visible entity `target` GUID,\n or a `targetPosition`. Supply exactly one of `heading`, `target`, or `targetPosition`.",
             "properties": {
               "heading": {
+                "default": null,
+                "description": "Explicit AC heading in radians (`0 = West`, `PI/2 = North`, clockwise).",
                 "format": "float",
-                "type": "number"
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "kind": {
                 "const": "snap-facing",
                 "type": "string"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Guid"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Visible entity GUID to turn toward."
+              },
+              "targetPosition": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorldPosition"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "World position to turn toward."
               }
             },
             "required": [
-              "heading",
               "kind"
             ],
             "type": "object"
@@ -2382,8 +2410,13 @@
             "type": "object"
           },
           {
-            "description": "Casts up to 64 finite static-surface rays (terrain, dungeon shells, and in h3d static objects such as stairs/pillars/rocks; excludes dynamic entities like closed doors).",
+            "description": "Casts up to 64 finite rays against static world geometry (terrain, dungeon shells, and in\n h3d static objects such as stairs/pillars/rocks). Set `includeDynamicDoors: true` to also\n test occlusion against solid closed dynamic doors (`category == door && blocksMovement`).",
             "properties": {
+              "includeDynamicDoors": {
+                "default": false,
+                "description": "When `true`, also tests ray occlusion against solid closed dynamic doors.",
+                "type": "boolean"
+              },
               "kind": {
                 "const": "raycast",
                 "type": "string"
@@ -3402,6 +3435,14 @@
             ],
             "description": "Geometric centroid of the portal aperture polygon in landblock-local coordinates."
           },
+          "dropHeight": {
+            "description": "Downward vertical drop distance in meters when `traversal == \"drop\"`, allowing callers to\n distinguish safe short hops from tall pit drops. Omitted for `\"walk\"` and `\"none\"`.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "floorCenter": {
             "allOf": [
               {
@@ -3435,6 +3476,14 @@
             ],
             "description": "Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`."
           },
+          "traversal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PortalTraversalKind"
+              }
+            ],
+            "description": "Derived traversal classification (`\"walk\"`, `\"drop\"`, or `\"none\"`) combining aperture\n dimensions with floor-continuity probing in the resident collision scene."
+          },
           "vertices": {
             "description": "Ordered doorway polygon corners in landblock-local coordinates.",
             "items": {
@@ -3443,7 +3492,7 @@
             "type": "array"
           },
           "walkable": {
-            "description": "Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill\n within step-up height of the connecting cell floors), excluding elevated windows, ceiling\n visibility openings, and narrow transom slivers.",
+            "description": "True strictly when `traversal == \"walk\"` (continuous floor within step-up/step-down\n tolerance so `steer` can cross without hitting ledge edge protection). Drop-offs (`\"drop\"`),\n windows, transom slivers, and ceiling shafts report `false`.",
             "type": "boolean"
           },
           "width": {
@@ -3458,6 +3507,7 @@
           "height",
           "isOutdoor",
           "minZ",
+          "traversal",
           "vertices",
           "walkable",
           "width"
@@ -4898,6 +4948,31 @@
         ],
         "type": "object"
       },
+      "ContactStateView": {
+        "description": "Physical surface-contact classification for the local player's runtime body (`GET /v1/self`).",
+        "oneOf": [
+          {
+            "const": "unknown",
+            "description": "Contact has not been classified yet (for example in reduced `Navigation` mode or before the\n first physics solve).",
+            "type": "string"
+          },
+          {
+            "const": "airborne",
+            "description": "Player body is currently airborne (jumping or falling).",
+            "type": "string"
+          },
+          {
+            "const": "sliding",
+            "description": "Player body is contacting a slope steeper than the walkable threshold and sliding down it.",
+            "type": "string"
+          },
+          {
+            "const": "grounded",
+            "description": "Player body is supported on a walkable floor or terrain surface.",
+            "type": "string"
+          }
+        ]
+      },
       "ContainerView": {
         "description": "Carried container and its direct contents.",
         "properties": {
@@ -5526,7 +5601,7 @@
             ]
           },
           "isOpen": {
-            "description": "Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls\n back to `!blocksMovement` prior to appraisal).",
+            "description": "Open state on doors and containers. On world-placed doors this is derived from live\n `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without\n re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses\n `PropertyBool::Open` when present.",
             "type": [
               "boolean",
               "null"
@@ -7847,6 +7922,26 @@
         ],
         "type": "object"
       },
+      "PortalTraversalKind": {
+        "description": "How a grounded actor can traverse an indoor cell portal.",
+        "oneOf": [
+          {
+            "const": "walk",
+            "description": "Continuous floor within step-up/step-down tolerance; `steer (move-to)` can walk across.",
+            "type": "string"
+          },
+          {
+            "const": "drop",
+            "description": "Open aperture with a vertical drop deeper than step-down height; retail edge protection\n blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).",
+            "type": "string"
+          }
+        ]
+      },
       "ProjectileSupplyView": {
         "description": "Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`).",
         "oneOf": [
@@ -7969,6 +8064,17 @@
               "number",
               "null"
             ]
+          },
+          "entityGuid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door."
           },
           "hit": {
             "type": "boolean"
@@ -8511,10 +8617,19 @@
               }
             ]
           },
+          "contact": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContactStateView"
+              }
+            ],
+            "description": "Current surface-contact state (`\"grounded\"`, `\"sliding\"`, `\"airborne\"`, or `\"unknown\"`).\n Useful for distinguishing steep-slope sliding from flat-ground obstacles after `steer` stalls."
+          },
           "guid": {
             "$ref": "#/components/schemas/Guid"
           },
           "heading": {
+            "description": "Current facing heading in AC radians (`0 = West`, `PI/2 = North`, `PI = East`,\n `3*PI/2 = South`, increasing clockwise).",
             "format": "float",
             "type": [
               "number",
@@ -8629,6 +8744,7 @@
         "required": [
           "airborne",
           "combatMode",
+          "contact",
           "guid",
           "health",
           "healthMax",

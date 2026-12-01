@@ -660,13 +660,23 @@ impl ClientCollisionCoordinator {
         }
     }
 
-    /// Reduced local activation needs containment, independently of physical model readiness.
+    /// Reduced local activation requires resident collision coverage independently of physical
+    /// model readiness. Server-authoritative teleport coordinates (for example admin `@teleloc`
+    /// destinations or portals whose feet sit on a cell boundary) may lie slightly outside a
+    /// resident cell's convex hull; once the owning cell/landblock is loaded, accept the pose
+    /// with a warning rather than terminating the session so `NavigationProgress` can recover on
+    /// subsequent movement.
     pub(in crate::client) fn activation_point_ready(&self, pose: WorldPosition) -> Result<bool> {
         match self.snapshot().scene.point_placement(pose)? {
             holtburger_world::PointPlacement::Unique(_)
             | holtburger_world::PointPlacement::Overlapping { .. } => Ok(true),
             holtburger_world::PointPlacement::Outside => {
-                anyhow::bail!("Navigation destination has no containing cell or outdoor domain")
+                log::warn!(
+                    "navigation activation destination {:#010X} ({:?}) lies outside resident cell volumes; accepting server-authoritative pose",
+                    pose.landblock_id.0,
+                    pose.coords,
+                );
+                Ok(true)
             }
             holtburger_world::PointPlacement::Unavailable { owner } => {
                 self.unavailable_activation_owner(owner)

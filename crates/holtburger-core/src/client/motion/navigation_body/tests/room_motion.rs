@@ -378,3 +378,48 @@ async fn remote_missing_setup_holds_then_resumes_from_committed_pose_after_hydra
         resumed
     );
 }
+
+#[tokio::test]
+async fn navigation_activation_accepts_outside_point_once_resident_cell_is_loaded() {
+    use crate::client::builder::build_test_client;
+    use crate::client::{ClientState, ClientWorldActivationPhase, ClientWorldActivationState};
+
+    let (_temp, content) = prepared_source();
+    let mut client = build_test_client(ClientState::EnteringWorld);
+    let guid = Guid(0x5000_0002);
+    // Resident dungeon cell FIRST, but coordinates intentionally fall outside its convex volume.
+    let outside_pose = pose(FIRST, Vector3::new(99.0, 99.0, 0.0));
+    client
+        .world
+        .seed_local_player_entity(guid, "Rogue", outside_pose);
+    client.movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    client.collision_coordinator = Some(ClientCollisionCoordinator::with_policy(
+        content.clone(),
+        ClientBodyPolicy::Navigation(Arc::new(NavigationBodySource::new(content.clone()))),
+    ));
+    client.start_world_activation(ClientWorldActivationState::Teleport, guid);
+    client.portal.activation.as_mut().unwrap().phase =
+        ClientWorldActivationPhase::TeleportDestinationInstalled;
+
+    let coordinator = client.collision_coordinator.as_mut().unwrap();
+    coordinator.observe(&mut client.world);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while coordinator.snapshot().revision == 0 {
+            coordinator.poll(&mut client.world, Instant::now());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        coordinator.snapshot().scene.point_placement(outside_pose),
+        Ok(holtburger_world::PointPlacement::Outside)
+    ));
+
+    client
+        .try_complete_world_activation()
+        .await
+        .expect("resident dungeon cell activation must not disconnect on outside coordinates");
+    assert!(client.portal.activation.is_none());
+    assert_eq!(client.conn.state, ClientState::InWorld);
+}

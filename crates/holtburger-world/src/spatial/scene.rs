@@ -722,10 +722,11 @@ fn relocated_dynamic_body(
 
 /// Replaces a pose outside a collision solve and narrows membership to the new resident scope.
 /// A later solve may expand that minimum membership from actual sphere reach.
+/// Pure rotation-only updates preserve grounded support because collision spheres are isotropic.
 fn replace_unsolved_runtime_pose(body: &mut SpatialBody, pose: WorldPosition) {
-    if body.pose != pose
-        && let Some(physical) = body.physical.as_mut()
-    {
+    let translation_changed =
+        body.pose.landblock_id != pose.landblock_id || body.pose.coords != pose.coords;
+    if translation_changed && let Some(physical) = body.physical.as_mut() {
         physical.reset_placement(pose.is_indoors().then_some(pose.landblock_id));
         body.contact = ContactState::Unknown;
     }

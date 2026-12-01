@@ -647,7 +647,7 @@ impl ClientRuntime {
             self.advance_appraisals(now).await?;
         }
         self.publish_character_motion_capabilities_if_changed();
-        self.publish_local_movement_targets_if_changed();
+        self.publish_local_movement_state_if_changed();
         profile.checkpoint(PhysicsTickPhase::PostSimulation);
 
         let dynamic_batch =

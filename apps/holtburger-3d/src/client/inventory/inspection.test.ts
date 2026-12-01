@@ -77,6 +77,7 @@ class FakeInspectionSession {
 			characterPreferences: null,
 			combatMode: "peace",
 			socialMotionReady: true,
+			localLocomotionActive: false,
 			combat: {
 				desired: null,
 				state: "idle",

@@ -2333,6 +2333,62 @@ describe("ClientGameplayPresentation", () => {
 		);
 	});
 
+	it("snaps boom camera behind player facing from universal local locomotion activity", async () => {
+		const runtime = new FakePresentationRuntime();
+		const owner = fakeOwner(runtime, activeRegion());
+		const { transport, presentation } = await setupPresentation({
+			state: currentState(0x0101_0001),
+			runtime,
+			resources: owner,
+		});
+		const recenter = CLIENT_TUNING.camera.recenter;
+		presentation.setIdleOrbitDelayMs(0, 0);
+		await vi.waitFor(() => {
+			expect(presentation.frame(1_000).rendered).toBe(true);
+		});
+		const facingYaw = presentation.camera.desiredLook().yawRadians;
+
+		// Orbit away from rear-facing so recentering has a visible yaw delta to close.
+		presentation.camera.orbit(200, 0, 1_050);
+		const orbitedYaw = presentation.camera.desiredLook().yawRadians;
+		expect(orbitedYaw).not.toBeCloseTo(facingYaw, 3);
+
+		// Brief locomotion shorter than delayMs cancels without snapping.
+		transport.emit("client-local-locomotion-active-changed", true);
+		expect(presentation.frame(1_100).rendered).toBe(true);
+		transport.emit("client-local-locomotion-active-changed", false);
+		expect(
+			presentation.frame(1_100 + recenter.delayMs + recenter.durationMs + 50)
+				.rendered,
+		).toBe(true);
+		expect(presentation.camera.desiredLook().yawRadians).toBeCloseTo(
+			orbitedYaw,
+			5,
+		);
+
+		// Sustained locomotion (manual, steered, server-directed, or targeted jump) snaps after dwell + ease.
+		const startMs = 2_000;
+		transport.emit("client-local-locomotion-active-changed", true);
+		expect(presentation.frame(startMs).rendered).toBe(true);
+		if (recenter.delayMs > 1) {
+			expect(presentation.frame(startMs + recenter.delayMs - 1).rendered).toBe(
+				true,
+			);
+			expect(presentation.camera.desiredLook().yawRadians).toBeCloseTo(
+				orbitedYaw,
+				5,
+			);
+		}
+		expect(
+			presentation.frame(startMs + recenter.delayMs + recenter.durationMs)
+				.rendered,
+		).toBe(true);
+		expect(presentation.camera.desiredLook().yawRadians).toBeCloseTo(
+			facingYaw,
+			5,
+		);
+	});
+
 	it("suppresses idle orbit during active combat, spell casting, and precise jump, and honors immediate disable", async () => {
 		const runtime = new FakePresentationRuntime();
 		const owner = fakeOwner(runtime, activeRegion());

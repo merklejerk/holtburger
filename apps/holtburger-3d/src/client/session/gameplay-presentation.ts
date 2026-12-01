@@ -1405,7 +1405,10 @@ export class ClientGameplayPresentation {
 			resolvedOrigin,
 			this.#scenePortal.fieldOfView(),
 			nowMs,
-			worldIdleBlocked,
+			{
+				worldIdleBlocked,
+				localLocomotionActive: sessionState.localLocomotionActive,
+			},
 			() => this.#destroyed,
 			(error) => this.#reportError(error),
 		);

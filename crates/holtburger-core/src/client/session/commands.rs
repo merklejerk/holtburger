@@ -337,7 +337,7 @@ impl ClientRuntime {
                     .client_view_event_tx
                     .send(ClientViewEvent::TargetedJumpFinished(superseded));
             }
-            self.publish_local_movement_targets_if_changed();
+            self.publish_local_movement_state_if_changed();
             reply(
                 ack,
                 CommandAdmission::Accepted {

@@ -796,7 +796,7 @@ mod tests {
         let mut events = client.create_handle().subscribe();
 
         // Idle publication is a no-op.
-        client.publish_local_movement_targets_if_changed();
+        client.publish_local_movement_state_if_changed();
         assert!(events.try_recv().is_err());
 
         // Start automation MoveTo -> publishes once after MovementSystem consumes the command.
@@ -831,9 +831,9 @@ mod tests {
         let _ = client
             .movement
             .prepare_tick(std::time::Instant::now(), &mut client.world);
-        client.publish_local_movement_targets_if_changed();
+        client.publish_local_movement_state_if_changed();
         // Repeating with unchanged state emits nothing.
-        client.publish_local_movement_targets_if_changed();
+        client.publish_local_movement_state_if_changed();
 
         let first = events.try_recv().expect("expected MoveTo targets event");
         match first {
@@ -853,6 +853,10 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(ClientViewEvent::LocalLocomotionActiveChanged(true))
+        ));
         assert!(events.try_recv().is_err());
 
         // Admitting JumpTo stops steering and publishes targeted jump immediately.
@@ -883,14 +887,23 @@ mod tests {
         let _ = client
             .movement
             .prepare_tick(std::time::Instant::now(), &mut client.world);
-        client.publish_local_movement_targets_if_changed();
+        client.publish_local_movement_state_if_changed();
 
         let mut last_targets = None;
+        let mut locomotion_edges = Vec::new();
         while let Ok(ev) = events.try_recv() {
-            if let ClientViewEvent::LocalMovementTargetsUpdated(targets) = ev {
-                last_targets = Some(targets);
+            match ev {
+                ClientViewEvent::LocalMovementTargetsUpdated(targets) => {
+                    last_targets = Some(targets);
+                }
+                ClientViewEvent::LocalLocomotionActiveChanged(active) => {
+                    locomotion_edges.push(active);
+                }
+                _ => {}
             }
         }
+        // Transitioning directly from MoveTo to JumpTo keeps locomotion continuously active.
+        assert!(locomotion_edges.is_empty());
         let after_jump = last_targets.expect("expected jump targets event");
         assert!(after_jump.steering.is_none());
         let jump = after_jump.targeted_jump.expect("expected targeted jump");
@@ -898,7 +911,7 @@ mod tests {
         assert_eq!(jump.origin, ControlSource::Automation);
         assert_eq!(jump.target, jump_pos);
 
-        // Pausing automation clears the queued targeted jump and publishes empty targets.
+        // Pausing automation clears the queued targeted jump and publishes empty targets + inactive locomotion.
         client
             .handle_command_envelope(ClientCommandEnvelope::user(
                 ClientCommand::SetAutomationPaused(true),
@@ -906,15 +919,135 @@ mod tests {
             .await
             .unwrap();
         let mut cleared = None;
+        let mut cleared_locomotion = None;
         while let Ok(ev) = events.try_recv() {
-            if let ClientViewEvent::LocalMovementTargetsUpdated(targets) = ev {
-                cleared = Some(targets);
+            match ev {
+                ClientViewEvent::LocalMovementTargetsUpdated(targets) => {
+                    cleared = Some(targets);
+                }
+                ClientViewEvent::LocalLocomotionActiveChanged(active) => {
+                    cleared_locomotion = Some(active);
+                }
+                _ => {}
             }
         }
         assert_eq!(
             cleared,
             Some(crate::client::types::ClientLocalMovementTargets::default())
         );
+        assert_eq!(cleared_locomotion, Some(false));
+    }
+
+    #[tokio::test]
+    async fn local_locomotion_active_tracks_manual_turns_steering_and_server_directives() {
+        use crate::client::movement::MovementSystem;
+        use crate::client::movement_types::{
+            CharacterDrive, ClientMovementPolicy, PlayerDriveIntent, Turn,
+        };
+        use holtburger_world::motion::begin_local_turn_to_heading;
+
+        let mut client = build_test_client(ClientState::InWorld);
+        client.movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+        let (_, mob_guid) = seed_player_and_mob(&mut client);
+        let mut events = client.create_handle().subscribe();
+        let now = std::time::Instant::now();
+
+        let drain_locomotion_edges = |rx: &mut broadcast::Receiver<ClientViewEvent>| -> Vec<bool> {
+            let mut edges = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if let ClientViewEvent::LocalLocomotionActiveChanged(active) = ev {
+                    edges.push(active);
+                }
+            }
+            edges
+        };
+
+        assert!(!client.application_snapshot().local_locomotion_active);
+
+        // Manual in-place turn activates locomotion; releasing clears it.
+        client.movement.enqueue_drive_intent(
+            PlayerDriveIntent::ManualHeld(CharacterDrive {
+                turning: Some(Turn::Right),
+                ..CharacterDrive::default()
+            }),
+            now,
+        );
+        let _ = client.movement.prepare_tick(now, &mut client.world);
+        client.publish_local_movement_state_if_changed();
+        assert!(client.application_snapshot().local_locomotion_active);
+        assert_eq!(drain_locomotion_edges(&mut events), vec![true]);
+
+        client
+            .movement
+            .enqueue_drive_intent(PlayerDriveIntent::ReleaseManual, now);
+        let _ = client.movement.prepare_tick(now, &mut client.world);
+        client.publish_local_movement_state_if_changed();
+        assert!(!client.application_snapshot().local_locomotion_active);
+        assert_eq!(drain_locomotion_edges(&mut events), vec![false]);
+
+        // Local steering in-place turn (FaceHeading) activates locomotion.
+        client.movement.enqueue_start_local_steering(
+            10,
+            ControlSource::Automation,
+            LocalSteeringRequest {
+                goal: LocalSteeringGoal::FaceHeading { heading: 1.5 },
+                stuck_timeout_ms: 2_000,
+                max_duration_ms: None,
+            },
+        );
+        let _ = client.movement.prepare_tick(now, &mut client.world);
+        client.publish_local_movement_state_if_changed();
+        assert!(client.application_snapshot().local_locomotion_active);
+        assert_eq!(drain_locomotion_edges(&mut events), vec![true]);
+
+        // Settled Follow (target directly ahead within follow_distance) must report inactive locomotion.
+        client.world.entities.get_mut(mob_guid).unwrap().position = WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(10.0, 11.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        client.movement.enqueue_start_local_steering(
+            11,
+            ControlSource::Automation,
+            LocalSteeringRequest {
+                goal: LocalSteeringGoal::Follow {
+                    target: mob_guid,
+                    follow_distance: 2.0,
+                    gait: Gait::Run,
+                },
+                stuck_timeout_ms: 2_000,
+                max_duration_ms: None,
+            },
+        );
+        let prepared = client.movement.prepare_tick(now, &mut client.world);
+        let _ = client
+            .movement
+            .advance_tick(prepared, now, &mut client.world, &mut client.session)
+            .await
+            .unwrap();
+        client.publish_local_movement_state_if_changed();
+        assert!(
+            client
+                .movement
+                .active_local_steering()
+                .is_some_and(|steering| steering.settled)
+        );
+        assert!(!client.application_snapshot().local_locomotion_active);
+        assert_eq!(drain_locomotion_edges(&mut events), vec![false]);
+
+        // Server-directed motion activates locomotion; clearing it deactivates locomotion.
+        let directive = begin_local_turn_to_heading(0.5).expect("valid turn directive");
+        client
+            .movement
+            .admit_server_controlled_motion(Some(directive), now, &mut client.world);
+        client.publish_local_movement_state_if_changed();
+        assert!(client.application_snapshot().local_locomotion_active);
+        assert_eq!(drain_locomotion_edges(&mut events), vec![true]);
+
+        client.movement.clear_server_controlled_motion();
+        client.publish_local_movement_state_if_changed();
+        assert!(!client.application_snapshot().local_locomotion_active);
+        assert_eq!(drain_locomotion_edges(&mut events), vec![false]);
     }
 
     #[tokio::test]

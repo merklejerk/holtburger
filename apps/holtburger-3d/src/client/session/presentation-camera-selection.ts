@@ -527,7 +527,10 @@ export class ClientCameraAndSelectionPresenter {
 		resolvedOrigin: ResolvedSceneOrigin,
 		fieldOfView: number,
 		nowMs: number,
-		worldIdleBlocked: boolean,
+		activity: {
+			readonly worldIdleBlocked: boolean;
+			readonly localLocomotionActive: boolean;
+		},
 		isDestroyed: () => boolean,
 		onError: (error: unknown) => void,
 	): CameraViewResolution {
@@ -540,6 +543,9 @@ export class ClientCameraAndSelectionPresenter {
 		);
 		const projection = this.#resolveCameraProjection(extent, fieldOfView);
 		this.#ensureCamera(player, projection, onError);
+		// Universal core-owned locomotion signal drives rear-follow recentering for manual,
+		// locally steered, server-directed, and targeted-jump movement alike.
+		this.camera.setTranslationIntent(activity.localLocomotionActive, nowMs);
 		const facingYaw = createEntityFacingCameraYaw(
 			player.placement.pose.rotation,
 		);
@@ -548,7 +554,7 @@ export class ClientCameraAndSelectionPresenter {
 			facingYaw,
 		);
 		const idleBlocked =
-			worldIdleBlocked ||
+			activity.worldIdleBlocked ||
 			this.#preciseJumpActive ||
 			playerMovedOrTurned ||
 			player.placement.contact !== "grounded" ||

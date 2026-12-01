@@ -124,6 +124,8 @@ pub enum HostEvent {
     ClientCharacterMotionFeedback(holtburger_core::ClientCharacterMotionFeedback),
     ClientLocalMovementDisplaced(()),
     ClientAutomationMovementTargets(crate::client_projection::ClientAutomationMovementTargetsWire),
+    /// Edge-only universal local locomotion activity level.
+    ClientLocalLocomotionActiveChanged(bool),
     ClientPreciseJumpEvaluation(crate::client_projection::ClientPreciseJumpEvaluationWire),
     ClientPreciseJumpTransactionFeedback(holtburger_core::PreciseJumpTransactionFeedback),
     ClientSpellInspectionContext(holtburger_core::client::spell_inspection::SpellInspectionContext),
@@ -588,6 +590,9 @@ impl ClientEventSink for StdioEventSink {
             }
             crate::client_projection::ClientHostEvent::AutomationMovementTargets(targets) => {
                 HostEvent::ClientAutomationMovementTargets(targets)
+            }
+            crate::client_projection::ClientHostEvent::LocalLocomotionActiveChanged(active) => {
+                HostEvent::ClientLocalLocomotionActiveChanged(active)
             }
             crate::client_projection::ClientHostEvent::PreciseJumpEvaluation(evaluation) => {
                 HostEvent::ClientPreciseJumpEvaluation(evaluation)

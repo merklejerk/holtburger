@@ -13,6 +13,7 @@ export function baselineCurrentState(
 		characterManagement: { kind: "idle" },
 		playerVisualCapture: null,
 		entityCollisionDisabled: false,
+		localLocomotionActive: false,
 		canTeleportFromMap: false,
 		recallDestinations: [],
 		housing: emptyHousing(),

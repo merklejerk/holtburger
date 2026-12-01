@@ -1339,7 +1339,6 @@
 	): void {
 		if (edge.kind === "reset") {
 			facingInput?.cancel();
-			cameraController?.setTranslationIntent(false, performance.now());
 		}
 		if (edge.kind !== "reset") {
 			postureController?.forget();
@@ -1403,12 +1402,6 @@
 		)
 			postureController?.forget();
 		facingInput?.flush();
-		cameraController?.setTranslationIntent(
-			drive.longitudinal !== null ||
-				drive.lateral !== null ||
-				drive.turn !== null,
-			performance.now(),
-		);
 		const request: ClientDriveRequest =
 			intent === "release"
 				? { kind: "release" }

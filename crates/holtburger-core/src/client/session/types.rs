@@ -626,6 +626,8 @@ pub struct ClientApplicationSnapshot {
     pub lifecycle: ClientLifecycleState,
     /// Accepted local-player debug override; never changes server physics flags.
     pub entity_collision_disabled: bool,
+    /// Whether manual, locally steered, server-directed, or targeted-jump locomotion is active.
+    pub local_locomotion_active: bool,
     /// Exact local-player identity established by the server's `PlayerCreate` message.
     pub local_player_guid: Option<Guid>,
     /// Synchronized server time, absent before the first time-sync event.
@@ -1480,6 +1482,8 @@ pub enum ClientViewEvent {
     ConnectionUpdated(crate::client::connection::ConnectionSample),
     /// Cold snapshot of currently active core-owned local steering and targeted-jump targets.
     LocalMovementTargetsUpdated(ClientLocalMovementTargets),
+    /// Edge-only level reporting whether any local locomotion source is actively driving the player.
+    LocalLocomotionActiveChanged(bool),
     /// Terminal completion for a core-owned local steering goal.
     LocalNavigationFinished(crate::client::steering::LocalNavigationFinished),
     /// Terminal completion for a camera-free targeted jump command.

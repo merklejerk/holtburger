@@ -485,6 +485,7 @@ type ClientEventName = Extract<
 	| "client-api-state"
 	| "client-api-hud"
 	| "client-automation-movement-targets"
+	| "client-local-locomotion-active-changed"
 >;
 
 /** Narrow injected seam used by the client lifecycle owner and its browser tests. */
@@ -534,6 +535,8 @@ export interface ClientLifecycleSessionState {
 	readonly combatMode: ClientCombatMode;
 	/** Host-owned readiness for local social command admission. */
 	readonly socialMotionReady: boolean;
+	/** Whether any local locomotion source (manual, steered, server-directed, or targeted jump) is active. */
+	readonly localLocomotionActive: boolean;
 	readonly combat: ClientCombatStatus;
 	/** Core-resolved non-self recipient, retained only while the cast operation is pending. */
 	readonly spellCastTarget: number | null;
@@ -1782,6 +1785,7 @@ export class ClientLifecycleSession {
 						knownSpells: null,
 						enchantments: null,
 						characterPreferences: null,
+						localLocomotionActive: false,
 					};
 					this.entities.awaitSnapshot();
 					this.mirror.awaitSnapshot();
@@ -2336,6 +2340,12 @@ export class ClientLifecycleSession {
 					});
 				}),
 			);
+			unlisteners.push(
+				await listen("client-local-locomotion-active-changed", (payload) => {
+					const active = z.boolean().parse(payload);
+					this.#state = { ...this.#state, localLocomotionActive: active };
+				}),
+			);
 			return unlisteners;
 		} catch (error) {
 			for (const unlisten of unlisteners.splice(0)) unlisten();
@@ -2416,6 +2426,7 @@ export class ClientLifecycleSession {
 			characterPreferences: state.characterPreferences,
 			combatMode: state.combatMode,
 			socialMotionReady: state.socialMotionReady,
+			localLocomotionActive: state.localLocomotionActive,
 			combat: state.combat,
 			spellCastTarget: state.spellCastTarget,
 			vitals: state.vitals,
@@ -2466,6 +2477,10 @@ export class ClientLifecycleSession {
 		this.#state = {
 			...this.#state,
 			lifecycle,
+			localLocomotionActive:
+				lifecycle.kind === "in-world"
+					? this.#state.localLocomotionActive
+					: false,
 			knownSpells: retiresCharacterDescription ? null : this.#state.knownSpells,
 			enchantments: retiresCharacterDescription
 				? null
@@ -2713,6 +2728,7 @@ function emptyState(): ClientLifecycleSessionState {
 		characterPreferences: null,
 		combatMode: "unknown",
 		socialMotionReady: false,
+		localLocomotionActive: false,
 		combat: {
 			desired: null,
 			state: "idle",

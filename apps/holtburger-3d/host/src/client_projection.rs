@@ -511,6 +511,8 @@ pub struct ClientCurrentState {
     pub spell_cast_target: Option<Guid>,
     /// Accepted local-player entity response override.
     pub entity_collision_disabled: bool,
+    /// Whether manual, locally steered, server-directed, or targeted-jump locomotion is active.
+    pub local_locomotion_active: bool,
     /// Complete renderer-facing lifecycle level.
     pub lifecycle: ClientLifecycleWire,
     /// Exact local-player identity, absent until the server creates the player object.
@@ -1060,6 +1062,8 @@ pub enum ClientHostEvent {
     LocalMovementDisplaced,
     /// Active automation steering and targeted-jump markers for 3D world presentation.
     AutomationMovementTargets(ClientAutomationMovementTargetsWire),
+    /// Edge-only universal local locomotion activity level for boom camera recentering.
+    LocalLocomotionActiveChanged(bool),
     PreciseJumpEvaluation(ClientPreciseJumpEvaluationWire),
     PreciseJumpTransactionFeedback(holtburger_core::PreciseJumpTransactionFeedback),
     EntitySelectionQueryResult(ClientEntitySelectionQueryResultWire),
@@ -1308,6 +1312,7 @@ impl From<&ClientApplicationSnapshot> for ClientCurrentState {
             lifecycle: (&snapshot.lifecycle).into(),
             connection: snapshot.connection,
             entity_collision_disabled: snapshot.entity_collision_disabled,
+            local_locomotion_active: snapshot.local_locomotion_active,
             local_player_guid: snapshot.local_player_guid,
             server_time: snapshot.server_time,
             world_generation: snapshot.world_generation,
@@ -1474,6 +1479,9 @@ pub fn project_client_event(event: ClientViewEvent) -> Option<ClientHostEvent> {
             Some(ClientHostEvent::AutomationMovementTargets(
                 project_automation_movement_targets(targets),
             ))
+        }
+        ClientViewEvent::LocalLocomotionActiveChanged(active) => {
+            Some(ClientHostEvent::LocalLocomotionActiveChanged(active))
         }
         ClientViewEvent::PreciseJumpEvaluation(evaluation) => {
             Some(ClientHostEvent::PreciseJumpEvaluation(evaluation.into()))
@@ -3594,6 +3602,18 @@ mod automation_movement_target_tests {
                 steering: None,
                 targeted_jump: None,
             })
+        ));
+    }
+
+    #[test]
+    fn projects_local_locomotion_active_edges() {
+        assert!(matches!(
+            project_client_event(ClientViewEvent::LocalLocomotionActiveChanged(true)),
+            Some(ClientHostEvent::LocalLocomotionActiveChanged(true))
+        ));
+        assert!(matches!(
+            project_client_event(ClientViewEvent::LocalLocomotionActiveChanged(false)),
+            Some(ClientHostEvent::LocalLocomotionActiveChanged(false))
         ));
     }
 }

@@ -371,6 +371,7 @@ const CLIENT_HOST_EVENT_NAMES = [
 	"client-api-state",
 	"client-api-hud",
 	"client-automation-movement-targets",
+	"client-local-locomotion-active-changed",
 ] as const;
 
 /** One event emitted by the app-local host boundary. */
@@ -511,6 +512,7 @@ export interface HostEventPayloadMap {
 	"client-api-state": ClientApiState;
 	"client-api-hud": ClientApiHudEvent;
 	"client-automation-movement-targets": ClientAutomationMovementTargets;
+	"client-local-locomotion-active-changed": boolean;
 }
 
 /** Request values are validated by the host command handlers and remain opaque to the shell. */

@@ -228,6 +228,7 @@ impl ClientRuntime {
                                 .client_view_event_tx
                                 .send(ClientViewEvent::LocalMovementDisplaced);
                         }
+                        self.publish_local_movement_state_if_changed();
                     }
                     WorldEvent::SelfUpdatePosition {
                         position,

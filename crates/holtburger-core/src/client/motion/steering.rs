@@ -339,6 +339,10 @@ impl LocalSteeringRuntime {
         }
     }
 
+    pub(in crate::client) const fn is_actively_moving(&self) -> bool {
+        self.directed.is_some()
+    }
+
     pub(in crate::client) fn active_snapshot(&self) -> ActiveLocalSteering {
         ActiveLocalSteering {
             correlation_id: self.correlation_id,

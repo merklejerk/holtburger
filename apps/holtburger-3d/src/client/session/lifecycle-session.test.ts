@@ -908,6 +908,31 @@ describe("ClientLifecycleSession", () => {
 		});
 	});
 
+	it("tracks universal local locomotion activity across edges, snapshots, resync, and lifecycle exits", async () => {
+		const { transport, session } = createSession();
+		await session.start();
+		expect(session.state().localLocomotionActive).toBe(false);
+
+		transport.emit("client-local-locomotion-active-changed", true);
+		expect(session.state().localLocomotionActive).toBe(true);
+
+		transport.emit("client-state-resyncing", null);
+		expect(session.state().localLocomotionActive).toBe(false);
+
+		transport.emit("client-current-state", {
+			...currentState(1),
+			localLocomotionActive: true,
+		});
+		expect(session.state().localLocomotionActive).toBe(true);
+
+		transport.emit("client-lifecycle-changed", {
+			kind: "portal-space",
+			cause: "teleport",
+			worldGeneration: 2,
+		});
+		expect(session.state().localLocomotionActive).toBe(false);
+	});
+
 	it("casts only in confirmed magic and forwards each caller-owned aim", async () => {
 		const { transport, session } = createSession();
 		const targeted = { kind: "normal", selection: 7 } as const;

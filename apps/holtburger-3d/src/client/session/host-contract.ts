@@ -629,6 +629,7 @@ const currentStateSchema = z
 		recallDestinations: recallDestinationsSchema,
 		connection: connectionSampleSchema.nullable(),
 		entityCollisionDisabled: z.boolean(),
+		localLocomotionActive: z.boolean(),
 		lifecycle: lifecycleSchema,
 		localPlayerGuid: guid.nullable(),
 		serverTime: finiteNumber.nullable(),

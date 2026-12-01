@@ -237,6 +237,8 @@ pub(in crate::client) struct ConnectionSessionState {
         PublishedCharacterMotionCapabilities,
     /// Last published cold local-steering / targeted-jump snapshot for edge-only updates.
     pub(in crate::client) published_local_movement_targets: types::ClientLocalMovementTargets,
+    /// Last published universal local locomotion activity level for edge-only updates.
+    pub(in crate::client) published_local_locomotion_active: bool,
 }
 
 impl ConnectionSessionState {
@@ -255,6 +257,7 @@ impl ConnectionSessionState {
             published_character_motion_capabilities:
                 PublishedCharacterMotionCapabilities::Unpublished,
             published_local_movement_targets: types::ClientLocalMovementTargets::default(),
+            published_local_locomotion_active: false,
         }
     }
 }
@@ -546,6 +549,7 @@ impl ClientRuntime {
                 .collision_coordinator
                 .as_ref()
                 .is_some_and(|owner| owner.entity_collision_disabled()),
+            local_locomotion_active: self.local_locomotion_active(),
             local_player_guid: (self.world.player.guid != Guid::NULL)
                 .then_some(self.world.player.guid),
             server_time: self
@@ -638,18 +642,29 @@ impl ClientRuntime {
             .send(ClientViewEvent::CharacterMotionCapabilitiesUpdated { capabilities });
     }
 
-    pub(in crate::client) fn publish_local_movement_targets_if_changed(&mut self) {
+    pub(in crate::client) fn local_locomotion_active(&self) -> bool {
+        self.movement.has_active_locomotion() || self.targeted_jump.active_snapshot().is_some()
+    }
+
+    /// Publishes cold local movement targets and universal locomotion activity on change.
+    pub(in crate::client) fn publish_local_movement_state_if_changed(&mut self) {
         let targets = types::ClientLocalMovementTargets {
             steering: self.movement.active_local_steering(),
             targeted_jump: self.targeted_jump.active_snapshot(),
         };
-        if self.conn.published_local_movement_targets == targets {
-            return;
+        if self.conn.published_local_movement_targets != targets {
+            self.conn.published_local_movement_targets = targets;
+            let _ = self
+                .client_view_event_tx
+                .send(ClientViewEvent::LocalMovementTargetsUpdated(targets));
         }
-        self.conn.published_local_movement_targets = targets;
-        let _ = self
-            .client_view_event_tx
-            .send(ClientViewEvent::LocalMovementTargetsUpdated(targets));
+        let active = self.local_locomotion_active();
+        if self.conn.published_local_locomotion_active != active {
+            self.conn.published_local_locomotion_active = active;
+            let _ = self
+                .client_view_event_tx
+                .send(ClientViewEvent::LocalLocomotionActiveChanged(active));
+        }
     }
 
     /// Returns the staged spatial-product state, when this composition supplied a collision source.

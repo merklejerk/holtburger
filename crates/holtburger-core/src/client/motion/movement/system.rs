@@ -518,6 +518,20 @@ impl MovementSystem {
         )
     }
 
+    /// Whether local locomotion (manual drive, active local steering, or server-directed
+    /// approach/turn) is currently driving the player. Settled `Follow` and stationary manual
+    /// drives return `false`.
+    pub(crate) fn has_active_locomotion(&self) -> bool {
+        match self.active_movement {
+            Some(ActiveMovement::Manual) => {
+                !self.character_motion.effective_drive().is_stationary()
+            }
+            Some(ActiveMovement::LocalSteered(steering)) => steering.is_actively_moving(),
+            Some(ActiveMovement::ServerDirected { .. }) => true,
+            None => false,
+        }
+    }
+
     pub(crate) fn enqueue_drive_intent(&mut self, intent: PlayerDriveIntent, now: Instant) {
         self.enqueue_drive_intent_from(ControlSource::User, intent, now);
     }

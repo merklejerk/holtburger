@@ -158,6 +158,7 @@ fn application_snapshot_restores_the_character_after_event_lag() {
         spell_cast_target: None,
         lifecycle: ClientLifecycleState::InWorld,
         entity_collision_disabled: false,
+        local_locomotion_active: false,
         can_teleport_from_map: false,
         recall_destinations: Vec::new(),
         local_player_guid: Some(guid),

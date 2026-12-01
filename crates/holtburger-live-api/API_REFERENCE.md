@@ -2,39 +2,42 @@
 
 # Holtburger Live API Reference
 
-Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json).
+Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
 
 ## Mental model and interaction rhythm
 
 ### Discovering the Exact Schema (Save Tokens)
 
-`GET /v1/openapi.json` is the authoritative OpenAPI 3.1 contract for every route, query parameter, command variant, preview payload, event, and WebSocket frame. Because it is large, query it selectively rather than reading the entire JSON into context:
+`GET /v1/openapi.json` is the authoritative OpenAPI 3.1 contract for every route, query parameter, command variant, preview payload, event, and WebSocket frame. Because it is large, inspect one schema at a time instead of loading the entire document into context:
 
-- List endpoints: inspect top-level `paths` keys and their `summary` / `description`.
-- Inspect payloads: look up `components.schemas.ApiCommand`, `components.schemas.ApiQuery` (WS `query.kind` names), `components.schemas.ApiPreviewRequest`, `components.schemas.ApiPreviewResponse`, `components.schemas.ApiEvent`, `components.schemas.WsClientFrame`, `components.schemas.WsServerFrame`, or the specific schema referenced by a route.
+- List component schema names: `GET /v1/schemas` (or offline via `api schema`).
+- Fetch a single component schema: `GET /v1/schema/{name}` (case-insensitive fallback, or offline via `api schema <Name>`) for any schema such as `components.schemas.ApiCommand`, `components.schemas.ApiPreviewRequest`, `components.schemas.ApiPreviewResponse`, `components.schemas.ApiQuery`, `components.schemas.ApiEvent`, `components.schemas.EntitySummary`, `components.schemas.CharacterSheetView`, `components.schemas.WsClientFrame`, or `components.schemas.WsServerFrame`.
+- List endpoints: inspect top-level `paths` keys in `GET /v1/openapi.json` and their `summary` / `description`.
 
 ### Interaction Rhythm
 
-- **Reads (`GET /v1/...`)** are non-mutating snapshots executed on the client runtime loop.
-- **Previews (`POST /v1/preview`)** run pure spatial, coordinate, spell, item-use, salvage, or vendor checks without moving or sending packets.
+- **Lifecycle & discovery**: Both `DiscoveryRecord.lifecycle` (from `api instances --json`) and `GET /v1/info` `ApiInfo.lifecycle` use the identical kebab-case `LifecyclePhase` string (`"in-world"`, `"portal-space"`, `"character-selection"`, etc.). `ApiInfo.lifecycleDetail` carries phase-specific tagged metadata when needed.
+- **Reads (`GET /v1/...`)** are non-mutating snapshots executed on the client runtime loop. `GET /v1/self/sheet`, `GET /v1/self/enchantments`, and `SocialView.contracts` all return fully typed schemas.
+- **Previews (`POST /v1/preview`)** run pure spatial, coordinate, spell, item-use, salvage, or vendor checks without moving or sending packets. Every `ApiPreviewResponse` is discriminated by `"kind"` matching the request kind (`salvage` and `spell-inspection` nest their inner tagged verdict under `"outcome"`).
 - **Commands (`POST /v1/command`)** accept a `wait` policy (`timeoutMs` capped at `30000`):
   - `until: "accepted"` returns as soon as the command is admitted.
   - `until: "settled"` waits for async completion on commands that settle (navigation arrival, targeted jump touchdown, spell/use outcome, combat stance, inventory updates including `split` and `auto-merge-container`, appraisal, portal transition, or failure). For long walks exceeding 30s, use `until: "accepted"` and watch `navigation-finished` events.
-- **Targeted jumps**: Use `POST /v1/preview` `jump-to` (with `target`, optional `normal`, and optional `power`) to check reachability, predicted first-impact touchdown (`landedPosition`; note the character may coast slightly further on landing under ground friction), `apexZ` ceiling clearance, and flight time off-tick; execute with `POST /v1/command` `jump-to` (`until: "settled"` settles on `jump-finished` on the `movement` topic; heading is preserved and indoor `landblockId` accepts any resident cell or normalized landblock). When `power` is omitted on `jump-to`, core auto-solves the lowest ceiling-safe arc and returns `accepted: false` with `rejected-unreachable` if no verified landing exists; calling `jump-to` while airborne returns `accepted: false` with `rejected-airborne` without interrupting an in-flight jump. Check `airborne` and `jump` on `GET /v1/self` for current ground/jump state.
+- **Targeted jumps**: Use `POST /v1/preview` `jump-to` (with `target`, optional `normal`, optional `power`, and optional `includeTrajectory: true` for collision-simulated `WorldPosition[]` samples) to check reachability, predicted first-impact touchdown (`landedPosition`; note the character may coast slightly further on landing under ground friction), `apexZ` ceiling clearance, and flight time off-tick; execute with `POST /v1/command` `jump-to` (`until: "settled"` settles on `jump-finished` on the `movement` topic; heading is preserved and indoor `landblockId` accepts any resident cell or normalized landblock). When `power` is omitted on `jump-to`, core auto-solves the lowest ceiling-safe arc (including midpoint refinement across parapet lips and overhangs) and returns `accepted: false` with `rejected-unreachable` if no verified landing exists; calling `jump-to` while airborne returns `accepted: false` with `rejected-airborne` without interrupting an in-flight jump. Check `airborne` and `jump` on `GET /v1/self` for current ground/jump state.
 - **Events**: long-poll `GET /v1/events?since=<seq>&waitMs=<ms>` (optionally filtered by `topics`) or connect to `WS /v1/ws` (JSON frames matching `WsClientFrame` / `WsServerFrame`) for live subscriptions, multiplexed requests, and opt-in throttled motion frames.
 - **Co-op control**: Human user input always takes precedence and interrupts active automation steering. If the user pauses automation, commands return `automation_paused` until resumed.
 
 ### Asheron's Call & Client Mental Model
 
 - **Coordinates & spaces**: Dereth is partitioned into landblocks (`landblockId`) and cells. Outdoor areas use N/S/E/W map coordinates (`outdoorCoords` on `GET /v1/self`; convert N/S/E/W ↔ `WorldPosition` via `POST /v1/preview` `outdoor-coords`, noting `position.coords.z` is `0.0` on `coords -> position` when `terrainResident: false`), while dungeons and interiors use cell-local `(x, y, z)` positions (`landblockId` = room `cellId` from `GET /v1/world/cells`) where outdoor map coordinates do not apply. Do not assume straight-line travel works indoors—rely on `GET /v1/world/cells` portal topology, spatial previews (`raycast`, `sphere-sweep`), and `steer` commands.
-- **World entities vs. carried/equipped items**: Entity snapshots include placed world objects, carried/contained items (`container` is non-null), and equipped gear (`wielder` is non-null); contained and equipped items both have `distanceToSelf: null` and `bodyPosition: null`. For world entities, `position` is the server-authoritative pose while `bodyPosition` is the client's simulated/rendered spatial body pose (`GET /v1/self` exposes local runtime `position` alongside server `authoritativePosition`). Use `GET /v1/inventory` for full carried container/item summaries (names, WCIDs, stack counts, use capabilities) in one call, `GET /v1/equipment` for equipped gear, or `GET /v1/entities?container=<guid>` for raw entity summaries. JSON `guid` fields are decimal `u32` (shared across nearby clients for world objects; private to your client for carried items).
-- **Crafting & item use**: `POST /v1/preview` `item-use-target` checks client-side targeting bitmasks, ownership, location, and lockpick chance — Asheron's Call crafting recipes are server-authoritative, so `eligible: true` does not confirm a recipe exists. When `use-item` runs with `until: "settled"`, `outcome` returns `completion` (`weenieError` is `null` unless the server sent a protocol refusal), correlated crafting/system `messages`, and exact before/after carried-item diffs (`spawnedItems`, `updatedItems` with `previousStackCount`/`stackCount`, and `removedItems`, after draining any `CreateObject` packets trailing `UseDone`). Similarly, `inventory` `split` returns `createdItem` (full `InventoryItemView` including `container`) and `auto-merge-container` settles on `auto-merge-finished`. Every settled `CommandResponse.outcome` is discriminated by `"kind"`.
+- **Indoor cell topology (`GET /v1/world/cells`)**: EnvCell portal lists include visibility portals such as elevated windows, ceiling holes, and narrow transoms alongside doorways. Filter on `portal.walkable === true` for pathfinding and use `portal.floorCenter` (projected onto the doorway sill `minZ + 0.15`) rather than mid-doorway `portal.center` for steering and 3D overlays. When `portal.isOutdoor === true` (e.g. an outdoor building doorway), `portal.otherCellId` is `null`.
+- **World entities vs. carried/equipped items**: Entity snapshots include placed world objects, carried/contained items (`container` is non-null), and equipped gear (`wielder` is non-null); contained and equipped items both have `distanceToSelf: null` and `bodyPosition: null`. Pass `includeFacts=true` on `GET /v1/entities` (or `filter.includeFacts: true` on WS `entities`) to include derived `facts` (`blocksMovement`, `isOpen`, `isLocked`, `useCapability`) directly on each `EntitySummary` without N+1 `entity-detail` calls. Non-default visual scale is exposed on `EntitySummary.scale` (omitted when `1.0`). For world entities, `position` is the server-authoritative pose while `bodyPosition` is the client's simulated/rendered spatial body pose (`GET /v1/self` exposes local runtime `position` alongside server `authoritativePosition`). Use `GET /v1/inventory` for full carried container/item summaries (names, WCIDs, stack counts, use capabilities) in one call, `GET /v1/equipment` for equipped gear, or `GET /v1/entities?container=<guid>` for raw entity summaries. JSON `guid` fields are decimal `u32` (shared across nearby clients for world objects; private to your client for carried items).
+- **Crafting, item use & inventory timing**: `POST /v1/preview` `item-use-target` checks client-side targeting bitmasks, ownership, location, and lockpick chance — Asheron's Call crafting recipes are server-authoritative, so `eligible: true` does not confirm a recipe exists. When `use-item` runs with `until: "settled"`, `outcome` returns `completion` (`weenieError` is `null` unless the server sent a protocol refusal), correlated crafting/system `messages`, and exact before/after carried-item diffs (`spawnedItems`, `updatedItems` with `previousStackCount`/`stackCount`, and `removedItems`, after draining any `CreateObject` packets trailing `UseDone`). Similarly, `inventory` `split` returns `createdItem` (full `InventoryItemView` including `container`) and `auto-merge-container` settles on `auto-merge-finished`. Every settled `CommandResponse.outcome` is discriminated by `"kind"`. Note that server-side pickup animations can keep the character briefly busy after `inventory` `pickup` settles on `updated`; if an immediately following `give` or `inventory` action settles with `settledBy: "rejected"` and a `"busy"` error (e.g. `"You're too busy!"`), wait briefly (~400ms) and retry.
 - **Plan spell component stock** with `GET /v1/content/spells?known=true&include=effectiveComponents`. Filter by `search`, `school`, or comma-separated `ids` to fetch a batch. The `effectiveComponents` result accounts for foci, infused-school augmentations, and account personalization. When its `kind` is `ready`, use `ingredients[].wcid` to identify items and `ingredients[].unitsPerCast` to calculate stock for your planned casts. Sum quantities that share a WCID and carry the formula's `character` into the target edit. An ingredient with `wcid: null` has no resolved purchase template. Requery `pending` formulas after character or inventory data arrives. The top-level `components` are authored formula IDs. Spell inspection previews also resolve effective ingredients. To look up components by name or join formula IDs to WCIDs directly, use `GET /v1/content/spell-components?search=scarab`.
 - **Saved component targets** are available via `GET /v1/self/component-targets`. Send `set-component-targets` with the returned `character` and `changes: { "kind": "edit", "quantities": [[itemTemplateId, target]] }` to edit targets or `changes: { "kind": "clear" }` to clear them. A target of zero removes that entry. Positive edits require the catalog. Read and clear are available independently of the open vendor and catalog.
 - **Vendor restocking** uses `POST /v1/preview` with `kind: "vendor"`, the open `vendor` GUID, and `fill: {}` when `content.spell-components` is advertised. Optional `buys` and `sells` supply a starting draft. Fill uses the character's saved targets and accepts an optional `category` and positive pyreal `budget` for added purchases. Review `outcome.quote`, `outcome.fill.shortfalls`, and `outcome.fill.budgetReached`. Submit `outcome.fill.draft` with `kind: "vendor-trade"` to buy. Stock and prices are checked again at submission.
-- **Doors, levers, chests & portals**: Doors that reject direct use (`facts.useCapability == "unsupported"`) must be opened via a nearby lever, switch, or key (note: puzzle levers/switches often appear under `door`, `item`, `static_object`, or `unknown` categories, and lockpicks appear under `category: "key"`). Check `facts.blocksMovement` / `facts.isOpen` to see whether a door is open and passable. Entering a portal transitions lifecycle through `portal-space` until back `in-world` and clears transient local navigation/overlays.
+- **Doors, levers, chests, corpses & portals**: Doors that reject direct use (`facts.useCapability == "unsupported"`) must be opened via a nearby lever, switch, or key (note: puzzle levers/switches often appear under `door`, `item`, `static_object`, or `unknown` categories, and lockpicks appear under `category: "key"`). On doors, `facts.blocksMovement` is immediately authoritative pre-appraisal and `facts.isOpen` mirrors `!facts.blocksMovement` when `PropertyBool::Open` has not arrived yet (`facts.isLocked` remains `null` until appraised). When `use-entity` targets a closed world container (chest or corpse) with `until: "settled"`, `outcome.openedContainer` reports whether the server actually opened it (`InventoryView.openWorldContainer == guid`), and server permission/lock refusals settle with `succeeded: false` and the server's refusal notice in `outcome.error`. Entering a portal transitions lifecycle through `portal-space` until back `in-world` and clears transient local navigation/overlays.
 - **Appraisal, combat & prompts**: Full item/creature stats are populated after requesting an appraisal. Combat actions require the appropriate combat mode/stance and weapon/spell prerequisites—use `GET /v1/content/spells?known=true` directly for decoded known spell metadata (`isBeneficial`, `castingRoute`). Server prompts (fellowship invites, allegiance, trade, etc.) surface as pending confirmations (`confirmationType` enum) or active session state.
-- **Chat & h3d visual/audio hooks**: Local `ui-print` messages stay in the client and never go to the game server; `chat` commands transmit in-game. Users can also message Live API clients locally via `/api say <message>` (or `/bot <message>`), which emits a `user-message` event on the `automation` topic (including while paused) without sending anything to the game server. In `h3d` clients (including recipients of in-game chat), outdoor coordinates (e.g. `42.3N, 15.8E`) render as clickable waypoint links and `[Label](0xHEX)` spans (convert decimal `guid` to 1..=8 case-insensitive hex digits for a non-zero `u32`) render as clickable entity selection tags (plain text in TUI/retail). When `h3d.hud` is advertised in `GET /v1/info` capabilities, the following player-assist primitives are available (and remain active even while automation is paused): transient toasts (`hud-toast`), TTL 3D markers (`hud-upsert-markers` with `ring`, `polyline`, or `entity` callouts tracking moving GUIDs — use `entity.label` for short static tags up to 48 chars, not per-frame timers), synced outdoor waypoints (`GET /v1/hud/waypoint`, `hud-set-waypoint`, and `waypoint-changed` events on the `hud` topic), synthesized UI attention chimes (`hud-play-cue`), and HUD-free screenshots (`GET /v1/screenshot`).
+- **Chat & h3d visual/audio hooks**: Local `ui-print` messages stay in the client and never go to the game server; `chat` commands transmit in-game (common Unicode dashes, curly quotes, and ellipses are automatically normalized to plain ASCII for AC server compatibility). Users can also message Live API clients locally via `/api say <message>` (or `/bot <message>`), which emits a `user-message` event on the `automation` topic (including while paused) without sending anything to the game server. In `h3d` clients (including recipients of in-game chat), outdoor coordinates (e.g. `42.3N, 15.8E`) render as clickable waypoint links and `[Label](0xHEX)` spans (convert decimal `guid` to 1..=8 case-insensitive hex digits for a non-zero `u32`) render as clickable entity selection tags (plain text in TUI/retail). When `h3d.hud` is advertised in `GET /v1/info` capabilities, the following player-assist primitives are available (and remain active even while automation is paused): transient toasts (`hud-toast`, with optional `cue` to play an attention chime in the same command), TTL 3D markers (`hud-upsert-markers` with `ring`, `polyline`, or `entity` callouts tracking moving GUIDs — use `entity.label` for short static tags up to 48 chars, not per-frame timers), synced outdoor waypoints (`GET /v1/hud/waypoint`, `hud-set-waypoint` accepting outdoor positions or outdoor building EnvCell positions, and `waypoint-changed` events on the `hud` topic), synthesized UI attention chimes (`hud-play-cue`), and HUD-free screenshots (`GET /v1/screenshot`).
 
 ## Endpoints
 
@@ -55,6 +58,8 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 | `GET` | `/v1/info` | Get client capabilities and session metadata |
 | `GET` | `/v1/inventory` | Get inventory containers and currency |
 | `POST` | `/v1/preview` | Evaluate a read-only world preview |
+| `GET` | `/v1/schema/{name}` | Get one OpenAPI component schema by name |
+| `GET` | `/v1/schemas` | List OpenAPI component schema names |
 | `GET` | `/v1/screenshot` | Capture a HUD-free 3D viewport screenshot (h3d only) |
 | `GET` | `/v1/selection` | Get currently selected entity GUID |
 | `GET` | `/v1/self` | Get local player vitals, pose, and status |
@@ -140,6 +145,7 @@ List static skill definitions
 | --------- | -- | ---- | -------- | ----------- |
 | `category` | `query` | `string` \| `null` | No | Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. |
 | `container` | `query` | [`Guid`](#guid) \| `null` | No | Restrict results to entities directly contained inside this container GUID (e.g. a backpack or `InventoryView.openWorldContainer`). |
+| `includeFacts` | `query` | `boolean` | No | When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`, `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips. |
 | `limit` | `query` | `integer` (uint) \| `null` | No | Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`). |
 | `maxDistance` | `query` | `number` (float) \| `null` | No | Maximum distance in meters from the local player. |
 | `name` | `query` | `string` \| `null` | No | Case-insensitive substring match against the entity name. |
@@ -203,6 +209,22 @@ List static skill definitions
 
 **Responses:** `200` → [`ApiPreviewResponse`](#previews)
 
+### `GET /v1/schema/{name}`
+
+**Get one OpenAPI component schema by name.** Returns the single JSON Schema definition from `components.schemas[name]` (case-insensitive fallback) without downloading the full OpenAPI document.
+
+| Parameter | In | Type | Required | Description |
+| --------- | -- | ---- | -------- | ----------- |
+| `name` | `path` | `string` | Yes | OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`). |
+
+**Responses:** `200` → `any`
+
+### `GET /v1/schemas`
+
+**List OpenAPI component schema names.** Returns the sorted list of schema names available under `GET /v1/schema/{name}`.
+
+**Responses:** `200` → `string`[]
+
 ### `GET /v1/screenshot`
 
 **Capture a HUD-free 3D viewport screenshot (h3d only).** Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `image/jpeg` bytes (optional `maxWidth` and `quality` query parameters).
@@ -240,7 +262,7 @@ Get saved component restock targets
 
 **Get active enchantments.** Returns active buffs, debuffs, and enchantment layers on the local player.
 
-**Responses:** `200` → `any`
+**Responses:** `200` → [`ResolvedEnchantments`](#resolvedenchantments) \| `null`
 
 ### `GET /v1/self/options`
 
@@ -258,7 +280,7 @@ List available recall destinations
 
 **Get full character sheet.** Returns level, XP, attributes, vitals breakdown, skills, armor, resistances, vitae, and titles.
 
-**Responses:** `200` → `any`
+**Responses:** `200` → [`CharacterSheetView`](#charactersheetview) \| `null`
 
 ### `GET /v1/self/spells`
 
@@ -650,6 +672,7 @@ Displays a transient HUD toast notification (h3d only).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `cue` | [`HudAudioCue`](#hudaudiocue) \| `null` | No | Optional synthesized UI attention chime to play alongside this toast. |
 | `level` | [`HudToastLevel`](#hudtoastlevel) | No | Default `"info"` |
 | `message` | `string` | Yes | — |
 
@@ -765,20 +788,43 @@ Simulates a collision-backed targeted jump to `target` (auto-solving power when 
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `includeTrajectory` | `boolean` | No | When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory. (default `false`) |
 | `normal` | [`Vector3`](#vector3) \| `null` | No | Optional walkable surface normal (e.g. from `raycast`); defaults to `(0, 0, 1)`. (default `null`) |
 | `power` | `number` (float) \| `null` | No | Optional explicit jump power in `[0.001, 1.0]`; when omitted, auto-solves the lowest verified arc. (default `null`) |
 | `target` | [`WorldPosition`](#worldposition) | Yes | Target surface position (outdoor or indoor cell `WorldPosition`). |
 
 ### Preview response shapes (`ApiPreviewResponse`)
 
-- [`ItemUseTargetPreview`](#itemusetargetpreview)
-- [`SalvagePreview`](#salvagepreview)
-- [`VendorPreviewView`](#vendorpreviewview)
-- [`SpellInspectionPreview`](#spellinspectionpreview)
-- [`RaycastPreview`](#raycastpreview)
-- [`SphereSweepPreview`](#spheresweeppreview)
-- [`OutdoorCoordsPreview`](#outdoorcoordspreview)
-- [`JumpToPreview`](#jumptopreview)
+Every preview response is discriminated by `"kind"` matching its request kind.
+
+#### `item-use-target`
+
+Fields from [`ItemUseTargetPreview`](#itemusetargetpreview) alongside `kind: "item-use-target"`.
+#### `salvage`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `outcome` | [`SalvagePreview`](#salvagepreview) | Yes | — |
+#### `vendor`
+
+Fields from [`VendorPreviewView`](#vendorpreviewview) alongside `kind: "vendor"`.
+#### `spell-inspection`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `outcome` | [`SpellInspectionPreview`](#spellinspectionpreview) | Yes | — |
+#### `raycast`
+
+Fields from [`RaycastPreview`](#raycastpreview) alongside `kind: "raycast"`.
+#### `sphere-sweep`
+
+Fields from [`SphereSweepPreview`](#spheresweeppreview) alongside `kind: "sphere-sweep"`.
+#### `outdoor-coords`
+
+Fields from [`OutdoorCoordsPreview`](#outdoorcoordspreview) alongside `kind: "outdoor-coords"`.
+#### `jump-to`
+
+Fields from [`JumpToPreview`](#jumptopreview) alongside `kind: "jump-to"`.
 
 ## Events
 
@@ -1142,7 +1188,7 @@ No additional fields beyond `kind: "death-locations"`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `filter` | [`EntityFilter`](#entityfilter) | No | Default `{"category":null,"container":null,"limit":null,"maxDistance":null,"name":null,"wcid":null}` |
+| `filter` | [`EntityFilter`](#entityfilter) | No | Default `{"category":null,"container":null,"includeFacts":false,"limit":null,"maxDistance":null,"name":null,"wcid":null}` |
 
 ### `entity-detail`
 
@@ -1219,6 +1265,28 @@ Spell list selectors shared by all Live API transports.
 No additional fields beyond `kind: "content-skills"`.
 
 ## Schemas
+
+### AffectedStat
+
+The direct stat/property heading affected by a modifier.
+
+- `attribute`
+  Fields: `key`: `integer` (uint32)
+- `vital`
+  Fields: `key`: `integer` (uint32)
+- `skill`
+  Fields: `key`: `integer` (uint32)
+- `resistance`
+  Fields: `key`: [`ResistanceStat`](#resistancestat)
+- `intProperty`
+  Fields: `key`: `integer` (uint32)
+- `floatProperty`
+  Fields: `key`: `integer` (uint32)
+- `armor`
+- `damage`
+- `damageVariance`
+- `other`: Preserve effects whose modifier cannot yet be assigned to a typed heading.
+  Fields: `key`: `any`[]
 
 ### AllegianceCommandSpec
 
@@ -1313,7 +1381,8 @@ Top-level metadata returned by `GET /v1/info`.
 | `client` | `string` | Yes | — |
 | `entityCollisionEnabled` | `boolean` | Yes | Whether physical dynamic-entity obstruction (doors/creatures) is active for local movement. |
 | `latestEventSeq` | `integer` (uint64) | Yes | — |
-| `lifecycle` | [`LifecyclePhaseView`](#lifecyclephaseview) | Yes | — |
+| `lifecycle` | [`LifecyclePhase`](#lifecyclephase) | Yes | Coarse lifecycle phase string (`"in-world"`, `"portal-space"`, etc.), unified with discovery records. |
+| `lifecycleDetail` | [`LifecyclePhaseView`](#lifecyclephaseview) | Yes | Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause). |
 | `worldGeneration` | `integer` (uint64) | Yes | — |
 | `worldName` | `string` \| `null` | No | — |
 
@@ -1350,6 +1419,33 @@ Flattened outcome status of an appraisal (`request-appraisal` / `AppraisalComple
 - `missile`
   Fields: `accuracy`: `number` (float), `height`: [`AttackHeightSpec`](#attackheightspec)
 
+### AttributeBreakdownView
+
+Detailed modifier breakdown for an attribute.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `finalization` | [`StatFinalizationView`](#statfinalizationview) | Yes | — |
+| `modifiers` | [`ModifierBreakdownView`](#modifierbreakdownview) | Yes | — |
+
+### AttributeFormulaBreakdownView
+
+Evaluated sum-of-attributes formula contributing to a vital or skill.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `baseBeforeRounding` | `number` (float) | Yes | — |
+| `baseResult` | `integer` (uint32) | Yes | — |
+| `divisor` | `integer` (uint32) | Yes | — |
+| `effectiveBeforeRounding` | `number` (float) | Yes | — |
+| `effectiveResult` | `integer` (uint32) | Yes | — |
+| `first` | [`FormulaAttributeInputView`](#formulaattributeinputview) | Yes | — |
+| `second` | [`FormulaAttributeInputView`](#formulaattributeinputview) \| `null` | No | — |
+
+### AttributeType
+
+**Values:** `"StrengthAttr"`, `"EnduranceAttr"`, `"QuicknessAttr"`, `"CoordinationAttr"`, `"FocusAttr"`, `"SelfAttr"`
+
 ### AutoMergeOutcome
 
 Settlement outcome of `auto-merge-container`.
@@ -1383,6 +1479,7 @@ Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `s
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `error` | `string` \| `null` | No | — |
+| `openedContainer` | `boolean` \| `null` | No | Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused or did not open it. |
 | `operation` | [`BusyOperationKind`](#busyoperationkind) | Yes | — |
 | `succeeded` | `boolean` | Yes | — |
 | `teleported` | `boolean` \| `null` | No | — |
@@ -1390,14 +1487,19 @@ Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `s
 
 ### CellPortalView
 
-One doorway portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.
+One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `center` | [`Vector3`](#vector3) | Yes | Centroid of the doorway polygon in landblock-local coordinates. |
-| `isOutdoor` | `boolean` | Yes | True when this doorway exits to the outdoor landblock surface. |
-| `otherCellId` | [`Guid`](#guid) \| `null` | No | Target indoor EnvCell GUID in the same landblock, or `null` when leading outdoors. |
+| `center` | [`Vector3`](#vector3) | Yes | Geometric centroid of the portal aperture polygon in landblock-local coordinates. |
+| `floorCenter` | [`Vector3`](#vector3) | Yes | Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`). |
+| `height` | `number` (float) | Yes | Vertical height span (`maxZ - minZ`) of the portal aperture in meters. |
+| `isOutdoor` | `boolean` | Yes | True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`). |
+| `minZ` | `number` (float) | Yes | Minimum Z elevation among the portal aperture vertices (sill elevation). |
+| `otherCellId` | [`Guid`](#guid) \| `null` | No | Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`. |
 | `vertices` | [`Vector3`](#vector3)[] | Yes | Ordered doorway polygon corners in landblock-local coordinates. |
+| `walkable` | `boolean` | Yes | Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill within step-up height of the connecting cell floors), excluding elevated windows, ceiling visibility openings, and narrow transom slivers. |
+| `width` | `number` (float) | Yes | Maximum horizontal width span of the portal aperture in meters. |
 
 ### CellTopologyView
 
@@ -1410,6 +1512,34 @@ One indoor EnvCell's origin, visibility links, and doorway portals (`GET /v1/wor
 | `portals` | [`CellPortalView`](#cellportalview)[] | Yes | — |
 | `seenOutside` | `boolean` | Yes | — |
 | `visibleCells` | [`Guid`](#guid)[] | Yes | — |
+
+### CharacterAttributeView
+
+One primary character attribute (`CharacterSheetView.attributes`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `attrType` | [`AttributeType`](#attributetype) | Yes | — |
+| `base` | `integer` (uint32) | Yes | — |
+| `breakdown` | [`AttributeBreakdownView`](#attributebreakdownview) | Yes | — |
+| `current` | `integer` (uint32) | Yes | — |
+| `nextRankXp` | `integer` (uint32) \| `null` | No | — |
+| `ranks` | `integer` (uint32) | Yes | — |
+| `spentXp` | `integer` (uint32) | Yes | — |
+| `start` | `integer` (uint32) | Yes | — |
+
+### CharacterLevelInfo
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `availableLuminance` | `string` | Yes | — |
+| `currentXp` | `string` | Yes | — |
+| `level` | `integer` (uint32) | Yes | — |
+| `nextLevelXp` | `string` | Yes | — |
+| `unspentSkillPoints` | `integer` (uint32) | Yes | — |
+| `unspentXp` | `string` | Yes | — |
+| `xpForNextLevel` | `string` | Yes | — |
+| `xpIntoLevel` | `string` | Yes | — |
 
 ### CharacterOption
 
@@ -1425,6 +1555,36 @@ Server-stored character preference flags (`GET /v1/self/options`).
 | `options1Mask` | `integer` (uint32) | Yes | Raw `CharacterOptions1` bitmask from `PlayerDescription`. |
 | `options2Mask` | `integer` (uint32) | Yes | Raw `CharacterOptions2` bitmask from `PlayerDescription`. |
 
+### CharacterSheetView
+
+Complete character sheet snapshot (`GET /v1/self/sheet`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `armor` | `integer` (int32) | Yes | — |
+| `attributes` | [`CharacterAttributeView`](#characterattributeview)[] | Yes | — |
+| `character` | [`Guid`](#guid) | Yes | — |
+| `guardedTargets` | [`StatTargetView`](#stattargetview)[] | Yes | — |
+| `level` | [`CharacterLevelInfo`](#characterlevelinfo) | Yes | — |
+| `maximumLuminance` | `string` \| `null` | No | Maximum luminance capacity as a decimal string when known. |
+| `name` | `string` \| `null` | No | — |
+| `resistances` | [`Resistances`](#resistances) | Yes | — |
+| `skills` | [`CharacterSkillView`](#characterskillview)[] | Yes | — |
+| `title` | `string` \| `null` | No | — |
+| `titleSelection` | [`ClientCharacterTitleSelection`](#clientcharactertitleselection) \| `null` | No | — |
+| `vitae` | `number` (float) | Yes | — |
+| `vitals` | [`CharacterVitalView`](#charactervitalview)[] | Yes | — |
+
+### CharacterSkillView
+
+One character skill row (`CharacterSheetView.skills`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `availableInEor` | `boolean` | Yes | — |
+| `description` | `string` \| `null` | No | — |
+| `stat` | [`SkillStatView`](#skillstatview) | Yes | — |
+
 ### CharacterSpellFormulaView
 
 Effective spell formula bound to the character used to evaluate it.
@@ -1434,6 +1594,22 @@ Effective spell formula bound to the character used to evaluate it.
   Fields: `components`: `integer` (uint32)[], `ingredients`: [`SpellIngredientView`](#spellingredientview)[] \| `null`
 - `failed`
   Fields: `detail`: `string`
+
+### CharacterVitalView
+
+One character vital pool (`CharacterSheetView.vitals`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `base` | `integer` (uint32) | Yes | — |
+| `breakdown` | [`VitalBreakdownView`](#vitalbreakdownview) | Yes | — |
+| `buffedMax` | `integer` (uint32) | Yes | — |
+| `current` | `integer` (uint32) | Yes | — |
+| `nextRankXp` | `integer` (uint32) \| `null` | No | — |
+| `ranks` | `integer` (uint32) | Yes | — |
+| `spentXp` | `integer` (uint32) | Yes | — |
+| `start` | `integer` (uint32) | Yes | — |
+| `vitalType` | [`VitalType`](#vitaltype) | Yes | — |
 
 ### ChatChannelDestination
 
@@ -1491,6 +1667,24 @@ Existing-character identity needed by the first-cut selection screen.
 | `guid` | [`Guid`](#guid) | Yes | Server-assigned character identity used for world entry. |
 | `name` | `string` | Yes | Server-provided character name. |
 | `slot` | `integer` (uint32) | Yes | Stable ordinal in the server-provided character list. |
+
+### ClientCharacterTitle
+
+One earned title with optional localized content; unknown IDs remain selectable.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `id` | `integer` (uint32) | Yes | Server-reported title identity. |
+| `name` | `string` \| `null` | No | Localized name, absent when content does not resolve this ID. |
+
+### ClientCharacterTitleSelection
+
+Complete title-selection facts, absent until the initial registry is received.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `entries` | [`ClientCharacterTitle`](#clientcharactertitle)[] | Yes | Earned title entries, with presentation ordering left to the frontend. |
+| `selectedId` | `integer` (uint32) | Yes | Current server selection or optimistic selection; zero denotes none. |
 
 ### ClientCombatControlState
 
@@ -1639,6 +1833,69 @@ Carried container and its direct contents.
 | `name` | `string` \| `null` | No | — |
 | `packCapacity` | `integer` (uint32) \| `null` | No | — |
 
+### ContractContact
+
+Selected contact and destination kept together.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `location` | [`ContractLocation`](#contractlocation) | Yes | Selected contact's location. |
+| `name` | `string` | Yes | Authored NPC name. |
+| `role` | [`ContractContactRole`](#contractcontactrole) | Yes | Starting/ending authored role. |
+
+### ContractContactRole
+
+Authored role of the selected contact, rather than an inferred quest objective.
+
+- `"start"` — Contact from the starting fields.
+- `"end"` — Contact from the ending fields.
+
+### ContractDeadline
+
+Deadline semantics independent of completion/status.
+
+- `finished`: The deadline is no longer running; this does not complete the quest.
+- `running`: Remaining deadline duration at snapshot production.
+  Fields: `remainingSeconds`: `number` (double)
+
+### ContractLocation
+
+Destination classification with retail journal labels and lossless outdoor placement.
+
+- `missing`: No authored cell was supplied.
+- `indoor`: The cell does not resolve to an outdoor terrain square.
+  Fields: `cellId`: `integer` (uint32)
+- `outdoor`: Retail cell-based Journal labels alongside the original authored placement.
+  Fields: `latitude`: `number` (double), `longitude`: `number` (double), `position`: [`WorldPosition`](#worldposition)
+
+### ContractRow
+
+Resolved journal facts or an explicit content lookup failure for one identity.
+
+- `resolved`: Static definition and tracker successfully joined.
+  Fields: `area`: [`ContractLocation`](#contractlocation), `contact`: [`ContractContact`](#contractcontact) \| `null`, `deadline`: [`ContractDeadline`](#contractdeadline) \| `null`, `description`: `string`, `id`: `integer` (uint32), `name`: `string`, `status`: [`ContractStatus`](#contractstatus)
+- `unresolved`: Keep the tracker visible/removable when static content is missing.
+  Fields: `id`: `integer` (uint32)
+
+### ContractStatus
+
+Shared quest state, with counter text and repeat semantics already interpreted.
+
+- `available`: The quest is available; this does not imply completion history.
+- `inProgress`: Started/counter state; absent authored counter text remains ordinary progress.
+  Fields: `progress`: `string` \| `null`
+- `completed`: Completed without a repeat flag/duration.
+- `waitingToRepeat`: A positive repeat duration expires to Available without another server update.
+  Fields: `remainingSeconds`: `number` (double)
+
+### ContractsSnapshot
+
+One coherent shared read model, sampled without periodic core publication.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `rows` | [`ContractRow`](#contractrow)[] | Yes | Every retained identity, including unresolved content. |
+
 ### ControlSource
 
 Identifies whether a command originated from direct human interaction or automation.
@@ -1660,6 +1917,48 @@ Recorded player death locations (`GET /v1/self/death-locations`).
 | ----- | ---- | -------- | ----------- |
 | `lastOutdoor` | `any` | No | Most recent outdoor death location, if recorded. |
 | `recent` | `any` | No | Recent death locations in reverse chronological order. |
+
+### EnchantmentChannel
+
+Independent server query that contributes beneath an affected-stat heading.
+ Attack/defense-wide skill effects are added after the ordinary skill query.
+
+**Values:** `"ordinary"`, `"attackSkills"`, `"defenseSkills"`
+
+### EnchantmentKey
+
+Identity used by update and removal packets; layer is not stacking priority.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `layer` | `integer` (uint16) | Yes | — |
+| `spellId` | `integer` (uint16) | Yes | — |
+
+### EnchantmentKind
+
+Classification of an ordinary effect; item group cooldowns have their own contract.
+
+**Values:** `"beneficial"`, `"harmful"`, `"vitae"`
+
+### EnchantmentLayerGroup
+
+One independently effective category in one affected-stat/operation context.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `affectedStat` | [`AffectedStat`](#affectedstat) | Yes | — |
+| `channel` | [`EnchantmentChannel`](#enchantmentchannel) | Yes | Distinguishes independent queries beneath the same stat and category. |
+| `effective` | [`EnchantmentKey`](#enchantmentkey) | Yes | — |
+| `operation` | [`EnchantmentOperation`](#enchantmentoperation) | Yes | — |
+| `overridden` | [`EnchantmentKey`](#enchantmentkey)[] | Yes | — |
+| `spellCategory` | `integer` (uint16) | Yes | — |
+| `statLabel` | `string` | Yes | Authoritative display label formatted by world for all client views. |
+
+### EnchantmentOperation
+
+Server resolves additive and multiplicative modifiers in separate query contexts.
+
+**Values:** `"additive"`, `"multiplicative"`, `"other"`
 
 ### EntityDetail
 
@@ -1696,7 +1995,7 @@ Derived client gameplay facts on an entity (`EntityDetail.facts`).
 | `isCorpse` | `boolean` | Yes | — |
 | `isHostile` | `boolean` | Yes | — |
 | `isLocked` | `boolean` \| `null` | No | — |
-| `isOpen` | `boolean` \| `null` | No | Server-reported open state on doors and containers (`PropertyBool::Open`), when present. |
+| `isOpen` | `boolean` \| `null` | No | Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls back to `!blocksMovement` prior to appraisal). |
 | `itemCapacity` | `integer` (uint32) \| `null` | No | — |
 | `lockTool` | [`LockToolView`](#locktoolview) \| `null` | No | — |
 | `ownedByPlayer` | `boolean` | Yes | — |
@@ -1713,6 +2012,7 @@ Filter parameters for `GET /v1/entities` and `ApiQuery::Entities`.
 | ----- | ---- | -------- | ----------- |
 | `category` | `string` \| `null` | No | Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. (default `null`) |
 | `container` | [`Guid`](#guid) \| `null` | No | Restrict results to entities directly contained inside this container GUID (e.g. a backpack or `InventoryView.openWorldContainer`). (default `null`) |
+| `includeFacts` | `boolean` | No | When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`, `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips. (default `false`) |
 | `limit` | `integer` (uint) \| `null` | No | Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`). (default `null`) |
 | `maxDistance` | `number` (float) \| `null` | No | Maximum distance in meters from the local player. (default `null`) |
 | `name` | `string` \| `null` | No | Case-insensitive substring match against the entity name. (default `null`) |
@@ -1748,6 +2048,7 @@ Compact summary row returned by `GET /v1/entities`.
 | `category` | `string` | Yes | — |
 | `container` | [`Guid`](#guid) \| `null` | No | — |
 | `distanceToSelf` | `number` (float) \| `null` | No | — |
+| `facts` | [`EntityFactsView`](#entityfactsview) \| `null` | No | Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`. |
 | `guid` | [`Guid`](#guid) | Yes | — |
 | `healthFraction` | `number` (float) \| `null` | No | Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). |
 | `isDead` | `boolean` | Yes | — |
@@ -1755,6 +2056,7 @@ Compact summary row returned by `GET /v1/entities`.
 | `isVendor` | `boolean` | Yes | — |
 | `name` | `string` | Yes | — |
 | `position` | [`WorldPosition`](#worldposition) | Yes | Last server-authoritative entity position (`Entity::position`). |
+| `scale` | `number` (float) \| `null` | No | Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`. |
 | `stackCount` | `integer` (uint32) \| `null` | No | — |
 | `wcid` | `integer` (uint32) \| `null` | No | — |
 | `wielder` | [`Guid`](#guid) \| `null` | No | — |
@@ -1856,6 +2158,17 @@ Active fellowship state (`SocialView.fellowship`).
 | `open` | `boolean` | Yes | — |
 | `shareXp` | `boolean` | Yes | — |
 
+### FormulaAttributeInputView
+
+Primary attribute input to a vital or skill formula.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `attribute` | [`AttributeType`](#attributetype) | Yes | — |
+| `base` | `integer` (uint32) | Yes | — |
+| `effective` | `integer` (uint32) | Yes | — |
+| `modifiers` | [`ModifierContributionView`](#modifiercontributionview)[] | Yes | — |
+
 ### FriendView
 
 One character entry on the friends list (`SocialView.friends`).
@@ -1876,6 +2189,15 @@ One character entry on the friends list (`SocialView.friends`).
 ### Gait
 
 **Values:** `"walk"`, `"run"`
+
+### GroupCooldown
+
+One selected server timer per group, sampled at the enclosing snapshot's receipt clock.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `groupId` | `integer` (uint32) | Yes | ACE encodes the shared group in the low fifteen bits of the cooldown spell ID. |
+| `remainingSeconds` | `number` (double) | Yes | Seconds left at snapshot time; zero remains harmless until server removal arrives. |
 
 ### Guid
 
@@ -2074,12 +2396,13 @@ Result of `ApiPreviewRequest::JumpTo`.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `apexZ` | `number` (float) \| `null` | No | Maximum body Z altitude reached along the predicted trajectory (useful under low ceilings). |
-| `attempts` | `integer` (uint8) | Yes | Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=6` for auto-solve). |
+| `attempts` | `integer` (uint8) | Yes | Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto-solve). |
 | `flightDurationMs` | `integer` (uint32) \| `null` | No | Predicted flight duration in milliseconds for the selected or best attempt. |
 | `landedPosition` | [`WorldPosition`](#worldposition) \| `null` | No | Predicted first-impact touchdown surface position (not the final post-slide resting position; the character may coast slightly forward on touchdown under ground friction), or the closest diagnostic landing when `reachable == false`. |
 | `power` | `number` (float) \| `null` | No | Selected or auto-solved jump power (`null` if pre-flight validation failed). |
 | `reachable` | `boolean` | Yes | `true` iff a collision-verified arc lands on the requested target surface. |
 | `reason` | [`TargetedJumpUnreachableReason`](#targetedjumpunreachablereason) \| `null` | No | Structured reason when `reachable == false`. |
+| `trajectory` | [`WorldPosition`](#worldposition)[] \| `null` | No | Sampled `WorldPosition` points along the collision-simulated physics trajectory, present when `includeTrajectory: true` was requested. |
 
 ### LateralMotion
 
@@ -2093,12 +2416,19 @@ Settlement outcome of `select-character` or `logout`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `lifecycle` | `string` | Yes | — |
+| `lifecycle` | [`LifecyclePhase`](#lifecyclephase) | Yes | — |
 | `rejection` | `string` \| `null` | No | — |
+
+### LifecyclePhase
+
+Coarse client lifecycle phase identifier shared identically across discovery records,
+ `GET /v1/info`, and settlement outcomes (`"in-world"`, `"portal-space"`, etc.).
+
+**Values:** `"connecting"`, `"authenticating"`, `"character-selection"`, `"entering-world"`, `"portal-space"`, `"in-world"`, `"logging-out"`, `"exiting"`
 
 ### LifecyclePhaseView
 
-Coarse client lifecycle view advertised in `/v1/info` and `lifecycle` events.
+Detailed client lifecycle state advertised in `ApiInfo.lifecycleDetail` and `lifecycle` events.
 
 - `connecting`
 - `authenticating`
@@ -2168,6 +2498,28 @@ Lock-tool classification on keys and lockpicks.
 Signed character motion along the facing axis.
 
 **Values:** `"forward"`, `"backward"`
+
+### ModifierBreakdownView
+
+Aggregate enchantment multipliers and additive modifiers applied to a stat.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `additive` | `number` (float) | Yes | — |
+| `contributions` | [`ModifierContributionView`](#modifiercontributionview)[] | Yes | — |
+| `multiplier` | `number` (float) | Yes | — |
+
+### ModifierContributionView
+
+One spell category's winning enchantment contribution on a stat.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `channel` | [`EnchantmentChannel`](#enchantmentchannel) | Yes | — |
+| `effective` | [`EnchantmentKey`](#enchantmentkey) | Yes | — |
+| `operation` | [`EnchantmentOperation`](#enchantmentoperation) | Yes | — |
+| `overridden` | [`EnchantmentKey`](#enchantmentkey)[] | Yes | — |
+| `value` | `number` (float) | Yes | — |
 
 ### MotionEventFrame
 
@@ -2292,6 +2644,50 @@ Carried item consumed or removed from inventory during a `use-item` command.
 | `previousStackCount` | `integer` (uint32) \| `null` | No | — |
 | `wcid` | `integer` (uint32) \| `null` | No | — |
 
+### ResistanceStat
+
+Elemental or physical damage resistance stat affected by enchantments.
+
+**Values:** `"slash"`, `"pierce"`, `"bludgeon"`, `"fire"`, `"cold"`, `"acid"`, `"electric"`, `"nether"`
+
+### Resistances
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `acid` | `number` (float) | Yes | — |
+| `bludgeon` | `number` (float) | Yes | — |
+| `cold` | `number` (float) | Yes | — |
+| `electric` | `number` (float) | Yes | — |
+| `fire` | `number` (float) | Yes | — |
+| `nether` | `number` (float) | Yes | — |
+| `pierce` | `number` (float) | Yes | — |
+| `slash` | `number` (float) | Yes | — |
+
+### ResolvedEnchantment
+
+One record retained exactly once even if several affected-stat groups refer to it.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `key` | [`EnchantmentKey`](#enchantmentkey) | Yes | — |
+| `kind` | [`EnchantmentKind`](#enchantmentkind) | Yes | — |
+| `powerLevel` | `integer` (uint32) | Yes | — |
+| `remainingSeconds` | `number` (double) \| `null` | No | — |
+| `spellCategory` | `integer` (uint16) | Yes | — |
+| `statModKey` | `integer` (uint32) | Yes | — |
+| `statModType` | `integer` (uint32) | Yes | — |
+| `statModValue` | `number` (float) | Yes | — |
+
+### ResolvedEnchantments
+
+Reusable semantic snapshot; frontends choose filters and display order.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `cooldowns` | [`GroupCooldown`](#groupcooldown)[] | Yes | Unique item reuse groups, separate from ordinary spell presentation and stacking. |
+| `groups` | [`EnchantmentLayerGroup`](#enchantmentlayergroup)[] | Yes | — |
+| `instances` | [`ResolvedEnchantment`](#resolvedenchantment)[] | Yes | — |
+
 ### RestPostureSpec
 
 **Values:** `"standing"`, `"crouching"`, `"sitting"`, `"lying"`
@@ -2326,6 +2722,12 @@ Typed dispatch outcome emitted by `ApiEvent::SalvageSubmitted`.
 - `changed`
   Fields: `evaluation`: [`SalvagePreview`](#salvagepreview)
 - `dispatched`
+
+### SchemaNamePath
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `name` | `string` | Yes | OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`). |
 
 ### ScreenshotQuery
 
@@ -2371,6 +2773,36 @@ Current local-player vitals, pose, combat stance, busy state, and economy summar
 | `stamina` | `integer` (uint32) | Yes | — |
 | `staminaMax` | `integer` (uint32) | Yes | — |
 
+### SkillBonusContributionView
+
+Nonzero augmentation or enlightenment bonus applied to a skill.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `source` | [`SkillBonusSourceView`](#skillbonussourceview) | Yes | — |
+| `value` | `integer` (uint32) | Yes | — |
+
+### SkillBonusSourceView
+
+Source of a server-owned flat bonus on a skill.
+
+**Values:** `"allSkills"`, `"skilledMelee"`, `"skilledMissile"`, `"skilledMagic"`, `"enlightenment"`, `"jackOfAllTrades"`, `"specializedLuminance"`
+
+### SkillBreakdownView
+
+Detailed formula, augmentation, vitae, and modifier breakdown for a skill.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `baseBonuses` | [`SkillBonusContributionView`](#skillbonuscontributionview)[] | Yes | — |
+| `currentBonuses` | [`SkillBonusContributionView`](#skillbonuscontributionview)[] | Yes | — |
+| `finalization` | [`StatFinalizationView`](#statfinalizationview) | Yes | — |
+| `formula` | [`SkillFormulaBreakdownView`](#skillformulabreakdownview) | Yes | — |
+| `modifiers` | [`ModifierBreakdownView`](#modifierbreakdownview) | Yes | — |
+| `vitae` | `number` (float) | Yes | — |
+| `wideAdditiveRounded` | `number` (float) | Yes | — |
+| `wideModifiers` | [`ModifierContributionView`](#modifiercontributionview)[] | Yes | — |
+
 ### SkillDefinitionView
 
 Static skill metadata from `SkillTable`.
@@ -2383,6 +2815,37 @@ Static skill metadata from `SkillTable`.
 | `specializedCost` | `integer` (int32) | Yes | — |
 | `trainedCost` | `integer` (int32) | Yes | — |
 
+### SkillFormulaBreakdownView
+
+Outcome of an authored skill formula evaluation.
+
+- `applied`
+  Fields: `formula`: [`AttributeFormulaBreakdownView`](#attributeformulabreakdownview)
+- `no-formula`
+- `unusable`
+
+### SkillStatView
+
+Numeric skill stat record (`CharacterSkillView.stat`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `base` | `integer` (uint32) | Yes | — |
+| `breakdown` | [`SkillBreakdownView`](#skillbreakdownview) | Yes | — |
+| `current` | `integer` (uint32) | Yes | — |
+| `init` | `integer` (uint32) | Yes | — |
+| `nextRankXp` | `integer` (uint32) \| `null` | No | — |
+| `ranks` | `integer` (uint32) | Yes | — |
+| `skillType` | [`SkillType`](#skilltype) | Yes | — |
+| `specializedCost` | `integer` (uint32) | Yes | — |
+| `spentXp` | `integer` (uint32) | Yes | — |
+| `trainedCost` | `integer` (uint32) | Yes | — |
+| `training` | [`TrainingLevel`](#traininglevel) | Yes | — |
+
+### SkillType
+
+**Values:** `"Axe"`, `"Bow"`, `"Crossbow"`, `"Dagger"`, `"Mace"`, `"MeleeDefense"`, `"MissileDefense"`, `"Sling"`, `"Spear"`, `"Staff"`, `"Sword"`, `"ThrownWeapon"`, `"UnarmedCombat"`, `"ArcaneLore"`, `"MagicDefense"`, `"ManaConversion"`, `"Spellcraft"`, `"ItemTinkering"`, `"AssessPerson"`, `"Deception"`, `"Healing"`, `"Jump"`, `"Lockpick"`, `"Run"`, `"Awareness"`, `"ArmsAndArmorRepair"`, `"AssessCreature"`, `"WeaponTinkering"`, `"ArmorTinkering"`, `"MagicItemTinkering"`, `"CreatureEnchantment"`, `"ItemEnchantment"`, `"LifeMagic"`, `"WarMagic"`, `"Leadership"`, `"Loyalty"`, `"Fletching"`, `"Alchemy"`, `"Cooking"`, `"Salvaging"`, `"TwoHandedCombat"`, `"Gearcraft"`, `"VoidMagic"`, `"HeavyWeapons"`, `"LightWeapons"`, `"FinesseWeapons"`, `"MissileWeapons"`, `"Shield"`, `"DualWield"`, `"Recklessness"`, `"SneakAttack"`, `"DirtyFighting"`, `"Challenge"`, `"Summoning"`
+
 ### SocialView
 
 Combined social state (`GET /v1/social`).
@@ -2390,7 +2853,7 @@ Combined social state (`GET /v1/social`).
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `allegiance` | [`AllegianceView`](#allegianceview) | Yes | — |
-| `contracts` | `any` | No | — |
+| `contracts` | [`ContractsSnapshot`](#contractssnapshot) \| `null` | No | — |
 | `fellowship` | [`FellowshipView`](#fellowshipview) \| `null` | No | — |
 | `friends` | [`FriendView`](#friendview)[] \| `null` | No | — |
 | `squelch` | [`SquelchView`](#squelchview) \| `null` | No | — |
@@ -2586,6 +3049,28 @@ Squelch/ignore database summary (`SocialView.squelch`).
 | `characters` | [`SquelchCharacterView`](#squelchcharacterview)[] | Yes | — |
 | `globals` | [`SquelchGlobalView`](#squelchglobalview) | Yes | — |
 
+### StatFinalizationView
+
+Rounding and floor step applied when computing an effective stat value.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `beforeRounding` | `number` (float) | Yes | — |
+| `minimum` | `number` (float) | Yes | — |
+| `result` | `integer` (uint32) | Yes | — |
+| `rounded` | `number` (float) | Yes | — |
+
+### StatTargetView
+
+Stat target currently awaiting an authoritative progression change (`CharacterSheetView.guardedTargets`).
+
+- `attribute`
+  Fields: `attribute`: [`AttributeType`](#attributetype)
+- `vital`
+  Fields: `vital`: [`VitalType`](#vitaltype)
+- `skill`
+  Fields: `skill`: [`SkillType`](#skilltype)
+
 ### TargetedJumpFinished
 
 Terminal outcome emitted on `jump-finished` (for admitted jumps) or returned inline on
@@ -2671,6 +3156,10 @@ Player-to-player trade snapshot (`GET /v1/trade` and `TradeUpdated` events).
 | ----- | ---- | -------- | ----------- |
 | `pendingItems` | [`Guid`](#guid)[] | Yes | Offered item GUIDs still awaiting server acknowledgment. |
 | `trade` | [`TradeSessionView`](#tradesessionview) \| `null` | No | Active trade session, or `null` when no trade window is open. |
+
+### TrainingLevel
+
+**Values:** `"Unusable"`, `"Untrained"`, `"Trained"`, `"Specialized"`
 
 ### Turn
 
@@ -2842,6 +3331,20 @@ Open vendor inventory and pricing parameters (`GET /v1/vendor` and `VendorUpdate
 | `sellMultiplier` | `number` (float) | Yes | — |
 | `valueLimits` | [`VendorValueLimitsView`](#vendorvaluelimitsview) | Yes | — |
 | `vendorGuid` | [`Guid`](#guid) | Yes | — |
+
+### VitalBreakdownView
+
+Detailed formula and modifier breakdown for a vital.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `finalization` | [`StatFinalizationView`](#statfinalizationview) | Yes | — |
+| `formula` | [`AttributeFormulaBreakdownView`](#attributeformulabreakdownview) \| `null` | No | — |
+| `modifiers` | [`ModifierBreakdownView`](#modifierbreakdownview) | Yes | — |
+
+### VitalType
+
+**Values:** `"Health"`, `"Stamina"`, `"Mana"`
 
 ### WaitPolicy
 

@@ -17,9 +17,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::server::AGENT_GUIDE_BODY;
 use crate::server::discovery::{DiscoveryRecord, default_instances_dir};
-use crate::types::{ApiInfo, LIVE_API_VERSION};
+use crate::server::{
+    AGENT_GUIDE_BODY, build_openapi, list_openapi_schema_names, lookup_openapi_schema,
+};
+use crate::types::{ApiInfo, LIVE_API_VERSION, LifecyclePhase};
 
 /// Schema version for `api instances --json` and `api guide --json` payloads.
 pub const API_CLI_SCHEMA_VERSION: u32 = 1;
@@ -31,16 +33,18 @@ pub const INSTANCE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_PROBE_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Executable `api` CLI discovery command shared across client entrypoints.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiCliCommand {
     /// List live local client instances with active Live API servers.
     Instances { json: bool },
     /// Print the offline Live API agent guide and entrypoint summary.
     Guide { json: bool },
+    /// List OpenAPI component schema names or print one schema by name without a running client.
+    Schema { name: Option<String>, json: bool },
 }
 
 /// Result of parsing raw arguments following the leading `api` token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedApiCli {
     /// Print CLI usage help for the `api` subcommand.
     Help,
@@ -63,7 +67,7 @@ pub struct DiscoveredInstance {
     pub account: String,
     pub character: Option<String>,
     pub character_guid: Option<Guid>,
-    pub lifecycle: String,
+    pub lifecycle: LifecyclePhase,
     pub automation_paused: bool,
     pub capabilities: Vec<String>,
     pub latest_event_seq: u64,
@@ -113,9 +117,11 @@ where
     enum Subcommand {
         Instances,
         Guide,
+        Schema,
     }
 
     let mut subcommand: Option<Subcommand> = None;
+    let mut schema_name: Option<String> = None;
     let mut json = false;
 
     for raw in args {
@@ -128,15 +134,14 @@ where
                 }
                 json = true;
             }
-            "instances" => {
-                if subcommand.replace(Subcommand::Instances).is_some() {
-                    bail!("unexpected extra api subcommand {arg:?}");
-                }
+            "instances" if subcommand.is_none() => {
+                subcommand = Some(Subcommand::Instances);
             }
-            "guide" => {
-                if subcommand.replace(Subcommand::Guide).is_some() {
-                    bail!("unexpected extra api subcommand {arg:?}");
-                }
+            "guide" if subcommand.is_none() => {
+                subcommand = Some(Subcommand::Guide);
+            }
+            "schema" if subcommand.is_none() => {
+                subcommand = Some(Subcommand::Schema);
             }
             other if other.starts_with("--json=") => {
                 bail!("--json does not accept a value");
@@ -144,8 +149,16 @@ where
             other if other.starts_with('-') => {
                 bail!("unknown api option {other:?} (expected --json or --help)");
             }
+            other if subcommand == Some(Subcommand::Schema) && schema_name.is_none() => {
+                schema_name = Some(other.to_string());
+            }
+            other if subcommand.is_some() => {
+                bail!("unexpected extra api argument {other:?}");
+            }
             other => {
-                bail!("unknown api subcommand {other:?} (expected 'instances' or 'guide')");
+                bail!(
+                    "unknown api subcommand {other:?} (expected 'instances', 'guide', or 'schema')"
+                );
             }
         }
     }
@@ -153,16 +166,20 @@ where
     let command = match subcommand.unwrap_or(Subcommand::Instances) {
         Subcommand::Instances => ApiCliCommand::Instances { json },
         Subcommand::Guide => ApiCliCommand::Guide { json },
+        Subcommand::Schema => ApiCliCommand::Schema {
+            name: schema_name,
+            json,
+        },
     };
     Ok(ParsedApiCli::Run(command))
 }
 
-/// Usage help text for `api [instances|guide] [--json]`.
+/// Usage help text for `api [instances|guide|schema [Name]] [--json]`.
 pub fn format_api_cli_help(program: &str) -> String {
     format!(
-        "Discover running Holtburger Live API instances and inspect the agent guide.\n\n\
-         Usage:\n  {program} api [instances|guide] [--json]\n\n\
-         Subcommands:\n  instances   List live local Live API instances (default when omitted)\n  guide       Print the offline Live API agent guide\n\n\
+        "Discover running Holtburger Live API instances and inspect the agent guide or schemas.\n\n\
+         Usage:\n  {program} api [instances|guide|schema [Name]] [--json]\n\n\
+         Subcommands:\n  instances       List live local Live API instances (default when omitted)\n  guide           Print the offline Live API agent guide\n  schema [Name]   List OpenAPI schema names or print one schema JSON definition\n\n\
          Options:\n  --json      Emit machine-readable JSON\n  -h, --help  Show this help message\n"
     )
 }
@@ -201,6 +218,35 @@ pub async fn render_api_cli_command(
                 Ok(rendered)
             } else {
                 Ok(output.guide_markdown)
+            }
+        }
+        ApiCliCommand::Schema { name, json } => {
+            let api = build_openapi();
+            match name {
+                None => {
+                    let names = list_openapi_schema_names(&api);
+                    if json {
+                        let mut rendered = serde_json::to_string_pretty(&names)
+                            .context("failed to serialize OpenAPI schema names")?;
+                        rendered.push('\n');
+                        Ok(rendered)
+                    } else {
+                        let mut out = names.join("\n");
+                        out.push('\n');
+                        Ok(out)
+                    }
+                }
+                Some(query) => {
+                    let (_, schema) = lookup_openapi_schema(&api, &query).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown OpenAPI schema {query:?}; run `api schema` to list available schemas"
+                        )
+                    })?;
+                    let mut rendered = serde_json::to_string_pretty(&schema)
+                        .context("failed to serialize OpenAPI schema")?;
+                    rendered.push('\n');
+                    Ok(rendered)
+                }
             }
         }
     }
@@ -312,7 +358,7 @@ fn merge_discovered_instance(record: DiscoveryRecord, info: ApiInfo) -> Discover
         },
         character: info.character_name.or(record.character),
         character_guid: info.character_guid,
-        lifecycle: info.lifecycle.phase_label().to_string(),
+        lifecycle: info.lifecycle,
         automation_paused: info.automation_paused,
         capabilities: info.capabilities,
         latest_event_seq: info.latest_event_seq,
@@ -349,7 +395,7 @@ fn format_instances_text(output: &InstancesDiscoveryOutput) -> String {
         let status = if instance.automation_paused {
             format!("{}, paused", instance.lifecycle)
         } else {
-            instance.lifecycle.clone()
+            instance.lifecycle.as_str().to_string()
         };
         let _ = writeln!(
             text,
@@ -502,6 +548,27 @@ mod tests {
             parse_api_cli_args(["guide", "--json"]).unwrap(),
             ParsedApiCli::Run(ApiCliCommand::Guide { json: true })
         );
+        assert_eq!(
+            parse_api_cli_args(["schema"]).unwrap(),
+            ParsedApiCli::Run(ApiCliCommand::Schema {
+                name: None,
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_api_cli_args(["schema", "ApiCommand"]).unwrap(),
+            ParsedApiCli::Run(ApiCliCommand::Schema {
+                name: Some("ApiCommand".into()),
+                json: false,
+            })
+        );
+        assert_eq!(
+            parse_api_cli_args(["schema", "--json"]).unwrap(),
+            ParsedApiCli::Run(ApiCliCommand::Schema {
+                name: None,
+                json: true,
+            })
+        );
         assert_eq!(parse_api_cli_args(["--help"]).unwrap(), ParsedApiCli::Help);
         assert_eq!(
             parse_api_cli_args(["guide", "-h"]).unwrap(),
@@ -515,6 +582,7 @@ mod tests {
             vec!["openapi"],
             vec!["instances", "guide"],
             vec!["instances", "extra"],
+            vec!["schema", "ApiCommand", "extra"],
         ] {
             assert!(
                 parse_api_cli_args(&invalid).is_err(),
@@ -562,7 +630,8 @@ mod tests {
             api_version: LIVE_API_VERSION.to_string(),
             client: "holtburger-3d".to_string(),
             capabilities: vec!["core.world".into(), "h3d.hud".into()],
-            lifecycle: LifecyclePhaseView::InWorld,
+            lifecycle: LifecyclePhase::InWorld,
+            lifecycle_detail: LifecyclePhaseView::InWorld,
             world_generation: 2,
             world_name: Some("Coldeve".into()),
             account_name: "alice".into(),
@@ -606,7 +675,7 @@ mod tests {
             world: None,
             account: String::new(),
             character: None,
-            lifecycle: "connecting".into(),
+            lifecycle: LifecyclePhase::Connecting,
             started_at_ms: 1_700_000_000_000,
         };
         let dead_record = DiscoveryRecord {
@@ -619,7 +688,7 @@ mod tests {
             world: Some("OldWorld".into()),
             account: "bob".into(),
             character: Some("Ghost".into()),
-            lifecycle: "in-world".into(),
+            lifecycle: LifecyclePhase::InWorld,
             started_at_ms: 1_600_000_000_000,
         };
 
@@ -651,7 +720,7 @@ mod tests {
         assert_eq!(found.account, "alice");
         assert_eq!(found.character.as_deref(), Some("Ash"));
         assert_eq!(found.character_guid, Some(Guid(0x5000_0001)));
-        assert_eq!(found.lifecycle, "in-world");
+        assert_eq!(found.lifecycle, LifecyclePhase::InWorld);
         assert!(found.automation_paused);
         assert_eq!(found.latest_event_seq, 99);
         assert_eq!(found.capabilities, vec!["core.world", "h3d.hud"]);
@@ -704,5 +773,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(guide_text, guide.guide_markdown);
+
+        let schema_list = render_api_cli_command(
+            ApiCliCommand::Schema {
+                name: None,
+                json: true,
+            },
+            &missing,
+        )
+        .await
+        .unwrap();
+        let names: Vec<String> = serde_json::from_str(&schema_list).unwrap();
+        assert!(names.contains(&"ApiCommand".to_string()));
+        assert!(names.contains(&"CharacterSheetView".to_string()));
+
+        let one_schema = render_api_cli_command(
+            ApiCliCommand::Schema {
+                name: Some("jumptopreview".into()),
+                json: false,
+            },
+            &missing,
+        )
+        .await
+        .unwrap();
+        let parsed_schema: serde_json::Value = serde_json::from_str(&one_schema).unwrap();
+        assert!(parsed_schema.get("properties").is_some());
     }
 }

@@ -47,6 +47,7 @@ pub struct Skill {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Resistances {
     pub slash: f32,
     pub pierce: f32,
@@ -59,20 +60,27 @@ pub struct Resistances {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterLevelInfo {
     pub level: u32,
     #[serde(with = "crate::progression::decimal_u64")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub current_xp: u64,
     #[serde(with = "crate::progression::decimal_u64")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub unspent_xp: u64,
     pub unspent_skill_points: u32,
     #[serde(with = "crate::progression::decimal_u64")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub available_luminance: u64,
     #[serde(with = "crate::progression::decimal_u64")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub next_level_xp: u64,
     #[serde(with = "crate::progression::decimal_u64")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub xp_into_level: u64,
     #[serde(with = "crate::progression::decimal_u64")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub xp_for_next_level: u64,
 }

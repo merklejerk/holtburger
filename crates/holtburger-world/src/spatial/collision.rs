@@ -1486,6 +1486,13 @@ impl CollisionScene {
         self.landblocks.contains_key(&landblock_key(owner))
     }
 
+    /// Whether a resident landblock has authored outdoor landscape terrain (as opposed to an
+    /// indoor-only dungeon landblock). Returns `None` when the landblock is not resident.
+    pub fn landblock_has_outdoor_terrain(&self, landblock: Guid) -> Option<bool> {
+        self.landblock_asset(landblock_key(landblock))
+            .map(|asset| !asset.terrain.cells.is_empty() || asset.terrain.entirely_water)
+    }
+
     /// Returns the exact installed product proof for one normalized owner.
     pub fn owner_proof(&self, owner: Guid) -> Option<CollisionOwnerProof> {
         let owner = landblock_key(owner);

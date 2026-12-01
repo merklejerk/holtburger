@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::DiscoveryMetadataSnapshot;
 use crate::event_log::unix_timestamp_ms;
+use crate::types::LifecyclePhase;
 
 /// JSON record written to `$XDG_STATE_HOME/holtburger/instances/<pid>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,7 +25,7 @@ pub struct DiscoveryRecord {
     pub world: Option<String>,
     pub account: String,
     pub character: Option<String>,
-    pub lifecycle: String,
+    pub lifecycle: LifecyclePhase,
     pub started_at_ms: u64,
 }
 

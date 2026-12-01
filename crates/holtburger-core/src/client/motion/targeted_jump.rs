@@ -19,7 +19,7 @@ use crate::client::character_motion::JumpExtent;
 use crate::client::control::ControlSource;
 use crate::client::precise_jump::{PreciseJumpWorldDisplacement, resolve_selected_precise_jump};
 use crate::client::precise_jump_prediction::{
-    PRECISE_JUMP_FIXED_TICK, PreciseJumpFlightOutcome, PreciseJumpFlightRequest,
+    PRECISE_JUMP_FIXED_TICK, PreciseJumpFlight, PreciseJumpFlightOutcome, PreciseJumpFlightRequest,
     PreciseJumpPredictionControl, PreciseJumpPredictionError,
     PreciseJumpPredictionIncompleteReason, PreciseJumpTarget, PreciseJumpTargetView,
     desired_landing_body_point, owner_for_position, point_between_anchors,
@@ -41,6 +41,12 @@ const AUTO_POWER_SAFETY_MARGIN: f32 = 0.02;
 
 /// Minimum extent separation between distinct candidates in the ascending auto-power ladder.
 const AUTO_POWER_DEDUP_EPSILON: f32 = 0.005;
+
+/// Minimum interval width between consecutive coarse ladder steps eligible for midpoint refinement.
+const AUTO_POWER_REFINEMENT_MIN_GAP: f32 = 0.08;
+
+/// Maximum additional midpoint refinement rollouts when the coarse ladder is blocked.
+const AUTO_POWER_REFINEMENT_MAX_PROBES: usize = 4;
 
 /// Camera-free, pre-validated target specification for previewing or executing a targeted jump.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -149,8 +155,10 @@ pub struct TargetedJumpSolution {
     pub flight_duration_ms: Option<u32>,
     /// Structured reason when `reachable == false`.
     pub reason: Option<TargetedJumpUnreachableReason>,
-    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=6` for auto).
+    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto).
     pub attempts: u8,
+    /// Sampled world positions along the simulated physics arc (populated when requested).
+    pub trajectory: Vec<WorldPosition>,
 }
 
 /// Active targeted jump snapshot exposed on `SelfView` while a jump is queued or in-flight.
@@ -323,15 +331,81 @@ fn build_power_ladder(min_extent: f32) -> Vec<JumpExtent> {
     ladder
 }
 
+/// Builds bounded ascending midpoint refinement probes across wide gaps in `coarse`.
+fn build_refinement_ladder(coarse: &[JumpExtent]) -> Vec<JumpExtent> {
+    let mut refined = Vec::with_capacity(AUTO_POWER_REFINEMENT_MAX_PROBES);
+    for pair in coarse.windows(2) {
+        let low = pair[0].get();
+        let high = pair[1].get();
+        if high - low < AUTO_POWER_REFINEMENT_MIN_GAP {
+            continue;
+        }
+        if let Ok(mid) = JumpExtent::new((low + high) * 0.5) {
+            refined.push(mid);
+            if refined.len() >= AUTO_POWER_REFINEMENT_MAX_PROBES {
+                break;
+            }
+        }
+    }
+    refined
+}
+
+/// Converts collision-simulated flight segments into deduplicated `WorldPosition` samples.
+fn extract_trajectory(
+    flight: &PreciseJumpFlight,
+    landed_pos: Option<WorldPosition>,
+) -> Vec<WorldPosition> {
+    let mut points = Vec::with_capacity(flight.segments.len() + 2);
+    let mut push_unique = |pos: WorldPosition| {
+        let duplicate = points.last().is_some_and(|prev: &WorldPosition| {
+            prev.landblock_id == pos.landblock_id && prev.coords.distance(&pos.coords) < 1e-4
+        });
+        if !duplicate {
+            points.push(pos);
+        }
+    };
+    if let Some(first) = flight.segments.first() {
+        push_unique(world_position_from_landing(
+            flight.anchor,
+            first.start,
+            first.committed_cell,
+        ));
+    }
+    for segment in &flight.segments {
+        push_unique(world_position_from_landing(
+            flight.anchor,
+            segment.end,
+            segment.committed_cell,
+        ));
+    }
+    if let Some(landed) = landed_pos {
+        push_unique(landed);
+    }
+    points
+}
+
+struct BestJumpMiss {
+    miss_distance: f32,
+    extent: JumpExtent,
+    landed_pos: WorldPosition,
+    apex_z: Option<f32>,
+    duration_ms: u32,
+    trajectory: Vec<WorldPosition>,
+}
+
 /// Solves a camera-free targeted jump against immutable collision snapshots.
 ///
 /// When `power` is `Some(p)`, evaluates exactly that power (`attempts == 1`).
 /// When `power` is `None`, computes the minimum analytic feasibility floor and probes an
-/// ascending ladder (up to 6 candidates), returning the first collision-verified landing.
+/// ascending ladder (up to 6 coarse candidates plus up to 4 midpoint refinements if the coarse
+/// pass is blocked by an obstacle lip or low overhang), returning the first collision-verified landing.
+/// When `include_trajectory` is `true`, populates `solution.trajectory` directly from the
+/// simulated collision segments.
 pub fn solve_targeted_jump(
     snapshot: &TargetedJumpSnapshot,
     target: TargetedJumpTarget,
     power: Option<JumpExtent>,
+    include_trajectory: bool,
     cancelled: &AtomicBool,
 ) -> Result<TargetedJumpSolution, PreciseJumpPredictionError> {
     let unreachable = |reason| {
@@ -343,6 +417,7 @@ pub fn solve_targeted_jump(
             flight_duration_ms: None,
             reason: Some(reason),
             attempts: 0,
+            trajectory: Vec::new(),
         })
     };
 
@@ -407,36 +482,136 @@ pub fn solve_targeted_jump(
         }
     };
 
-    let mut attempts: u8 = 0;
-    let mut best_miss: Option<(f32, JumpExtent, WorldPosition, Option<f32>, u32)> = None;
-    let mut incomplete_reason: Option<TargetedJumpUnreachableReason> = None;
+    let mut state = JumpSearchState {
+        attempts: 0,
+        best_miss: None,
+        incomplete_reason: None,
+    };
+    let search_ctx = JumpSearchContext {
+        snapshot,
+        physical_definition: physical.definition,
+        heading,
+        displacement,
+        validated_target: &validated_target,
+        max_ticks,
+        now,
+        dt,
+        include_trajectory,
+        cancelled,
+    };
 
-    for extent in candidates {
-        let Ok(selected) = resolve_selected_precise_jump(
-            PRECISE_JUMP_FIXED_TICK,
-            &snapshot.capabilities,
-            physical.definition,
-            heading,
-            displacement,
-            extent,
-        ) else {
-            return unreachable(TargetedJumpUnreachableReason::BodyUnavailable);
+    if let Some(solution) = run_jump_pass(&search_ctx, &mut state, &candidates)? {
+        return Ok(solution);
+    }
+
+    // When auto-solve's coarse ladder is blocked (e.g. a parapet lip blocking low arcs while a
+    // ceiling/overhang blocks high arcs), probe midpoints across wide ladder intervals.
+    if power.is_none() && !out_of_range_ballistic && state.best_miss.is_some() {
+        let refined = build_refinement_ladder(&candidates);
+        if !refined.is_empty()
+            && let Some(solution) = run_jump_pass(&search_ctx, &mut state, &refined)?
+        {
+            return Ok(solution);
+        }
+    }
+
+    let reason = if out_of_range_ballistic {
+        TargetedJumpUnreachableReason::OutOfRange
+    } else if insufficient_explicit_power {
+        TargetedJumpUnreachableReason::InsufficientPower
+    } else if state.best_miss.is_some() {
+        TargetedJumpUnreachableReason::Blocked
+    } else {
+        state
+            .incomplete_reason
+            .unwrap_or(TargetedJumpUnreachableReason::Blocked)
+    };
+
+    let (miss_power, landed_position, apex_z, flight_duration_ms, trajectory) =
+        match state.best_miss {
+            Some(miss) => (
+                Some(miss.extent),
+                Some(miss.landed_pos),
+                miss.apex_z,
+                Some(miss.duration_ms),
+                miss.trajectory,
+            ),
+            None => (power, None, None, None, Vec::new()),
         };
 
-        attempts = attempts.saturating_add(1);
+    Ok(TargetedJumpSolution {
+        reachable: false,
+        power: miss_power,
+        landed_position,
+        apex_z,
+        flight_duration_ms,
+        reason: Some(reason),
+        attempts: state.attempts,
+        trajectory,
+    })
+}
+
+struct JumpSearchContext<'a> {
+    snapshot: &'a TargetedJumpSnapshot,
+    physical_definition: PhysicalBodyDefinition,
+    heading: f32,
+    displacement: PreciseJumpWorldDisplacement,
+    validated_target: &'a PreciseJumpTarget,
+    max_ticks: NonZeroU32,
+    now: Instant,
+    dt: f32,
+    include_trajectory: bool,
+    cancelled: &'a AtomicBool,
+}
+
+struct JumpSearchState {
+    attempts: u8,
+    best_miss: Option<BestJumpMiss>,
+    incomplete_reason: Option<TargetedJumpUnreachableReason>,
+}
+
+fn run_jump_pass(
+    ctx: &JumpSearchContext<'_>,
+    state: &mut JumpSearchState,
+    extents: &[JumpExtent],
+) -> Result<Option<TargetedJumpSolution>, PreciseJumpPredictionError> {
+    for &extent in extents {
+        let Ok(selected) = resolve_selected_precise_jump(
+            PRECISE_JUMP_FIXED_TICK,
+            &ctx.snapshot.capabilities,
+            ctx.physical_definition,
+            ctx.heading,
+            ctx.displacement,
+            extent,
+        ) else {
+            return Ok(Some(TargetedJumpSolution {
+                reachable: false,
+                power: None,
+                landed_position: None,
+                apex_z: None,
+                flight_duration_ms: None,
+                reason: Some(TargetedJumpUnreachableReason::BodyUnavailable),
+                attempts: 0,
+                trajectory: Vec::new(),
+            }));
+        };
+
+        state.attempts = state.attempts.saturating_add(1);
         let flight = predict_selected_precise_jump(
             PreciseJumpFlightRequest {
-                body: &snapshot.body,
-                collision_scene: &snapshot.collision_scene,
-                entity_collision: &snapshot.entity_collision,
-                target: &validated_target,
+                body: &ctx.snapshot.body,
+                collision_scene: &ctx.snapshot.collision_scene,
+                entity_collision: &ctx.snapshot.entity_collision,
+                target: ctx.validated_target,
                 candidate: selected.candidate(),
-                maximum_ticks: max_ticks,
-                start_time: now,
+                maximum_ticks: ctx.max_ticks,
+                start_time: ctx.now,
             },
-            PreciseJumpPredictionControl { cancelled },
+            PreciseJumpPredictionControl {
+                cancelled: ctx.cancelled,
+            },
         )?;
-        let duration_ms = ((flight.solver_ticks as f32) * dt * 1000.0).round() as u32;
+        let duration_ms = ((flight.solver_ticks as f32) * ctx.dt * 1000.0).round() as u32;
         let apex_z = flight
             .segments
             .iter()
@@ -453,22 +628,41 @@ pub fn solve_targeted_jump(
                 let landed_pos =
                     world_position_from_landing(flight.anchor, contact_point, committed_cell);
                 if matches_target {
-                    return Ok(TargetedJumpSolution {
+                    let trajectory = if ctx.include_trajectory {
+                        extract_trajectory(&flight, Some(landed_pos))
+                    } else {
+                        Vec::new()
+                    };
+                    return Ok(Some(TargetedJumpSolution {
                         reachable: true,
                         power: Some(extent),
                         landed_position: Some(landed_pos),
                         apex_z,
                         flight_duration_ms: Some(duration_ms),
                         reason: None,
-                        attempts,
-                    });
+                        attempts: state.attempts,
+                        trajectory,
+                    }));
                 }
-                let miss_distance = contact_point.distance(&validated_target.view().point);
-                if best_miss
+                let miss_distance = contact_point.distance(&ctx.validated_target.view().point);
+                if state
+                    .best_miss
                     .as_ref()
-                    .is_none_or(|(best_dist, ..)| miss_distance < *best_dist)
+                    .is_none_or(|best| miss_distance < best.miss_distance)
                 {
-                    best_miss = Some((miss_distance, extent, landed_pos, apex_z, duration_ms));
+                    let trajectory = if ctx.include_trajectory {
+                        extract_trajectory(&flight, Some(landed_pos))
+                    } else {
+                        Vec::new()
+                    };
+                    state.best_miss = Some(BestJumpMiss {
+                        miss_distance,
+                        extent,
+                        landed_pos,
+                        apex_z,
+                        duration_ms,
+                        trajectory,
+                    });
                 }
             }
             PreciseJumpFlightOutcome::Incomplete(reason) => {
@@ -488,40 +682,26 @@ pub fn solve_targeted_jump(
                     }
                 };
                 if mapped == TargetedJumpUnreachableReason::CollisionUnavailable {
-                    return Ok(TargetedJumpSolution {
+                    return Ok(Some(TargetedJumpSolution {
                         reachable: false,
                         power: Some(extent),
-                        landed_position: best_miss.as_ref().map(|(_, _, pos, _, _)| *pos),
-                        apex_z: best_miss.as_ref().and_then(|(_, _, _, z, _)| *z),
-                        flight_duration_ms: best_miss.as_ref().map(|(_, _, _, _, ms)| *ms),
+                        landed_position: state.best_miss.as_ref().map(|m| m.landed_pos),
+                        apex_z: state.best_miss.as_ref().and_then(|m| m.apex_z),
+                        flight_duration_ms: state.best_miss.as_ref().map(|m| m.duration_ms),
                         reason: Some(mapped),
-                        attempts,
-                    });
+                        attempts: state.attempts,
+                        trajectory: state
+                            .best_miss
+                            .as_ref()
+                            .map(|m| m.trajectory.clone())
+                            .unwrap_or_default(),
+                    }));
                 }
-                incomplete_reason.get_or_insert(mapped);
+                state.incomplete_reason.get_or_insert(mapped);
             }
         }
     }
-
-    let reason = if out_of_range_ballistic {
-        TargetedJumpUnreachableReason::OutOfRange
-    } else if insufficient_explicit_power {
-        TargetedJumpUnreachableReason::InsufficientPower
-    } else if best_miss.is_some() {
-        TargetedJumpUnreachableReason::Blocked
-    } else {
-        incomplete_reason.unwrap_or(TargetedJumpUnreachableReason::Blocked)
-    };
-
-    Ok(TargetedJumpSolution {
-        reachable: false,
-        power: best_miss.as_ref().map(|(_, e, _, _, _)| *e).or(power),
-        landed_position: best_miss.as_ref().map(|(_, _, pos, _, _)| *pos),
-        apex_z: best_miss.as_ref().and_then(|(_, _, _, z, _)| *z),
-        flight_duration_ms: best_miss.as_ref().map(|(_, _, _, _, ms)| *ms),
-        reason: Some(reason),
-        attempts,
-    })
+    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -902,7 +1082,7 @@ mod tests {
         let snapshot = snapshot_from_fixture(flat_prediction_fixture());
         let target = outdoor_target(114.0, 96.0, 0.0);
         let cancelled = AtomicBool::new(false);
-        let solution = solve_targeted_jump(&snapshot, target, None, &cancelled).unwrap();
+        let solution = solve_targeted_jump(&snapshot, target, None, false, &cancelled).unwrap();
         assert!(
             solution.reachable,
             "expected flat target to be reachable: {solution:?}"
@@ -911,6 +1091,24 @@ mod tests {
         assert!(solution.landed_position.is_some());
         assert!(solution.flight_duration_ms.unwrap() > 0);
         assert_eq!(solution.reason, None);
+        assert!(solution.trajectory.is_empty());
+
+        let with_traj = solve_targeted_jump(&snapshot, target, None, true, &cancelled).unwrap();
+        assert!(with_traj.reachable);
+        assert!(
+            with_traj.trajectory.len() >= 3,
+            "expected physics trajectory samples: {:?}",
+            with_traj.trajectory
+        );
+        assert!(
+            with_traj
+                .trajectory
+                .iter()
+                .map(|p| p.coords.z)
+                .reduce(f32::max)
+                .unwrap()
+                > 0.1
+        );
     }
 
     #[test]
@@ -922,6 +1120,7 @@ mod tests {
             &snapshot,
             target,
             Some(JumpExtent::new(0.8).unwrap()),
+            false,
             &cancelled,
         )
         .unwrap();
@@ -935,6 +1134,7 @@ mod tests {
             &snapshot,
             target,
             Some(JumpExtent::new(0.05).unwrap()),
+            false,
             &cancelled,
         )
         .unwrap();
@@ -951,7 +1151,7 @@ mod tests {
         let snapshot = snapshot_from_fixture(flat_prediction_fixture());
         let target = outdoor_target(50.0, 96.0, 0.0);
         let cancelled = AtomicBool::new(false);
-        let solution = solve_targeted_jump(&snapshot, target, None, &cancelled).unwrap();
+        let solution = solve_targeted_jump(&snapshot, target, None, false, &cancelled).unwrap();
         assert!(!solution.reachable);
         assert_eq!(
             solution.reason,
@@ -977,7 +1177,7 @@ mod tests {
         let snapshot = snapshot_from_fixture(fixture_with_polygons(vec![ceiling]));
         let target = outdoor_target(116.0, 96.0, 0.0);
         let cancelled = AtomicBool::new(false);
-        let solution = solve_targeted_jump(&snapshot, target, None, &cancelled).unwrap();
+        let solution = solve_targeted_jump(&snapshot, target, None, false, &cancelled).unwrap();
         assert!(
             solution.reachable,
             "expected low arc under ceiling: {solution:?}"
@@ -985,12 +1185,64 @@ mod tests {
         assert!(solution.power.unwrap().get() < 0.6);
 
         // Confirm full power actually hits the ceiling and misses the target.
-        let full_power =
-            solve_targeted_jump(&snapshot, target, Some(JumpExtent::MAXIMUM), &cancelled).unwrap();
+        let full_power = solve_targeted_jump(
+            &snapshot,
+            target,
+            Some(JumpExtent::MAXIMUM),
+            false,
+            &cancelled,
+        )
+        .unwrap();
         assert!(
             !full_power.reachable,
             "expected full power to bonk the low ceiling: {full_power:?}"
         );
+    }
+
+    #[test]
+    fn auto_solver_clears_low_lip_below_overhang_via_refinement() {
+        // For a 4m flat jump (`x = 120 -> 116`), the coarse ladder starts at ~0.29 / 0.31
+        // (apex <= 1.31m) and steps next to ~0.48 (apex ~2.03m). A 1.45m barrier at x = 118
+        // blocks the low coarse steps while a z = 3.65m overhang (~1.89m headroom above player
+        // top sphere) blocks >= 0.48, leaving an intermediate window around 0.40 found by refinement.
+        let lip = (
+            vec![
+                Vector3::new(118.0, 92.0, 0.0),
+                Vector3::new(118.0, 100.0, 0.0),
+                Vector3::new(118.0, 100.0, 1.45),
+                Vector3::new(118.0, 92.0, 1.45),
+            ],
+            Vector3::new(1.0, 0.0, 0.0),
+        );
+        let overhang = (
+            vec![
+                Vector3::new(114.0, 92.0, 3.65),
+                Vector3::new(114.0, 100.0, 3.65),
+                Vector3::new(122.0, 100.0, 3.65),
+                Vector3::new(122.0, 92.0, 3.65),
+            ],
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        let snapshot = snapshot_from_fixture(fixture_with_polygons(vec![lip, overhang]));
+        let target = outdoor_target(116.0, 96.0, 0.0);
+        let cancelled = AtomicBool::new(false);
+        let solution = solve_targeted_jump(&snapshot, target, None, true, &cancelled).unwrap();
+        assert!(
+            solution.reachable,
+            "expected solver to find intermediate arc clearing lip under overhang: {solution:?}"
+        );
+        let chosen = solution.power.unwrap().get();
+        assert!(
+            chosen > 0.31 && chosen < 0.48,
+            "expected refined intermediate power, got {chosen} in {} attempts",
+            solution.attempts
+        );
+        assert!(
+            solution.attempts > 6,
+            "expected refinement pass beyond initial 6-step ladder, got {}",
+            solution.attempts
+        );
+        assert!(solution.trajectory.len() >= 3);
     }
 
     #[test]
@@ -1008,7 +1260,7 @@ mod tests {
         let snapshot = snapshot_from_fixture(fixture_with_polygons(vec![wall]));
         let target = outdoor_target(114.0, 96.0, 0.0);
         let cancelled = AtomicBool::new(false);
-        let solution = solve_targeted_jump(&snapshot, target, None, &cancelled).unwrap();
+        let solution = solve_targeted_jump(&snapshot, target, None, false, &cancelled).unwrap();
         assert!(!solution.reachable);
         assert_eq!(
             solution.reason,
@@ -1043,7 +1295,8 @@ mod tests {
             Some(Vector3::new(1.0, 0.0, 0.0)),
         )
         .unwrap();
-        let sol = solve_targeted_jump(&snapshot, wall_normal_target, None, &cancelled).unwrap();
+        let sol =
+            solve_targeted_jump(&snapshot, wall_normal_target, None, false, &cancelled).unwrap();
         assert!(!sol.reachable);
         assert_eq!(
             sol.reason,
@@ -1057,6 +1310,7 @@ mod tests {
             &airborne_snapshot,
             outdoor_target(114.0, 96.0, 0.0),
             None,
+            false,
             &cancelled,
         )
         .unwrap();

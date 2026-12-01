@@ -1,6 +1,184 @@
 {
   "components": {
     "schemas": {
+      "AffectedStat": {
+        "description": "The direct stat/property heading affected by a modifier.",
+        "oneOf": [
+          {
+            "properties": {
+              "key": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "attribute",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "vital",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "skill",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/ResistanceStat"
+              },
+              "kind": {
+                "const": "resistance",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "intProperty",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "key": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "floatProperty",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "armor",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "damage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "damageVariance",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Preserve effects whose modifier cannot yet be assigned to a typed heading.",
+            "properties": {
+              "key": {
+                "items": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "kind": {
+                "const": "other",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "AllegianceCommandSpec": {
         "oneOf": [
           {
@@ -1055,6 +1233,17 @@
           {
             "description": "Displays a transient HUD toast notification (h3d only).",
             "properties": {
+              "cue": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/HudAudioCue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional synthesized UI attention chime to play alongside this toast."
+              },
               "kind": {
                 "const": "hud-toast",
                 "type": "string"
@@ -2034,7 +2223,20 @@
             "type": "integer"
           },
           "lifecycle": {
-            "$ref": "#/components/schemas/LifecyclePhaseView"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LifecyclePhase"
+              }
+            ],
+            "description": "Coarse lifecycle phase string (`\"in-world\"`, `\"portal-space\"`, etc.), unified with discovery records."
+          },
+          "lifecycleDetail": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LifecyclePhaseView"
+              }
+            ],
+            "description": "Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause)."
           },
           "worldGeneration": {
             "format": "uint64",
@@ -2057,6 +2259,7 @@
           "entityCollisionEnabled",
           "latestEventSeq",
           "lifecycle",
+          "lifecycleDetail",
           "worldGeneration"
         ],
         "type": "object"
@@ -2271,6 +2474,11 @@
           {
             "description": "Simulates a collision-backed targeted jump to `target` (auto-solving power when omitted).",
             "properties": {
+              "includeTrajectory": {
+                "default": false,
+                "description": "When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory.",
+                "type": "boolean"
+              },
               "kind": {
                 "const": "jump-to",
                 "type": "string"
@@ -2314,33 +2522,143 @@
         ]
       },
       "ApiPreviewResponse": {
-        "anyOf": [
+        "description": "Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests.",
+        "oneOf": [
           {
-            "$ref": "#/components/schemas/ItemUseTargetPreview"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ItemUseTargetPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "item-use-target",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/SalvagePreview"
+            "properties": {
+              "kind": {
+                "const": "salvage",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/SalvagePreview"
+              }
+            },
+            "required": [
+              "kind",
+              "outcome"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/VendorPreviewView"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/VendorPreviewView"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "vendor",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/SpellInspectionPreview"
+            "properties": {
+              "kind": {
+                "const": "spell-inspection",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/SpellInspectionPreview"
+              }
+            },
+            "required": [
+              "kind",
+              "outcome"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/RaycastPreview"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RaycastPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "raycast",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/SphereSweepPreview"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SphereSweepPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "sphere-sweep",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/OutdoorCoordsPreview"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OutdoorCoordsPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "outdoor-coords",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           },
           {
-            "$ref": "#/components/schemas/JumpToPreview"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JumpToPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "jump-to",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
-        ],
-        "description": "Typed union of responses returned by `POST /v1/preview` and WS `preview` requests."
+        ]
       },
       "ApiQuery": {
         "description": "Unified read query enum shared by WebSocket (`WS /v1/ws`) and V8 scripting (`op_query`).",
@@ -2476,6 +2794,7 @@
                 "default": {
                   "category": null,
                   "container": null,
+                  "includeFacts": false,
                   "limit": null,
                   "maxDistance": null,
                   "name": null,
@@ -2870,6 +3189,83 @@
           }
         ]
       },
+      "AttributeBreakdownView": {
+        "description": "Detailed modifier breakdown for an attribute.",
+        "properties": {
+          "finalization": {
+            "$ref": "#/components/schemas/StatFinalizationView"
+          },
+          "modifiers": {
+            "$ref": "#/components/schemas/ModifierBreakdownView"
+          }
+        },
+        "required": [
+          "finalization",
+          "modifiers"
+        ],
+        "type": "object"
+      },
+      "AttributeFormulaBreakdownView": {
+        "description": "Evaluated sum-of-attributes formula contributing to a vital or skill.",
+        "properties": {
+          "baseBeforeRounding": {
+            "format": "float",
+            "type": "number"
+          },
+          "baseResult": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "divisor": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effectiveBeforeRounding": {
+            "format": "float",
+            "type": "number"
+          },
+          "effectiveResult": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first": {
+            "$ref": "#/components/schemas/FormulaAttributeInputView"
+          },
+          "second": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormulaAttributeInputView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "baseBeforeRounding",
+          "baseResult",
+          "divisor",
+          "effectiveBeforeRounding",
+          "effectiveResult",
+          "first"
+        ],
+        "type": "object"
+      },
+      "AttributeType": {
+        "enum": [
+          "StrengthAttr",
+          "EnduranceAttr",
+          "QuicknessAttr",
+          "CoordinationAttr",
+          "FocusAttr",
+          "SelfAttr"
+        ],
+        "type": "string"
+      },
       "AutoMergeOutcome": {
         "description": "Settlement outcome of `auto-merge-container`.",
         "properties": {
@@ -2965,6 +3361,13 @@
               "null"
             ]
           },
+          "openedContainer": {
+            "description": "Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the\n container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused\n or did not open it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "operation": {
             "$ref": "#/components/schemas/BusyOperationKind"
           },
@@ -2989,7 +3392,7 @@
         "type": "object"
       },
       "CellPortalView": {
-        "description": "One doorway portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.",
+        "description": "One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.",
         "properties": {
           "center": {
             "allOf": [
@@ -2997,11 +3400,29 @@
                 "$ref": "#/components/schemas/Vector3"
               }
             ],
-            "description": "Centroid of the doorway polygon in landblock-local coordinates."
+            "description": "Geometric centroid of the portal aperture polygon in landblock-local coordinates."
+          },
+          "floorCenter": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`)."
+          },
+          "height": {
+            "description": "Vertical height span (`maxZ - minZ`) of the portal aperture in meters.",
+            "format": "float",
+            "type": "number"
           },
           "isOutdoor": {
-            "description": "True when this doorway exits to the outdoor landblock surface.",
+            "description": "True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`).",
             "type": "boolean"
+          },
+          "minZ": {
+            "description": "Minimum Z elevation among the portal aperture vertices (sill elevation).",
+            "format": "float",
+            "type": "number"
           },
           "otherCellId": {
             "anyOf": [
@@ -3012,7 +3433,7 @@
                 "type": "null"
               }
             ],
-            "description": "Target indoor EnvCell GUID in the same landblock, or `null` when leading outdoors."
+            "description": "Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`."
           },
           "vertices": {
             "description": "Ordered doorway polygon corners in landblock-local coordinates.",
@@ -3020,12 +3441,26 @@
               "$ref": "#/components/schemas/Vector3"
             },
             "type": "array"
+          },
+          "walkable": {
+            "description": "Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill\n within step-up height of the connecting cell floors), excluding elevated windows, ceiling\n visibility openings, and narrow transom slivers.",
+            "type": "boolean"
+          },
+          "width": {
+            "description": "Maximum horizontal width span of the portal aperture in meters.",
+            "format": "float",
+            "type": "number"
           }
         },
         "required": [
           "center",
+          "floorCenter",
+          "height",
           "isOutdoor",
-          "vertices"
+          "minZ",
+          "vertices",
+          "walkable",
+          "width"
         ],
         "type": "object"
       },
@@ -3060,6 +3495,103 @@
           "portals",
           "seenOutside",
           "visibleCells"
+        ],
+        "type": "object"
+      },
+      "CharacterAttributeView": {
+        "description": "One primary character attribute (`CharacterSheetView.attributes`).",
+        "properties": {
+          "attrType": {
+            "$ref": "#/components/schemas/AttributeType"
+          },
+          "base": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/AttributeBreakdownView"
+          },
+          "current": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextRankXp": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ranks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spentXp": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attrType",
+          "base",
+          "breakdown",
+          "current",
+          "ranks",
+          "spentXp",
+          "start"
+        ],
+        "type": "object"
+      },
+      "CharacterLevelInfo": {
+        "properties": {
+          "availableLuminance": {
+            "type": "string"
+          },
+          "currentXp": {
+            "type": "string"
+          },
+          "level": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextLevelXp": {
+            "type": "string"
+          },
+          "unspentSkillPoints": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unspentXp": {
+            "type": "string"
+          },
+          "xpForNextLevel": {
+            "type": "string"
+          },
+          "xpIntoLevel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "availableLuminance",
+          "currentXp",
+          "level",
+          "nextLevelXp",
+          "unspentSkillPoints",
+          "unspentXp",
+          "xpForNextLevel",
+          "xpIntoLevel"
         ],
         "type": "object"
       },
@@ -3153,6 +3685,115 @@
         ],
         "type": "object"
       },
+      "CharacterSheetView": {
+        "description": "Complete character sheet snapshot (`GET /v1/self/sheet`).",
+        "properties": {
+          "armor": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "attributes": {
+            "items": {
+              "$ref": "#/components/schemas/CharacterAttributeView"
+            },
+            "type": "array"
+          },
+          "character": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "guardedTargets": {
+            "items": {
+              "$ref": "#/components/schemas/StatTargetView"
+            },
+            "type": "array"
+          },
+          "level": {
+            "$ref": "#/components/schemas/CharacterLevelInfo"
+          },
+          "maximumLuminance": {
+            "description": "Maximum luminance capacity as a decimal string when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resistances": {
+            "$ref": "#/components/schemas/Resistances"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/CharacterSkillView"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "titleSelection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientCharacterTitleSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vitae": {
+            "format": "float",
+            "type": "number"
+          },
+          "vitals": {
+            "items": {
+              "$ref": "#/components/schemas/CharacterVitalView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "armor",
+          "attributes",
+          "character",
+          "guardedTargets",
+          "level",
+          "resistances",
+          "skills",
+          "vitae",
+          "vitals"
+        ],
+        "type": "object"
+      },
+      "CharacterSkillView": {
+        "description": "One character skill row (`CharacterSheetView.skills`).",
+        "properties": {
+          "availableInEor": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stat": {
+            "$ref": "#/components/schemas/SkillStatView"
+          }
+        },
+        "required": [
+          "availableInEor",
+          "stat"
+        ],
+        "type": "object"
+      },
       "CharacterSpellFormulaView": {
         "description": "Effective spell formula bound to the character used to evaluate it.",
         "oneOf": [
@@ -3232,6 +3873,66 @@
             "description": "Character GUID to carry into component target edits, when a character is available."
           }
         },
+        "type": "object"
+      },
+      "CharacterVitalView": {
+        "description": "One character vital pool (`CharacterSheetView.vitals`).",
+        "properties": {
+          "base": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/VitalBreakdownView"
+          },
+          "buffedMax": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextRankXp": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ranks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spentXp": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vitalType": {
+            "$ref": "#/components/schemas/VitalType"
+          }
+        },
+        "required": [
+          "base",
+          "breakdown",
+          "buffedMax",
+          "current",
+          "ranks",
+          "spentXp",
+          "start",
+          "vitalType"
+        ],
         "type": "object"
       },
       "ChatChannelDestination": {
@@ -3472,6 +4173,51 @@
           "guid",
           "name",
           "slot"
+        ],
+        "type": "object"
+      },
+      "ClientCharacterTitle": {
+        "description": "One earned title with optional localized content; unknown IDs remain selectable.",
+        "properties": {
+          "id": {
+            "description": "Server-reported title identity.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Localized name, absent when content does not resolve this ID.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "ClientCharacterTitleSelection": {
+        "description": "Complete title-selection facts, absent until the initial registry is received.",
+        "properties": {
+          "entries": {
+            "description": "Earned title entries, with presentation ordering left to the frontend.",
+            "items": {
+              "$ref": "#/components/schemas/ClientCharacterTitle"
+            },
+            "type": "array"
+          },
+          "selectedId": {
+            "description": "Current server selection or optimistic selection; zero denotes none.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entries",
+          "selectedId"
         ],
         "type": "object"
       },
@@ -4193,6 +4939,342 @@
         ],
         "type": "object"
       },
+      "ContractContact": {
+        "description": "Selected contact and destination kept together.",
+        "properties": {
+          "location": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContractLocation"
+              }
+            ],
+            "description": "Selected contact's location."
+          },
+          "name": {
+            "description": "Authored NPC name.",
+            "type": "string"
+          },
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ContractContactRole"
+              }
+            ],
+            "description": "Starting/ending authored role."
+          }
+        },
+        "required": [
+          "location",
+          "name",
+          "role"
+        ],
+        "type": "object"
+      },
+      "ContractContactRole": {
+        "description": "Authored role of the selected contact, rather than an inferred quest objective.",
+        "oneOf": [
+          {
+            "const": "start",
+            "description": "Contact from the starting fields.",
+            "type": "string"
+          },
+          {
+            "const": "end",
+            "description": "Contact from the ending fields.",
+            "type": "string"
+          }
+        ]
+      },
+      "ContractDeadline": {
+        "description": "Deadline semantics independent of completion/status.",
+        "oneOf": [
+          {
+            "description": "The deadline is no longer running; this does not complete the quest.",
+            "properties": {
+              "kind": {
+                "const": "finished",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Remaining deadline duration at snapshot production.",
+            "properties": {
+              "kind": {
+                "const": "running",
+                "type": "string"
+              },
+              "remainingSeconds": {
+                "description": "Positive seconds remaining.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "remainingSeconds"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ContractLocation": {
+        "description": "Destination classification with retail journal labels and lossless outdoor placement.",
+        "oneOf": [
+          {
+            "description": "No authored cell was supplied.",
+            "properties": {
+              "kind": {
+                "const": "missing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The cell does not resolve to an outdoor terrain square.",
+            "properties": {
+              "cellId": {
+                "description": "Preserve the identity without guessing an entrance.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "indoor",
+                "type": "string"
+              }
+            },
+            "required": [
+              "cellId",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Retail cell-based Journal labels alongside the original authored placement.",
+            "properties": {
+              "kind": {
+                "const": "outdoor",
+                "type": "string"
+              },
+              "latitude": {
+                "description": "Degrees north; negative values are south.",
+                "format": "double",
+                "type": "number"
+              },
+              "longitude": {
+                "description": "Degrees east; negative values are west.",
+                "format": "double",
+                "type": "number"
+              },
+              "position": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/WorldPosition"
+                  }
+                ],
+                "description": "Original cell, local origin, and orientation for consumers such as the map.\n Indirection keeps the resolved/unresolved row union compact without changing serialization."
+              }
+            },
+            "required": [
+              "kind",
+              "latitude",
+              "longitude",
+              "position"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ContractRow": {
+        "description": "Resolved journal facts or an explicit content lookup failure for one identity.",
+        "oneOf": [
+          {
+            "description": "Static definition and tracker successfully joined.",
+            "properties": {
+              "area": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ContractLocation"
+                  }
+                ],
+                "description": "Authored quest-area destination."
+              },
+              "contact": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ContractContact"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Selected authored contact, absent only when both names are empty."
+              },
+              "deadline": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ContractDeadline"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent when no deadline flag exists."
+              },
+              "description": {
+                "description": "Authored quest notes.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Stable identity, never the name.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "resolved",
+                "type": "string"
+              },
+              "name": {
+                "description": "Authored display name.",
+                "type": "string"
+              },
+              "status": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/ContractStatus"
+                  }
+                ],
+                "description": "Server stage interpreted with static repeat/progress facts."
+              }
+            },
+            "required": [
+              "area",
+              "description",
+              "id",
+              "kind",
+              "name",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Keep the tracker visible/removable when static content is missing.",
+            "properties": {
+              "id": {
+                "description": "Identity whose definition was not supplied by client content.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "unresolved",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ContractStatus": {
+        "description": "Shared quest state, with counter text and repeat semantics already interpreted.",
+        "oneOf": [
+          {
+            "description": "The quest is available; this does not imply completion history.",
+            "properties": {
+              "kind": {
+                "const": "available",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Started/counter state; absent authored counter text remains ordinary progress.",
+            "properties": {
+              "kind": {
+                "const": "inProgress",
+                "type": "string"
+              },
+              "progress": {
+                "description": "Authored counter text, absent when no counter format applies.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Completed without a repeat flag/duration.",
+            "properties": {
+              "kind": {
+                "const": "completed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A positive repeat duration expires to Available without another server update.",
+            "properties": {
+              "kind": {
+                "const": "waitingToRepeat",
+                "type": "string"
+              },
+              "remainingSeconds": {
+                "description": "Remaining seconds at snapshot production.",
+                "format": "double",
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "remainingSeconds"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ContractsSnapshot": {
+        "description": "One coherent shared read model, sampled without periodic core publication.",
+        "properties": {
+          "rows": {
+            "description": "Every retained identity, including unresolved content.",
+            "items": {
+              "$ref": "#/components/schemas/ContractRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      },
       "ControlSource": {
         "description": "Identifies whether a command originated from direct human interaction or automation.",
         "enum": [
@@ -4248,6 +5330,103 @@
           }
         },
         "type": "object"
+      },
+      "EnchantmentChannel": {
+        "description": "Independent server query that contributes beneath an affected-stat heading.\n Attack/defense-wide skill effects are added after the ordinary skill query.",
+        "enum": [
+          "ordinary",
+          "attackSkills",
+          "defenseSkills"
+        ],
+        "type": "string"
+      },
+      "EnchantmentKey": {
+        "description": "Identity used by update and removal packets; layer is not stacking priority.",
+        "properties": {
+          "layer": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spellId": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "layer",
+          "spellId"
+        ],
+        "type": "object"
+      },
+      "EnchantmentKind": {
+        "description": "Classification of an ordinary effect; item group cooldowns have their own contract.",
+        "enum": [
+          "beneficial",
+          "harmful",
+          "vitae"
+        ],
+        "type": "string"
+      },
+      "EnchantmentLayerGroup": {
+        "description": "One independently effective category in one affected-stat/operation context.",
+        "properties": {
+          "affectedStat": {
+            "$ref": "#/components/schemas/AffectedStat"
+          },
+          "channel": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EnchantmentChannel"
+              }
+            ],
+            "description": "Distinguishes independent queries beneath the same stat and category."
+          },
+          "effective": {
+            "$ref": "#/components/schemas/EnchantmentKey"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/EnchantmentOperation"
+          },
+          "overridden": {
+            "items": {
+              "$ref": "#/components/schemas/EnchantmentKey"
+            },
+            "type": "array"
+          },
+          "spellCategory": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "statLabel": {
+            "description": "Authoritative display label formatted by world for all client views.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "affectedStat",
+          "channel",
+          "effective",
+          "operation",
+          "overridden",
+          "spellCategory",
+          "statLabel"
+        ],
+        "type": "object"
+      },
+      "EnchantmentOperation": {
+        "description": "Server resolves additive and multiplicative modifiers in separate query contexts.",
+        "enum": [
+          "additive",
+          "multiplicative",
+          "other"
+        ],
+        "type": "string"
       },
       "EntityDetail": {
         "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.",
@@ -4347,7 +5526,7 @@
             ]
           },
           "isOpen": {
-            "description": "Server-reported open state on doors and containers (`PropertyBool::Open`), when present.",
+            "description": "Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls\n back to `!blocksMovement` prior to appraisal).",
             "type": [
               "boolean",
               "null"
@@ -4436,6 +5615,11 @@
             ],
             "default": null,
             "description": "Restrict results to entities directly contained inside this container GUID (e.g. a backpack\n or `InventoryView.openWorldContainer`)."
+          },
+          "includeFacts": {
+            "default": false,
+            "description": "When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`,\n `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips.",
+            "type": "boolean"
           },
           "limit": {
             "default": null,
@@ -4585,6 +5769,17 @@
               "null"
             ]
           },
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntityFactsView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`."
+          },
           "guid": {
             "$ref": "#/components/schemas/Guid"
           },
@@ -4615,6 +5810,14 @@
               }
             ],
             "description": "Last server-authoritative entity position (`Entity::position`)."
+          },
+          "scale": {
+            "description": "Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "stackCount": {
             "format": "uint32",
@@ -5029,6 +6232,37 @@
         ],
         "type": "object"
       },
+      "FormulaAttributeInputView": {
+        "description": "Primary attribute input to a vital or skill formula.",
+        "properties": {
+          "attribute": {
+            "$ref": "#/components/schemas/AttributeType"
+          },
+          "base": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effective": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "modifiers": {
+            "items": {
+              "$ref": "#/components/schemas/ModifierContributionView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "attribute",
+          "base",
+          "effective",
+          "modifiers"
+        ],
+        "type": "object"
+      },
       "FriendView": {
         "description": "One character entry on the friends list (`SocialView.friends`).",
         "properties": {
@@ -5091,6 +6325,27 @@
           "run"
         ],
         "type": "string"
+      },
+      "GroupCooldown": {
+        "description": "One selected server timer per group, sampled at the enclosing snapshot's receipt clock.",
+        "properties": {
+          "groupId": {
+            "description": "ACE encodes the shared group in the low fifteen bits of the cooldown spell ID.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remainingSeconds": {
+            "description": "Seconds left at snapshot time; zero remains harmless until server removal arrives.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "groupId",
+          "remainingSeconds"
+        ],
+        "type": "object"
       },
       "Guid": {
         "format": "uint32",
@@ -5913,7 +7168,7 @@
             ]
           },
           "attempts": {
-            "description": "Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=6` for auto-solve).",
+            "description": "Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto-solve).",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -5961,6 +7216,16 @@
               }
             ],
             "description": "Structured reason when `reachable == false`."
+          },
+          "trajectory": {
+            "description": "Sampled `WorldPosition` points along the collision-simulated physics trajectory, present\n when `includeTrajectory: true` was requested.",
+            "items": {
+              "$ref": "#/components/schemas/WorldPosition"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -5981,7 +7246,7 @@
         "description": "Settlement outcome of `select-character` or `logout`.",
         "properties": {
           "lifecycle": {
-            "type": "string"
+            "$ref": "#/components/schemas/LifecyclePhase"
           },
           "rejection": {
             "type": [
@@ -5995,8 +7260,22 @@
         ],
         "type": "object"
       },
+      "LifecyclePhase": {
+        "description": "Coarse client lifecycle phase identifier shared identically across discovery records,\n `GET /v1/info`, and settlement outcomes (`\"in-world\"`, `\"portal-space\"`, etc.).",
+        "enum": [
+          "connecting",
+          "authenticating",
+          "character-selection",
+          "entering-world",
+          "portal-space",
+          "in-world",
+          "logging-out",
+          "exiting"
+        ],
+        "type": "string"
+      },
       "LifecyclePhaseView": {
-        "description": "Coarse client lifecycle view advertised in `/v1/info` and `lifecycle` events.",
+        "description": "Detailed client lifecycle state advertised in `ApiInfo.lifecycleDetail` and `lifecycle` events.",
         "oneOf": [
           {
             "properties": {
@@ -6390,6 +7669,63 @@
           "backward"
         ],
         "type": "string"
+      },
+      "ModifierBreakdownView": {
+        "description": "Aggregate enchantment multipliers and additive modifiers applied to a stat.",
+        "properties": {
+          "additive": {
+            "format": "float",
+            "type": "number"
+          },
+          "contributions": {
+            "items": {
+              "$ref": "#/components/schemas/ModifierContributionView"
+            },
+            "type": "array"
+          },
+          "multiplier": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "additive",
+          "contributions",
+          "multiplier"
+        ],
+        "type": "object"
+      },
+      "ModifierContributionView": {
+        "description": "One spell category's winning enchantment contribution on a stat.",
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/EnchantmentChannel"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/EnchantmentKey"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/EnchantmentOperation"
+          },
+          "overridden": {
+            "items": {
+              "$ref": "#/components/schemas/EnchantmentKey"
+            },
+            "type": "array"
+          },
+          "value": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "channel",
+          "effective",
+          "operation",
+          "overridden",
+          "value"
+        ],
+        "type": "object"
       },
       "MotionEventFrame": {
         "description": "Opt-in live-only motion sample pushed over WebSocket when `includeMotionHz` is enabled.",
@@ -6788,6 +8124,150 @@
         ],
         "type": "object"
       },
+      "ResistanceStat": {
+        "description": "Elemental or physical damage resistance stat affected by enchantments.",
+        "enum": [
+          "slash",
+          "pierce",
+          "bludgeon",
+          "fire",
+          "cold",
+          "acid",
+          "electric",
+          "nether"
+        ],
+        "type": "string"
+      },
+      "Resistances": {
+        "properties": {
+          "acid": {
+            "format": "float",
+            "type": "number"
+          },
+          "bludgeon": {
+            "format": "float",
+            "type": "number"
+          },
+          "cold": {
+            "format": "float",
+            "type": "number"
+          },
+          "electric": {
+            "format": "float",
+            "type": "number"
+          },
+          "fire": {
+            "format": "float",
+            "type": "number"
+          },
+          "nether": {
+            "format": "float",
+            "type": "number"
+          },
+          "pierce": {
+            "format": "float",
+            "type": "number"
+          },
+          "slash": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "acid",
+          "bludgeon",
+          "cold",
+          "electric",
+          "fire",
+          "nether",
+          "pierce",
+          "slash"
+        ],
+        "type": "object"
+      },
+      "ResolvedEnchantment": {
+        "description": "One record retained exactly once even if several affected-stat groups refer to it.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/EnchantmentKey"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EnchantmentKind"
+          },
+          "powerLevel": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "remainingSeconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "spellCategory": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "statModKey": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "statModType": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "statModValue": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "powerLevel",
+          "spellCategory",
+          "statModKey",
+          "statModType",
+          "statModValue"
+        ],
+        "type": "object"
+      },
+      "ResolvedEnchantments": {
+        "description": "Reusable semantic snapshot; frontends choose filters and display order.",
+        "properties": {
+          "cooldowns": {
+            "description": "Unique item reuse groups, separate from ordinary spell presentation and stacking.",
+            "items": {
+              "$ref": "#/components/schemas/GroupCooldown"
+            },
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/EnchantmentLayerGroup"
+            },
+            "type": "array"
+          },
+          "instances": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedEnchantment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cooldowns",
+          "groups",
+          "instances"
+        ],
+        "type": "object"
+      },
       "RestPostureSpec": {
         "enum": [
           "standing",
@@ -6935,6 +8415,18 @@
             "type": "object"
           }
         ]
+      },
+      "SchemaNamePath": {
+        "properties": {
+          "name": {
+            "description": "OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
       },
       "ScreenshotQuery": {
         "properties": {
@@ -7147,6 +8639,88 @@
         ],
         "type": "object"
       },
+      "SkillBonusContributionView": {
+        "description": "Nonzero augmentation or enlightenment bonus applied to a skill.",
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SkillBonusSourceView"
+          },
+          "value": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "value"
+        ],
+        "type": "object"
+      },
+      "SkillBonusSourceView": {
+        "description": "Source of a server-owned flat bonus on a skill.",
+        "enum": [
+          "allSkills",
+          "skilledMelee",
+          "skilledMissile",
+          "skilledMagic",
+          "enlightenment",
+          "jackOfAllTrades",
+          "specializedLuminance"
+        ],
+        "type": "string"
+      },
+      "SkillBreakdownView": {
+        "description": "Detailed formula, augmentation, vitae, and modifier breakdown for a skill.",
+        "properties": {
+          "baseBonuses": {
+            "items": {
+              "$ref": "#/components/schemas/SkillBonusContributionView"
+            },
+            "type": "array"
+          },
+          "currentBonuses": {
+            "items": {
+              "$ref": "#/components/schemas/SkillBonusContributionView"
+            },
+            "type": "array"
+          },
+          "finalization": {
+            "$ref": "#/components/schemas/StatFinalizationView"
+          },
+          "formula": {
+            "$ref": "#/components/schemas/SkillFormulaBreakdownView"
+          },
+          "modifiers": {
+            "$ref": "#/components/schemas/ModifierBreakdownView"
+          },
+          "vitae": {
+            "format": "float",
+            "type": "number"
+          },
+          "wideAdditiveRounded": {
+            "format": "float",
+            "type": "number"
+          },
+          "wideModifiers": {
+            "items": {
+              "$ref": "#/components/schemas/ModifierContributionView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseBonuses",
+          "currentBonuses",
+          "finalization",
+          "formula",
+          "modifiers",
+          "vitae",
+          "wideAdditiveRounded",
+          "wideModifiers"
+        ],
+        "type": "object"
+      },
       "SkillDefinitionView": {
         "description": "Static skill metadata from `SkillTable`.",
         "properties": {
@@ -7179,13 +8753,196 @@
         ],
         "type": "object"
       },
+      "SkillFormulaBreakdownView": {
+        "description": "Outcome of an authored skill formula evaluation.",
+        "oneOf": [
+          {
+            "properties": {
+              "formula": {
+                "$ref": "#/components/schemas/AttributeFormulaBreakdownView"
+              },
+              "kind": {
+                "const": "applied",
+                "type": "string"
+              }
+            },
+            "required": [
+              "formula",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "no-formula",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unusable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SkillStatView": {
+        "description": "Numeric skill stat record (`CharacterSkillView.stat`).",
+        "properties": {
+          "base": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/SkillBreakdownView"
+          },
+          "current": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "init": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextRankXp": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ranks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skillType": {
+            "$ref": "#/components/schemas/SkillType"
+          },
+          "specializedCost": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "spentXp": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trainedCost": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "training": {
+            "$ref": "#/components/schemas/TrainingLevel"
+          }
+        },
+        "required": [
+          "base",
+          "breakdown",
+          "current",
+          "init",
+          "ranks",
+          "skillType",
+          "specializedCost",
+          "spentXp",
+          "trainedCost",
+          "training"
+        ],
+        "type": "object"
+      },
+      "SkillType": {
+        "enum": [
+          "Axe",
+          "Bow",
+          "Crossbow",
+          "Dagger",
+          "Mace",
+          "MeleeDefense",
+          "MissileDefense",
+          "Sling",
+          "Spear",
+          "Staff",
+          "Sword",
+          "ThrownWeapon",
+          "UnarmedCombat",
+          "ArcaneLore",
+          "MagicDefense",
+          "ManaConversion",
+          "Spellcraft",
+          "ItemTinkering",
+          "AssessPerson",
+          "Deception",
+          "Healing",
+          "Jump",
+          "Lockpick",
+          "Run",
+          "Awareness",
+          "ArmsAndArmorRepair",
+          "AssessCreature",
+          "WeaponTinkering",
+          "ArmorTinkering",
+          "MagicItemTinkering",
+          "CreatureEnchantment",
+          "ItemEnchantment",
+          "LifeMagic",
+          "WarMagic",
+          "Leadership",
+          "Loyalty",
+          "Fletching",
+          "Alchemy",
+          "Cooking",
+          "Salvaging",
+          "TwoHandedCombat",
+          "Gearcraft",
+          "VoidMagic",
+          "HeavyWeapons",
+          "LightWeapons",
+          "FinesseWeapons",
+          "MissileWeapons",
+          "Shield",
+          "DualWield",
+          "Recklessness",
+          "SneakAttack",
+          "DirtyFighting",
+          "Challenge",
+          "Summoning"
+        ],
+        "type": "string"
+      },
       "SocialView": {
         "description": "Combined social state (`GET /v1/social`).",
         "properties": {
           "allegiance": {
             "$ref": "#/components/schemas/AllegianceView"
           },
-          "contracts": true,
+          "contracts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContractsSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fellowship": {
             "anyOf": [
               {
@@ -7906,6 +9663,88 @@
         ],
         "type": "object"
       },
+      "StatFinalizationView": {
+        "description": "Rounding and floor step applied when computing an effective stat value.",
+        "properties": {
+          "beforeRounding": {
+            "format": "float",
+            "type": "number"
+          },
+          "minimum": {
+            "format": "float",
+            "type": "number"
+          },
+          "result": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rounded": {
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "beforeRounding",
+          "minimum",
+          "result",
+          "rounded"
+        ],
+        "type": "object"
+      },
+      "StatTargetView": {
+        "description": "Stat target currently awaiting an authoritative progression change (`CharacterSheetView.guardedTargets`).",
+        "oneOf": [
+          {
+            "properties": {
+              "attribute": {
+                "$ref": "#/components/schemas/AttributeType"
+              },
+              "kind": {
+                "const": "attribute",
+                "type": "string"
+              }
+            },
+            "required": [
+              "attribute",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "vital",
+                "type": "string"
+              },
+              "vital": {
+                "$ref": "#/components/schemas/VitalType"
+              }
+            },
+            "required": [
+              "kind",
+              "vital"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "skill",
+                "type": "string"
+              },
+              "skill": {
+                "$ref": "#/components/schemas/SkillType"
+              }
+            },
+            "required": [
+              "kind",
+              "skill"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "TargetedJumpFinished": {
         "description": "Terminal outcome emitted on `jump-finished` (for admitted jumps) or returned inline on\n pre-flight rejections (`correlation_id: None`, no event emitted).",
         "properties": {
@@ -8251,6 +10090,15 @@
           "pendingItems"
         ],
         "type": "object"
+      },
+      "TrainingLevel": {
+        "enum": [
+          "Unusable",
+          "Untrained",
+          "Trained",
+          "Specialized"
+        ],
+        "type": "string"
       },
       "Turn": {
         "enum": [
@@ -8778,6 +10626,40 @@
           "vendorGuid"
         ],
         "type": "object"
+      },
+      "VitalBreakdownView": {
+        "description": "Detailed formula and modifier breakdown for a vital.",
+        "properties": {
+          "finalization": {
+            "$ref": "#/components/schemas/StatFinalizationView"
+          },
+          "formula": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttributeFormulaBreakdownView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modifiers": {
+            "$ref": "#/components/schemas/ModifierBreakdownView"
+          }
+        },
+        "required": [
+          "finalization",
+          "modifiers"
+        ],
+        "type": "object"
+      },
+      "VitalType": {
+        "enum": [
+          "Health",
+          "Stamina",
+          "Mana"
+        ],
+        "type": "string"
       },
       "WaitPolicy": {
         "description": "Optional waiting behavior for `POST /v1/command` and WS `command` frames.\n\n Commands with async runtime/server settlement under `until = \"settled\"` are `select-character`,\n `logout`, `set-combat-mode`, `inventory`, `auto-merge-container`, `use-entity`, `use-item`,\n `request-appraisal`, `steer` (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`,\n `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon\n admission (`outcome: null`).",
@@ -9508,6 +11390,17 @@
             "style": "form"
           },
           {
+            "description": "When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`,\n `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips.",
+            "in": "query",
+            "name": "includeFacts",
+            "schema": {
+              "default": false,
+              "description": "When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`,\n `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips.",
+              "type": "boolean"
+            },
+            "style": "form"
+          },
+          {
             "description": "Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`).",
             "in": "query",
             "name": "limit",
@@ -9799,10 +11692,60 @@
                 }
               }
             },
-            "description": "Typed union of responses returned by `POST /v1/preview` and WS `preview` requests."
+            "description": "Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests."
           }
         },
         "summary": "Evaluate a read-only world preview"
+      }
+    },
+    "/v1/schema/{name}": {
+      "get": {
+        "description": "Returns the single JSON Schema definition from `components.schemas[name]` (case-insensitive fallback) without downloading the full OpenAPI document.",
+        "parameters": [
+          {
+            "description": "OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`).",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "description": "OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`).",
+              "type": "string"
+            },
+            "style": "simple"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": true
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "Get one OpenAPI component schema by name"
+      }
+    },
+    "/v1/schemas": {
+      "get": {
+        "description": "Returns the sorted list of schema names available under `GET /v1/schema/{name}`.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "summary": "List OpenAPI component schema names"
       }
     },
     "/v1/screenshot": {
@@ -9915,7 +11858,16 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": true
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ResolvedEnchantments"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
               }
             },
             "description": ""
@@ -9969,7 +11921,16 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": true
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CharacterSheetView"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
               }
             },
             "description": ""

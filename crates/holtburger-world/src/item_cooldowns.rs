@@ -33,7 +33,8 @@ impl ItemCooldownDefinition {
 }
 
 /// One selected server timer per group, sampled at the enclosing snapshot's receipt clock.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct GroupCooldown {
     /// ACE encodes the shared group in the low fifteen bits of the cooldown spell ID.

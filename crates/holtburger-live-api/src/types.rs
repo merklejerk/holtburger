@@ -31,6 +31,7 @@ use crate::hooks::{
     ApiError, HudMarkersUpsertRequest, HudPlayCueRequest, HudToastRequest, HudWaypointInput,
     HudWaypointView, UiPrintRequest,
 };
+use crate::sheet_views::ContractsView;
 
 pub const LIVE_API_VERSION: &str = "1.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
@@ -38,7 +39,44 @@ pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Hard upper bound for `wait: settled` and long-poll `waitMs` (30 seconds).
 pub const MAX_WAIT_TIMEOUT_MS: u32 = 30_000;
 
-/// Coarse client lifecycle view advertised in `/v1/info` and `lifecycle` events.
+/// Coarse client lifecycle phase identifier shared identically across discovery records,
+/// `GET /v1/info`, and settlement outcomes (`"in-world"`, `"portal-space"`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum LifecyclePhase {
+    Connecting,
+    Authenticating,
+    CharacterSelection,
+    EnteringWorld,
+    PortalSpace,
+    InWorld,
+    LoggingOut,
+    Exiting,
+}
+
+impl LifecyclePhase {
+    /// Kebab-case phase identifier matching serialized JSON.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Authenticating => "authenticating",
+            Self::CharacterSelection => "character-selection",
+            Self::EnteringWorld => "entering-world",
+            Self::PortalSpace => "portal-space",
+            Self::InWorld => "in-world",
+            Self::LoggingOut => "logging-out",
+            Self::Exiting => "exiting",
+        }
+    }
+}
+
+impl std::fmt::Display for LifecyclePhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Detailed client lifecycle state advertised in `ApiInfo.lifecycleDetail` and `lifecycle` events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LifecyclePhaseView {
@@ -68,17 +106,17 @@ pub enum LifecyclePhaseView {
 }
 
 impl LifecyclePhaseView {
-    /// Kebab-case phase identifier matching the serialized `kind` tag.
-    pub fn phase_label(&self) -> &'static str {
+    /// Coarse lifecycle phase enum matching the serialized `kind` tag.
+    pub const fn phase(&self) -> LifecyclePhase {
         match self {
-            Self::Connecting => "connecting",
-            Self::Authenticating => "authenticating",
-            Self::CharacterSelection { .. } => "character-selection",
-            Self::EnteringWorld { .. } => "entering-world",
-            Self::PortalSpace { .. } => "portal-space",
-            Self::InWorld => "in-world",
-            Self::LoggingOut => "logging-out",
-            Self::Exiting { .. } => "exiting",
+            Self::Connecting => LifecyclePhase::Connecting,
+            Self::Authenticating => LifecyclePhase::Authenticating,
+            Self::CharacterSelection { .. } => LifecyclePhase::CharacterSelection,
+            Self::EnteringWorld { .. } => LifecyclePhase::EnteringWorld,
+            Self::PortalSpace { .. } => LifecyclePhase::PortalSpace,
+            Self::InWorld => LifecyclePhase::InWorld,
+            Self::LoggingOut => LifecyclePhase::LoggingOut,
+            Self::Exiting { .. } => LifecyclePhase::Exiting,
         }
     }
 }
@@ -90,7 +128,10 @@ pub struct ApiInfo {
     pub api_version: String,
     pub client: String,
     pub capabilities: Vec<String>,
-    pub lifecycle: LifecyclePhaseView,
+    /// Coarse lifecycle phase string (`"in-world"`, `"portal-space"`, etc.), unified with discovery records.
+    pub lifecycle: LifecyclePhase,
+    /// Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause).
+    pub lifecycle_detail: LifecyclePhaseView,
     pub world_generation: u64,
     pub world_name: Option<String>,
     pub account_name: String,
@@ -186,6 +227,10 @@ pub struct EntityFilter {
     /// Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`).
     #[serde(default)]
     pub limit: Option<usize>,
+    /// When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`,
+    /// `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips.
+    #[serde(default)]
+    pub include_facts: bool,
 }
 
 /// Compact summary row returned by `GET /v1/entities`.
@@ -211,6 +256,12 @@ pub struct EntitySummary {
     pub stack_count: Option<u32>,
     pub container: Option<Guid>,
     pub wielder: Option<Guid>,
+    /// Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    /// Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<EntityFactsView>,
 }
 
 /// Full raw `WorldObject` property maps keyed by canonical property name.
@@ -257,7 +308,8 @@ pub enum LockToolView {
 pub struct EntityFactsView {
     pub use_capability: ItemUseCapabilityView,
     pub is_locked: Option<bool>,
-    /// Server-reported open state on doors and containers (`PropertyBool::Open`), when present.
+    /// Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls
+    /// back to `!blocksMovement` prior to appraisal).
     pub is_open: Option<bool>,
     /// `true` when the entity is physically solid to dynamic collision; flips to `false` when a
     /// door opens or an object becomes ethereal/hidden.
@@ -597,7 +649,7 @@ pub struct SocialView {
     pub allegiance: AllegianceView,
     pub friends: Option<Vec<FriendView>>,
     pub squelch: Option<SquelchView>,
-    pub contracts: Option<Value>,
+    pub contracts: Option<ContractsView>,
 }
 
 /// Currently selected entity in the frontend UI (`GET /v1/selection`).
@@ -648,16 +700,28 @@ pub struct DeathLocationsView {
     pub recent: Option<Value>,
 }
 
-/// One doorway portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.
+/// One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CellPortalView {
-    /// Target indoor EnvCell GUID in the same landblock, or `null` when leading outdoors.
+    /// Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`.
     pub other_cell_id: Option<Guid>,
-    /// True when this doorway exits to the outdoor landblock surface.
+    /// True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`).
     pub is_outdoor: bool,
-    /// Centroid of the doorway polygon in landblock-local coordinates.
+    /// Geometric centroid of the portal aperture polygon in landblock-local coordinates.
     pub center: Vector3,
+    /// Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`).
+    pub floor_center: Vector3,
+    /// Minimum Z elevation among the portal aperture vertices (sill elevation).
+    pub min_z: f32,
+    /// Vertical height span (`maxZ - minZ`) of the portal aperture in meters.
+    pub height: f32,
+    /// Maximum horizontal width span of the portal aperture in meters.
+    pub width: f32,
+    /// Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill
+    /// within step-up height of the connecting cell floors), excluding elevated windows, ceiling
+    /// visibility openings, and narrow transom slivers.
+    pub walkable: bool,
     /// Ordered doorway polygon corners in landblock-local coordinates.
     pub vertices: Vec<Vector3>,
 }
@@ -1068,6 +1132,9 @@ pub enum ApiPreviewRequest {
         /// Optional explicit jump power in `[0.001, 1.0]`; when omitted, auto-solves the lowest verified arc.
         #[serde(default)]
         power: Option<f32>,
+        /// When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory.
+        #[serde(default)]
+        include_trajectory: bool,
     },
 }
 
@@ -1289,18 +1356,22 @@ pub struct JumpToPreview {
     /// Structured reason when `reachable == false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<TargetedJumpUnreachableReason>,
-    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=6` for auto-solve).
+    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto-solve).
     pub attempts: u8,
+    /// Sampled `WorldPosition` points along the collision-simulated physics trajectory, present
+    /// when `includeTrajectory: true` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trajectory: Option<Vec<WorldPosition>>,
 }
 
-/// Typed union of responses returned by `POST /v1/preview` and WS `preview` requests.
+/// Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ApiPreviewResponse {
     ItemUseTarget(ItemUseTargetPreview),
-    Salvage(SalvagePreview),
+    Salvage { outcome: SalvagePreview },
     Vendor(VendorPreviewView),
-    SpellInspection(SpellInspectionPreview),
+    SpellInspection { outcome: SpellInspectionPreview },
     Raycast(RaycastPreview),
     SphereSweep(SphereSweepPreview),
     OutdoorCoords(OutdoorCoordsPreview),
@@ -1595,6 +1666,11 @@ pub struct BusyOperationOutcome {
     pub timed_out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teleported: Option<bool>,
+    /// Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the
+    /// container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused
+    /// or did not open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_container: Option<bool>,
 }
 
 /// Subject classification of a flattened `ObjectInspectionView`.
@@ -1765,7 +1841,7 @@ pub struct AutoMergeOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LifecycleOutcome {
-    pub lifecycle: String,
+    pub lifecycle: LifecyclePhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejection: Option<String>,
 }

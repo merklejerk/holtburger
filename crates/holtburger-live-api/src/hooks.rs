@@ -133,6 +133,9 @@ pub struct HudToastRequest {
     pub message: String,
     #[serde(default)]
     pub level: HudToastLevel,
+    /// Optional synthesized UI attention chime to play alongside this toast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<HudAudioCue>,
 }
 
 /// Maximum Unicode scalar value length for a single-line entity callout label.

@@ -1,0 +1,2434 @@
+/*
+ * Generated from crates/holtburger-live-api/openapi.json (API v1.0).
+ * Do not edit by hand; run `npm run generate:live-api-docs`.
+ */
+
+/** The direct stat/property heading affected by a modifier. */
+export type AffectedStat = {
+	key: number;
+	kind: "attribute";
+} | {
+	key: number;
+	kind: "vital";
+} | {
+	key: number;
+	kind: "skill";
+} | {
+	key: ResistanceStat;
+	kind: "resistance";
+} | {
+	key: number;
+	kind: "intProperty";
+} | {
+	key: number;
+	kind: "floatProperty";
+} | {
+	kind: "armor";
+} | {
+	kind: "damage";
+} | {
+	kind: "damageVariance";
+} | {
+	key: unknown[];
+	kind: "other";
+};
+
+export type AllegianceCommandSpec = {
+	kind: "query";
+} | {
+	kind: "swear";
+	target: Guid;
+} | {
+	kind: "unswear";
+	target: Guid;
+};
+
+/** One member entry in an allegiance hierarchy. */
+export interface AllegianceMemberView {
+	contributedXp: number;
+	guid: Guid;
+	level?: number | null;
+	name: string;
+	online: boolean;
+	rank: number;
+	title?: string | null;
+}
+
+/** Resolved allegiance hierarchy profile (`AllegianceView.profile`). */
+export interface AllegianceProfileView {
+	directVassals: AllegianceMemberView[];
+	monarch?: AllegianceMemberView | null;
+	name: string;
+	patron?: AllegianceMemberView | null;
+	rank: number;
+	self?: AllegianceMemberView | null;
+	totalDescendants: number;
+	totalMembers: number;
+}
+
+/** Current allegiance snapshot (`SocialView.allegiance`). */
+export interface AllegianceView {
+	canSwear: boolean;
+	playerGuid?: Guid | null;
+	profile?: AllegianceProfileView | null;
+	refreshing: boolean;
+}
+
+/** Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, and TUI V8 scripting. Flat commands carry their fields directly alongside `"kind"`. Sub-domain command unions (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`) nest their tagged sub-command under `"action"`. */
+export type ApiCommand = {
+	guid: Guid;
+	kind: "select-character";
+} | {
+	kind: "logout";
+} | {
+	accepted: boolean;
+	kind: "respond-confirmation";
+	requestId: number;
+} | {
+	action: ChatCommandSpec;
+	kind: "chat";
+} | {
+	action: FellowshipCommandSpec;
+	kind: "fellowship";
+} | {
+	action: AllegianceCommandSpec;
+	kind: "allegiance";
+} | {
+	action: FriendsCommandSpec;
+	kind: "friends";
+} | {
+	action: SquelchCommandSpec;
+	kind: "squelch";
+} | {
+	action: CorpseConsentCommandSpec;
+	kind: "corpse-consent";
+} | {
+	id: number;
+	kind: "abandon-contract";
+} | {
+	changes: ComponentTargetChanges;
+	character: Guid;
+	kind: "set-component-targets";
+} | {
+	kind: "set-character-option";
+	option: CharacterOption;
+	value: boolean;
+} | {
+	kind: "set-combat-mode";
+	mode: CombatModeSpec;
+} | {
+	kind: "begin-combat";
+	profile: AttackProfileSpec;
+	target: Guid;
+} | {
+	kind: "update-combat-profile";
+	profile: AttackProfileSpec;
+} | {
+	kind: "stop-combat";
+} | {
+	aim: SpellCastAim;
+	kind: "cast-spell";
+	spellId: number;
+} | {
+	kind: "set-rest-posture";
+	posture: RestPostureSpec;
+} | {
+	kind: "cancel-rest-posture";
+} | {
+	destination: RecallDestination;
+	kind: "recall";
+} | {
+	guid: Guid;
+	kind: "use-entity";
+	/** When `true`, bypasses local client-side `useCapability` pre-checks and sends the use packet anyway (the game server still enforces actual rules). */
+	unrestricted?: boolean;
+} | {
+	/** When true, fetches background facts only without inspector output. */
+	factsOnly?: boolean;
+	guid: Guid;
+	kind: "request-appraisal";
+} | {
+	guid: Guid;
+	kind: "query-health";
+} | {
+	book: Guid;
+	kind: "read-book-page";
+	pageIndex: number;
+} | {
+	kind: "use-item";
+	source: Guid;
+	target?: Guid | null;
+} | {
+	items: Guid[];
+	kind: "salvage";
+	/** Optional explicit Ust GUID; discovers the first carried Ust when omitted. */
+	tool?: Guid | null;
+} | {
+	/** Source identity; container transfers also accept accessible external contents. */
+	item: Guid;
+	kind: "inventory";
+	/** User-selected target identity or equipment location. */
+	target: InventoryTarget;
+} | {
+	bindings: EquipmentBindingSpec[];
+	kind: "apply-equipment-set";
+} | {
+	container: Guid;
+	kind: "auto-merge-container";
+} | {
+	guid: Guid;
+	kind: "close-container";
+} | {
+	action: TradeRequest;
+	kind: "trade";
+} | {
+	buys?: VendorLineSpec[];
+	kind: "vendor-trade";
+	/** Owned item GUIDs to sell (whole stacks). */
+	sells?: Guid[];
+	vendor: Guid;
+} | {
+	goal: LocalSteeringGoal;
+	kind: "steer";
+	/** Optional overall safety timeout in milliseconds. */
+	maxDurationMs?: number | null;
+	/** Fail with `Stuck` if distance fails to decrease by >= 0.15m within this window. */
+	stuckTimeoutMs?: number;
+} | {
+	kind: "stop-movement";
+} | {
+	/** Pulse duration in milliseconds (clamped to `[50, 5_000]`). */
+	durationMs: number;
+	gait?: Gait;
+	kind: "drive-pulse";
+	lateral?: LateralMotion | null;
+	longitudinal?: LongitudinalMotion | null;
+	turning?: Turn | null;
+} | {
+	heading: number;
+	kind: "snap-facing";
+} | {
+	kind: "jump-to";
+	/** Optional walkable surface normal (e.g. from `raycast`); defaults to `(0, 0, 1)`. */
+	normal?: Vector3 | null;
+	/** Optional explicit jump power in `[0.001, 1.0]`; auto-solved when omitted. */
+	power?: number | null;
+	/** Target surface position (outdoor or indoor cell `WorldPosition`). */
+	target: WorldPosition;
+} | {
+	guid?: Guid | null;
+	kind: "set-selection";
+} | {
+	kind: "ui-print";
+	/** Message text to display. In h3d, outdoor coordinates (e.g. `42.3N, 15.8E`) become clickable waypoint links and `[Label](0xHEX)` spans (1..=8 case-insensitive hex digits for a non-zero `u32`) become clickable entity selection tags. */
+	message: string;
+	style?: UiPrintStyle;
+} | {
+	/** Optional synthesized UI attention chime to play alongside this toast. */
+	cue?: HudAudioCue | null;
+	kind: "hud-toast";
+	level?: HudToastLevel;
+	message: string;
+} | {
+	kind: "hud-upsert-markers";
+	markers: HudMarkerSpec[];
+} | {
+	kind: "hud-clear-markers";
+	namespace?: string | null;
+} | {
+	kind: "hud-set-waypoint";
+	waypoint?: HudWaypointInput | null;
+} | {
+	cue: HudAudioCue;
+	kind: "hud-play-cue";
+};
+
+/** Structured API error returned by `LiveApiEngine`, REST routes, WebSocket responses, and V8 ops. */
+export interface ApiError {
+	code: ApiErrorCode;
+	message: string;
+}
+
+export type ApiErrorCode = "forbidden_origin" | "forbidden_host" | "automation_paused" | "unsupported_capability" | "not_in_world" | "invalid_lifecycle_state" | "not_found" | "busy" | "invalid_request" | "timeout" | "runtime_unavailable" | "internal";
+
+/** Semantic event payload stored in the `seq`-indexed ring buffer and pushed to subscribers. */
+export type ApiEvent = {
+	kind: "lifecycle-changed";
+	lifecycle: LifecyclePhaseView;
+} | {
+	busy?: BusyOperationKind | null;
+	kind: "busy-state-changed";
+} | {
+	error?: string | null;
+	kind: "busy-operation-finished";
+	operation: BusyOperationKind;
+	succeeded: boolean;
+	timedOut: boolean;
+} | {
+	confirmation?: ConfirmationView | null;
+	kind: "confirmation-changed";
+} | {
+	kind: "error-notice";
+	message: string;
+	source: string;
+} | {
+	kind: "vitals-updated";
+} | {
+	kind: "enchantments-updated";
+} | {
+	kind: "spellbook-updated";
+	spellIds: number[];
+} | {
+	kind: "character-sheet-updated";
+} | {
+	guid: Guid;
+	kind: "entity-spawned";
+	name: string;
+	wcid?: number | null;
+} | {
+	guid: Guid;
+	kind: "entity-despawned";
+} | {
+	kind: "entity-facts-changed";
+	removed: Guid[];
+	upserted: Guid[];
+} | {
+	guid: Guid;
+	healthFraction: number;
+	kind: "entity-health-updated";
+} | {
+	factsOnly: boolean;
+	guid: Guid;
+	inspection?: ObjectInspectionView | null;
+	kind: "appraisal-completed";
+	reason?: string | null;
+	status: AppraisalStatus;
+} | {
+	kind: "combat-mode-updated";
+	mode: string;
+} | {
+	detail: CombatFeedbackDetail;
+	kind: "combat-feedback";
+} | {
+	kind: "combat-status-updated";
+	state: ClientCombatControlState;
+	target?: Guid | null;
+} | {
+	kind: "spell-cast-target-updated";
+	target?: Guid | null;
+} | {
+	kind: "item-use-finished";
+	outcome: ItemUseCompletionView;
+	sequence: number;
+} | {
+	kind: "salvage-submitted";
+	outcome: SalvageSubmitOutcomeView;
+	sequence: number;
+} | {
+	kind: "auto-merge-finished";
+	outcome: AutoMergeOutcome;
+} | {
+	kind: "trade-updated";
+	trade: TradeView;
+} | {
+	kind: "vendor-updated";
+	vendor?: VendorView | null;
+} | {
+	kind: "vendor-trade-finished";
+	result: VendorTradeResultView;
+} | {
+	channel: string;
+	kind: "chat";
+	message: string;
+	speaker?: EventSpeaker | null;
+} | {
+	kind: "tell";
+	message: string;
+	speaker: EventSpeaker;
+} | {
+	channel: ChatChannelKind;
+	kind: "channel-message";
+	message: string;
+	speaker: EventSpeaker;
+} | {
+	kind: "social-updated";
+	section: string;
+} | {
+	finished: LocalNavigationFinished;
+	kind: "navigation-finished";
+} | {
+	finished: TargetedJumpFinished;
+	kind: "jump-finished";
+} | {
+	kind: "teleport-started";
+	sequence: number;
+} | {
+	guid: Guid;
+	kind: "forced-reposition";
+	position: WorldPosition;
+} | {
+	guid?: Guid | null;
+	kind: "selection-changed";
+} | {
+	kind: "waypoint-changed";
+	waypoint?: HudWaypointView | null;
+} | {
+	kind: "automation-paused-changed";
+	paused: boolean;
+} | {
+	kind: "user-message";
+	text: string;
+};
+
+/** Ordered event envelope returned by `GET /v1/events` and pushed on `WS /v1/ws`. */
+export interface ApiEventEnvelope {
+	event: ApiEvent;
+	seq: number;
+	timestampMs: number;
+	topic: ApiEventTopic;
+}
+
+/** Subscription topics for `GET /v1/events` and `WS /v1/ws`. */
+export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "chat" | "social" | "movement" | "selection" | "hud" | "automation";
+
+/** Top-level metadata returned by `GET /v1/info`. */
+export interface ApiInfo {
+	accountName: string;
+	apiVersion: string;
+	automationPaused: boolean;
+	capabilities: string[];
+	characterGuid?: Guid | null;
+	characterName?: string | null;
+	client: string;
+	/** Whether physical dynamic-entity obstruction (doors/creatures) is active for local movement. */
+	entityCollisionEnabled: boolean;
+	latestEventSeq: number;
+	/** Coarse lifecycle phase string (`"in-world"`, `"portal-space"`, etc.), unified with discovery records. */
+	lifecycle: LifecyclePhase;
+	/** Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause). */
+	lifecycleDetail: LifecyclePhaseView;
+	worldGeneration: number;
+	worldName?: string | null;
+}
+
+/** Synchronous read-only world preview requests served by `POST /v1/preview`. */
+export type ApiPreviewRequest = {
+	kind: "item-use-target";
+	source: Guid;
+	target: Guid;
+} | {
+	items: Guid[];
+	kind: "salvage";
+	tool?: Guid | null;
+} | {
+	buys?: VendorLineSpec[];
+	/** Top up the draft from the active character's saved component targets. */
+	fill?: VendorFillOptions | null;
+	kind: "vendor";
+	/** Owned item GUIDs to sell (whole stacks). */
+	sells?: Guid[];
+	vendor: Guid;
+} | {
+	kind: "spell-inspection";
+	spellId: number;
+} | {
+	kind: "raycast";
+	rays: RaycastSpec[];
+} | {
+	from?: WorldPosition | null;
+	kind: "sphere-sweep";
+	/** Sphere radius in meters (default `0.35`; must be finite and in `(0.01, 5.0]`). */
+	radius?: number | null;
+	to: WorldPosition;
+} | {
+	/** Printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"` or `"12.5S 8.2W"`). */
+	coords?: string | null;
+	kind: "outdoor-coords";
+	/** Outdoor `WorldPosition` to convert to AC map coordinates. */
+	position?: WorldPosition | null;
+} | {
+	/** When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory. */
+	includeTrajectory?: boolean;
+	kind: "jump-to";
+	/** Optional walkable surface normal (e.g. from `raycast`); defaults to `(0, 0, 1)`. */
+	normal?: Vector3 | null;
+	/** Optional explicit jump power in `[0.001, 1.0]`; when omitted, auto-solves the lowest verified arc. */
+	power?: number | null;
+	/** Target surface position (outdoor or indoor cell `WorldPosition`). */
+	target: WorldPosition;
+};
+
+/** Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests. */
+export type ApiPreviewResponse = {
+	kind: "item-use-target";
+} & ItemUseTargetPreview | {
+	kind: "salvage";
+	outcome: SalvagePreview;
+} | {
+	kind: "vendor";
+} & VendorPreviewView | {
+	kind: "spell-inspection";
+	outcome: SpellInspectionPreview;
+} | {
+	kind: "raycast";
+} & RaycastPreview | {
+	kind: "sphere-sweep";
+} & SphereSweepPreview | {
+	kind: "outdoor-coords";
+} & OutdoorCoordsPreview | {
+	kind: "jump-to";
+} & JumpToPreview;
+
+/** Unified read query enum shared by WebSocket (`WS /v1/ws`) and V8 scripting (`op_query`). */
+export type ApiQuery = {
+	kind: "info";
+} | {
+	kind: "characters";
+} | {
+	kind: "self-state";
+} | {
+	kind: "character-sheet";
+} | {
+	kind: "enchantments";
+} | {
+	kind: "spellbook";
+} | {
+	kind: "recalls";
+} | {
+	kind: "character-options";
+} | {
+	kind: "component-targets";
+} | {
+	kind: "death-locations";
+} | {
+	filter?: EntityFilter;
+	kind: "entities";
+} | {
+	guid: Guid;
+	includeProperties?: boolean;
+	kind: "entity-detail";
+} | {
+	kind: "inventory";
+} | {
+	kind: "equipment";
+} | {
+	kind: "combat";
+} | {
+	kind: "trade";
+} | {
+	kind: "vendor";
+} | {
+	kind: "social";
+} | {
+	kind: "selection";
+} | {
+	kind: "waypoint";
+} | {
+	kind: "world-cells";
+	landblock?: Guid | null;
+} | {
+	/** Restrict results to these spell IDs. */
+	ids?: number[] | null;
+	/** Include the active character's effective formula. */
+	include?: SpellInclude | null;
+	kind: "content-spells";
+	/** Restrict results to spells known by the active character. */
+	known?: boolean;
+	/** Case-insensitive magic school substring. */
+	school?: string | null;
+	/** Case-insensitive spell name substring. */
+	search?: string | null;
+} | {
+	id: number;
+	include?: SpellInclude | null;
+	kind: "content-spell";
+} | {
+	kind: "content-spell-components";
+	search?: string | null;
+} | {
+	kind: "content-skills";
+};
+
+/** Settlement outcome of `request-appraisal`. */
+export interface AppraisalOutcome {
+	factsOnly: boolean;
+	guid: Guid;
+	inspection?: ObjectInspectionView | null;
+	reason?: string | null;
+	status: AppraisalStatus;
+}
+
+/** Flattened outcome status of an appraisal (`request-appraisal` / `AppraisalCompleted`). */
+export type AppraisalStatus = "facts-only" | "ready" | "rejected" | "missing" | "unavailable";
+
+export type AttackHeightSpec = "low" | "medium" | "high";
+
+export type AttackProfileSpec = {
+	height: AttackHeightSpec;
+	kind: "melee";
+	/** Swing power fraction in `[0.0, 1.0]`. */
+	power: number;
+} | {
+	/** Aim accuracy fraction in `[0.0, 1.0]`. */
+	accuracy: number;
+	height: AttackHeightSpec;
+	kind: "missile";
+};
+
+/** Detailed modifier breakdown for an attribute. */
+export interface AttributeBreakdownView {
+	finalization: StatFinalizationView;
+	modifiers: ModifierBreakdownView;
+}
+
+/** Evaluated sum-of-attributes formula contributing to a vital or skill. */
+export interface AttributeFormulaBreakdownView {
+	baseBeforeRounding: number;
+	baseResult: number;
+	divisor: number;
+	effectiveBeforeRounding: number;
+	effectiveResult: number;
+	first: FormulaAttributeInputView;
+	second?: FormulaAttributeInputView | null;
+}
+
+export type AttributeType = "StrengthAttr" | "EnduranceAttr" | "QuicknessAttr" | "CoordinationAttr" | "FocusAttr" | "SelfAttr";
+
+/** Settlement outcome of `auto-merge-container`. */
+export interface AutoMergeOutcome {
+	/** Present when `status == "completed"`; distinguishes a no-op from transfers freeing zero slots. */
+	changed?: boolean | null;
+	/** Present when `status` is `"rejected"` or `"stopped"`. */
+	reason?: string | null;
+	/** Merged source stacks removed from inventory during this merge (`settled` command response). */
+	removedItems?: RemovedInventoryItemView[];
+	slotsFreed: number;
+	status: AutoMergeStatus;
+	/** Surviving stacks whose quantity changed during this merge (`settled` command response). */
+	updatedItems?: InventoryItemDeltaView[];
+}
+
+/** Terminal status of `auto-merge-container` / `ApiEvent::AutoMergeFinished`. */
+export type AutoMergeStatus = "completed" | "rejected" | "stopped";
+
+export type BusyOperationKind = "use" | "use-with-target" | "spell-cast" | "buy" | "sell" | "housing-purchase" | "housing-maintenance" | "housing-management";
+
+/** Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `salvage`, etc.). */
+export interface BusyOperationOutcome {
+	error?: string | null;
+	/** Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused or did not open it. */
+	openedContainer?: boolean | null;
+	operation: BusyOperationKind;
+	succeeded: boolean;
+	teleported?: boolean | null;
+	timedOut: boolean;
+}
+
+/** One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface. */
+export interface CellPortalView {
+	/** Geometric centroid of the portal aperture polygon in landblock-local coordinates. */
+	center: Vector3;
+	/** Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`). */
+	floorCenter: Vector3;
+	/** Vertical height span (`maxZ - minZ`) of the portal aperture in meters. */
+	height: number;
+	/** True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`). */
+	isOutdoor: boolean;
+	/** Minimum Z elevation among the portal aperture vertices (sill elevation). */
+	minZ: number;
+	/** Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`. */
+	otherCellId?: Guid | null;
+	/** Ordered doorway polygon corners in landblock-local coordinates. */
+	vertices: Vector3[];
+	/** Whether this portal is a walkable doorway (`height >= 1.8m`, `width >= 0.8m`, and sill within step-up height of the connecting cell floors), excluding elevated windows, ceiling visibility openings, and narrow transom slivers. */
+	walkable: boolean;
+	/** Maximum horizontal width span of the portal aperture in meters. */
+	width: number;
+}
+
+/** One indoor EnvCell's origin, visibility links, and doorway portals (`GET /v1/world/cells`). */
+export interface CellTopologyView {
+	cellId: Guid;
+	origin: Vector3;
+	portals: CellPortalView[];
+	seenOutside: boolean;
+	visibleCells: Guid[];
+}
+
+/** One primary character attribute (`CharacterSheetView.attributes`). */
+export interface CharacterAttributeView {
+	attrType: AttributeType;
+	base: number;
+	breakdown: AttributeBreakdownView;
+	current: number;
+	nextRankXp?: number | null;
+	ranks: number;
+	spentXp: number;
+	start: number;
+}
+
+export interface CharacterLevelInfo {
+	availableLuminance: string;
+	currentXp: string;
+	level: number;
+	nextLevelXp: string;
+	unspentSkillPoints: number;
+	unspentXp: string;
+	xpForNextLevel: string;
+	xpIntoLevel: string;
+}
+
+export type CharacterOption = "AutoRepeatAttacks" | "IgnoreAllegianceRequests" | "IgnoreFellowshipRequests" | "IgnoreAllTradeRequests" | "DisableMostWeatherEffects" | "AlwaysDaylightOutdoors" | "LetOtherPlayersGiveYouItems" | "KeepCombatTargetsInView" | "Display3dTooltips" | "AttemptToDeceiveOtherPlayers" | "RunAsDefaultMovement" | "StayInChatModeAfterSendingMessage" | "AdvancedCombatInterface" | "AutoTarget" | "VividTargetingIndicator" | "ShareFellowshipExpAndLuminance" | "AcceptCorpseLootingPermissions" | "ShareFellowshipLoot" | "AutomaticallyAcceptFellowshipRequests" | "SideBySideVitals" | "ShowCoordinatesByTheRadar" | "DisplaySpellDurations" | "DisableHouseRestrictionEffects" | "DragItemToPlayerOpensTrade" | "ShowAllegianceLogons" | "UseChargeAttack" | "UseCraftingChanceOfSuccessDialog" | "ListenToAllegianceChat" | "AllowOthersToSeeYourDateOfBirth" | "AllowOthersToSeeYourAge" | "AllowOthersToSeeYourChessRank" | "AllowOthersToSeeYourFishingSkill" | "AllowOthersToSeeYourNumberOfDeaths" | "DisplayTimestamps" | "SalvageMultipleMaterialsAtOnce" | "ListenToGeneralChat" | "ListenToTradeChat" | "ListenToLFGChat" | "ListenToRoleplayChat" | "AppearOffline" | "AllowOthersToSeeYourNumberOfTitles" | "UseMainPackAsDefaultForPickingUpItems" | "LeadMissileTargets" | "UseFastMissiles" | "FilterLanguage" | "ConfirmUseOfRareGems" | "ListenToSocietyChat" | "ShowYourHelmOrHeadGear" | "DisableDistanceFog" | "UseMouseTurning" | "ShowYourCloak" | "LockUI" | "ListenToPKDeathMessages" | "CharacterOptions1Default" | "CharacterOptions2Default";
+
+/** Server-stored character preference flags (`GET /v1/self/options`). */
+export interface CharacterOptionsView {
+	/** Boolean value of every server-stored `CharacterOption` (keys match `set-character-option`). */
+	options: Record<string, boolean>;
+	/** Raw `CharacterOptions1` bitmask from `PlayerDescription`. */
+	options1Mask: number;
+	/** Raw `CharacterOptions2` bitmask from `PlayerDescription`. */
+	options2Mask: number;
+}
+
+/** Complete character sheet snapshot (`GET /v1/self/sheet`). */
+export interface CharacterSheetView {
+	armor: number;
+	attributes: CharacterAttributeView[];
+	character: Guid;
+	guardedTargets: StatTargetView[];
+	level: CharacterLevelInfo;
+	/** Maximum luminance capacity as a decimal string when known. */
+	maximumLuminance?: string | null;
+	name?: string | null;
+	resistances: Resistances;
+	skills: CharacterSkillView[];
+	title?: string | null;
+	titleSelection?: ClientCharacterTitleSelection | null;
+	vitae: number;
+	vitals: CharacterVitalView[];
+}
+
+/** One character skill row (`CharacterSheetView.skills`). */
+export interface CharacterSkillView {
+	availableInEor: boolean;
+	description?: string | null;
+	stat: SkillStatView;
+}
+
+/** Effective spell formula bound to the character used to evaluate it. */
+export type CharacterSpellFormulaView = {
+	kind: "pending";
+} | {
+	/** Ordered effective formula slots as component IDs, including trailing zeros. */
+	components: number[];
+	/** Resolved ingredients when a component catalog is available. */
+	ingredients?: SpellIngredientView[] | null;
+	kind: "ready";
+} | {
+	detail: string;
+	kind: "failed";
+};
+
+/** One character vital pool (`CharacterSheetView.vitals`). */
+export interface CharacterVitalView {
+	base: number;
+	breakdown: VitalBreakdownView;
+	buffedMax: number;
+	current: number;
+	nextRankXp?: number | null;
+	ranks: number;
+	spentXp: number;
+	start: number;
+	vitalType: VitalType;
+}
+
+/** Sendable channel destinations; notifications and unknown receive IDs cannot be submitted. */
+export type ChatChannelDestination = "fellowship" | "allegiance" | "allegiance-broadcast" | "vassals" | "patron" | "monarch" | "co-vassals" | "general" | "trade" | "lfg" | "roleplay" | "society" | "olthoi";
+
+export type ChatChannelKind = "fellowship" | "allegiance" | "vassals" | "patron" | "monarch" | "co-vassals" | "general" | "trade" | "lfg" | "roleplay" | "society" | "society-eldrytch-web" | "society-radiant-blood" | "olthoi" | "unknown" | "fellowship-broadcast" | "allegiance-broadcast" | "society-celestial-hand";
+
+/** Outgoing in-game chat action. In h3d clients (including recipients), outdoor coordinates (e.g. `42.3N, 15.8E`) render as clickable waypoints and `[Label](0xHEX)` spans (1..=8 case-insensitive hex digits for a non-zero `u32`) render as clickable entity selection tags; other clients display plain text. */
+export type ChatCommandSpec = {
+	kind: "say";
+	message: string;
+} | {
+	kind: "tell";
+	message: string;
+	target: ChatTellTarget;
+} | {
+	channel: ChatChannelDestination;
+	kind: "channel";
+	message: string;
+} | {
+	kind: "emote";
+	message: string;
+} | {
+	kind: "soul-emote";
+	token: string;
+};
+
+/** Authoritative speaker category derived from the protocol sender GUID when available. */
+export type ChatSpeakerKind = "player" | "non-player" | "unknown";
+
+/** Address carried by a tell intent; NPC identity must survive selection changes and replies. */
+export type ChatTellTarget = {
+	kind: "player";
+	name: string;
+} | {
+	guid: Guid;
+	kind: "npc";
+	name: string;
+};
+
+/** Existing-character identity needed by the first-cut selection screen. */
+export interface ClientCharacterSummary {
+	/** Server deletion timestamp; zero denotes an active character. */
+	deleteTime: number;
+	/** Server-assigned character identity used for world entry. */
+	guid: Guid;
+	/** Server-provided character name. */
+	name: string;
+	/** Stable ordinal in the server-provided character list. */
+	slot: number;
+}
+
+/** One earned title with optional localized content; unknown IDs remain selectable. */
+export interface ClientCharacterTitle {
+	/** Server-reported title identity. */
+	id: number;
+	/** Localized name, absent when content does not resolve this ID. */
+	name?: string | null;
+}
+
+/** Complete title-selection facts, absent until the initial registry is received. */
+export interface ClientCharacterTitleSelection {
+	/** Earned title entries, with presentation ordering left to the frontend. */
+	entries: ClientCharacterTitle[];
+	/** Current server selection or optimistic selection; zero denotes none. */
+	selectedId: number;
+}
+
+/** Coarse lifecycle exposed to presentation without leaking reducer bookkeeping. */
+export type ClientCombatControlState = "idle" | "charging" | "waiting-for-readiness" | "active" | "retiring";
+
+/** Replacement activation causes proven by the protocol/retail trace. */
+export type ClientWorldActivationCause = "initial-entry" | "teleport";
+
+/** Typed combat feedback payload emitted by `ApiEvent::CombatFeedback`. */
+export type CombatFeedbackDetail = {
+	error: string;
+	kind: "attack-done";
+	ok: boolean;
+} | {
+	kind: "attack-commenced";
+} | {
+	criticalHit: boolean;
+	damage: number;
+	damageType: string;
+	defenderName: string;
+	healthPercent: number;
+	kind: "attacker-notification";
+} | {
+	attackerName: string;
+	criticalHit: boolean;
+	damage: number;
+	damageLocation: string;
+	damageType: string;
+	healthPercent: number;
+	kind: "defender-notification";
+} | {
+	defenderName: string;
+	kind: "evasion-attacker";
+} | {
+	attackerName: string;
+	kind: "evasion-defender";
+} | {
+	deathMessage: string;
+	kind: "victim-notification";
+} | {
+	deathMessage: string;
+	kind: "killer-notification";
+} | {
+	deathMessage: string;
+	killerId: Guid;
+	kind: "player-killed";
+	victimId: Guid;
+};
+
+/** Settlement outcome of `set-combat-mode`. */
+export interface CombatModeOutcome {
+	/** `true` when the confirmed mode matches the requested mode (`false` if the server fell back to `"peace"`). */
+	matched: boolean;
+	/** Confirmed server combat mode (`"peace"`, `"melee"`, `"missile"`, or `"magic"`). */
+	mode: string;
+}
+
+export type CombatModeSpec = "peace" | "melee" | "missile" | "magic";
+
+export interface CombatView {
+	combatMode: string;
+	profile?: AttackProfileSpec | null;
+	state: ClientCombatControlState;
+	target?: Guid | null;
+}
+
+/** Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait.until = "settled"`. */
+export type CommandOutcome = {
+	kind: "busy";
+} & BusyOperationOutcome | {
+	kind: "appraisal";
+} & AppraisalOutcome | {
+	kind: "item-use";
+} & ItemUseOutcome | {
+	kind: "vendor-trade";
+} & VendorTradeResultView | {
+	kind: "auto-merge";
+} & AutoMergeOutcome | {
+	kind: "navigation";
+} & LocalNavigationFinished | {
+	kind: "jump";
+} & TargetedJumpFinished | {
+	kind: "lifecycle";
+} & LifecycleOutcome | {
+	kind: "combat-mode";
+} & CombatModeOutcome | {
+	kind: "inventory";
+} & InventoryOutcome;
+
+/** Request envelope for `POST /v1/command`. */
+export interface CommandRequest {
+	command: ApiCommand;
+	wait?: WaitPolicy;
+}
+
+/** Response returned by `POST /v1/command` and WS `command` requests. */
+export interface CommandResponse {
+	accepted: boolean;
+	correlationId?: number | null;
+	latestEventSeq: number;
+	outcome?: CommandOutcome | null;
+	settled: boolean;
+	timedOut: boolean;
+}
+
+/** Components that still need stock after the fill. */
+export interface ComponentShortfall {
+	/** Display name, or the item template ID if the definition is unresolved. */
+	name: string;
+	/** Additional units needed to reach the target. */
+	quantity: number;
+}
+
+/** Target edits for a character's spell component buyer. */
+export type ComponentTargetChanges = {
+	kind: "edit";
+	quantities: unknown[][];
+} | {
+	kind: "clear";
+};
+
+/** Saved targets for the active character, independent of vendor and catalog availability. */
+export interface ComponentTargets {
+	character: Guid;
+	maxTarget: number;
+	/** Item template and restock quantity pairs. */
+	targets: unknown[][];
+}
+
+export type ConfirmationType = "Undefined" | "SwearAllegiance" | "AlterSkill" | "AlterAttribute" | "Fellowship" | "CraftInteraction" | "Augmentation" | "YesNo";
+
+/** Active server confirmation dialog requiring explicit acceptance or denial. */
+export interface ConfirmationView {
+	confirmationType: ConfirmationType;
+	context: number;
+	requestId: number;
+	text: string;
+}
+
+/** Carried container and its direct contents. */
+export interface ContainerView {
+	guid: Guid;
+	itemCapacity?: number | null;
+	items: InventoryItemView[];
+	name?: string | null;
+	packCapacity?: number | null;
+}
+
+/** Selected contact and destination kept together. */
+export interface ContractContact {
+	/** Selected contact's location. */
+	location: ContractLocation;
+	/** Authored NPC name. */
+	name: string;
+	/** Starting/ending authored role. */
+	role: ContractContactRole;
+}
+
+/** Authored role of the selected contact, rather than an inferred quest objective. */
+export type ContractContactRole = "start" | "end";
+
+/** Deadline semantics independent of completion/status. */
+export type ContractDeadline = {
+	kind: "finished";
+} | {
+	kind: "running";
+	/** Positive seconds remaining. */
+	remainingSeconds: number;
+};
+
+/** Destination classification with retail journal labels and lossless outdoor placement. */
+export type ContractLocation = {
+	kind: "missing";
+} | {
+	/** Preserve the identity without guessing an entrance. */
+	cellId: number;
+	kind: "indoor";
+} | {
+	kind: "outdoor";
+	/** Degrees north; negative values are south. */
+	latitude: number;
+	/** Degrees east; negative values are west. */
+	longitude: number;
+	/** Original cell, local origin, and orientation for consumers such as the map. Indirection keeps the resolved/unresolved row union compact without changing serialization. */
+	position: WorldPosition;
+};
+
+/** Resolved journal facts or an explicit content lookup failure for one identity. */
+export type ContractRow = {
+	/** Authored quest-area destination. */
+	area: ContractLocation;
+	/** Selected authored contact, absent only when both names are empty. */
+	contact?: ContractContact | null;
+	/** Absent when no deadline flag exists. */
+	deadline?: ContractDeadline | null;
+	/** Authored quest notes. */
+	description: string;
+	/** Stable identity, never the name. */
+	id: number;
+	kind: "resolved";
+	/** Authored display name. */
+	name: string;
+	/** Server stage interpreted with static repeat/progress facts. */
+	status: ContractStatus;
+} | {
+	/** Identity whose definition was not supplied by client content. */
+	id: number;
+	kind: "unresolved";
+};
+
+/** Shared quest state, with counter text and repeat semantics already interpreted. */
+export type ContractStatus = {
+	kind: "available";
+} | {
+	kind: "inProgress";
+	/** Authored counter text, absent when no counter format applies. */
+	progress?: string | null;
+} | {
+	kind: "completed";
+} | {
+	kind: "waitingToRepeat";
+	/** Remaining seconds at snapshot production. */
+	remainingSeconds: number;
+};
+
+/** One coherent shared read model, sampled without periodic core publication. */
+export interface ContractsSnapshot {
+	/** Every retained identity, including unresolved content. */
+	rows: ContractRow[];
+}
+
+/** Identifies whether a command originated from direct human interaction or automation. */
+export type ControlSource = "user" | "automation";
+
+export type CorpseConsentCommandSpec = {
+	kind: "grant";
+	playerName: string;
+} | {
+	kind: "revoke";
+	playerName: string;
+};
+
+/** Recorded player death locations (`GET /v1/self/death-locations`). */
+export interface DeathLocationsView {
+	/** Most recent outdoor death location, if recorded. */
+	lastOutdoor?: unknown;
+	/** Recent death locations in reverse chronological order. */
+	recent?: unknown;
+}
+
+/** Independent server query that contributes beneath an affected-stat heading. Attack/defense-wide skill effects are added after the ordinary skill query. */
+export type EnchantmentChannel = "ordinary" | "attackSkills" | "defenseSkills";
+
+/** Identity used by update and removal packets; layer is not stacking priority. */
+export interface EnchantmentKey {
+	layer: number;
+	spellId: number;
+}
+
+/** Classification of an ordinary effect; item group cooldowns have their own contract. */
+export type EnchantmentKind = "beneficial" | "harmful" | "vitae";
+
+/** One independently effective category in one affected-stat/operation context. */
+export interface EnchantmentLayerGroup {
+	affectedStat: AffectedStat;
+	/** Distinguishes independent queries beneath the same stat and category. */
+	channel: EnchantmentChannel;
+	effective: EnchantmentKey;
+	operation: EnchantmentOperation;
+	overridden: EnchantmentKey[];
+	spellCategory: number;
+	/** Authoritative display label formatted by world for all client views. */
+	statLabel: string;
+}
+
+/** Server resolves additive and multiplicative modifiers in separate query contexts. */
+export type EnchantmentOperation = "additive" | "multiplicative" | "other";
+
+/** Detailed entity view returned by `GET /v1/entities/{guid}`. */
+export interface EntityDetail {
+	armorProfile?: unknown;
+	creatureProfile?: unknown;
+	facts?: EntityFactsView | null;
+	properties?: EntityPropertiesView | null;
+	spellBook: number[];
+	summary: EntitySummary;
+	weaponProfile?: WeaponProfileView | null;
+}
+
+export interface EntityDetailQuery {
+	/** When `true`, includes full named `WorldObject` property maps. */
+	properties?: boolean;
+}
+
+/** Derived client gameplay facts on an entity (`EntityDetail.facts`). */
+export interface EntityFactsView {
+	/** `true` when the entity is physically solid to dynamic collision; flips to `false` when a door opens or an object becomes ethereal/hidden. */
+	blocksMovement: boolean;
+	canOfferTrade: boolean;
+	canPickUp: boolean;
+	canReceiveGive: boolean;
+	canTrade: boolean;
+	corpseOpen: boolean;
+	isCorpse: boolean;
+	isHostile: boolean;
+	isLocked?: boolean | null;
+	/** Open state on doors and containers (`PropertyBool::Open` when present; on world doors falls back to `!blocksMovement` prior to appraisal). */
+	isOpen?: boolean | null;
+	itemCapacity?: number | null;
+	lockTool?: LockToolView | null;
+	ownedByPlayer: boolean;
+	packCapacity?: number | null;
+	summonOwner?: Guid | null;
+	useCapability: ItemUseCapabilityView;
+	worldContainerContent: boolean;
+}
+
+/** Filter parameters for `GET /v1/entities` and `ApiQuery::Entities`. */
+export interface EntityFilter {
+	/** Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. */
+	category?: string | null;
+	/** Restrict results to entities directly contained inside this container GUID (e.g. a backpack or `InventoryView.openWorldContainer`). */
+	container?: Guid | null;
+	/** When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`, `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips. */
+	includeFacts?: boolean;
+	/** Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`). */
+	limit?: number | null;
+	/** Maximum distance in meters from the local player. */
+	maxDistance?: number | null;
+	/** Case-insensitive substring match against the entity name. */
+	name?: string | null;
+	/** Exact Weenie Class ID (WCID) filter. */
+	wcid?: number | null;
+}
+
+export interface EntityGuidPath {
+	/** Decimal entity GUID. */
+	guid: number;
+}
+
+/** Full raw `WorldObject` property maps keyed by canonical property name. */
+export interface EntityPropertiesView {
+	bools: Record<string, boolean>;
+	dids: Record<string, Guid>;
+	floats: Record<string, number>;
+	iids: Record<string, Guid>;
+	int64s: Record<string, number>;
+	ints: Record<string, number>;
+	strings: Record<string, string>;
+}
+
+/** Compact summary row returned by `GET /v1/entities`. */
+export interface EntitySummary {
+	/** Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped, or without a registered spatial body. */
+	bodyPosition?: WorldPosition | null;
+	category: string;
+	container?: Guid | null;
+	distanceToSelf?: number | null;
+	/** Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`. */
+	facts?: EntityFactsView | null;
+	guid: Guid;
+	/** Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). */
+	healthFraction?: number | null;
+	isDead: boolean;
+	isHostile: boolean;
+	isVendor: boolean;
+	name: string;
+	/** Last server-authoritative entity position (`Entity::position`). */
+	position: WorldPosition;
+	/** Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`. */
+	scale?: number | null;
+	stackCount?: number | null;
+	wcid?: number | null;
+	wielder?: Guid | null;
+}
+
+export interface EquipmentBindingSpec {
+	/** Raw AC `EquipMask` bitflags (copy from `GET /v1/equipment`; for single-item equipping without bitmasks, prefer `inventory` with `target.kind = "equip-preferred"`). */
+	equipMask: number;
+	/** Item GUID to equip, or `null` to unequip/leave the slot empty. */
+	item?: Guid | null;
+}
+
+export interface EquipmentView {
+	items: EquippedItemView[];
+}
+
+export interface EquippedItemView {
+	equipMask: number;
+	guid: Guid;
+	name?: string | null;
+	/** Decoded kebab-case `EquipMask` slot names (e.g. `["melee-weapon"]`, `["caster"]`, `["chest-armor"]`). */
+	slots: string[];
+}
+
+/** Speaker identity attached to chat/tell/emote events. */
+export interface EventSpeaker {
+	kind: ChatSpeakerKind;
+	name: string;
+	replyTarget?: ChatTellTarget | null;
+}
+
+/** Cursor-paginated response from `GET /v1/events`. */
+export interface EventsPage {
+	/** Non-null when events older than the requested `since` cursor were evicted from the ring buffer. */
+	droppedBefore?: number | null;
+	events: ApiEventEnvelope[];
+	nextSeq: number;
+}
+
+export interface EventsQuery {
+	/** Maximum number of events to return in one page (`1..=500`, default `100`). */
+	limit?: number;
+	/** Return events with `seq > since` (default `0`). */
+	since?: number;
+	/** Optional comma-separated topic names (e.g. `chat,combat,selection,hud,entities_lifecycle`). Valid topics match `ApiEventTopic`. */
+	topics?: string | null;
+	/** Long-poll duration in milliseconds when no matching events are available yet (max `30000`). */
+	waitMs?: number;
+}
+
+export type FellowshipCommandSpec = {
+	kind: "create";
+	name: string;
+} | {
+	kind: "invite";
+	target: Guid;
+} | {
+	kind: "uninvite";
+	target: Guid;
+} | {
+	kind: "promote-leader";
+	target: Guid;
+} | {
+	kind: "leave";
+} | {
+	kind: "disband";
+} | {
+	kind: "set-open";
+	open: boolean;
+};
+
+/** One active member in the local player's fellowship. */
+export interface FellowshipMemberView {
+	currentHealth: number;
+	currentMana: number;
+	currentStamina: number;
+	guid: Guid;
+	level: number;
+	maxHealth: number;
+	maxMana: number;
+	maxStamina: number;
+	name: string;
+	shareLoot: boolean;
+}
+
+/** Active fellowship state (`SocialView.fellowship`). */
+export interface FellowshipView {
+	evenShare: boolean;
+	isLocked: boolean;
+	leaderGuid?: Guid | null;
+	members: FellowshipMemberView[];
+	name: string;
+	open: boolean;
+	shareXp: boolean;
+}
+
+/** Primary attribute input to a vital or skill formula. */
+export interface FormulaAttributeInputView {
+	attribute: AttributeType;
+	base: number;
+	effective: number;
+	modifiers: ModifierContributionView[];
+}
+
+/** One character entry on the friends list (`SocialView.friends`). */
+export interface FriendView {
+	guid: Guid;
+	name: string;
+	online: boolean;
+}
+
+export type FriendsCommandSpec = {
+	kind: "add";
+	name: string;
+} | {
+	guid: Guid;
+	kind: "remove";
+};
+
+export type Gait = "walk" | "run";
+
+/** One selected server timer per group, sampled at the enclosing snapshot's receipt clock. */
+export interface GroupCooldown {
+	/** ACE encodes the shared group in the low fifteen bits of the cooldown spell ID. */
+	groupId: number;
+	/** Seconds left at snapshot time; zero remains harmless until server removal arrives. */
+	remainingSeconds: number;
+}
+
+export type Guid = number;
+
+/** Semantic non-diegetic UI attention chime identifier for `hud-play-cue`. */
+export type HudAudioCue = "info" | "success" | "warn" | "error" | "alert";
+
+/** World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes. */
+export type HudMarkerGeometry = {
+	position: WorldPosition;
+	radius?: number;
+	shape: "ring";
+	spin?: boolean;
+} | {
+	points: WorldPosition[];
+	shape: "polyline";
+} | {
+	/** Draw a colored 3D hollow cylinder beacon around the entity (default `true`). */
+	beacon?: boolean;
+	guid: Guid;
+	/** Optional short static badge tag rendered on the nameplate (max 48 chars, single line). */
+	label?: string | null;
+	shape: "entity";
+	/** Render the nameplate through walls/indoor portals via overlay occlusion (default `true`). */
+	throughWall?: boolean;
+};
+
+/** One keyed 3D HUD marker with an automatic expiration TTL. */
+export interface HudMarkerSpec {
+	/** Linear RGBA color components in `[0.0, 1.0]`. */
+	color?: number[];
+	geometry: HudMarkerGeometry;
+	/** Stable identifier within `namespace`; upserting the same ID replaces the marker in place. */
+	id: string;
+	/** Optional logical group (e.g. `"nav"`, `"combat"`) used for targeted clearing. */
+	namespace?: string | null;
+	/** Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`). */
+	ttlMs?: number;
+}
+
+/** Toast severity level for 3D HUD notifications. */
+export type HudToastLevel = "info" | "success" | "warn" | "error";
+
+/** Outdoor waypoint destination input for `hud-set-waypoint`. Provide exactly one of printed `coords` (e.g. `"42.3N, 15.8E"`) or outdoor `position`. */
+export interface HudWaypointInput {
+	/** Printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"` or `"12.5S 8.2W"`). */
+	coords?: string | null;
+	/** Optional short display label (max 64 chars, single line); defaults to formatted AC coords. */
+	label?: string | null;
+	/** Outdoor `WorldPosition` to target. */
+	position?: WorldPosition | null;
+}
+
+/** Active outdoor navigation waypoint mirrored from h3d's navigation waypoint owner. */
+export interface HudWaypointView {
+	/** Standard AC map notation (e.g. `"42.3N, 15.8E"`). */
+	coords: string;
+	/** Display label shown in HUD and tooltips (custom label when set, otherwise `coords`). */
+	label: string;
+	/** Signed unbiased AC latitude in degrees (matches `OutdoorCoordsView.lat`). */
+	lat: number;
+	/** Signed unbiased AC longitude in degrees (matches `OutdoorCoordsView.lon`). */
+	lon: number;
+	/** Normalized outdoor `WorldPosition` (`coords.z` is `0.0` when created from map coordinates). */
+	position: WorldPosition;
+}
+
+/** Subject classification of a flattened `ObjectInspectionView`. */
+export type InspectionSubjectKind = "item" | "creature";
+
+/** Carried item whose stack count, name, or container changed during a `use-item` command. */
+export interface InventoryItemDeltaView {
+	container: Guid;
+	guid: Guid;
+	name: string;
+	previousStackCount?: number | null;
+	stackCount?: number | null;
+	wcid?: number | null;
+}
+
+/** Agent-friendly summary of one carried item inside a container (`ContainerView.items`), spawned by crafting (`ItemUseOutcome.spawnedItems`), or created by splitting (`InventoryOutcome.createdItem`). */
+export interface InventoryItemView {
+	category: string;
+	/** Direct containing inventory/pack GUID. */
+	container: Guid;
+	guid: Guid;
+	maxStackSize?: number | null;
+	name: string;
+	stackCount?: number | null;
+	useCapability: ItemUseCapabilityView;
+	wcid?: number | null;
+}
+
+/** Settlement outcome of `inventory` moves/equips/drops/pickups/splits. */
+export interface InventoryOutcome {
+	/** Newly created stack summary (including container GUID and stack count) when `inventory` performed a `split`. */
+	createdItem?: InventoryItemView | null;
+	error?: string | null;
+	item: Guid;
+	/** `"updated"`, `"despawned"`, `"already-in-target"`, or `"rejected"`. */
+	settledBy: string;
+	/** Remaining stack count on `item` after a `split`. */
+	sourceStackCount?: number | null;
+}
+
+/** Identity-based destination; no frontend array positions cross this boundary. */
+export type InventoryTarget = {
+	kind: "unequip";
+} | {
+	/** Optional carried-container preference from scripting; allocation may use other packs. */
+	container?: Guid | null;
+	kind: "pickup";
+} | {
+	kind: "ground";
+} | {
+	guid: Guid;
+	kind: "give";
+} | {
+	amount: number;
+	container?: Guid | null;
+	kind: "split";
+} | {
+	guid: Guid;
+	kind: "item";
+} | {
+	amount?: number | null;
+	guid: Guid;
+	kind: "stack";
+} | {
+	guid: Guid;
+	kind: "container";
+} | {
+	kind: "equipment";
+	mask: number;
+} | {
+	alternate?: boolean;
+	kind: "equip-preferred";
+} | {
+	guid: Guid;
+	kind: "pack";
+};
+
+export interface InventoryView {
+	burden?: number | null;
+	/** Carried containers plus the currently open world container (`openWorldContainer`), if any. */
+	containers: ContainerView[];
+	openWorldContainer?: Guid | null;
+	projectileSupply: ProjectileSupplyView;
+	pyreals?: number | null;
+}
+
+/** Public interaction capability derived from an entity's `ItemUseable` flags. */
+export type ItemUseCapabilityView = "unavailable" | "unsupported" | "direct" | "salvage-tool" | "targeted";
+
+/** Terminal `UseDone` status for a guarded `use-item` command. Note: in Asheron's Call, crafting recipe mismatches and failed skill rolls complete with `weenieError: null` and communicate their result via crafting chat messages and item spawns. */
+export type ItemUseCompletionView = {
+	/** Human-readable error message when `weenieError` is present; omitted otherwise. */
+	errorMessage?: string | null;
+	kind: "completed";
+	/** Protocol refusal variant name when `UseDone` carried a non-`None` `WeenieError`; omitted when `None`. */
+	weenieError?: string | null;
+} | {
+	kind: "timed-out";
+} | {
+	kind: "aborted";
+};
+
+/** Settlement outcome of `use-item` when `wait.until = "settled"`. */
+export interface ItemUseOutcome {
+	completion: ItemUseCompletionView;
+	/** Crafting, salvaging, and system messages observed while this `use-item` was in flight. */
+	messages?: string[];
+	/** Carried items consumed or removed from inventory during this `use-item`. */
+	removedItems?: RemovedInventoryItemView[];
+	sequence: number;
+	/** Carried items newly added to inventory during this `use-item` (after draining any `CreateObject` packets trailing `UseDone` on `SmartboxQueue`). */
+	spawnedItems?: InventoryItemView[];
+	/** Carried items whose stack count, name, or container actually changed during this `use-item` (excluding untouched siblings whose container slot index merely shifted). */
+	updatedItems?: InventoryItemDeltaView[];
+}
+
+/** Result of `ApiPreviewRequest::ItemUseTarget`. Reflects client-side targeting bitmask, ownership, and location checks (plus lockpick chance). Because Asheron's Call crafting recipes are server-authoritative, `eligible: true` means the client permits sending `use-item` — not that a crafting recipe exists for the pair. */
+export interface ItemUseTargetPreview {
+	eligible: boolean;
+	lockpickSuccessPercent?: number | null;
+	/** Client-side reason why targeting is rejected when `eligible == false`; omitted when eligible. */
+	reason?: string | null;
+}
+
+/** Result of `ApiPreviewRequest::JumpTo`. */
+export interface JumpToPreview {
+	/** Maximum body Z altitude reached along the predicted trajectory (useful under low ceilings). */
+	apexZ?: number | null;
+	/** Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto-solve). */
+	attempts: number;
+	/** Predicted flight duration in milliseconds for the selected or best attempt. */
+	flightDurationMs?: number | null;
+	/** Predicted first-impact touchdown surface position (not the final post-slide resting position; the character may coast slightly forward on touchdown under ground friction), or the closest diagnostic landing when `reachable == false`. */
+	landedPosition?: WorldPosition | null;
+	/** Selected or auto-solved jump power (`null` if pre-flight validation failed). */
+	power?: number | null;
+	/** `true` iff a collision-verified arc lands on the requested target surface. */
+	reachable: boolean;
+	/** Structured reason when `reachable == false`. */
+	reason?: TargetedJumpUnreachableReason | null;
+	/** Sampled `WorldPosition` points along the collision-simulated physics trajectory, present when `includeTrajectory: true` was requested. */
+	trajectory?: WorldPosition[] | null;
+}
+
+/** Signed character motion perpendicular to the facing axis. */
+export type LateralMotion = "left" | "right";
+
+/** Settlement outcome of `select-character` or `logout`. */
+export interface LifecycleOutcome {
+	lifecycle: LifecyclePhase;
+	rejection?: string | null;
+}
+
+/** Coarse client lifecycle phase identifier shared identically across discovery records, `GET /v1/info`, and settlement outcomes (`"in-world"`, `"portal-space"`, etc.). */
+export type LifecyclePhase = "connecting" | "authenticating" | "character-selection" | "entering-world" | "portal-space" | "in-world" | "logging-out" | "exiting";
+
+/** Detailed client lifecycle state advertised in `ApiInfo.lifecycleDetail` and `lifecycle` events. */
+export type LifecyclePhaseView = {
+	kind: "connecting";
+} | {
+	kind: "authenticating";
+} | {
+	characters: ClientCharacterSummary[];
+	kind: "character-selection";
+	maxSlots: number;
+	rejection?: string | null;
+} | {
+	characterGuid: Guid;
+	kind: "entering-world";
+} | {
+	cause: ClientWorldActivationCause;
+	kind: "portal-space";
+	worldGeneration: number;
+} | {
+	kind: "in-world";
+} | {
+	kind: "logging-out";
+} | {
+	kind: "exiting";
+	reason: string;
+};
+
+/** Event payload published when local steering concludes. */
+export interface LocalNavigationFinished {
+	correlationId: number;
+	outcome: LocalNavigationOutcome;
+}
+
+/** Terminal outcome emitted once when a local steering operation ends. */
+export type LocalNavigationOutcome = "arrived" | "stuck" | "target-lost" | "timed-out" | "cancelled" | "superseded" | "interrupted-by-user" | "interrupted-by-server" | "teleported";
+
+/** High-level local steering goal executed through `MovementSystem`. */
+export type LocalSteeringGoal = {
+	arrivalDistance?: number;
+	/** Target world position. Indoors, set `landblockId` to the target room's `cellId` from `GET /v1/world/cells`. Outdoors, steering follows streaming terrain even if `coords.z` is `0.0` (e.g. from `outdoor-coords` when `terrainResident` is `false`). */
+	destination: WorldPosition;
+	finalHeading?: number | null;
+	gait?: Gait;
+	kind: "move-to";
+} | {
+	arrivalDistance?: number | null;
+	gait?: Gait;
+	kind: "approach";
+	target: Guid;
+} | {
+	followDistance?: number;
+	gait?: Gait;
+	kind: "follow";
+	target: Guid;
+} | {
+	heading: number;
+	kind: "face-heading";
+} | {
+	kind: "face-entity";
+	target: Guid;
+};
+
+/** Read-only snapshot of the currently active local steering operation. */
+export interface LocalSteeringStatus {
+	correlationId: number;
+	goal: LocalSteeringGoal;
+	origin: ControlSource;
+	/** Current distance to the goal when measurable. */
+	remainingDistance?: number | null;
+	/** True when `Follow` is currently settled within range and awaiting target movement. */
+	settled: boolean;
+}
+
+/** Lock-tool classification on keys and lockpicks. */
+export type LockToolView = {
+	kind: "key";
+} | {
+	bonus?: number | null;
+	kind: "lockpick";
+};
+
+/** Signed character motion along the facing axis. */
+export type LongitudinalMotion = "forward" | "backward";
+
+/** Aggregate enchantment multipliers and additive modifiers applied to a stat. */
+export interface ModifierBreakdownView {
+	additive: number;
+	contributions: ModifierContributionView[];
+	multiplier: number;
+}
+
+/** One spell category's winning enchantment contribution on a stat. */
+export interface ModifierContributionView {
+	channel: EnchantmentChannel;
+	effective: EnchantmentKey;
+	operation: EnchantmentOperation;
+	overridden: EnchantmentKey[];
+	value: number;
+}
+
+/** Opt-in live-only motion sample pushed over WebSocket when `includeMotionHz` is enabled. */
+export interface MotionEventFrame {
+	guid: Guid;
+	position: WorldPosition;
+	timestampMs: number;
+}
+
+/** Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`. Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places `kind` alongside a single `details` object and enriches `weapon.damageTypes` and `artwork.itemTypes` with decoded kebab-case flag names. */
+export interface ObjectInspectionView {
+	description?: string | null;
+	details: unknown;
+	guid: Guid;
+	kind: InspectionSubjectKind;
+	level?: number | null;
+	name: string;
+}
+
+/** Result of `ApiPreviewRequest::OutdoorCoords`. */
+export interface OutdoorCoordsPreview {
+	/** Equivalent AC outdoor map coordinates (`lat`, `lon`, `alt`, and printed `label`). */
+	outdoorCoords: OutdoorCoordsView;
+	/** Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled from resident terrain when `terrainResident` is `true`, otherwise `0.0`; on `position -> coords`, preserves the caller's `coords.z`). */
+	position: WorldPosition;
+	/** `true` when `coords` was resolved against resident terrain and `position.coords.z` was sampled. */
+	terrainResident: boolean;
+}
+
+/** Outdoor AC map coordinates corresponding to an outdoor `WorldPosition`. */
+export interface OutdoorCoordsView {
+	/** Elevation in world meters (`coords.z`). */
+	alt: number;
+	/** Standard AC map notation (e.g. `"42.3N, 15.8E"`). */
+	label: string;
+	/** Signed unbiased latitude in degrees (North positive, South negative). */
+	lat: number;
+	/** Signed unbiased longitude in degrees (East positive, West negative). */
+	lon: number;
+}
+
+/** Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`). */
+export type ProjectileSupplyView = {
+	appraisal?: Guid | null;
+	kind: "pending";
+} | {
+	kind: "not-applicable";
+} | {
+	count: number;
+	kind: "finite";
+} | {
+	kind: "unlimited";
+};
+
+export interface Quaternion {
+	w: number;
+	x: number;
+	y: number;
+	z: number;
+}
+
+/** One ray result within `RaycastPreview`. */
+export interface RaycastHitView {
+	anchor: Guid;
+	cellId?: Guid | null;
+	distance?: number | null;
+	hit: boolean;
+	normal?: Vector3 | null;
+	point?: Vector3 | null;
+	uncovered: boolean;
+}
+
+/** Result of `ApiPreviewRequest::Raycast`. */
+export interface RaycastPreview {
+	results: RaycastHitView[];
+}
+
+/** One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`). */
+export interface RaycastSpec {
+	/** Start position; defaults to the local player's position + 1.5m eye height when omitted. */
+	from?: WorldPosition | null;
+	/** End target position in world coordinates. */
+	to: WorldPosition;
+}
+
+/** Built-in travel actions; spell casting and privileged map teleport are separate behaviors. */
+export type RecallDestination = "lifestone" | "marketplace" | "house" | "allegiance-housing" | "allegiance-hometown" | "pk-arena" | "pk-lite-arena";
+
+/** Carried item consumed or removed from inventory during a `use-item` command. */
+export interface RemovedInventoryItemView {
+	container: Guid;
+	guid: Guid;
+	name: string;
+	previousStackCount?: number | null;
+	wcid?: number | null;
+}
+
+/** Elemental or physical damage resistance stat affected by enchantments. */
+export type ResistanceStat = "slash" | "pierce" | "bludgeon" | "fire" | "cold" | "acid" | "electric" | "nether";
+
+export interface Resistances {
+	acid: number;
+	bludgeon: number;
+	cold: number;
+	electric: number;
+	fire: number;
+	nether: number;
+	pierce: number;
+	slash: number;
+}
+
+/** One record retained exactly once even if several affected-stat groups refer to it. */
+export interface ResolvedEnchantment {
+	key: EnchantmentKey;
+	kind: EnchantmentKind;
+	powerLevel: number;
+	remainingSeconds?: number | null;
+	spellCategory: number;
+	statModKey: number;
+	statModType: number;
+	statModValue: number;
+}
+
+/** Reusable semantic snapshot; frontends choose filters and display order. */
+export interface ResolvedEnchantments {
+	/** Unique item reuse groups, separate from ordinary spell presentation and stacking. */
+	cooldowns: GroupCooldown[];
+	groups: EnchantmentLayerGroup[];
+	instances: ResolvedEnchantment[];
+}
+
+export type RestPostureSpec = "standing" | "crouching" | "sitting" | "lying";
+
+/** Result of `ApiPreviewRequest::Salvage`. */
+export type SalvagePreview = {
+	bags: SalvagePreviewBagView[];
+	kind: "ready";
+	tool: Guid;
+} | {
+	items: Guid[];
+	kind: "pending-details";
+	tool: Guid;
+} | {
+	kind: "rejected";
+	reason: string;
+};
+
+/** One estimated salvage bag produced by `ApiPreviewRequest::Salvage`. */
+export interface SalvagePreviewBagView {
+	materialType: string;
+	units: number;
+	workmanship: number;
+}
+
+/** Typed dispatch outcome emitted by `ApiEvent::SalvageSubmitted`. */
+export type SalvageSubmitOutcomeView = {
+	kind: "rejected";
+	reason: string;
+} | {
+	evaluation: SalvagePreview;
+	kind: "changed";
+} | {
+	kind: "dispatched";
+};
+
+export interface SchemaNamePath {
+	/** OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`). */
+	name: string;
+}
+
+export interface ScreenshotQuery {
+	/** Maximum image width in pixels (`64..=2560`, default `960`; aspect ratio preserved). */
+	maxWidth?: number;
+	/** JPEG quality in `[0.1, 1.0]` (default `0.8`). */
+	quality?: number;
+}
+
+/** Currently selected entity in the frontend UI (`GET /v1/selection`). */
+export interface SelectionView {
+	/** Selected entity GUID in decimal, or `null` when nothing is selected. */
+	guid?: Guid | null;
+}
+
+/** Current local-player vitals, pose, combat stance, busy state, and economy summary. */
+export interface SelfView {
+	/** Whether the local player's physical body is currently airborne. */
+	airborne: boolean;
+	/** Last server-authoritative player position (`Entity::position`). */
+	authoritativePosition?: WorldPosition | null;
+	burden?: number | null;
+	busy?: BusyOperationKind | null;
+	combatMode: string;
+	confirmation?: ConfirmationView | null;
+	guid: Guid;
+	heading?: number | null;
+	health: number;
+	healthMax: number;
+	/** Active queued or in-flight targeted jump, if any. */
+	jump?: TargetedJumpStatus | null;
+	mana: number;
+	manaMax: number;
+	name?: string | null;
+	navigation?: LocalSteeringStatus | null;
+	/** Outdoor AC map coordinates when outdoors; `null` indoors or when position is unavailable. */
+	outdoorCoords?: OutdoorCoordsView | null;
+	/** Local simulated runtime pose (falls back to server-authoritative pose when absent). */
+	position?: WorldPosition | null;
+	pyreals?: number | null;
+	serverTime?: number | null;
+	spellCastTarget?: Guid | null;
+	stamina: number;
+	staminaMax: number;
+}
+
+/** Nonzero augmentation or enlightenment bonus applied to a skill. */
+export interface SkillBonusContributionView {
+	source: SkillBonusSourceView;
+	value: number;
+}
+
+/** Source of a server-owned flat bonus on a skill. */
+export type SkillBonusSourceView = "allSkills" | "skilledMelee" | "skilledMissile" | "skilledMagic" | "enlightenment" | "jackOfAllTrades" | "specializedLuminance";
+
+/** Detailed formula, augmentation, vitae, and modifier breakdown for a skill. */
+export interface SkillBreakdownView {
+	baseBonuses: SkillBonusContributionView[];
+	currentBonuses: SkillBonusContributionView[];
+	finalization: StatFinalizationView;
+	formula: SkillFormulaBreakdownView;
+	modifiers: ModifierBreakdownView;
+	vitae: number;
+	wideAdditiveRounded: number;
+	wideModifiers: ModifierContributionView[];
+}
+
+/** Static skill metadata from `SkillTable`. */
+export interface SkillDefinitionView {
+	description: string;
+	id: number;
+	name: string;
+	specializedCost: number;
+	trainedCost: number;
+}
+
+/** Outcome of an authored skill formula evaluation. */
+export type SkillFormulaBreakdownView = {
+	formula: AttributeFormulaBreakdownView;
+	kind: "applied";
+} | {
+	kind: "no-formula";
+} | {
+	kind: "unusable";
+};
+
+/** Numeric skill stat record (`CharacterSkillView.stat`). */
+export interface SkillStatView {
+	base: number;
+	breakdown: SkillBreakdownView;
+	current: number;
+	init: number;
+	nextRankXp?: number | null;
+	ranks: number;
+	skillType: SkillType;
+	specializedCost: number;
+	spentXp: number;
+	trainedCost: number;
+	training: TrainingLevel;
+}
+
+export type SkillType = "Axe" | "Bow" | "Crossbow" | "Dagger" | "Mace" | "MeleeDefense" | "MissileDefense" | "Sling" | "Spear" | "Staff" | "Sword" | "ThrownWeapon" | "UnarmedCombat" | "ArcaneLore" | "MagicDefense" | "ManaConversion" | "Spellcraft" | "ItemTinkering" | "AssessPerson" | "Deception" | "Healing" | "Jump" | "Lockpick" | "Run" | "Awareness" | "ArmsAndArmorRepair" | "AssessCreature" | "WeaponTinkering" | "ArmorTinkering" | "MagicItemTinkering" | "CreatureEnchantment" | "ItemEnchantment" | "LifeMagic" | "WarMagic" | "Leadership" | "Loyalty" | "Fletching" | "Alchemy" | "Cooking" | "Salvaging" | "TwoHandedCombat" | "Gearcraft" | "VoidMagic" | "HeavyWeapons" | "LightWeapons" | "FinesseWeapons" | "MissileWeapons" | "Shield" | "DualWield" | "Recklessness" | "SneakAttack" | "DirtyFighting" | "Challenge" | "Summoning";
+
+/** Combined social state (`GET /v1/social`). */
+export interface SocialView {
+	allegiance: AllegianceView;
+	contracts?: ContractsSnapshot | null;
+	fellowship?: FellowshipView | null;
+	friends?: FriendView[] | null;
+	squelch?: SquelchView | null;
+}
+
+/** Caller intent for a spellbook cast; normal casting resolves spell semantics. */
+export type SpellCastAim = {
+	kind: "normal";
+	selection?: Guid | null;
+} | {
+	kind: "untargeted";
+};
+
+/** Live character prerequisites for casting an inspected spell right now. */
+export interface SpellCastReadinessView {
+	/** Whether a casting implement (`EquipMask::CASTER`) is currently equipped. */
+	hasCasterEquipped: boolean;
+	/** Whether the character is currently in `"magic"` combat mode. */
+	inMagicMode: boolean;
+	/** Whether the character knows this spell (`null` before spellbook login state arrives). */
+	known?: boolean | null;
+	/** Whether current mana is at least the spell's `baseMana` (`null` if spell metadata is absent). */
+	sufficientMana?: boolean | null;
+}
+
+/** Ordinary-cast targeting route for a spellbook spell. */
+export type SpellCastingRouteView = "self-target" | "untargeted" | "selected-target";
+
+/** Retail spell component categories used for the component buyer's category filter. */
+export type SpellComponentCategory = "scarab" | "herb" | "powder" | "potion" | "talisman" | "taper" | "pea";
+
+/** Static mapping from a formula component ID to the item template used for restocking. */
+export interface SpellComponentView {
+	/** Restocking category when the component has one. */
+	category?: SpellComponentCategory | null;
+	/** ID found in spell formula slots. */
+	componentId: number;
+	/** Name from the component table. */
+	name: string;
+	/** Absent for formula elements without an item template. */
+	wcid?: number | null;
+}
+
+export interface SpellComponentsQuery {
+	/** Case-insensitive substring match on component name. */
+	search?: string | null;
+}
+
+/** Static spell metadata from `SpellCatalog`. */
+export interface SpellDefinitionView {
+	baseMana: number;
+	baseRangeConstant: number;
+	baseRangeMod: number;
+	bitfield: number;
+	/** Decoded targeting route (`self-target`, `untargeted`, or `selected-target`). */
+	castingRoute: SpellCastingRouteView;
+	category: number;
+	/** Authored formula component IDs, independent of the current character. */
+	components: number[];
+	description: string;
+	duration?: number | null;
+	/** Character-specific formula, present when requested. */
+	effectiveComponents?: CharacterSpellFormulaView | null;
+	iconId: number;
+	id: number;
+	/** True when the spell is beneficial (buff/heal/etc.) rather than harmful. */
+	isBeneficial: boolean;
+	name: string;
+	power: number;
+	school: string;
+}
+
+/** Formula availability inside `SpellInspectionPreview::Ready`. */
+export type SpellFormulaPreview = {
+	kind: "pending";
+} | {
+	/** Ordered effective formula slots as component IDs, including trailing zeros. */
+	components: number[];
+	/** Resolved ingredients when a component catalog is available. */
+	ingredients?: SpellIngredientView[] | null;
+	kind: "ready";
+} | {
+	detail: string;
+	kind: "failed";
+};
+
+export interface SpellIdPath {
+	/** Decimal spell ID. */
+	id: number;
+}
+
+/** Optional character-dependent projection of a catalog spell. */
+export type SpellInclude = "effectiveComponents";
+
+/** One effective formula ingredient, grouped by formula component ID. */
+export interface SpellIngredientView {
+	/** ID shared with the raw slots and component catalog. */
+	componentId: number;
+	/** Absent when the component definition is unavailable. */
+	name?: string | null;
+	/** Number of occurrences in one cast of the spell. */
+	unitsPerCast: number;
+	/** Item template ID for `set-component-targets`, when the catalog maps one. */
+	wcid?: number | null;
+}
+
+/** Result of `ApiPreviewRequest::SpellInspection`. */
+export type SpellInspectionPreview = {
+	kind: "pending";
+} | {
+	kind: "missing";
+} | {
+	formula: SpellFormulaPreview;
+	kind: "ready";
+	rangeMetres: number;
+	readiness: SpellCastReadinessView;
+};
+
+export interface SpellQuery {
+	/** Include the active character's effective ingredients. */
+	include?: SpellInclude | null;
+}
+
+/** Known spells and active cast target (`GET /v1/self/spells`). */
+export interface SpellbookView {
+	/** Current target GUID of an in-progress spell cast, if any. */
+	castTarget?: Guid | null;
+	/** Spell IDs known by the local character, or `null` before character login completes. */
+	knownSpells?: number[] | null;
+}
+
+export interface SpellsQuery {
+	/** Comma-separated decimal spell IDs. */
+	ids?: string | null;
+	/** Include the active character's effective ingredients. */
+	include?: SpellInclude | null;
+	/** When `true`, returns only spells known by the local character. */
+	known?: boolean;
+	/** Case-insensitive substring match on magic school name. */
+	school?: string | null;
+	/** Case-insensitive substring match on spell name. */
+	search?: string | null;
+}
+
+/** Result of `ApiPreviewRequest::SphereSweep`. */
+export interface SphereSweepPreview {
+	anchor: Guid;
+	blocked: boolean;
+	fraction: number;
+	normal?: Vector3 | null;
+	point: Vector3;
+	uncovered: boolean;
+}
+
+/** One squelched character or account record (`SquelchView.characters`). */
+export interface SquelchCharacterView {
+	account: boolean;
+	coverage: string;
+	guid: Guid;
+	name: string;
+	removalScope?: string | null;
+}
+
+export type SquelchCommandSpec = {
+	kind: "add";
+	name: string;
+} | {
+	guid: Guid;
+	kind: "remove";
+};
+
+/** Global squelch filter summary (`SquelchView.globals`). */
+export interface SquelchGlobalView {
+	coverage: string;
+	name: string;
+}
+
+/** Squelch/ignore database summary (`SocialView.squelch`). */
+export interface SquelchView {
+	accounts: Record<string, Guid>;
+	characters: SquelchCharacterView[];
+	globals: SquelchGlobalView;
+}
+
+/** Rounding and floor step applied when computing an effective stat value. */
+export interface StatFinalizationView {
+	beforeRounding: number;
+	minimum: number;
+	result: number;
+	rounded: number;
+}
+
+/** Stat target currently awaiting an authoritative progression change (`CharacterSheetView.guardedTargets`). */
+export type StatTargetView = {
+	attribute: AttributeType;
+	kind: "attribute";
+} | {
+	kind: "vital";
+	vital: VitalType;
+} | {
+	kind: "skill";
+	skill: SkillType;
+};
+
+/** Terminal outcome emitted on `jump-finished` (for admitted jumps) or returned inline on pre-flight rejections (`correlation_id: None`, no event emitted). */
+export interface TargetedJumpFinished {
+	/** Core-minted correlation ID for admitted jumps (`None` for pre-flight rejections). */
+	correlationId?: number | null;
+	/** Whether touchdown was within support-sphere tolerance of the requested target. */
+	matchedTarget: boolean;
+	origin: ControlSource;
+	outcome: TargetedJumpOutcome;
+	/** Actual player position when the jump settled or was rejected. */
+	position?: WorldPosition | null;
+	/** Power actually committed (`None` if rejected before takeoff). */
+	power?: number | null;
+	/** Diagnostic predicted first-impact landing point when `outcome == RejectedUnreachable`. */
+	predictedLanding?: WorldPosition | null;
+	/** Structured reachability reason when `outcome == RejectedUnreachable`. */
+	unreachableReason?: TargetedJumpUnreachableReason | null;
+}
+
+/** Terminal outcome of an admitted or pre-flight-rejected targeted jump command. */
+export type TargetedJumpOutcome = "landed" | "rejected-unreachable" | "rejected-airborne" | "rejected-unsupported" | "rejected-overburdened" | "rejected-launch" | "interrupted-by-user" | "cancelled" | "superseded" | "teleported" | "timed-out";
+
+/** Active targeted jump snapshot exposed on `SelfView` while a jump is queued or in-flight. */
+export interface TargetedJumpStatus {
+	correlationId: number;
+	power: number;
+	target: WorldPosition;
+}
+
+/** Structured reason why a targeted jump preview or auto-solve could not reach its target. */
+export type TargetedJumpUnreachableReason = "airborne" | "out-of-range" | "insufficient-power" | "blocked" | "non-walkable-target" | "collision-unavailable" | "flight-horizon-exhausted" | "body-unavailable" | "invalid-target";
+
+/** A negotiation command captures its partner; additions and acceptance also capture the displayed offer. */
+export type TradeRequest = {
+	kind: "open";
+	partner: Guid;
+} | {
+	/** Whole sources selected by the frontend, deduplicated during admission. */
+	items: Guid[];
+	kind: "add";
+	/** Negotiation identity captured by the gesture. */
+	partner: Guid;
+	/** Exact displayed offer, checked before any additions are sent. */
+	revision: number;
+} | {
+	kind: "accept";
+	partner: Guid;
+	revision: number;
+} | {
+	kind: "withdraw";
+	partner: Guid;
+} | {
+	kind: "reset";
+	partner: Guid;
+} | {
+	kind: "close";
+	partner: Guid;
+};
+
+/** Active player-to-player trade negotiation state. */
+export interface TradeSessionView {
+	initiatorGuid: Guid;
+	partnerGuid: Guid;
+	partnerSide: TradeSideView;
+	/** Monotonic client revision required by `trade` `add` and `accept` actions. */
+	revision: number;
+	selfSide: TradeSideView;
+}
+
+/** One participant's side of an active player-to-player trade window. */
+export interface TradeSideView {
+	accepted: boolean;
+	guid: Guid;
+	items: Guid[];
+}
+
+/** Player-to-player trade snapshot (`GET /v1/trade` and `TradeUpdated` events). */
+export interface TradeView {
+	/** Offered item GUIDs still awaiting server acknowledgment. */
+	pendingItems: Guid[];
+	/** Active trade session, or `null` when no trade window is open. */
+	trade?: TradeSessionView | null;
+}
+
+export type TrainingLevel = "Unusable" | "Untrained" | "Trained" | "Specialized";
+
+export type Turn = "left" | "right";
+
+/** Local UI chat/log print styling (never transmitted to the game server). */
+export type UiPrintStyle = "info" | "warn" | "error" | "system" | "combat" | "magic" | "trade";
+
+export interface Vector3 {
+	x: number;
+	y: number;
+	z: number;
+}
+
+/** Projected balance of one currency affected by a vendor trade draft. */
+export interface VendorCurrencyQuoteView {
+	current: number;
+	name: string;
+	projected: number;
+	wcid: number;
+}
+
+/** Complete price and affordability breakdown for a valid vendor trade draft. */
+export interface VendorDraftQuoteView {
+	affordable: boolean;
+	buys: VendorLineQuoteView[];
+	currencies: VendorCurrencyQuoteView[];
+	sells: VendorLineQuoteView[];
+}
+
+/** User-selected restrictions for a component fill. */
+export interface VendorFillOptions {
+	/** Ceiling on the additional cost of this fill, in pyreals. */
+	budget?: number | null;
+	/** If set, fill only this retail category. */
+	category?: SpellComponentCategory | null;
+}
+
+/** Proposed additions and any remaining limits on the fill. */
+export interface VendorFillView {
+	/** The next component's purchase would have exceeded the additional budget. */
+	budgetReached: boolean;
+	/** Exact vendor-trade payload after adding available components. */
+	draft: VendorTradeSpec;
+	/** Unavailable quantities for evaluated targets. */
+	shortfalls: ComponentShortfall[];
+}
+
+/** Agent-friendly summary of one item stocked by an open vendor. */
+export interface VendorItemView {
+	category: string;
+	guid: Guid;
+	maxStackSize?: number | null;
+	name: string;
+	stackCount: number;
+	/** Quoted purchase price for 1 unit under the vendor's buy multiplier, when calculable. */
+	unitBuyPrice?: number | null;
+	/** Intrinsic per-unit value (pyreals or alternate currency base). */
+	value: number;
+	/** Remaining vendor supply (`None` means unlimited stock). */
+	vendorSupply?: number | null;
+	wcid: number;
+}
+
+/** Quoted single buy or sell line inside `VendorDraftQuoteView`. */
+export interface VendorLineQuoteView {
+	amount: number;
+	item: Guid;
+	mergeKey?: number | null;
+	total: number;
+}
+
+export interface VendorLineSpec {
+	amount: number;
+	item: Guid;
+}
+
+/** Evaluation verdict for `VendorPreviewView`. */
+export type VendorPreviewOutcomeView = {
+	fill?: VendorFillView | null;
+	kind: "ready";
+	quote: VendorDraftQuoteView;
+} | {
+	kind: "rejected";
+	reason: string;
+};
+
+/** Result of `ApiPreviewRequest::Vendor`. */
+export interface VendorPreviewView {
+	outcome: VendorPreviewOutcomeView;
+	sequence: number;
+	vendor: Guid;
+}
+
+/** Terminal phase verdict on `VendorTradeResultView`. */
+export type VendorTradeOutcomeView = {
+	kind: "completed";
+} | {
+	kind: "failed";
+	message: string;
+	phase: VendorTradePhaseView;
+};
+
+/** Phase at which a vendor trade failed. */
+export type VendorTradePhaseView = "selling" | "buying";
+
+/** Typed settlement result of `vendor-trade` / `ApiEvent::VendorTradeFinished`. */
+export interface VendorTradeResultView {
+	outcome: VendorTradeOutcomeView;
+	saleIssue?: string | null;
+	sequence: number;
+	sold: Guid[];
+	vendor: Guid;
+}
+
+export interface VendorTradeSpec {
+	buys?: VendorLineSpec[];
+	/** Owned item GUIDs to sell (whole stacks). */
+	sells?: Guid[];
+	vendor: Guid;
+}
+
+/** Inclusive per-unit value bounds accepted by a vendor when buying from the player. */
+export interface VendorValueLimitsView {
+	maximum?: number | null;
+	minimum?: number | null;
+}
+
+/** Open vendor inventory and pricing parameters (`GET /v1/vendor` and `VendorUpdated` events). */
+export interface VendorView {
+	alternateCurrencyAmount: number;
+	alternateCurrencyName: string;
+	alternateCurrencyWcid: number;
+	buyMultiplier: number;
+	items: VendorItemView[];
+	merchandiseItemTypes: number;
+	sellMultiplier: number;
+	valueLimits: VendorValueLimitsView;
+	vendorGuid: Guid;
+}
+
+/** Detailed formula and modifier breakdown for a vital. */
+export interface VitalBreakdownView {
+	finalization: StatFinalizationView;
+	formula?: AttributeFormulaBreakdownView | null;
+	modifiers: ModifierBreakdownView;
+}
+
+export type VitalType = "Health" | "Stamina" | "Mana";
+
+/** Optional waiting behavior for `POST /v1/command` and WS `command` frames. Commands with async runtime/server settlement under `until = "settled"` are `select-character`, `logout`, `set-combat-mode`, `inventory`, `auto-merge-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon admission (`outcome: null`). */
+export interface WaitPolicy {
+	/** Timeout in milliseconds when `until = "settled"` (default `10_000`, capped at `30_000`). */
+	timeoutMs?: number;
+	until?: WaitUntil;
+}
+
+export type WaitUntil = "accepted" | "settled";
+
+/** Active outdoor navigation waypoint in the frontend HUD (`GET /v1/hud/waypoint`, h3d only). */
+export interface WaypointView {
+	/** Active outdoor waypoint, or `null` when no waypoint is set. */
+	waypoint?: HudWaypointView | null;
+}
+
+/** Decoded weapon combat stats (`EntityDetail.weaponProfile`). */
+export interface WeaponProfileView {
+	damage: number;
+	damageMod: number;
+	/** Raw `DamageType` bitmask from the server weapon profile. */
+	damageType: number;
+	/** Decoded kebab-case `DamageType` flag names (e.g. `["fire"]`, `["slash", "pierce"]`, `["base"]`). */
+	damageTypes: string[];
+	damageVariance: number;
+	maxVelocity: number;
+	maxVelocityEstimated: number;
+	weaponLength: number;
+	weaponOffense: number;
+	/** Numeric `SkillType` ID from the server weapon profile. */
+	weaponSkill: number;
+	/** Decoded `SkillType` variant name matching `/v1/self/sheet` and appraisal (e.g. `"LightWeapons"`, `"MissileWeapons"`). */
+	weaponSkillName?: string | null;
+	weaponTime: number;
+}
+
+export interface WorldCellsQuery {
+	/** Optional decimal landblock or EnvCell GUID; defaults to the player's current landblock. */
+	landblock?: number | null;
+}
+
+/** Resident indoor cell-portal graph for a landblock (`GET /v1/world/cells`). */
+export interface WorldCellsView {
+	/** All resident indoor cells in `landblockId` with their doorway portal connections. */
+	cells: CellTopologyView[];
+	/** Local player's current indoor EnvCell GUID, or `null` when outdoors or in another landblock. */
+	currentCellId?: Guid | null;
+	/** True when the local player is currently outdoors. */
+	isOutdoor: boolean;
+	/** Normalized landblock owner GUID (`(id & 0xFFFF_0000) | 0xFFFF`). */
+	landblockId: Guid;
+}
+
+export interface WorldPosition {
+	coords: Vector3;
+	landblockId: Guid;
+	rotation?: Quaternion;
+}
+
+/** Client-to-server WebSocket message (`WS /v1/ws`). */
+export type WsClientFrame = {
+	id: number;
+	kind: "query";
+	query: ApiQuery;
+} | {
+	id: number;
+	kind: "preview";
+	preview: ApiPreviewRequest;
+} | {
+	command: ApiCommand;
+	id: number;
+	kind: "command";
+	wait?: WaitPolicy;
+} | {
+	id: number;
+	/** Optional live throttled motion feed rate in Hz (1..=15); never stored in the ring buffer. */
+	includeMotionHz?: number | null;
+	kind: "subscribe";
+	/** Optional starting sequence cursor for catch-up replay from the ring buffer. */
+	since?: number | null;
+	/** Empty subscribes to all semantic topics. */
+	topics?: ApiEventTopic[];
+};
+
+/** Server-to-client WebSocket message (`WS /v1/ws`). */
+export type WsServerFrame = {
+	id: number;
+	kind: "response";
+	result: unknown;
+} | {
+	error: ApiError;
+	id: number;
+	kind: "error";
+} | {
+	envelope: ApiEventEnvelope;
+	kind: "event";
+} | {
+	kind: "motion";
+	motion: MotionEventFrame;
+};

@@ -5,7 +5,7 @@ use holtburger_common::properties::{PropertyInt, PropertyInt64, PropertyString};
 use holtburger_world::WorldState;
 use holtburger_world::progression::StatTarget;
 use holtburger_world::stats::{Attribute, CharacterLevelInfo, Resistances, Skill, Vital};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One skill and its authored descriptive content.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -18,7 +18,8 @@ pub struct ClientCharacterSkill {
 }
 
 /// One earned title with optional localized content; unknown IDs remain selectable.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ClientCharacterTitle {
     /// Server-reported title identity.
     pub id: u32,
@@ -27,7 +28,8 @@ pub struct ClientCharacterTitle {
 }
 
 /// Complete title-selection facts, absent until the initial registry is received.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCharacterTitleSelection {
     /// Current server selection or optimistic selection; zero denotes none.

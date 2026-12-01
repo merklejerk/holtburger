@@ -27,6 +27,7 @@ const PREFERRED_SELF_AURAS: [u16; 6] = [4395, 4400, 4405, 4414, 4417, 4418];
 
 /// Identity used by update and removal packets; layer is not stacking priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EnchantmentKey {
     pub spell_id: u16,
@@ -265,6 +266,7 @@ impl EnchantmentObservation {
 
 /// Elemental or physical damage resistance stat affected by enchantments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum ResistanceStat {
     Slash,
@@ -321,6 +323,7 @@ impl ResistanceStat {
 
 /// The direct stat/property heading affected by a modifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", content = "key", rename_all = "camelCase")]
 pub enum AffectedStat {
     Attribute(u32),
@@ -338,6 +341,7 @@ pub enum AffectedStat {
 
 /// Server resolves additive and multiplicative modifiers in separate query contexts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum EnchantmentOperation {
     Additive,
@@ -348,6 +352,7 @@ pub enum EnchantmentOperation {
 /// Independent server query that contributes beneath an affected-stat heading.
 /// Attack/defense-wide skill effects are added after the ordinary skill query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum EnchantmentChannel {
     Ordinary,
@@ -356,7 +361,8 @@ pub enum EnchantmentChannel {
 }
 
 /// Classification of an ordinary effect; item group cooldowns have their own contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum EnchantmentKind {
     Beneficial,
@@ -381,7 +387,8 @@ impl EnchantmentKind {
 }
 
 /// One record retained exactly once even if several affected-stat groups refer to it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedEnchantment {
     pub key: EnchantmentKey,
@@ -395,7 +402,8 @@ pub struct ResolvedEnchantment {
 }
 
 /// One independently effective category in one affected-stat/operation context.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct EnchantmentLayerGroup {
     pub affected_stat: AffectedStat,
@@ -410,7 +418,8 @@ pub struct EnchantmentLayerGroup {
 }
 
 /// Reusable semantic snapshot; frontends choose filters and display order.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedEnchantments {
     pub instances: Vec<ResolvedEnchantment>,

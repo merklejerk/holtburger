@@ -7,7 +7,7 @@ use holtburger_dat::file_type::ContractPosition;
 use holtburger_protocol::messages::contracts::{
     ContractStage, ContractTracker, ContractTrackerTable, ContractTrackerUpdate,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -108,7 +108,8 @@ impl ContractsState {
 }
 
 /// Shared quest state, with counter text and repeat semantics already interpreted.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ContractStatus {
     /// The quest is available; this does not imply completion history.
@@ -129,7 +130,8 @@ pub enum ContractStatus {
 }
 
 /// Deadline semantics independent of completion/status.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ContractDeadline {
     /// The deadline is no longer running; this does not complete the quest.
@@ -143,7 +145,8 @@ pub enum ContractDeadline {
 }
 
 /// Destination classification with retail journal labels and lossless outdoor placement.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ContractLocation {
     /// No authored cell was supplied.
@@ -194,7 +197,8 @@ impl ContractLocation {
 }
 
 /// Authored role of the selected contact, rather than an inferred quest objective.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum ContractContactRole {
     /// Contact from the starting fields.
@@ -204,7 +208,8 @@ pub enum ContractContactRole {
 }
 
 /// Selected contact and destination kept together.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ContractContact {
     /// Starting/ending authored role.
     pub role: ContractContactRole,
@@ -215,7 +220,8 @@ pub struct ContractContact {
 }
 
 /// Resolved journal facts or an explicit content lookup failure for one identity.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ContractRow {
     /// Static definition and tracker successfully joined.
@@ -243,7 +249,8 @@ pub enum ContractRow {
 }
 
 /// One coherent shared read model, sampled without periodic core publication.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ContractsSnapshot {
     /// Every retained identity, including unresolved content.
     pub rows: Vec<ContractRow>,

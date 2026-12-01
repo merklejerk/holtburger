@@ -32,13 +32,14 @@ use crate::hooks::{
     StaticReferenceCatalogs,
 };
 use crate::server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
+use crate::sheet_views::{CharacterSheetView, EnchantmentsView};
 use crate::types::{
     ApiEventTopic, ApiInfo, ApiPreviewRequest, ApiPreviewResponse, CharacterOptionsView,
     CombatView, CommandRequest, CommandResponse, DeathLocationsView, EntityDetail, EntityFilter,
-    EntitySummary, EquipmentView, EventsPage, InventoryView, LIVE_API_VERSION, SelectionView,
-    SelfView, SkillDefinitionView, SocialView, SpellComponentView, SpellDefinitionView,
-    SpellInclude, SpellListFilter, SpellbookView, TradeView, VendorView, WaypointView,
-    WorldCellsView, WsClientFrame, WsServerFrame,
+    EntitySummary, EquipmentView, EventsPage, InventoryView, LIVE_API_VERSION, LifecyclePhase,
+    SelectionView, SelfView, SkillDefinitionView, SocialView, SpellComponentView,
+    SpellDefinitionView, SpellInclude, SpellListFilter, SpellbookView, TradeView, VendorView,
+    WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -159,7 +160,7 @@ pub async fn attach_server(
             world: None,
             account: String::new(),
             character: None,
-            lifecycle: "connecting".into(),
+            lifecycle: LifecyclePhase::Connecting,
             started_at_ms: 0,
         };
         Some(DiscoveryFile::create(&dir, record)?)
@@ -366,6 +367,20 @@ fn build_api_router() -> ApiRouter<ServerState> {
             }),
         )
         .route("/v1/openapi.json", axum::routing::get(get_openapi))
+        .api_route(
+            "/v1/schemas",
+            get_with(get_schema_names, |op| {
+                op.summary("List OpenAPI component schema names")
+                    .description("Returns the sorted list of schema names available under `GET /v1/schema/{name}`.")
+            }),
+        )
+        .api_route(
+            "/v1/schema/{name}",
+            get_with(get_schema_by_name, |op| {
+                op.summary("Get one OpenAPI component schema by name")
+                    .description("Returns the single JSON Schema definition from `components.schemas[name]` (case-insensitive fallback) without downloading the full OpenAPI document.")
+            }),
+        )
         .api_route(
             "/v1/events",
             get_with(get_events, |op| {
@@ -719,7 +734,7 @@ async fn get_agent_guide(State(state): State<ServerState>) -> impl IntoResponse 
                  - **Capabilities**: {}\n\
                  - **Entrypoints**: `GET /v1/info` (live status), `GET /v1/openapi.json` (OpenAPI 3.1 contract), `WS /v1/ws` (multiplexed commands + events)\n\n",
                 info.client,
-                info.lifecycle.phase_label(),
+                info.lifecycle,
                 info.automation_paused,
                 info.latest_event_seq,
                 identity,
@@ -740,8 +755,54 @@ async fn get_agent_guide(State(state): State<ServerState>) -> impl IntoResponse 
     )
 }
 
+/// Returns the sorted list of component schema names defined in `api`.
+pub fn list_openapi_schema_names(api: &OpenApi) -> Vec<String> {
+    let mut names: Vec<String> = api
+        .components
+        .as_ref()
+        .map(|components| components.schemas.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Looks up one canonicalized component schema from `api` by exact name (with case-insensitive fallback).
+pub fn lookup_openapi_schema(api: &OpenApi, name: &str) -> Option<(String, Value)> {
+    let schemas = &api.components.as_ref()?.schemas;
+    let (canonical_name, schema) = schemas.get_key_value(name).or_else(|| {
+        schemas
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+    })?;
+    let value = canonicalize_json_value(serde_json::to_value(schema).ok()?);
+    Some((canonical_name.clone(), value))
+}
+
 async fn get_openapi(State(state): State<ServerState>) -> Json<OpenApi> {
     Json((*state.openapi).clone())
+}
+
+async fn get_schema_names(State(state): State<ServerState>) -> HttpResult<Vec<String>> {
+    Ok(Json(list_openapi_schema_names(&state.openapi)))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SchemaNamePath {
+    /// OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`).
+    name: String,
+}
+
+async fn get_schema_by_name(
+    State(state): State<ServerState>,
+    AxumPath(path): AxumPath<SchemaNamePath>,
+) -> HttpResult<Value> {
+    let (_, schema) = lookup_openapi_schema(&state.openapi, &path.name).ok_or_else(|| {
+        ApiJsonError(ApiError::not_found(format!(
+            "schema '{}' not found; see GET /v1/schemas for available schema names",
+            path.name
+        )))
+    })?;
+    Ok(Json(schema))
 }
 
 async fn get_ws(ws: WebSocketUpgrade, State(state): State<ServerState>) -> Response {
@@ -824,11 +885,15 @@ async fn get_self(State(state): State<ServerState>) -> HttpResult<SelfView> {
     Ok(Json(state.engine.self_state().await?))
 }
 
-async fn get_self_sheet(State(state): State<ServerState>) -> HttpResult<Option<Value>> {
+async fn get_self_sheet(
+    State(state): State<ServerState>,
+) -> HttpResult<Option<CharacterSheetView>> {
     Ok(Json(state.engine.character_sheet().await?))
 }
 
-async fn get_self_enchantments(State(state): State<ServerState>) -> HttpResult<Option<Value>> {
+async fn get_self_enchantments(
+    State(state): State<ServerState>,
+) -> HttpResult<Option<EnchantmentsView>> {
     Ok(Json(state.engine.enchantments().await?))
 }
 

@@ -556,8 +556,10 @@ async fn spell_browsing_resolves_effective_ingredients_for_target_edits() {
         .json()
         .await
         .unwrap();
+    assert_eq!(inspection["kind"], "spell-inspection");
+    assert_eq!(inspection["outcome"]["kind"], "ready");
     assert_eq!(
-        inspection["formula"]["ingredients"],
+        inspection["outcome"]["formula"]["ingredients"],
         effective["ingredients"]
     );
     let components = get("/v1/content/spell-components?search=taper").await;
@@ -964,9 +966,12 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
 
     // Anti-drift check: every concrete `/v1/...` path and `components.schemas.<Name>` mentioned in
     // GET / exists in OpenAPI.
-    for raw in guide_body
-        .split(|c: char| !matches!(c, 'a'..='z' | 'A'..='Z' | '0'..='9' | '/' | '-' | '_' | '.'))
-    {
+    for raw in guide_body.split(|c: char| {
+        !matches!(
+            c,
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '/' | '-' | '_' | '.' | '{' | '}'
+        )
+    }) {
         let token = raw.trim_end_matches('.');
         if let Some(rest) = token.strip_prefix("/v1/")
             && !rest.is_empty()
@@ -2868,6 +2873,241 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
         } if err == "YoureTooBusy" && msg == "You're too busy!"
     )));
 
+    let _ = shutdown_tx.send(());
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
+    use holtburger_common::position::WorldPosition;
+    use holtburger_common::properties::{
+        ObjectDescriptionFlag, PhysicsState, PropertyFloat, PropertyInt,
+        WorldObjectPropertyAccessorsMut as _,
+    };
+    use holtburger_core::client::types::{BusyOperationKind, BusyOperationResult};
+    use holtburger_live_api::hooks::HudToastLevel;
+    use holtburger_live_api::types::{CommandOutcome, LifecyclePhase};
+    use holtburger_protocol::errors::WeenieError;
+    use holtburger_world::entity::Entity;
+    use holtburger_world::{EntityPhysicsRuntimeState, resolve_effective_entity_physics_state};
+
+    let mut client = ClientRuntime::synthetic_in_world("acct", Some("TestWorld".into()));
+    let player_guid = Guid(0x5000_0001);
+    let tall_lich_guid = Guid(0x8000_0701);
+    let closed_door_guid = Guid(0x8000_0702);
+    let open_door_guid = Guid(0x8000_0703);
+    let corpse_guid = Guid(0x8000_0704);
+    let pos = WorldPosition {
+        landblock_id: Guid(0x7211_0001),
+        coords: holtburger_common::Vector3::new(10.0, 10.0, 100.0),
+        rotation: holtburger_common::Quaternion::identity(),
+    };
+    {
+        let world = client.world_mut();
+        world.player.guid = player_guid;
+        world
+            .entities
+            .insert(Entity::new(player_guid, "Hero".into(), pos));
+
+        let mut tall_lich = Entity::new(tall_lich_guid, "Lich".into(), pos);
+        tall_lich
+            .properties
+            .set_float_prop(PropertyFloat::DefaultScale, 1.1);
+        world.entities.insert(tall_lich);
+
+        let mut closed_door = Entity::new(closed_door_guid, "Iron Door".into(), pos);
+        closed_door.flags = ObjectDescriptionFlag::DOOR;
+        closed_door.physics = EntityPhysicsRuntimeState::reconciled(
+            resolve_effective_entity_physics_state(PhysicsState::empty()),
+        );
+        world.entities.insert(closed_door);
+
+        let mut open_door = Entity::new(open_door_guid, "Open Door".into(), pos);
+        open_door.flags = ObjectDescriptionFlag::DOOR;
+        open_door.physics = EntityPhysicsRuntimeState::reconciled(
+            resolve_effective_entity_physics_state(PhysicsState::ETHEREAL),
+        );
+        world.entities.insert(open_door);
+
+        let mut corpse = Entity::new(corpse_guid, "Corpse of High Acolyte".into(), pos);
+        corpse.flags = ObjectDescriptionFlag::CORPSE;
+        corpse
+            .properties
+            .set_int_prop(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(corpse);
+    }
+
+    let handle = client.create_handle();
+    let event_tx = client.view_event_sender();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let task = tokio::spawn(client.run_synthetic(shutdown_rx));
+
+    let hud = Arc::new(TestHudHook::default());
+    let server = start_server(
+        handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: None,
+            hud: Some(hud.clone()),
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let base = server.base_url();
+
+    // 1. Unified lifecycle string on /v1/info alongside detailed lifecycleDetail.
+    let info: holtburger_live_api::ApiInfo = http
+        .get(format!("{base}/v1/info"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info.lifecycle, LifecyclePhase::InWorld);
+    assert_eq!(
+        info.lifecycle_detail,
+        holtburger_live_api::LifecyclePhaseView::InWorld
+    );
+
+    // 2. Single-schema inspection endpoints (`GET /v1/schemas` and `GET /v1/schema/{name}`).
+    let schema_names: Vec<String> = http
+        .get(format!("{base}/v1/schemas"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(schema_names.contains(&"CharacterSheetView".to_string()));
+    assert!(schema_names.contains(&"ResolvedEnchantments".to_string()));
+    assert!(schema_names.contains(&"ContractsSnapshot".to_string()));
+    assert!(schema_names.contains(&"ApiPreviewResponse".to_string()));
+
+    let sheet_schema: Value = http
+        .get(format!("{base}/v1/schema/charactersheetview"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(sheet_schema["properties"]["skills"].is_object());
+
+    let missing_schema = http
+        .get(format!("{base}/v1/schema/DoesNotExist"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_schema.status(), StatusCode::NOT_FOUND);
+
+    // 3. `GET /v1/entities?includeFacts=true` populates facts inline, exposes non-default scale,
+    // and derives pre-appraisal door `isOpen` from `!blocksMovement`.
+    let entities: Vec<holtburger_live_api::EntitySummary> = http
+        .get(format!("{base}/v1/entities?includeFacts=true"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lich = entities
+        .iter()
+        .find(|e| e.guid == tall_lich_guid)
+        .expect("tall lich present");
+    assert!((lich.scale.expect("non-default scale exposed") - 1.1).abs() < 1e-4);
+    assert!(lich.facts.is_some());
+
+    let closed_door = entities
+        .iter()
+        .find(|e| e.guid == closed_door_guid)
+        .expect("closed door present");
+    assert_eq!(closed_door.scale, None);
+    let closed_facts = closed_door.facts.as_ref().expect("inline door facts");
+    assert!(closed_facts.blocks_movement);
+    assert_eq!(closed_facts.is_open, Some(false));
+
+    let open_door = entities
+        .iter()
+        .find(|e| e.guid == open_door_guid)
+        .expect("open door present");
+    let open_facts = open_door.facts.as_ref().expect("inline open door facts");
+    assert!(!open_facts.blocks_movement);
+    assert_eq!(open_facts.is_open, Some(true));
+
+    // 4. `hud-toast` with optional `cue` dispatches both toast and audio cue in one command.
+    let toast_resp = server
+        .engine()
+        .execute(
+            ApiCommand::HudToast {
+                request: HudToastRequest {
+                    message: "Vault unlocked!".into(),
+                    level: HudToastLevel::Success,
+                    cue: Some(HudAudioCue::Success),
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .unwrap();
+    assert!(toast_resp.accepted);
+    assert_eq!(hud.toasts.lock().unwrap().len(), 1);
+    assert_eq!(*hud.cues.lock().unwrap(), vec![HudAudioCue::Success]);
+
+    // 5. `use-entity` on a closed corpse refused by the server settles with `succeeded: false`,
+    // `openedContainer: false`, and the server refusal message.
+    let engine = server.engine().clone();
+    let use_task = tokio::spawn(async move {
+        engine
+            .execute(
+                ApiCommand::UseEntity {
+                    guid: corpse_guid,
+                    unrestricted: true,
+                },
+                WaitPolicy {
+                    until: WaitUntil::Settled,
+                    timeout_ms: 2_000,
+                },
+            )
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = event_tx.send(ClientViewEvent::TransientString {
+        message: "You do not yet have the right to loot the Corpse of High Acolyte.".into(),
+    });
+    let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+        operation: BusyOperationKind::Use,
+        result: BusyOperationResult::Completed {
+            error: WeenieError::None,
+            parameter: None,
+        },
+    });
+    let use_resp = use_task.await.unwrap().unwrap();
+    assert!(use_resp.settled);
+    let Some(CommandOutcome::Busy(busy)) = use_resp.outcome else {
+        panic!("expected Busy outcome, got {:?}", use_resp.outcome);
+    };
+    assert!(!busy.succeeded);
+    assert_eq!(busy.opened_container, Some(false));
+    assert_eq!(
+        busy.error.as_deref(),
+        Some("You do not yet have the right to loot the Corpse of High Acolyte.")
+    );
+
+    drop(server);
     let _ = shutdown_tx.send(());
     let _ = task.await;
 }

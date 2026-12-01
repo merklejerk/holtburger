@@ -1973,6 +1973,7 @@ dependencies = [
  "holtburger-protocol",
  "log",
  "parry3d",
+ "schemars",
  "serde",
  "strum 0.28.0",
  "strum_macros 0.28.0",

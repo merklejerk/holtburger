@@ -1,12 +1,14 @@
 //! Transport-free Live API engine shared by REST, WebSocket, and in-process V8 scripting.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use holtburger_common::Guid;
-use holtburger_common::properties::{EquipMask, WorldObjectExt as _};
+use holtburger_common::properties::{
+    EquipMask, PropertyFloat, WorldObjectExt as _, WorldObjectPropertyAccessors as _,
+};
+use holtburger_common::{Guid, Vector3};
 use holtburger_content::spells::SpellComponentCatalog;
 use holtburger_core::client::appraisal::AppraisalOutputDemand;
 use holtburger_core::client::container_auto_merge::AutoMergePolicy;
@@ -51,10 +53,11 @@ use crate::event_log::{
     project_vendor_preview_result,
 };
 use crate::hooks::{
-    ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudScreenshotRequest,
-    HudScreenshotResponse, HudWaypointView, StaticReferenceCatalogs, validate_marker_namespace,
-    validate_markers_request,
+    ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudPlayCueRequest,
+    HudScreenshotRequest, HudScreenshotResponse, HudWaypointView, StaticReferenceCatalogs,
+    validate_marker_namespace, validate_markers_request,
 };
+use crate::sheet_views::{CharacterSheetView, EnchantmentsView, project_character_sheet};
 use crate::types::{
     AllegianceCommandSpec, AllegianceMemberView, AllegianceProfileView, AllegianceView, ApiCommand,
     ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest, ApiPreviewResponse,
@@ -66,22 +69,22 @@ use crate::types::{
     EntitySummary, EquipmentView, EquippedItemView, EventsPage, FellowshipCommandSpec,
     FellowshipMemberView, FellowshipView, FriendView, FriendsCommandSpec, InventoryItemDeltaView,
     InventoryItemView, InventoryOutcome, InventoryView, ItemUseCapabilityView, ItemUseOutcome,
-    ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION, LifecycleOutcome, LifecyclePhaseView,
-    LockToolView, MAX_DRIVE_PULSE_MS, MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview,
-    OutdoorCoordsView, ProjectileSupplyView, RaycastHitView, RaycastPreview, RaycastSpec,
-    RemovedInventoryItemView, RestPostureSpec, SelectionView, SelfView, SkillDefinitionView,
-    SocialView, SpellCastReadinessView, SpellCastingRouteView, SpellComponentView,
-    SpellDefinitionView, SpellFormulaPreview, SpellInclude, SpellIngredientView,
-    SpellInspectionPreview, SpellListFilter, SpellbookView, SphereSweepPreview,
-    SquelchCharacterView, SquelchCommandSpec, SquelchGlobalView, SquelchView, TradeView,
-    VendorView, WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView,
+    ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION, LifecycleOutcome, LifecyclePhase,
+    LifecyclePhaseView, LockToolView, MAX_DRIVE_PULSE_MS, MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS,
+    OutdoorCoordsPreview, OutdoorCoordsView, ProjectileSupplyView, RaycastHitView, RaycastPreview,
+    RaycastSpec, RemovedInventoryItemView, RestPostureSpec, SelectionView, SelfView,
+    SkillDefinitionView, SocialView, SpellCastReadinessView, SpellCastingRouteView,
+    SpellComponentView, SpellDefinitionView, SpellFormulaPreview, SpellInclude,
+    SpellIngredientView, SpellInspectionPreview, SpellListFilter, SpellbookView,
+    SphereSweepPreview, SquelchCharacterView, SquelchCommandSpec, SquelchGlobalView, SquelchView,
+    TradeView, VendorView, WaitPolicy, WaitUntil, WaypointView, WeaponProfileView, WorldCellsView,
     to_camel_json,
 };
 
 /// Live metadata snapshot pushed whenever lifecycle, world, or character changes (e.g., for discovery).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveryMetadataSnapshot {
-    pub lifecycle: String,
+    pub lifecycle: LifecyclePhase,
     pub world: Option<String>,
     pub account: String,
     pub character: Option<String>,
@@ -126,7 +129,7 @@ pub(crate) fn snapshot_discovery_metadata(
     ctx: &holtburger_core::client::control::ClientReadContext<'_>,
 ) -> DiscoveryMetadataSnapshot {
     DiscoveryMetadataSnapshot {
-        lifecycle: project_lifecycle(&ctx.lifecycle()).phase_label().into(),
+        lifecycle: project_lifecycle(&ctx.lifecycle()).phase(),
         world: ctx.world_name().map(str::to_string),
         account: ctx.account_name().to_string(),
         character: ctx.world().player_entity().map(|e| e.name().to_string()),
@@ -300,11 +303,13 @@ impl LiveApiEngine {
                     .world()
                     .player_entity()
                     .map(|entity| entity.name().to_string());
+                let lifecycle_detail = project_lifecycle(&ctx.lifecycle());
                 ApiInfo {
                     api_version: LIVE_API_VERSION.into(),
                     client,
                     capabilities,
-                    lifecycle: project_lifecycle(&ctx.lifecycle()),
+                    lifecycle: lifecycle_detail.phase(),
+                    lifecycle_detail,
                     world_generation: ctx.world_generation(),
                     world_name: ctx.world_name().map(str::to_string),
                     account_name: ctx.account_name().to_string(),
@@ -380,18 +385,18 @@ impl LiveApiEngine {
             .map_err(|e| ApiError::runtime(e.to_string()))
     }
 
-    pub async fn character_sheet(&self) -> ApiResult<Option<Value>> {
+    pub async fn character_sheet(&self) -> ApiResult<Option<CharacterSheetView>> {
         self.inner
             .handle
-            .read(|ctx| ctx.character_sheet().and_then(to_camel_json))
+            .read(|ctx| ctx.character_sheet().map(project_character_sheet))
             .await
             .map_err(|e| ApiError::runtime(e.to_string()))
     }
 
-    pub async fn enchantments(&self) -> ApiResult<Option<Value>> {
+    pub async fn enchantments(&self) -> ApiResult<Option<EnchantmentsView>> {
         self.inner
             .handle
-            .read(|ctx| ctx.enchantments().and_then(to_camel_json))
+            .read(|ctx| ctx.enchantments())
             .await
             .map_err(|e| ApiError::runtime(e.to_string()))
     }
@@ -479,7 +484,7 @@ impl LiveApiEngine {
                 for entity in world.iter_visible_entities() {
                     let facts = world.client_entity_facts(entity.guid).ok().flatten();
                     let body_position = entity_body_pose(world, entity.guid);
-                    let summary =
+                    let mut summary =
                         build_entity_summary(entity, facts.as_ref(), self_pos, body_position);
                     if let Some(max_dist) = filter.max_distance
                         && summary.distance_to_self.is_none_or(|d| d > max_dist)
@@ -505,6 +510,9 @@ impl LiveApiEngine {
                         && summary.container != Some(container)
                     {
                         continue;
+                    }
+                    if filter.include_facts {
+                        summary.facts = facts.as_ref().map(|f| project_entity_facts(entity, f));
                     }
                     out.push(summary);
                 }
@@ -715,7 +723,7 @@ impl LiveApiEngine {
                 allegiance: project_allegiance(&ctx.allegiance()),
                 friends: ctx.world().friends.as_ref().map(project_friends),
                 squelch: ctx.world().squelch.as_ref().map(project_squelch),
-                contracts: ctx.contracts().and_then(to_camel_json),
+                contracts: ctx.contracts(),
             })
             .await
             .map_err(|e| ApiError::runtime(e.to_string()))
@@ -776,32 +784,16 @@ impl LiveApiEngine {
                     (c.0 & 0xffff) >= 0x0100
                         && (c.0 & 0xffff_0000) == (normalized_owner.0 & 0xffff_0000)
                 });
-                let cells = scene
-                    .resident_cell_topology(normalized_owner)
-                    .ok_or_else(|| {
-                        ApiError::not_found(format!(
-                            "landblock {} is not currently resident in the collision scene",
-                            normalized_owner.0
-                        ))
-                    })?
-                    .into_iter()
-                    .map(|cell| CellTopologyView {
-                        cell_id: cell.cell_id,
-                        origin: cell.origin,
-                        seen_outside: cell.seen_outside,
-                        visible_cells: cell.visible_cells,
-                        portals: cell
-                            .portals
-                            .into_iter()
-                            .map(|p| CellPortalView {
-                                other_cell_id: p.other_cell_id,
-                                is_outdoor: p.is_outdoor,
-                                center: p.center,
-                                vertices: p.vertices,
-                            })
-                            .collect(),
-                    })
-                    .collect();
+                let raw_cells =
+                    scene
+                        .resident_cell_topology(normalized_owner)
+                        .ok_or_else(|| {
+                            ApiError::not_found(format!(
+                                "landblock {} is not currently resident in the collision scene",
+                                normalized_owner.0
+                            ))
+                        })?;
+                let cells = project_cell_topology(raw_cells);
                 Ok(WorldCellsView {
                     landblock_id: normalized_owner,
                     current_cell_id,
@@ -996,9 +988,9 @@ impl LiveApiEngine {
                     .read(move |ctx| ctx.preview_salvage(selection, &items))
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))?;
-                Ok(ApiPreviewResponse::Salvage(project_salvage_evaluation(
-                    &eval,
-                )))
+                Ok(ApiPreviewResponse::Salvage {
+                    outcome: project_salvage_evaluation(&eval),
+                })
             }
             ApiPreviewRequest::Vendor { trade, fill } => {
                 let draft = VendorDraft::from(trade);
@@ -1072,8 +1064,8 @@ impl LiveApiEngine {
                     })
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))?;
-                Ok(ApiPreviewResponse::SpellInspection(
-                    project_spell_inspection(
+                Ok(ApiPreviewResponse::SpellInspection {
+                    outcome: project_spell_inspection(
                         outcome,
                         readiness,
                         self.inner
@@ -1081,7 +1073,7 @@ impl LiveApiEngine {
                             .as_ref()
                             .map(|catalogs| catalogs.spell_components.as_ref()),
                     ),
-                ))
+                })
             }
             ApiPreviewRequest::Raycast { rays } => {
                 if rays.is_empty() || rays.len() > MAX_RAYCAST_BATCH {
@@ -1329,6 +1321,7 @@ impl LiveApiEngine {
                 target,
                 normal,
                 power,
+                include_trajectory,
             } => {
                 let jump_target =
                     TargetedJumpTarget::new(target, normal).map_err(ApiError::invalid)?;
@@ -1344,7 +1337,9 @@ impl LiveApiEngine {
                     })
                     .await
                     .map_err(|e| ApiError::runtime(e.to_string()))??;
-                let solution = run_targeted_jump_solver(snapshot, jump_target, jump_power).await?;
+                let solution =
+                    run_targeted_jump_solver(snapshot, jump_target, jump_power, include_trajectory)
+                        .await?;
                 Ok(ApiPreviewResponse::JumpTo(JumpToPreview {
                     reachable: solution.reachable,
                     power: solution.power.map(JumpExtent::get),
@@ -1353,6 +1348,7 @@ impl LiveApiEngine {
                     flight_duration_ms: solution.flight_duration_ms,
                     reason: solution.reason,
                     attempts: solution.attempts,
+                    trajectory: include_trajectory.then_some(solution.trajectory),
                 }))
             }
         }
@@ -1421,7 +1417,11 @@ impl LiveApiEngine {
                 if request.message.trim().is_empty() {
                     return Err(ApiError::invalid("hud-toast `message` must not be empty"));
                 }
+                let cue = request.cue;
                 hud.toast(request).await?;
+                if let Some(cue) = cue {
+                    hud.play_cue(HudPlayCueRequest { cue }).await?;
+                }
                 Ok(immediate_accepted(self.inner.event_log.latest_seq()))
             }
             ApiCommand::HudUpsertMarkers { request } => {
@@ -1444,17 +1444,28 @@ impl LiveApiEngine {
                 hud.clear_markers(namespace).await?;
                 Ok(immediate_accepted(self.inner.event_log.latest_seq()))
             }
-            ApiCommand::HudSetWaypoint { waypoint } => {
+            ApiCommand::HudSetWaypoint { mut waypoint } => {
                 let hud = self
                     .inner
                     .hud
                     .as_ref()
                     .ok_or_else(|| ApiError::unsupported("h3d.hud"))?;
-                if waypoint.is_some() {
-                    let in_world = self
+                if let Some(input) = waypoint.as_mut() {
+                    let pos_to_check = input
+                        .position
+                        .filter(|pos| pos.is_indoors() && (pos.landblock_id.0 & 0xffff) != 0xffff);
+                    let (in_world, outdoor_landblock) = self
                         .inner
                         .handle
-                        .read(|ctx| matches!(ctx.lifecycle(), ClientLifecycleState::InWorld))
+                        .read(move |ctx| {
+                            let in_world = matches!(ctx.lifecycle(), ClientLifecycleState::InWorld);
+                            let outdoor = pos_to_check.and_then(|pos| {
+                                ctx.collision_scene().and_then(|scene| {
+                                    scene.landblock_has_outdoor_terrain(pos.landblock_id)
+                                })
+                            });
+                            (in_world, outdoor)
+                        })
                         .await
                         .map_err(|e| ApiError::runtime(e.to_string()))?;
                     if !in_world {
@@ -1462,6 +1473,21 @@ impl LiveApiEngine {
                             ApiErrorCode::NotInWorld,
                             "cannot set a navigation waypoint while not in-world",
                         ));
+                    }
+                    if let Some(mut pos) = pos_to_check {
+                        match outdoor_landblock {
+                            Some(true) => {
+                                pos.landblock_id =
+                                    Guid((pos.landblock_id.0 & 0xffff_0000) | 0xffff);
+                                input.position = Some(pos);
+                            }
+                            Some(false) => {
+                                return Err(ApiError::invalid(
+                                    "waypoints require an outdoor position (dungeon landblock is indoor-only)",
+                                ));
+                            }
+                            None => {}
+                        }
                     }
                 }
                 let previous = hud.get_waypoint().await.ok().flatten();
@@ -1574,7 +1600,8 @@ impl LiveApiEngine {
             JumpPrep::AutoSolve(snapshot) => {
                 let world_generation = snapshot.world_generation;
                 let start_pose = snapshot.body.pose;
-                let solution = run_targeted_jump_solver(*snapshot, jump_target, None).await?;
+                let solution =
+                    run_targeted_jump_solver(*snapshot, jump_target, None, false).await?;
                 if !solution.reachable {
                     return Ok(self.rejected_jump_response(
                         TargetedJumpOutcome::RejectedUnreachable,
@@ -1633,6 +1660,13 @@ impl LiveApiEngine {
         let needs_carried_diff = needs_spawn_drain
             || (wait.until == WaitUntil::Settled
                 && matches!(waiter_kind, Some(SettlementMatcher::AutoMerge)));
+        let use_entity_guid = match waiter_kind {
+            Some(SettlementMatcher::UseEntity { guid }) if wait.until == WaitUntil::Settled => {
+                Some(guid)
+            }
+            _ => None,
+        };
+        let needs_trace = needs_spawn_drain || use_entity_guid.is_some();
         let split_source = match waiter_kind {
             Some(SettlementMatcher::Inventory {
                 item,
@@ -1640,27 +1674,45 @@ impl LiveApiEngine {
             }) => Some(item),
             _ => None,
         };
-        let (pre_existing_pending, before_carried, split_source_wcid) = if needs_carried_diff {
-            self.inner
-                .handle
-                .read(move |ctx| {
-                    let world = ctx.world();
-                    let pending = if needs_spawn_drain {
-                        pending_carried_entity_guids(world)
-                    } else {
-                        HashSet::new()
-                    };
-                    let carried = snapshot_carried_items(world);
-                    let wcid = split_source
-                        .and_then(|guid| world.get_visible_entity(guid))
-                        .and_then(|entity| entity.wcid);
-                    (pending, carried, wcid)
-                })
-                .await
-                .map_err(|e| ApiError::runtime(e.to_string()))?
-        } else {
-            (HashSet::new(), BTreeMap::new(), None)
-        };
+        let (pre_existing_pending, before_carried, split_source_wcid, expect_open_world_container) =
+            if needs_carried_diff || use_entity_guid.is_some() {
+                self.inner
+                    .handle
+                    .read(move |ctx| {
+                        let world = ctx.world();
+                        let pending = if needs_spawn_drain {
+                            pending_carried_entity_guids(world)
+                        } else {
+                            HashSet::new()
+                        };
+                        let carried = if needs_carried_diff {
+                            snapshot_carried_items(world)
+                        } else {
+                            BTreeMap::new()
+                        };
+                        let wcid = split_source
+                            .and_then(|guid| world.get_visible_entity(guid))
+                            .and_then(|entity| entity.wcid);
+                        let expect_open = use_entity_guid.is_some_and(|guid| {
+                            world.world_container().root() != Some(guid)
+                                && world.client_entity_facts(guid).ok().flatten().is_some_and(
+                                    |facts| {
+                                        matches!(facts.location, EntityStorageLocation::None)
+                                            && (facts.corpse.is_some()
+                                                || matches!(
+                                                    facts.storage,
+                                                    StorageCoverage::Container { .. }
+                                                ))
+                                    },
+                                )
+                        });
+                        (pending, carried, wcid, expect_open)
+                    })
+                    .await
+                    .map_err(|e| ApiError::runtime(e.to_string()))?
+            } else {
+                (HashSet::new(), BTreeMap::new(), None, false)
+            };
 
         // Subscribe BEFORE enqueueing the command so fast synchronous completions cannot race.
         let mut live_rx = (wait.until == WaitUntil::Settled && waiter_kind.is_some())
@@ -1769,6 +1821,31 @@ impl LiveApiEngine {
                                 auto_merge.updated_items = updated;
                                 auto_merge.removed_items = removed;
                             }
+                            (SettlementMatcher::UseEntity { guid }, CommandOutcome::Busy(busy))
+                                if expect_open_world_container =>
+                            {
+                                while let Ok(env) = rx.try_recv() {
+                                    latest_seq = latest_seq.max(env.seq);
+                                    trace.observe(&env.event);
+                                }
+                                let target_guid = *guid;
+                                let opened = self
+                                    .inner
+                                    .handle
+                                    .read(move |ctx| {
+                                        ctx.world().world_container().root() == Some(target_guid)
+                                    })
+                                    .await
+                                    .map_err(|e| ApiError::runtime(e.to_string()))?;
+                                busy.opened_container = Some(opened);
+                                if !opened && busy.succeeded {
+                                    busy.succeeded = false;
+                                    busy.error =
+                                        trace.messages.last().cloned().or_else(|| {
+                                            Some("world container did not open".into())
+                                        });
+                                }
+                            }
                             _ => {}
                         }
                         return Ok(CommandResponse {
@@ -1780,7 +1857,7 @@ impl LiveApiEngine {
                             latest_event_seq: latest_seq,
                         });
                     }
-                    if needs_spawn_drain {
+                    if needs_trace {
                         trace.observe(&envelope.event);
                     }
                 }
@@ -2074,14 +2151,20 @@ impl LiveApiEngine {
                 accepted,
             },
             ApiCommand::Chat { action } => match action {
-                ChatCommandSpec::Say { message } => ClientCommand::Talk(message),
-                ChatCommandSpec::Tell { target, message } => {
-                    ClientCommand::Tell { target, message }
+                ChatCommandSpec::Say { message } => {
+                    ClientCommand::Talk(normalize_chat_text(message))
                 }
-                ChatCommandSpec::Channel { channel, message } => {
-                    ClientCommand::ChannelMessage { channel, message }
+                ChatCommandSpec::Tell { target, message } => ClientCommand::Tell {
+                    target,
+                    message: normalize_chat_text(message),
+                },
+                ChatCommandSpec::Channel { channel, message } => ClientCommand::ChannelMessage {
+                    channel,
+                    message: normalize_chat_text(message),
+                },
+                ChatCommandSpec::Emote { message } => {
+                    ClientCommand::Emote(normalize_chat_text(message))
                 }
-                ChatCommandSpec::Emote { message } => ClientCommand::Emote(message),
                 ChatCommandSpec::SoulEmote { token } => ClientCommand::SoulEmote {
                     token,
                     request_id: None,
@@ -2486,6 +2569,7 @@ fn pending_carried_entity_guids(world: &holtburger_world::WorldState) -> HashSet
 
 enum SettlementMatcher {
     Busy(BusyOperationKind),
+    UseEntity { guid: Guid },
     ItemUse,
     Appraisal { guid: Guid, facts_only: bool },
     Navigation,
@@ -2501,7 +2585,7 @@ enum SettlementMatcher {
 fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatcher> {
     match command {
         ApiCommand::CastSpell { .. } => Some(SettlementMatcher::Busy(BusyOperationKind::SpellCast)),
-        ApiCommand::UseEntity { .. } => Some(SettlementMatcher::Busy(BusyOperationKind::Use)),
+        ApiCommand::UseEntity { guid, .. } => Some(SettlementMatcher::UseEntity { guid: *guid }),
         ApiCommand::UseItem { .. } => Some(SettlementMatcher::ItemUse),
         ApiCommand::RequestAppraisal { guid, facts_only } => Some(SettlementMatcher::Appraisal {
             guid: *guid,
@@ -2534,55 +2618,68 @@ fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatcher> {
     }
 }
 
+fn expected_busy_operation(matcher: &SettlementMatcher) -> Option<BusyOperationKind> {
+    match matcher {
+        SettlementMatcher::Busy(expected) => Some(*expected),
+        SettlementMatcher::UseEntity { .. } => Some(BusyOperationKind::Use),
+        _ => None,
+    }
+}
+
 fn match_settlement(
     matcher: &SettlementMatcher,
     correlation_id: Option<u64>,
     envelope: &ApiEventEnvelope,
 ) -> Option<CommandOutcome> {
-    match (matcher, &envelope.event) {
-        (
-            SettlementMatcher::Busy(expected),
+    if let Some(expected) = expected_busy_operation(matcher) {
+        match &envelope.event {
             ApiEvent::BusyOperationFinished {
                 operation,
                 succeeded,
                 error,
                 timed_out,
-            },
-        ) if operation == expected => Some(CommandOutcome::Busy(BusyOperationOutcome {
-            operation: *operation,
-            succeeded: *succeeded,
-            error: error.clone(),
-            timed_out: *timed_out,
-            teleported: None,
-        })),
-        (
-            SettlementMatcher::Busy(expected),
+            } if *operation == expected => {
+                return Some(CommandOutcome::Busy(BusyOperationOutcome {
+                    operation: *operation,
+                    succeeded: *succeeded,
+                    error: error.clone(),
+                    timed_out: *timed_out,
+                    teleported: None,
+                    opened_container: None,
+                }));
+            }
             ApiEvent::LifecycleChanged {
                 lifecycle: LifecyclePhaseView::PortalSpace { .. },
-            },
-        ) => Some(CommandOutcome::Busy(BusyOperationOutcome {
-            operation: *expected,
-            succeeded: *expected == BusyOperationKind::Use,
-            error: (*expected != BusyOperationKind::Use)
-                .then(|| "operation interrupted by portal transition".into()),
-            timed_out: false,
-            teleported: Some(true),
-        })),
-        (
-            SettlementMatcher::Busy(expected),
+            } => {
+                return Some(CommandOutcome::Busy(BusyOperationOutcome {
+                    operation: expected,
+                    succeeded: expected == BusyOperationKind::Use,
+                    error: (expected != BusyOperationKind::Use)
+                        .then(|| "operation interrupted by portal transition".into()),
+                    timed_out: false,
+                    teleported: Some(true),
+                    opened_container: None,
+                }));
+            }
             ApiEvent::LifecycleChanged {
                 lifecycle:
                     LifecyclePhaseView::LoggingOut
                     | LifecyclePhaseView::CharacterSelection { .. }
                     | LifecyclePhaseView::Exiting { .. },
-            },
-        ) => Some(CommandOutcome::Busy(BusyOperationOutcome {
-            operation: *expected,
-            succeeded: false,
-            error: Some("operation aborted by lifecycle transition".into()),
-            timed_out: false,
-            teleported: None,
-        })),
+            } => {
+                return Some(CommandOutcome::Busy(BusyOperationOutcome {
+                    operation: expected,
+                    succeeded: false,
+                    error: Some("operation aborted by lifecycle transition".into()),
+                    timed_out: false,
+                    teleported: None,
+                    opened_container: None,
+                }));
+            }
+            _ => return None,
+        }
+    }
+    match (matcher, &envelope.event) {
         (SettlementMatcher::ItemUse, ApiEvent::ItemUseFinished { sequence, outcome })
             if correlation_id == Some(u64::from(*sequence)) =>
         {
@@ -2679,7 +2776,7 @@ fn match_settlement(
                 lifecycle: lifecycle @ LifecyclePhaseView::InWorld,
             },
         ) => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
-            lifecycle: lifecycle.phase_label().into(),
+            lifecycle: lifecycle.phase(),
             rejection: None,
         })),
         (
@@ -2692,7 +2789,7 @@ fn match_settlement(
                     },
             },
         ) => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
-            lifecycle: lifecycle.phase_label().into(),
+            lifecycle: lifecycle.phase(),
             rejection: Some(reason.clone()),
         })),
         (
@@ -2701,7 +2798,7 @@ fn match_settlement(
                 lifecycle: lifecycle @ LifecyclePhaseView::CharacterSelection { .. },
             },
         ) => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
-            lifecycle: lifecycle.phase_label().into(),
+            lifecycle: lifecycle.phase(),
             rejection: None,
         })),
         _ => None,
@@ -2754,10 +2851,11 @@ async fn run_targeted_jump_solver(
     snapshot: holtburger_core::TargetedJumpSnapshot,
     target: TargetedJumpTarget,
     power: Option<JumpExtent>,
+    include_trajectory: bool,
 ) -> ApiResult<holtburger_core::TargetedJumpSolution> {
     tokio::task::spawn_blocking(move || {
         let cancelled = AtomicBool::new(false);
-        solve_targeted_jump(&snapshot, target, power, &cancelled)
+        solve_targeted_jump(&snapshot, target, power, include_trajectory, &cancelled)
     })
     .await
     .map_err(|e| ApiError::runtime(format!("targeted jump solver panicked: {e}")))?
@@ -2910,6 +3008,11 @@ fn build_entity_summary(
     let distance_to_self = (is_world_placed && !entity.position.landblock_id.is_null())
         .then(|| self_pos.map(|p| p.distance_to(&entity.position)))
         .flatten();
+    let scale = entity
+        .properties
+        .get_float_prop(PropertyFloat::DefaultScale)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && (*v - 1.0).abs() > 1e-4);
     EntitySummary {
         guid: entity.guid,
         name: entity.name().to_string(),
@@ -2925,6 +3028,8 @@ fn build_entity_summary(
         stack_count,
         container,
         wielder,
+        scale,
+        facts: None,
     }
 }
 
@@ -3097,14 +3202,23 @@ fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -> EntityFac
         None => (false, false),
     };
     let dynamic_collision = entity.physics.effective().dynamic_collision;
-    let blocks_movement = matches!(facts.location, EntityStorageLocation::None)
-        && !entity.position.landblock_id.is_null()
+    let is_world_placed = matches!(facts.location, EntityStorageLocation::None)
+        && !entity.position.landblock_id.is_null();
+    let blocks_movement = is_world_placed
         && !dynamic_collision.missile
         && dynamic_collision.target == holtburger_world::EntityCollisionParticipation::Solid;
+    let is_world_door = is_world_placed
+        && holtburger_world::entity_classification::classify_entity(entity)
+            == holtburger_world::entity_classification::EntityClass::Door;
+    // Retail AC does not broadcast `PropertyBool::Open` until appraisal, but opening a door
+    // immediately clears solid dynamic collision (`PhysicsState::ETHEREAL`).
+    let is_open = entity
+        .get_bool_prop_opt(PropertyBool::Open)
+        .or_else(|| is_world_door.then_some(!blocks_movement));
     EntityFactsView {
         use_capability,
         is_locked: facts.is_locked,
-        is_open: entity.get_bool_prop_opt(PropertyBool::Open),
+        is_open,
         blocks_movement,
         lock_tool,
         owned_by_player: facts.owned_by_player,
@@ -3321,6 +3435,125 @@ fn project_squelch(squelch: &holtburger_world::state::squelch::SquelchState) -> 
     }
 }
 
+/// Minimum portal aperture height (meters) to classify as a walkable doorway.
+const WALKABLE_PORTAL_MIN_HEIGHT: f32 = 1.8;
+/// Minimum horizontal aperture span (meters) to classify as a walkable doorway.
+const WALKABLE_PORTAL_MIN_WIDTH: f32 = 0.8;
+/// Maximum sill elevation (meters) above connecting cell floors to classify as walkable.
+const WALKABLE_PORTAL_MAX_SILL_OFFSET: f32 = 0.65;
+/// Vertical lift above portal `minZ` for doorway `floorCenter` waypoints.
+const PORTAL_FLOOR_CENTER_LIFT: f32 = 0.15;
+
+/// Projects raw collision cell topology into Live API views with derived doorway walkability
+/// and floor-projected threshold centers.
+fn project_cell_topology(cells: Vec<holtburger_world::CellTopology>) -> Vec<CellTopologyView> {
+    let origins: HashMap<Guid, Vector3> = cells.iter().map(|c| (c.cell_id, c.origin)).collect();
+    cells
+        .into_iter()
+        .map(|cell| {
+            let from_origin_z = cell.origin.z;
+            let portals = cell
+                .portals
+                .into_iter()
+                .map(|portal| {
+                    let other_origin_z = portal
+                        .other_cell_id
+                        .and_then(|id| origins.get(&id))
+                        .map(|origin| origin.z);
+                    project_cell_portal(portal, from_origin_z, other_origin_z)
+                })
+                .collect();
+            CellTopologyView {
+                cell_id: cell.cell_id,
+                origin: cell.origin,
+                seen_outside: cell.seen_outside,
+                visible_cells: cell.visible_cells,
+                portals,
+            }
+        })
+        .collect()
+}
+
+fn project_cell_portal(
+    portal: holtburger_world::CellPortalTopology,
+    from_origin_z: f32,
+    other_origin_z: Option<f32>,
+) -> CellPortalView {
+    if portal.vertices.is_empty() {
+        return CellPortalView {
+            other_cell_id: portal.other_cell_id,
+            is_outdoor: portal.is_outdoor,
+            center: portal.center,
+            floor_center: portal.center,
+            min_z: portal.center.z,
+            height: 0.0,
+            width: 0.0,
+            walkable: false,
+            vertices: portal.vertices,
+        };
+    }
+
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    for v in &portal.vertices {
+        min_z = min_z.min(v.z);
+        max_z = max_z.max(v.z);
+    }
+    let height = (max_z - min_z).max(0.0);
+
+    let mut width = 0.0_f32;
+    for (i, a) in portal.vertices.iter().enumerate() {
+        for b in &portal.vertices[i + 1..] {
+            let dx = a.x - b.x;
+            let dy = a.y - b.y;
+            width = width.max((dx * dx + dy * dy).sqrt());
+        }
+    }
+
+    let ref_floor_z = other_origin_z.map_or(from_origin_z, |z| from_origin_z.max(z));
+    let walkable = height >= WALKABLE_PORTAL_MIN_HEIGHT
+        && width >= WALKABLE_PORTAL_MIN_WIDTH
+        && min_z <= ref_floor_z + WALKABLE_PORTAL_MAX_SILL_OFFSET;
+    let floor_center = Vector3::new(
+        portal.center.x,
+        portal.center.y,
+        min_z + PORTAL_FLOOR_CENTER_LIFT,
+    );
+
+    CellPortalView {
+        other_cell_id: portal.other_cell_id,
+        is_outdoor: portal.is_outdoor,
+        center: portal.center,
+        floor_center,
+        min_z,
+        height,
+        width,
+        walkable,
+        vertices: portal.vertices,
+    }
+}
+
+/// Normalizes common Unicode punctuation (dashes, curly quotes, ellipsis, NBSP) to plain ASCII
+/// so outgoing chat messages render cleanly on servers that decode single-byte wire text as ASCII/UTF-8.
+fn normalize_chat_text(text: String) -> String {
+    if text.is_ascii() {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\u{2014}' => out.push_str("--"),
+            '\u{2013}' | '\u{2212}' => out.push('-'),
+            '\u{201C}' | '\u{201D}' => out.push('"'),
+            '\u{2018}' | '\u{2019}' => out.push('\''),
+            '\u{2026}' => out.push_str("..."),
+            '\u{00A0}' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn project_outdoor_coords(
     pos: holtburger_common::position::WorldPosition,
 ) -> Option<OutdoorCoordsView> {
@@ -3456,5 +3689,128 @@ mod tests {
         assert_eq!(removed[0].guid, Guid(3));
         assert_eq!(removed[0].name, "Acid Infusion");
         assert_eq!(removed[0].previous_stack_count, Some(1));
+    }
+
+    #[test]
+    fn project_cell_topology_distinguishes_walkable_doorways_from_windows_ceilings_and_transoms() {
+        let room_a = Guid(0x02EF_0393);
+        let room_b = Guid(0x02EF_0394);
+        let window_room = Guid(0x02EF_0395);
+        let ceiling_room = Guid(0x02EF_03C0);
+        let transom_room = Guid(0x02EF_03A5);
+
+        let quad = |x0: f32, x1: f32, z0: f32, z1: f32| {
+            vec![
+                Vector3::new(x0, 10.0, z0),
+                Vector3::new(x1, 10.0, z0),
+                Vector3::new(x1, 10.0, z1),
+                Vector3::new(x0, 10.0, z1),
+            ]
+        };
+
+        let raw = vec![
+            holtburger_world::CellTopology {
+                cell_id: room_a,
+                origin: Vector3::new(0.0, 0.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![room_b, window_room, ceiling_room, transom_room],
+                portals: vec![
+                    // Standard floor-level doorway (2.4m wide, 3.0m tall, sill at 12.0).
+                    holtburger_world::CellPortalTopology {
+                        other_cell_id: Some(room_b),
+                        is_outdoor: false,
+                        center: Vector3::new(1.2, 10.0, 13.5),
+                        vertices: quad(0.0, 2.4, 12.0, 15.0),
+                    },
+                    // Elevated window (+1.0m sill above floor).
+                    holtburger_world::CellPortalTopology {
+                        other_cell_id: Some(window_room),
+                        is_outdoor: false,
+                        center: Vector3::new(5.0, 10.0, 14.0),
+                        vertices: quad(4.1, 5.9, 13.0, 15.0),
+                    },
+                    // Horizontal ceiling opening (height = 0.0).
+                    holtburger_world::CellPortalTopology {
+                        other_cell_id: Some(ceiling_room),
+                        is_outdoor: false,
+                        center: Vector3::new(0.0, 0.0, 18.0),
+                        vertices: vec![
+                            Vector3::new(-2.0, -2.0, 18.0),
+                            Vector3::new(2.0, -2.0, 18.0),
+                            Vector3::new(2.0, 2.0, 18.0),
+                            Vector3::new(-2.0, 2.0, 18.0),
+                        ],
+                    },
+                    // High narrow transom sliver (height = 0.4m).
+                    holtburger_world::CellPortalTopology {
+                        other_cell_id: Some(transom_room),
+                        is_outdoor: false,
+                        center: Vector3::new(1.2, 10.0, 17.8),
+                        vertices: quad(0.0, 2.4, 17.6, 18.0),
+                    },
+                    // Outdoor doorway exiting a building.
+                    holtburger_world::CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(1.2, 0.0, 13.5),
+                        vertices: quad(0.0, 2.4, 12.0, 15.0),
+                    },
+                ],
+            },
+            holtburger_world::CellTopology {
+                cell_id: room_b,
+                origin: Vector3::new(0.0, 20.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![room_a],
+                portals: vec![],
+            },
+            holtburger_world::CellTopology {
+                cell_id: window_room,
+                origin: Vector3::new(5.0, 20.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![room_a],
+                portals: vec![],
+            },
+        ];
+
+        let projected = project_cell_topology(raw);
+        let portals = &projected[0].portals;
+        assert!(
+            portals[0].walkable,
+            "floor-level doorway should be walkable"
+        );
+        assert!((portals[0].floor_center.z - 12.15).abs() < 1e-4);
+        assert!((portals[0].height - 3.0).abs() < 1e-4);
+        assert!((portals[0].width - 2.4).abs() < 1e-4);
+
+        assert!(
+            !portals[1].walkable,
+            "elevated window (+1.0m sill) must not be walkable"
+        );
+        assert!(
+            !portals[2].walkable,
+            "horizontal ceiling hole must not be walkable"
+        );
+        assert!(
+            !portals[3].walkable,
+            "0.4m transom sliver must not be walkable"
+        );
+        assert!(
+            portals[4].walkable,
+            "outdoor building doorway should be walkable"
+        );
+        assert!(portals[4].other_cell_id.is_none());
+    }
+
+    #[test]
+    fn normalize_chat_text_converts_unicode_punctuation_to_ascii() {
+        assert_eq!(
+            normalize_chat_text("Opening portal \u{2014} hop in\u{2026} \u{201C}now\u{201D} \u{2018}ok\u{2019}\u{00A0}\u{2013} go!".into()),
+            "Opening portal -- hop in... \"now\" 'ok' - go!"
+        );
+        assert_eq!(
+            normalize_chat_text("Plain ASCII 123".into()),
+            "Plain ASCII 123"
+        );
     }
 }

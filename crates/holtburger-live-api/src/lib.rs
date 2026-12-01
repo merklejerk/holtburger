@@ -7,6 +7,7 @@ pub mod event_log;
 pub mod hooks;
 #[cfg(feature = "server")]
 pub mod server;
+pub mod sheet_views;
 pub mod types;
 
 #[cfg(feature = "server")]
@@ -32,14 +33,16 @@ pub use server::{
     LiveApiServerBindConfig, LiveApiServerConfig, LiveApiServerHandle, attach_server,
     build_openapi, render_openapi_json, start_server,
 };
+pub use sheet_views::{CharacterSheetView, ContractsView, EnchantmentsView};
 pub use types::{
     ApiCommand, ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest,
-    ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, CommandRequest,
-    CommandResponse, EntityDetail, EntityFilter, EntityPropertiesView, EntitySummary,
-    EquipmentView, EventsPage, InspectionSubjectKind, InventoryItemDeltaView, InventoryItemView,
-    InventoryView, ItemUseCompletionView, ItemUseOutcome, JumpToPreview, LIVE_API_VERSION,
-    LifecyclePhaseView, MAX_DRIVE_PULSE_MS, MAX_WAIT_TIMEOUT_MS, MotionEventFrame,
-    ObjectInspectionView, OutdoorCoordsView, ProjectileSupplyView, RemovedInventoryItemView,
-    SelfView, SkillDefinitionView, SocialView, SpellDefinitionView, VendorPreviewView,
-    VendorTradeResultView, WaitPolicy, WaitUntil, WaypointView, WsClientFrame, WsServerFrame,
+    ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, CellPortalView,
+    CellTopologyView, CommandRequest, CommandResponse, EntityDetail, EntityFilter,
+    EntityPropertiesView, EntitySummary, EquipmentView, EventsPage, InspectionSubjectKind,
+    InventoryItemDeltaView, InventoryItemView, InventoryView, ItemUseCompletionView,
+    ItemUseOutcome, JumpToPreview, LIVE_API_VERSION, LifecyclePhase, LifecyclePhaseView,
+    MAX_DRIVE_PULSE_MS, MAX_WAIT_TIMEOUT_MS, MotionEventFrame, ObjectInspectionView,
+    OutdoorCoordsView, ProjectileSupplyView, RemovedInventoryItemView, SelfView,
+    SkillDefinitionView, SocialView, SpellDefinitionView, VendorPreviewView, VendorTradeResultView,
+    WaitPolicy, WaitUntil, WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
 };

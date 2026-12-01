@@ -16,7 +16,7 @@ holtburger-content = { workspace = true, features = ["schema"] }
 holtburger-core = { workspace = true, features = ["schema"] }
 holtburger-dat.workspace = true
 holtburger-protocol.workspace = true
-holtburger-world.workspace = true
+holtburger-world = { workspace = true, features = ["schema"] }
 anyhow.workspace = true
 async-trait.workspace = true
 directories.workspace = true

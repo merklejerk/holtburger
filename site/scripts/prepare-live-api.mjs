@@ -17,6 +17,10 @@ const REPO_DOC_PATH = new URL(
 	'crates/holtburger-live-api/API_REFERENCE.md',
 	REPO_ROOT
 );
+const REPO_TYPES_PATH = new URL(
+	'crates/holtburger-live-api/live-api.d.ts',
+	REPO_ROOT
+);
 const SITE_DOC_PATH = new URL(
 	'../src/content/live-api/reference.md',
 	import.meta.url
@@ -325,7 +329,7 @@ export function renderLiveApiReference(spec, agentGuide, { mode }) {
 	const openApiLink =
 		mode === 'site'
 			? '[Download `openapi.json`](/holtburger/assets/live-api/openapi.json)'
-			: '[`openapi.json`](./openapi.json)';
+			: '[`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts)';
 	const overviewLink =
 		mode === 'site'
 			? '[Live API & AI agents guide](/holtburger/live-api/)'
@@ -444,17 +448,49 @@ export function renderLiveApiReference(spec, agentGuide, { mode }) {
 			''
 		);
 	}
-	if (Array.isArray(previewResp?.anyOf ?? previewResp?.oneOf)) {
+	if (Array.isArray(previewResp?.oneOf ?? previewResp?.anyOf)) {
 		/** @type {any[]} */
-		const respVariants = previewResp.anyOf ?? previewResp.oneOf;
-		lines.push(
-			'### Preview response shapes (`ApiPreviewResponse`)',
-			'',
-			respVariants
-				.map((v) => `- ${renderType(v, schemaAnchors, opts)}`)
-				.join('\n'),
-			''
-		);
+		const respVariants = previewResp.oneOf ?? previewResp.anyOf;
+		const isTagged = respVariants.every((v) => extractTag(v, 'kind') !== null);
+		if (isTagged) {
+			lines.push(
+				'### Preview response shapes (`ApiPreviewResponse`)',
+				'',
+				'Every preview response is discriminated by `"kind"` matching its request kind.',
+				'',
+				...respVariants.map((v) => {
+					const tag = extractTag(v, 'kind');
+					const refPart =
+						Array.isArray(v.allOf) && v.allOf.length > 0
+							? v.allOf
+									.map((/** @type {any} */ s) =>
+										renderType(s, schemaAnchors, opts)
+									)
+									.join(' & ')
+							: '';
+					const table = renderPropertiesTable(v, schemaAnchors, opts, 'kind');
+					const body = [
+						refPart
+							? `Fields from ${refPart} alongside \`kind: "${tag}"\`.`
+							: '',
+						table
+					]
+						.filter(Boolean)
+						.join('\n\n');
+					return `#### \`${tag}\`\n\n${body || `No additional fields beyond \`kind: "${tag}"\`.`}`;
+				}),
+				''
+			);
+		} else {
+			lines.push(
+				'### Preview response shapes (`ApiPreviewResponse`)',
+				'',
+				respVariants
+					.map((v) => `- ${renderType(v, schemaAnchors, opts)}`)
+					.join('\n'),
+				''
+			);
+		}
 	}
 
 	// --- Events ---
@@ -585,6 +621,182 @@ export function renderLiveApiReference(spec, agentGuide, { mode }) {
 	return `${lines.join('\n').trimEnd()}\n`;
 }
 
+/**
+ * Format a TypeScript property name (quoting non-identifier keys).
+ * @param {string} key
+ */
+function formatTsPropKey(key) {
+	return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
+}
+
+/**
+ * Format a single-line JSDoc comment when description text is present.
+ * @param {string | undefined} desc
+ * @param {string} indent
+ */
+function formatTsDoc(desc, indent) {
+	if (!desc || !desc.trim()) return '';
+	const clean = desc.trim().replaceAll('*/', '* /').replace(/\s+/g, ' ');
+	return `${indent}/** ${clean} */\n`;
+}
+
+/**
+ * Render an OpenAPI 3.1 / JSON Schema 2020-12 node into a TypeScript type expression.
+ * @param {any} schema
+ * @param {number} depth
+ * @returns {string}
+ */
+function renderTsType(schema, depth = 0) {
+	if (schema === true || schema === undefined || schema === null) {
+		return 'unknown';
+	}
+	if (schema === false) return 'never';
+	if (typeof schema !== 'object') return 'unknown';
+
+	if (typeof schema.$ref === 'string') {
+		const refType = refName(schema.$ref);
+		if (
+			schema.properties &&
+			typeof schema.properties === 'object' &&
+			Object.keys(schema.properties).length > 0
+		) {
+			const rest = { ...schema };
+			delete rest.$ref;
+			return `${renderTsType(rest, depth)} & ${refType}`;
+		}
+		return refType;
+	}
+	if (schema.const !== undefined) {
+		return JSON.stringify(schema.const);
+	}
+	if (Array.isArray(schema.enum)) {
+		return schema.enum
+			.map((/** @type {unknown} */ v) => JSON.stringify(v))
+			.join(' | ');
+	}
+	if (Array.isArray(schema.allOf)) {
+		/** @type {string[]} */
+		const parts = schema.allOf.map((/** @type {any} */ s) =>
+			renderTsType(s, depth)
+		);
+		if (
+			schema.properties &&
+			typeof schema.properties === 'object' &&
+			Object.keys(schema.properties).length > 0
+		) {
+			const rest = { ...schema };
+			delete rest.allOf;
+			parts.unshift(renderTsType(rest, depth));
+		}
+		return parts.length === 1
+			? parts[0]
+			: parts.map((p) => (p.includes(' | ') ? `(${p})` : p)).join(' & ');
+	}
+	if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
+		/** @type {any[]} */
+		const variants = schema.oneOf ?? schema.anyOf;
+		const rendered = variants.map((v) => renderTsType(v, depth));
+		const unique = [...new Set(rendered)];
+		return unique.join(' | ');
+	}
+	if (Array.isArray(schema.type)) {
+		/** @type {string[]} */
+		const types = schema.type;
+		const nonNull = types.filter((t) => t !== 'null');
+		const nullable = nonNull.length !== types.length;
+		const parts = nonNull.map((t) =>
+			renderTsType({ ...schema, type: t }, depth)
+		);
+		if (nullable) parts.push('null');
+		return [...new Set(parts)].join(' | ');
+	}
+	if (schema.type === 'null') return 'null';
+	if (schema.type === 'boolean') return 'boolean';
+	if (schema.type === 'integer' || schema.type === 'number') return 'number';
+	if (schema.type === 'string') return 'string';
+	if (schema.type === 'array') {
+		if (Array.isArray(schema.prefixItems)) {
+			const tuple = schema.prefixItems
+				.map((/** @type {any} */ item) => renderTsType(item, depth))
+				.join(', ');
+			return `[${tuple}]`;
+		}
+		if (schema.items) {
+			const inner = renderTsType(schema.items, depth);
+			const needsParens = inner.includes(' | ') || inner.includes(' & ');
+			return needsParens ? `(${inner})[]` : `${inner}[]`;
+		}
+		return 'unknown[]';
+	}
+	if (schema.type === 'object' || schema.properties) {
+		const props = schema.properties;
+		if (props && typeof props === 'object' && Object.keys(props).length > 0) {
+			const required = new Set(
+				Array.isArray(schema.required) ? schema.required : []
+			);
+			const pad = '\t'.repeat(depth + 1);
+			const closePad = '\t'.repeat(depth);
+			const lines = ['{'];
+			for (const key of Object.keys(props).sort()) {
+				const prop = props[key];
+				const doc = formatTsDoc(prop?.description, pad);
+				const opt = required.has(key) ? '' : '?';
+				const tsType = renderTsType(prop, depth + 1);
+				lines.push(`${doc}${pad}${formatTsPropKey(key)}${opt}: ${tsType};`);
+			}
+			lines.push(`${closePad}}`);
+			return lines.join('\n');
+		}
+		if (
+			schema.additionalProperties &&
+			typeof schema.additionalProperties === 'object'
+		) {
+			return `Record<string, ${renderTsType(schema.additionalProperties, depth)}>`;
+		}
+		return 'Record<string, unknown>';
+	}
+	return 'unknown';
+}
+
+/**
+ * Render deterministic TypeScript declarations (`live-api.d.ts`) from OpenAPI 3.1 `components.schemas`.
+ * @param {any} spec
+ */
+export function renderLiveApiTypes(spec) {
+	const schemas = spec.components?.schemas ?? {};
+	const version = spec.info?.version ?? '1.0';
+	const lines = [
+		'/*',
+		` * Generated from crates/holtburger-live-api/openapi.json (API v${version}).`,
+		' * Do not edit by hand; run `npm run generate:live-api-docs`.',
+		' */',
+		''
+	];
+
+	for (const name of Object.keys(schemas).sort()) {
+		const schema = schemas[name];
+		const doc = formatTsDoc(schema?.description, '');
+		if (
+			schema &&
+			typeof schema === 'object' &&
+			schema.type === 'object' &&
+			schema.properties &&
+			!schema.oneOf &&
+			!schema.anyOf &&
+			!schema.allOf &&
+			!schema.enum
+		) {
+			const body = renderTsType(schema, 0);
+			lines.push(`${doc}export interface ${name} ${body}`, '');
+		} else {
+			const tsType = renderTsType(schema, 0);
+			lines.push(`${doc}export type ${name} = ${tsType};`, '');
+		}
+	}
+
+	return `${lines.join('\n').trimEnd()}\n`;
+}
+
 async function loadLiveApiInputs() {
 	const [specRaw, agentGuide] = await Promise.all([
 		readFile(OPENAPI_PATH, 'utf8'),
@@ -603,27 +815,46 @@ export async function prepareLiveApiReference() {
 	await writeIfChanged(SITE_DOC_PATH, siteMarkdown);
 }
 
-/** Generate or verify the checked-in repo Markdown reference (`crates/holtburger-live-api/API_REFERENCE.md`). */
+/** Generate or verify the checked-in repo Markdown reference (`API_REFERENCE.md`) and TypeScript types (`live-api.d.ts`). */
 export async function syncRepoLiveApiReference({ check = false } = {}) {
 	const { spec, agentGuide } = await loadLiveApiInputs();
-	const expected = renderLiveApiReference(spec, agentGuide, { mode: 'repo' });
-	if (check) {
-		let actual = '';
-		try {
-			actual = await readFile(REPO_DOC_PATH, 'utf8');
-		} catch {
-			throw new Error(
-				'Missing crates/holtburger-live-api/API_REFERENCE.md; run `npm run generate:live-api-docs`'
-			);
+	const expectedDoc = renderLiveApiReference(spec, agentGuide, {
+		mode: 'repo'
+	});
+	const expectedTypes = renderLiveApiTypes(spec);
+	const artifacts = [
+		{
+			path: REPO_DOC_PATH,
+			label: 'crates/holtburger-live-api/API_REFERENCE.md',
+			expected: expectedDoc
+		},
+		{
+			path: REPO_TYPES_PATH,
+			label: 'crates/holtburger-live-api/live-api.d.ts',
+			expected: expectedTypes
 		}
-		if (actual !== expected) {
-			throw new Error(
-				'crates/holtburger-live-api/API_REFERENCE.md is out of date; run `npm run generate:live-api-docs`'
-			);
+	];
+	if (check) {
+		for (const artifact of artifacts) {
+			let actual = '';
+			try {
+				actual = await readFile(artifact.path, 'utf8');
+			} catch {
+				throw new Error(
+					`Missing ${artifact.label}; run \`npm run generate:live-api-docs\``
+				);
+			}
+			if (actual !== artifact.expected) {
+				throw new Error(
+					`${artifact.label} is out of date; run \`npm run generate:live-api-docs\``
+				);
+			}
 		}
 		return;
 	}
-	await writeIfChanged(REPO_DOC_PATH, expected);
+	for (const artifact of artifacts) {
+		await writeIfChanged(artifact.path, artifact.expected);
+	}
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

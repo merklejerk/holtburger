@@ -15,6 +15,7 @@ use strum_macros::{Display, FromRepr};
     FromRepr,
     Hash,
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[repr(u32)]
 pub enum AttributeType {
     #[strum(serialize = "Strength")]
@@ -45,6 +46,7 @@ pub enum AttributeType {
     FromRepr,
     Hash,
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[repr(u32)]
 pub enum VitalType {
     Health = 1,
@@ -77,6 +79,7 @@ impl VitalType {
     Display,
     FromRepr,
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[repr(u32)]
 pub enum SkillType {
     Axe = 1,
@@ -283,6 +286,7 @@ pub enum CreatureType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Display, FromRepr)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[repr(u32)]
 pub enum TrainingLevel {
     Unusable = 0,

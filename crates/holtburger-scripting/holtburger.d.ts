@@ -55,6 +55,7 @@ interface EntityFilter {
 	wcid?: number;
 	container?: Guid;
 	limit?: number;
+	includeFacts?: boolean;
 }
 
 interface EntitySummary {
@@ -72,6 +73,8 @@ interface EntitySummary {
 	stackCount: number | null;
 	container: Guid | null;
 	wielder: Guid | null;
+	scale?: number;
+	facts?: EntityFactsView;
 }
 
 interface EntityPropertiesView {

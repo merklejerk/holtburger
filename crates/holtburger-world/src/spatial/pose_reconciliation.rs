@@ -314,19 +314,36 @@ impl PoseReconciliationState {
         current: WorldPosition,
         keep_heading: bool,
     ) {
-        let activity = match self.mode {
-            ReconciliationMode::Physical(target) => target.activity,
-            _ => PhysicalReturnActivity::Continuous,
+        self.correct_authority(reference, current, keep_heading, false);
+    }
+
+    /// Retargets the reference from a wire authority sample. When `repeated_authority` is true
+    /// (a stationary heartbeat repeating an already-admitted `Correctable` pose), an active
+    /// height-stall observation is preserved, but a cleared/settled body does not re-arm one.
+    pub(crate) fn correct_authority(
+        &mut self,
+        reference: WorldPosition,
+        current: WorldPosition,
+        keep_heading: bool,
+        repeated_authority: bool,
+    ) {
+        let (activity, had_height_disagreement) = match self.mode {
+            ReconciliationMode::Physical(target) => {
+                (target.activity, target.height_disagreement_origin.is_some())
+            }
+            _ => (PhysicalReturnActivity::Continuous, false),
         };
         if !matches!(self.mode, ReconciliationMode::Physical(_)) {
             self.recovery = None;
         }
         self.observed_stall = None;
+        let arm_height_disagreement = !repeated_authority || had_height_disagreement;
         self.mode = ReconciliationMode::Physical(PhysicalCorrection {
             activity,
             reference,
-            height_disagreement_origin: ((current.coords.z - reference.coords.z).abs()
-                > PHYSICAL_RETURN_START_THRESHOLD_M)
+            height_disagreement_origin: (arm_height_disagreement
+                && (current.coords.z - reference.coords.z).abs()
+                    > PHYSICAL_RETURN_START_THRESHOLD_M)
                 .then_some(current.coords.z),
             pending_heading: (!keep_heading).then_some(reference.rotation),
         });

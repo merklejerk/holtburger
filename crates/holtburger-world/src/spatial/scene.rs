@@ -2062,6 +2062,7 @@ impl SpatialScene {
             }
         };
 
+        let previous_authority = body.pose_authority;
         body.pose_authority = Some(match effect {
             AuthoritativePoseEffect::Observe { .. } => BodyPoseAuthority::Observed(pose),
             AuthoritativePoseEffect::Initialize { .. }
@@ -2122,6 +2123,12 @@ impl SpatialScene {
             body.retained = vectors.into();
             body.nominal = vectors;
         }
+        let repeated_authority = matches!(
+            previous_authority,
+            Some(BodyPoseAuthority::Correctable(previous))
+                if previous.distance_to(&pose)
+                    <= super::pose_reconciliation::RETAIL_INTERPOLATION_TARGET_THRESHOLD_M
+        );
         match effect {
             AuthoritativePoseEffect::Observe { .. } => {
                 if mobile_physical {
@@ -2132,15 +2139,19 @@ impl SpatialScene {
                     state.invalidate_recovery();
                 }
             }
-            AuthoritativePoseEffect::Interpolate { keep_heading, .. } if mobile_physical => {
+            AuthoritativePoseEffect::Interpolate { .. } | AuthoritativePoseEffect::Snap { .. }
+                if mobile_physical =>
+            {
+                let keep_heading = matches!(
+                    effect,
+                    AuthoritativePoseEffect::Interpolate {
+                        keep_heading: true,
+                        ..
+                    }
+                );
                 body.reconciliation
                     .get_or_insert_with(|| Box::new(PoseReconciliationState::default()))
-                    .correct(pose, body.pose, keep_heading);
-            }
-            AuthoritativePoseEffect::Snap { .. } if mobile_physical => {
-                body.reconciliation
-                    .get_or_insert_with(|| Box::new(PoseReconciliationState::default()))
-                    .correct(pose, body.pose, false);
+                    .correct_authority(pose, body.pose, keep_heading, repeated_authority);
             }
             AuthoritativePoseEffect::Initialize { .. } => {
                 replace_unsolved_runtime_pose(&mut body, pose);
@@ -4248,6 +4259,56 @@ mod physical_body_tests {
         assert_eq!(
             recoveries, 1,
             "checked terrain recovery must converge without repeated relocations"
+        );
+
+        // Repeated stationary heartbeats carrying the same buried pose must not re-arm
+        // height-stall recovery or trigger additional relocations.
+        let heartbeat_interval_ticks = (1.0 / MOBILE_CONTACT_TICK_SECONDS).round() as u32;
+        for extra_tick in 1..=ticks {
+            let tick_now = now
+                + Duration::from_secs_f32(
+                    (ticks + extra_tick) as f32 * MOBILE_CONTACT_TICK_SECONDS,
+                );
+            if extra_tick % heartbeat_interval_ticks == 1 {
+                scene.apply_authoritative_body_effect(
+                    id,
+                    AuthoritativePoseEffect::Interpolate {
+                        pose: target,
+                        keep_heading: false,
+                        adjusted_max_speed_mps: None,
+                    },
+                    AuthoritativeBodyVectors {
+                        velocity: Vector3::zero(),
+                        acceleration: Vector3::zero(),
+                        omega: Vector3::zero(),
+                    },
+                    tick_now,
+                );
+            }
+            let result = scene
+                .advance_dynamic_entity_collection(
+                    &collision,
+                    MOBILE_CONTACT_TICK_SECONDS,
+                    tick_now,
+                    collection_input,
+                )
+                .unwrap();
+            let body = scene.body(id).unwrap();
+            assert!(
+                body.pose.coords.z
+                    >= supported.coords.z - crate::spatial::bsp_query::CONTACT_EPSILON
+            );
+            recoveries += result
+                .outcomes
+                .iter()
+                .filter(|outcome| {
+                    matches!(outcome, DynamicEntityBodyOutcome::RecoveredPlacement(_))
+                })
+                .count();
+        }
+        assert_eq!(
+            recoveries, 1,
+            "stationary heartbeats repeating a recovered buried pose must not loop recovery"
         );
     }
 

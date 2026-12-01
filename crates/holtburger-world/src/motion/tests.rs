@@ -3081,6 +3081,91 @@ fn recovered_body_publication_preserves_action_and_playback_phase() {
 }
 
 #[test]
+fn recovered_body_publication_reanchors_rotation_without_restarting_terminal_directive() {
+    let catalog = catalog();
+    let table = catalog.table(0x0900_0001).unwrap();
+    let guid = holtburger_common::Guid(0x5000_0002);
+    let mut world = crate::WorldState::synthetic();
+    let initial_pose = holtburger_common::position::WorldPosition {
+        landblock_id: holtburger_common::Guid(0x1234_ffff),
+        coords: Vector3::new(10.0, 20.0, 0.0),
+        rotation: Quaternion::from_heading(1.0),
+    };
+    let id = crate::SpatialBodyId::Entity(guid);
+    world.scene.register_body(crate::SpatialBody::new(
+        id,
+        initial_pose,
+        std::time::Instant::now(),
+    ));
+    let directive = crate::entity::EntityMotionDirective::TurnToObject {
+        admission: crate::entity::EntityMotionAdmission {
+            object_instance_sequence: 1,
+            movement_sequence: 1,
+            server_control_sequence: 109,
+            is_autonomous: false,
+        },
+        target: holtburger_common::Guid(0x8000_08ad),
+        fallback_heading_degrees: crate::entity::OrderedMotionScalar::from_f32(180.0).unwrap(),
+        params: crate::entity::EntityTurnToParameters {
+            flags: 0,
+            speed: crate::entity::OrderedMotionScalar::from_f32(1.0).unwrap(),
+            desired_heading_degrees: crate::entity::OrderedMotionScalar::from_f32(0.0).unwrap(),
+        },
+    };
+    let snapshot = crate::entity::EntityMotionSnapshot {
+        directive: Some(directive),
+        ..crate::entity::EntityMotionSnapshot::default()
+    };
+    // Seed playback and mark the directive terminal, simulating a previously completed turn.
+    world.motion_runtimes.drive_remote(
+        table,
+        guid,
+        RemoteMotionInput {
+            frame_policy: crate::motion::RemoteFramePolicy::Command,
+            snapshot,
+            pose: initial_pose,
+            contact: MotionContact::RequiresSupport(ContactState::Grounded),
+            target: None,
+            omega: Vector3::zero(),
+        },
+        crate::MOBILE_CONTACT_TICK_SECONDS,
+    );
+    assert!(world.motion_runtimes.retain_terminal_directive(
+        guid,
+        directive,
+        initial_pose.rotation,
+        MotionOrder {
+            style: Some(MotionCommand(STYLE)),
+            ..MotionOrder::default()
+        },
+    ));
+    let recovered_rotation = Quaternion::from_heading(0.25);
+    world.scene.body_mut(id).unwrap().pose.rotation = recovered_rotation;
+    world.apply_recovered_body(id).unwrap();
+
+    world.motion_runtimes.drive_remote(
+        table,
+        guid,
+        RemoteMotionInput {
+            frame_policy: crate::motion::RemoteFramePolicy::Command,
+            snapshot,
+            pose: world.scene.body(id).unwrap().pose,
+            contact: MotionContact::RequiresSupport(ContactState::Grounded),
+            target: None,
+            omega: Vector3::zero(),
+        },
+        crate::MOBILE_CONTACT_TICK_SECONDS,
+    );
+    let runtime = world.motion_runtimes.get(guid).unwrap();
+    let sample = runtime.remote_motion_sample().unwrap();
+    assert_eq!(sample.rotation, recovered_rotation);
+    assert_eq!(runtime.state().substate, MotionCommand(STAND));
+    assert!(sample.offset.is_none_or(|offset| {
+        offset.translation == Vector3::zero() && offset.rotation == Quaternion::identity()
+    }));
+}
+
+#[test]
 fn movement_override_gesture_classification_excludes_unknown_variants() {
     assert_eq!(
         MotionCommand(WINDUP).movement_override_gesture(),

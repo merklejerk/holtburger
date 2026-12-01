@@ -386,7 +386,8 @@ impl WorldState {
         }]
     }
 
-    /// Reanchors remote command continuation after a checked local recovery, preserving actions.
+    /// Reanchors remote command continuation after a checked local recovery, preserving actions
+    /// and terminal directive state so stale wire directives cannot replay.
     pub fn apply_recovered_body(
         &mut self,
         body_id: SpatialBodyId,
@@ -399,13 +400,8 @@ impl WorldState {
             .body(body_id)
             .context("recovered body disappeared")?
             .pose;
-        self.motion_runtimes.apply_remote_pose_effect(
-            guid,
-            AuthoritativePoseEffect::Reset {
-                pose,
-                cause: AuthoritativePoseResetCause::ForcedReposition,
-            },
-        );
+        self.motion_runtimes
+            .apply_remote_pose_effect(guid, AuthoritativePoseEffect::Snap { pose });
         Ok(vec![WorldEvent::RuntimeBodyAdvanced {
             body_id,
             kind: crate::spatial::RuntimeBodyAdvanceKind::CorrectionSnap,

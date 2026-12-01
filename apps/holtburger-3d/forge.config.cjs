@@ -1,6 +1,7 @@
 const { rename } = require("node:fs/promises");
 const { execFileSync } = require("node:child_process");
 const { join, relative, resolve, sep } = require("node:path");
+const electronChecksums = require("electron/checksums.json");
 
 const hostBinary =
 	process.platform === "win32"
@@ -79,6 +80,14 @@ module.exports = {
 	packagerConfig: {
 		appBundleId: "io.github.merklejerk.holtburger-3d",
 		asar: true,
+		download: {
+			// Validate cached Electron archives against the installed package's bundled
+			// checksums so packaging does not fetch SHASUMS256.txt from GitHub Releases.
+			checksums: electronChecksums,
+			...(process.env.electron_config_cache
+				? { cacheRoot: process.env.electron_config_cache }
+				: {}),
+		},
 		icon: resolve(__dirname, "../../assets/branding/icon"),
 		extendInfo: { CFBundleIconFile: "holtburger.icns" },
 		extraResource: [

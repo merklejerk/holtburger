@@ -35,6 +35,7 @@ jobs:
       HOLTBURGER_SOURCE_REVISION: ${{ inputs.commit }}
       HOLTBURGER_DISTRIBUTION: ${{ inputs.kind }}
       HOLTBURGER_PRODUCT: ${{ inputs.product }}
+      electron_config_cache: ${{ runner.temp }}/electron-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -110,10 +111,26 @@ jobs:
           path: .holtburger-local/release-artifacts/cli/*
           if-no-files-found: error
           compression-level: 0
+      - name: Cache Electron release archives
+        if: inputs.product != 'cli'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/electron-cache
+          key: electron-cache-${{ runner.os }}-${{ matrix.architecture }}-${{ hashFiles('apps/holtburger-3d/package-lock.json') }}
       - name: Install frontend dependencies
         if: inputs.product != 'cli'
         working-directory: apps/holtburger-3d
-        run: npm ci
+        run: |
+          for attempt in 1 2 3; do
+            if npm ci; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "npm ci failed on attempt $attempt; retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+          done
       - name: Install and test Windows executable packaging tools
         if: runner.os == 'Windows' && inputs.product != 'cli'
         working-directory: apps/holtburger-3d

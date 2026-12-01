@@ -782,8 +782,8 @@
 	/** The mounted composition owns one retirement, shared by preparation and unmount. */
 	let retireClientComposition: (() => Promise<void>) | null = null;
 
-	const startClientFrameLoop = createPresentationFrameLoop(
-		() => userSettings.graphics.backgroundFrameRateLimit,
+	const startClientFrameLoop = createPresentationFrameLoop(() =>
+		untrack(() => userSettings.graphics.backgroundFrameRateLimit),
 	);
 
 	const objectPreviewService = new StandardClientObjectPreviewService({

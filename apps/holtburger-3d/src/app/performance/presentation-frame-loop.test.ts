@@ -3,6 +3,7 @@ import { createFrameRateSampler } from "./frame-rate-sampler";
 import {
 	BACKGROUND_FRAME_INTERVAL_MS,
 	createPresentationFrameLoop,
+	OCCLUDED_FRAME_FALLBACK_INTERVAL_MS,
 	startPresentationFrameLoop,
 } from "./presentation-frame-loop";
 
@@ -244,6 +245,80 @@ describe("presentation frame loop", () => {
 		}
 		// Initial frame + 60 frames over 1 second (instead of 48 from ceiling quantization).
 		expect(frame).toHaveBeenCalledTimes(61);
+		stop();
+	});
+
+	it("drives fallback ticks when requestAnimationFrame stalls on an occluded window and stops cleanly", () => {
+		vi.useFakeTimers();
+		try {
+			const browser = browserFrames(false);
+			const frame = vi.fn();
+			const loop = createPresentationFrameLoop(() => 30);
+			const stop = loop(frame, () => 0);
+
+			// Compositor withholds rAF: fallback watchdog cancels the pending rAF and ticks once.
+			expect(browser.pending.size).toBe(1);
+			vi.advanceTimersByTime(OCCLUDED_FRAME_FALLBACK_INTERVAL_MS - 1);
+			expect(frame).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(1);
+			expect(frame).toHaveBeenCalledTimes(1);
+			expect(browser.pending.size).toBe(0);
+
+			// Re-arming queues the next rAF + watchdog; another occluded interval delivers a second frame.
+			browser.runTasks();
+			expect(browser.pending.size).toBe(1);
+			vi.advanceTimersByTime(OCCLUDED_FRAME_FALLBACK_INTERVAL_MS);
+			expect(frame).toHaveBeenCalledTimes(2);
+
+			// Resuming normal rAF cancels the watchdog without double-firing.
+			browser.runTasks();
+			const resumeTime = performance.now() + 50;
+			browser.deliver(resumeTime);
+			expect(frame).toHaveBeenCalledTimes(3);
+			vi.advanceTimersByTime(OCCLUDED_FRAME_FALLBACK_INTERVAL_MS * 2);
+			expect(frame).toHaveBeenCalledTimes(3);
+
+			// Stopping cancels any pending fallback watchdog.
+			browser.runTasks();
+			stop();
+			vi.advanceTimersByTime(OCCLUDED_FRAME_FALLBACK_INTERVAL_MS * 3);
+			expect(frame).toHaveBeenCalledTimes(3);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("respects a slower background frame cap during occluded fallback", () => {
+		vi.useFakeTimers();
+		try {
+			browserFrames(false);
+			const frame = vi.fn();
+			const loop = createPresentationFrameLoop(() => 2); // 500ms > 250ms fallback floor
+			const stop = loop(frame, () => 0);
+
+			vi.advanceTimersByTime(OCCLUDED_FRAME_FALLBACK_INTERVAL_MS);
+			expect(frame).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(500 - OCCLUDED_FRAME_FALLBACK_INTERVAL_MS);
+			expect(frame).toHaveBeenCalledTimes(1);
+
+			stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not read cadence getters synchronously on start (prevents Svelte $effect reactivity leaks)", () => {
+		const browser = browserFrames(false);
+		const readBackgroundLimit = vi.fn(() => 30);
+		const readMinimumInterval = vi.fn(() => 0);
+		const loop = createPresentationFrameLoop(readBackgroundLimit);
+		const stop = loop(vi.fn(), readMinimumInterval);
+		expect(readBackgroundLimit).not.toHaveBeenCalled();
+		expect(readMinimumInterval).not.toHaveBeenCalled();
+		browser.advance(0);
+		expect(readBackgroundLimit).toHaveBeenCalledTimes(1);
+		expect(readMinimumInterval).toHaveBeenCalledTimes(1);
 		stop();
 	});
 });

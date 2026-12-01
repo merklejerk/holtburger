@@ -108,6 +108,18 @@ describe("geometry-owned static material tables", () => {
 		expect(gl.createBuffer).not.toHaveBeenCalled();
 	});
 
+	it("reports context loss loudly when MAX_ELEMENT_INDEX returns null instead of coercing null to zero", () => {
+		const { context: gl } = createGeometryWebGL2();
+		vi.mocked(gl.isContextLost).mockReturnValue(true);
+		vi.mocked(gl.getParameter).mockImplementation((parameter) =>
+			parameter === gl.MAX_ELEMENT_INDEX ? null : 4,
+		);
+		expect(() =>
+			new WebGL2ResourceManager(gl).createGeometry(geometry),
+		).toThrow("WebGL2 context is lost; geometry upload aborted.");
+		expect(gl.createBuffer).not.toHaveBeenCalled();
+	});
+
 	it("rejects an incomplete baked-light attribute before allocating", () => {
 		const { context: gl } = createGeometryWebGL2();
 		expect(() =>
@@ -384,6 +396,7 @@ function createGeometryWebGL2(): {
 			INVALID_OPERATION: 0x0502,
 			getError: vi.fn(() => 0),
 			getParameter: vi.fn(() => 4),
+			isContextLost: vi.fn(() => false),
 			ELEMENT_ARRAY_BUFFER: 0x8893,
 			FLOAT: 0x1406,
 			STATIC_DRAW: 0x88e4,

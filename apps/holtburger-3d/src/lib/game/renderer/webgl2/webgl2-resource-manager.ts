@@ -352,10 +352,20 @@ export class WebGL2ResourceManager implements RendererResourceManager {
 
 	#uploadGeometry(geometry: RenderGeometryData): WebGL2GeometryResource {
 		const gl = this.#gl;
-		const maximumElementIndex = gl.getParameter(gl.MAX_ELEMENT_INDEX) as number;
+		const maximumElementIndex = readRequiredNumericLimit(
+			gl,
+			gl.MAX_ELEMENT_INDEX,
+			"MAX_ELEMENT_INDEX",
+			"geometry upload",
+		);
 		validateGeometry(geometry, maximumElementIndex);
 		if (geometry.kind === "object" && geometry.materials) {
-			const maximumRows: number = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+			const maximumRows = readRequiredNumericLimit(
+				gl,
+				gl.MAX_TEXTURE_SIZE,
+				"MAX_TEXTURE_SIZE",
+				"geometry upload",
+			);
 			if (geometry.materials.count > maximumRows)
 				throw new Error(
 					`Static material table requires ${geometry.materials.count} rows; device limit is ${maximumRows}.`,
@@ -364,7 +374,12 @@ export class WebGL2ResourceManager implements RendererResourceManager {
 		if (geometry.kind === "dynamic-parts") {
 			// Each entity occupies whole rows in one pose page and one appearance table.
 			// Reject during staging, before any allocation can replace its installed visual.
-			const maximumRows: number = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+			const maximumRows = readRequiredNumericLimit(
+				gl,
+				gl.MAX_TEXTURE_SIZE,
+				"MAX_TEXTURE_SIZE",
+				"geometry upload",
+			);
 			if (geometry.partCount > maximumRows)
 				throw new Error(
 					`Dynamic pose table requires ${geometry.partCount} rows; device limit is ${maximumRows}.`,
@@ -674,7 +689,12 @@ function validateTexture2DUpload(
 	) {
 		throw new Error("Texture dimensions must be positive.");
 	}
-	const maximumTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+	const maximumTextureSize = readRequiredNumericLimit(
+		gl,
+		gl.MAX_TEXTURE_SIZE,
+		"MAX_TEXTURE_SIZE",
+		"texture upload",
+	);
 	if (upload.width > maximumTextureSize || upload.height > maximumTextureSize)
 		throw new Error(
 			`Texture dimensions ${upload.width}x${upload.height} exceed device limit ${maximumTextureSize}.`,
@@ -931,7 +951,12 @@ function validateTextureArrayDescription(
 	) {
 		throw new Error("Texture array layer capacity must be positive.");
 	}
-	const maximumTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+	const maximumTextureSize = readRequiredNumericLimit(
+		gl,
+		gl.MAX_TEXTURE_SIZE,
+		"MAX_TEXTURE_SIZE",
+		"texture array allocation",
+	);
 	if (
 		description.width > maximumTextureSize ||
 		description.height > maximumTextureSize
@@ -940,7 +965,12 @@ function validateTextureArrayDescription(
 			`Texture array dimensions exceed device limit ${maximumTextureSize}.`,
 		);
 	}
-	const maximumLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) as number;
+	const maximumLayers = readRequiredNumericLimit(
+		gl,
+		gl.MAX_ARRAY_TEXTURE_LAYERS,
+		"MAX_ARRAY_TEXTURE_LAYERS",
+		"texture array allocation",
+	);
 	if (description.layerCapacity > maximumLayers) {
 		throw new Error(
 			`Texture array capacity exceeds device limit ${maximumLayers}.`,
@@ -978,4 +1008,22 @@ function texture2DBytes(
 
 function textureArrayBytes(description: TextureArrayDescription): number {
 	return textureMipChainByteLength(description) * description.layerCapacity;
+}
+
+/** Reads a numeric WebGL2 limit, reporting context loss loudly instead of coercing null to 0. */
+function readRequiredNumericLimit(
+	gl: WebGL2RenderingContext,
+	parameter: GLenum,
+	parameterName: string,
+	operation: string,
+): number {
+	const value: unknown = gl.getParameter(parameter);
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		throw new Error(
+			gl.isContextLost()
+				? `WebGL2 context is lost; ${operation} aborted.`
+				: `WebGL2 ${parameterName} limit is unavailable (${String(value)}).`,
+		);
+	}
+	return value;
 }

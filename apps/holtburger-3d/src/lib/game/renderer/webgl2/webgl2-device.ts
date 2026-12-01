@@ -106,6 +106,9 @@ export class WebGL2Device {
 			stencil: true,
 		});
 		if (!gl) throw new Error("WebGL2 is not available in this browser.");
+		if (gl.isContextLost()) {
+			throw new Error("WebGL2 context is lost.");
+		}
 
 		const failureDiagnostics = new WebGL2FailureDiagnostics(
 			gl,

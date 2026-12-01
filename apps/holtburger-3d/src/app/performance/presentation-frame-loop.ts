@@ -12,6 +12,13 @@ export const BACKGROUND_FRAME_INTERVAL_MS = backgroundFrameIntervalMs(
 );
 
 /**
+ * Fallback frame interval used only when the compositor stops delivering `requestAnimationFrame`
+ * (for example while the window is fully occluded or minimized on Wayland). Keeps portal-space
+ * world-reveal acknowledgements and pending screenshot captures alive at a low background rate.
+ */
+export const OCCLUDED_FRAME_FALLBACK_INTERVAL_MS = 250;
+
+/**
  * Create a presentation frame loop whose background FPS cap is read live on every frame.
  *
  * Read the live surface and background intervals and apply the stricter limit.
@@ -20,7 +27,9 @@ export const BACKGROUND_FRAME_INTERVAL_MS = backgroundFrameIntervalMs(
  * Re-arm through an ordinary task: Chromium can continuously prioritize uncapped compositor
  * frames during pointer drags, starving host-message delivery if we immediately request another
  * frame. The task boundary lets world updates run without capping frames or moving drawing out of
- * requestAnimationFrame. Browser visibility throttling still owns hidden windows.
+ * requestAnimationFrame. When a compositor withholds `requestAnimationFrame` on an occluded or
+ * minimized window, a low-rate timeout watchdog drives fallback ticks so portal-space transitions
+ * and screenshot requests never hang.
  */
 export function createPresentationFrameLoop(
 	backgroundFrameRateLimit: () => number | null,
@@ -28,21 +37,60 @@ export function createPresentationFrameLoop(
 	return (frame, minimumFrameIntervalMs) => {
 		let stopped = false;
 		let frameHandle: number | null = null;
+		let fallbackTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 		let previousFrameTimeMs: number | null = null;
 		let phaseTimeMs: number | null = null;
-		const requestNextFrame = (): void => {
-			// Stop may run after a frame posts this task but before the task is dispatched.
-			if (!stopped) frameHandle = window.requestAnimationFrame(step);
+		const clearFallbackTimer = (): void => {
+			if (fallbackTimer !== null) {
+				globalThis.clearTimeout(fallbackTimer);
+				fallbackTimer = null;
+			}
 		};
-		const step = (timeMs: number): void => {
-			frameHandle = null;
-			if (stopped) return;
-			const intervalMs = Math.max(
+		const currentIntervalMs = (): number =>
+			Math.max(
 				minimumFrameIntervalMs(),
 				document.hasFocus()
 					? 0
 					: backgroundFrameIntervalMs(backgroundFrameRateLimit()),
 			);
+		const requestNextFrame = (): void => {
+			// Stop may run after a frame posts this task but before the task is dispatched.
+			if (stopped) return;
+			frameHandle = window.requestAnimationFrame(step);
+			clearFallbackTimer();
+			// Never read reactive cadence getters synchronously here: callers may invoke start()
+			// inside a Svelte $effect, and reading $state during setup would subscribe the WebGL2
+			// owner to unrelated settings updates. Defer cadence reads to frame/fallback execution.
+			const armedAtMs = performance.now();
+			const onFallbackTimeout = (): void => {
+				fallbackTimer = null;
+				if (stopped) return;
+				const nowMs = performance.now();
+				const requiredDelayMs = Math.max(
+					OCCLUDED_FRAME_FALLBACK_INTERVAL_MS,
+					currentIntervalMs(),
+				);
+				const remainingMs = armedAtMs + requiredDelayMs - nowMs;
+				if (remainingMs > 0) {
+					fallbackTimer = globalThis.setTimeout(onFallbackTimeout, remainingMs);
+					return;
+				}
+				if (frameHandle !== null) {
+					window.cancelAnimationFrame(frameHandle);
+					frameHandle = null;
+				}
+				step(nowMs);
+			};
+			fallbackTimer = globalThis.setTimeout(
+				onFallbackTimeout,
+				OCCLUDED_FRAME_FALLBACK_INTERVAL_MS,
+			);
+		};
+		const step = (timeMs: number): void => {
+			frameHandle = null;
+			clearFallbackTimer();
+			if (stopped) return;
+			const intervalMs = currentIntervalMs();
 			// Repeated display timestamps have no new elapsed time. Keep scheduling, but do not
 			// advance presentation or cadence consumers twice for that same timestamp.
 			if (
@@ -68,6 +116,7 @@ export function createPresentationFrameLoop(
 		requestNextFrame();
 		return () => {
 			stopped = true;
+			clearFallbackTimer();
 			if (frameHandle !== null) window.cancelAnimationFrame(frameHandle);
 			frameHandle = null;
 		};

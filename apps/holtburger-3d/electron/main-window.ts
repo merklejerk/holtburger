@@ -89,6 +89,10 @@ export function createWindow(
 			nodeIntegration: false,
 			contextIsolation: true,
 			sandbox: true,
+			// The presentation loop owns unfocused cadence via backgroundFrameRateLimit; Chromium's
+			// default background throttling stalls portal-space world reveals and Live API captures
+			// when the window is covered or minimized.
+			backgroundThrottling: false,
 			// Chromium 152 counts successive camera holds until a two-second pause, rejecting normal play.
 			// Opt this application window out of that browser-page limiter; capture still ends on release.
 			// Upstream fix: https://chromium-review.googlesource.com/c/chromium/src/+/8226204

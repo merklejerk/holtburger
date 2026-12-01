@@ -39,6 +39,7 @@ import type {
 import type { ClientGameplayPresentationDiagnostics } from "./gameplay-presentation";
 import type {
 	ClientApiState,
+	ClientApiStatusPanel,
 	ClientAppearanceOption,
 	ClientAppearanceOptions,
 	ClientAttackProfile,
@@ -133,6 +134,8 @@ export interface ClientGameplayShellSurface {
 	/** Explicit local easter egg launch request. */
 	readonly logopolisLaunchRevision: number;
 	readonly toast: ClientToast | null;
+	/** Persistent text-only Live API status panel; `null` when inactive/hidden. */
+	readonly apiStatus: ClientApiStatusPanel | null;
 }
 
 /** Persisted user preferences, HUD geometry, audio/graphics/UI, input bindings, chat filters, and environment overrides. */

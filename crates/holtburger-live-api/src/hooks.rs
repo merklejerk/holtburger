@@ -142,6 +142,63 @@ pub struct HudToastRequest {
 pub const MAX_MARKER_LABEL_CHARS: usize = 48;
 /// Maximum Unicode scalar value length for a single-line navigation waypoint label.
 pub const MAX_WAYPOINT_LABEL_CHARS: usize = 64;
+/// Maximum Unicode scalar value length for the persistent API status HUD title.
+pub const MAX_STATUS_TITLE_CHARS: usize = 64;
+/// Maximum Unicode scalar value length for the persistent API status HUD markdown content.
+pub const MAX_STATUS_CONTENT_CHARS: usize = 4_096;
+
+/// Persistent text-only status panel displayed in h3d's HUD (`hud-set-status`, `GET /v1/hud/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudStatusPanel {
+    /// Optional single-line heading shown in the status panel header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Basic markdown body supporting bold (`**text**`), italic (`*text*`), underline (`__text__`),
+    /// strikethrough (`~~text~~`), bullet lists (`- ` / `* `), task checkboxes (`- [ ] ` / `- [x] `),
+    /// and numbered lists (`1. `).
+    pub content: String,
+}
+
+/// Validates and normalizes `hud-set-status` inputs into an active `HudStatusPanel` or `None` to
+/// clear the panel.
+pub fn normalize_status_panel(
+    title: Option<&str>,
+    content: Option<&str>,
+) -> ApiResult<Option<HudStatusPanel>> {
+    let normalized_title = sanitize_single_line_label(title, MAX_STATUS_TITLE_CHARS, "title")?;
+    let Some(raw_content) = content else {
+        if normalized_title.is_some() {
+            return Err(ApiError::invalid(
+                "hud-set-status `content` is required when `title` is set; omit both to clear",
+            ));
+        }
+        return Ok(None);
+    };
+    let normalized_content = raw_content.replace("\r\n", "\n").replace('\r', "\n");
+    if normalized_content.trim().is_empty() {
+        return Err(ApiError::invalid(
+            "hud-set-status `content` must not be empty; omit or pass null to clear",
+        ));
+    }
+    if normalized_content
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err(ApiError::invalid(
+            "hud-set-status `content` must not contain control characters other than newline/tab",
+        ));
+    }
+    if normalized_content.chars().count() > MAX_STATUS_CONTENT_CHARS {
+        return Err(ApiError::invalid(format!(
+            "hud-set-status `content` exceeds maximum length of {MAX_STATUS_CONTENT_CHARS} characters"
+        )));
+    }
+    Ok(Some(HudStatusPanel {
+        title: normalized_title,
+        content: normalized_content,
+    }))
+}
 
 /// World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -460,6 +517,8 @@ pub trait ClientHudHook: Send + Sync {
         &self,
         waypoint: Option<HudWaypointInput>,
     ) -> ApiResult<Option<HudWaypointView>>;
+    async fn get_status(&self) -> ApiResult<Option<HudStatusPanel>>;
+    async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()>;
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()>;
     async fn capture_screenshot(
         &self,

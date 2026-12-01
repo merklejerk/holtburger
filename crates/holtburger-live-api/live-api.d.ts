@@ -244,6 +244,12 @@ export type ApiCommand = {
 	kind: "hud-set-waypoint";
 	waypoint?: HudWaypointInput | null;
 } | {
+	/** Basic markdown body (`**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~`, `- ` bullets, `- [ ] ` / `- [x] ` checkboxes, `1. ` lists). Omit or pass `null` to clear and hide the panel. */
+	content?: string | null;
+	kind: "hud-set-status";
+	/** Optional single-line heading shown in the status panel header. */
+	title?: string | null;
+} | {
 	cue: HudAudioCue;
 	kind: "hud-play-cue";
 };
@@ -377,6 +383,9 @@ export type ApiEvent = {
 } | {
 	kind: "waypoint-changed";
 	waypoint?: HudWaypointView | null;
+} | {
+	kind: "status-changed";
+	status?: HudStatusPanel | null;
 } | {
 	kind: "automation-paused-changed";
 	paused: boolean;
@@ -1356,6 +1365,20 @@ export interface HudMarkerSpec {
 	namespace?: string | null;
 	/** Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`). */
 	ttlMs?: number;
+}
+
+/** Persistent text-only status panel displayed in h3d's HUD (`hud-set-status`, `GET /v1/hud/status`). */
+export interface HudStatusPanel {
+	/** Basic markdown body supporting bold (`**text**`), italic (`*text*`), underline (`__text__`), strikethrough (`~~text~~`), bullet lists (`- ` / `* `), task checkboxes (`- [ ] ` / `- [x] `), and numbered lists (`1. `). */
+	content: string;
+	/** Optional single-line heading shown in the status panel header. */
+	title?: string | null;
+}
+
+/** Active persistent API status HUD panel (`GET /v1/hud/status`, h3d only). */
+export interface HudStatusView {
+	/** Active status panel payload, or `null` when cleared/inactive. */
+	status?: HudStatusPanel | null;
 }
 
 /** Toast severity level for 3D HUD notifications. */

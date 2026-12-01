@@ -12,9 +12,9 @@ use holtburger_common::position::{MAP_DEGREE_ORIGIN, METERS_PER_MAP_DEGREE, Worl
 use holtburger_live_api::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudMarkerGeometry,
     HudMarkerSpec, HudMarkersUpsertRequest, HudPlayCueRequest, HudScreenshotRequest,
-    HudScreenshotResponse, HudToastLevel, HudToastRequest, HudWaypointInput, HudWaypointView,
-    MAX_MARKER_LABEL_CHARS, MAX_WAYPOINT_LABEL_CHARS, UiPrintRequest, UiPrintStyle,
-    resolve_waypoint_input, sanitize_single_line_label, validate_marker_spec,
+    HudScreenshotResponse, HudStatusPanel, HudToastLevel, HudToastRequest, HudWaypointInput,
+    HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_WAYPOINT_LABEL_CHARS, UiPrintRequest,
+    UiPrintStyle, resolve_waypoint_input, sanitize_single_line_label, validate_marker_spec,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -109,6 +109,9 @@ pub enum ClientApiHudEventWire {
     SetWaypoint {
         waypoint: Option<ClientApiWaypointWire>,
     },
+    SetStatus {
+        status: Option<HudStatusPanel>,
+    },
     PlayCue {
         cue: HudAudioCue,
     },
@@ -193,10 +196,11 @@ impl H3dScreenshotBroker {
 struct FrontendMirrorInner {
     selection: Option<Guid>,
     waypoint: Option<HudWaypointView>,
+    status: Option<HudStatusPanel>,
 }
 
-/// Session-scoped mirror of renderer-owned UI state (`selection` and outdoor `waypoint`)
-/// synchronized between the h3d renderer and `LiveApiEngine`.
+/// Session-scoped mirror of renderer-owned UI state (`selection`, outdoor `waypoint`, and
+/// persistent API `status` panel) synchronized between the h3d renderer and `LiveApiEngine`.
 #[derive(Clone, Default)]
 pub struct H3dFrontendMirror {
     inner: Arc<Mutex<FrontendMirrorInner>>,
@@ -236,11 +240,27 @@ impl H3dFrontendMirror {
         true
     }
 
+    pub fn get_status(&self) -> Option<HudStatusPanel> {
+        self.inner
+            .lock()
+            .expect("frontend mirror mutex poisoned")
+            .status
+            .clone()
+    }
+
+    pub fn set_status(&self, status: Option<HudStatusPanel>) {
+        self.inner
+            .lock()
+            .expect("frontend mirror mutex poisoned")
+            .status = status;
+    }
+
     /// Clears all mirrored session state symmetrically on disconnect or shutdown.
     pub fn clear(&self) {
         let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
         guard.selection = None;
         guard.waypoint = None;
+        guard.status = None;
     }
 }
 
@@ -384,6 +404,20 @@ impl ClientHudHook for H3dHudHook {
             .map_err(|e| ApiError::runtime(e.to_string()))?;
         self.mirror.set_waypoint(view.clone());
         Ok(view)
+    }
+
+    async fn get_status(&self) -> ApiResult<Option<HudStatusPanel>> {
+        Ok(self.mirror.get_status())
+    }
+
+    async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()> {
+        self.event_sink
+            .publish_client_event(ClientHostEvent::ApiHud(ClientApiHudEventWire::SetStatus {
+                status: status.clone(),
+            }))
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+        self.mirror.set_status(status);
+        Ok(())
     }
 
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()> {
@@ -643,8 +677,15 @@ mod tests {
         .await
         .unwrap();
 
+        let status = HudStatusPanel {
+            title: Some("Quest Tracker".into()),
+            content: "**Current:** Area 2\n- Pull lever".into(),
+        };
+        hud.set_status(Some(status.clone())).await.unwrap();
+        assert_eq!(hud.get_status().await.unwrap(), Some(status.clone()));
+
         let events = sink.events.lock().unwrap();
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 5);
         match &events[1] {
             ClientHostEvent::ApiHud(ClientApiHudEventWire::UpsertMarkers { markers }) => {
                 assert_eq!(markers.len(), 3);
@@ -703,10 +744,16 @@ mod tests {
                 cue: HudAudioCue::Alert
             })
         ));
+        assert!(matches!(
+            &events[4],
+            ClientHostEvent::ApiHud(ClientApiHudEventWire::SetStatus { status: Some(s) })
+                if s.title.as_deref() == Some("Quest Tracker")
+        ));
         drop(events);
 
         mirror.clear();
         assert_eq!(mirror.get_selection(), None);
         assert_eq!(mirror.get_waypoint(), None);
+        assert_eq!(mirror.get_status(), None);
     }
 }

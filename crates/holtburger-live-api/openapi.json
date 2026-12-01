@@ -1359,6 +1359,33 @@
             "type": "object"
           },
           {
+            "description": "Sets the persistent text-only API status HUD panel in h3d, or clears and hides it when\n `content` is `null` or omitted (h3d only).",
+            "properties": {
+              "content": {
+                "description": "Basic markdown body (`**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~`,\n `- ` bullets, `- [ ] ` / `- [x] ` checkboxes, `1. ` lists). Omit or pass `null` to clear\n and hide the panel.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "hud-set-status",
+                "type": "string"
+              },
+              "title": {
+                "description": "Optional single-line heading shown in the status panel header.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Plays a non-diegetic synthesized UI attention chime in h3d (respects mute and rate-limiting).",
             "properties": {
               "cue": {
@@ -2099,6 +2126,29 @@
                 "anyOf": [
                   {
                     "$ref": "#/components/schemas/HudWaypointView"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Emitted on `hud` when h3d's persistent API status HUD panel changes or is cleared.",
+            "properties": {
+              "kind": {
+                "const": "status-changed",
+                "type": "string"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/HudStatusPanel"
                   },
                   {
                     "type": "null"
@@ -6570,6 +6620,43 @@
           "geometry",
           "id"
         ],
+        "type": "object"
+      },
+      "HudStatusPanel": {
+        "description": "Persistent text-only status panel displayed in h3d's HUD (`hud-set-status`, `GET /v1/hud/status`).",
+        "properties": {
+          "content": {
+            "description": "Basic markdown body supporting bold (`**text**`), italic (`*text*`), underline (`__text__`),\n strikethrough (`~~text~~`), bullet lists (`- ` / `* `), task checkboxes (`- [ ] ` / `- [x] `),\n and numbered lists (`1. `).",
+            "type": "string"
+          },
+          "title": {
+            "description": "Optional single-line heading shown in the status panel header.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "HudStatusView": {
+        "description": "Active persistent API status HUD panel (`GET /v1/hud/status`, h3d only).",
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HudStatusPanel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active status panel payload, or `null` when cleared/inactive."
+          }
+        },
         "type": "object"
       },
       "HudToastLevel": {
@@ -11729,6 +11816,24 @@
           }
         },
         "summary": "Poll or long-poll semantic events"
+      }
+    },
+    "/v1/hud/status": {
+      "get": {
+        "description": "Returns the active persistent text-only status panel displayed in h3d's HUD, or `null` when cleared/inactive.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HudStatusView"
+                }
+              }
+            },
+            "description": "Active persistent API status HUD panel (`GET /v1/hud/status`, h3d only)."
+          }
+        },
+        "summary": "Get active persistent API status HUD panel (h3d only)"
       }
     },
     "/v1/hud/waypoint": {

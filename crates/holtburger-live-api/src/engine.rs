@@ -54,8 +54,9 @@ use crate::event_log::{
 };
 use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudPlayCueRequest,
-    HudScreenshotRequest, HudScreenshotResponse, HudWaypointView, StaticReferenceCatalogs,
-    validate_marker_namespace, validate_markers_request,
+    HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel, HudWaypointView,
+    StaticReferenceCatalogs, normalize_status_panel, validate_marker_namespace,
+    validate_markers_request,
 };
 use crate::sheet_views::{CharacterSheetView, EnchantmentsView, project_character_sheet};
 use crate::types::{
@@ -68,7 +69,7 @@ use crate::types::{
     DEFAULT_SPHERE_SWEEP_RADIUS, DeathLocationsView, EntityDetail, EntityFactsView, EntityFilter,
     EntityPropertiesView, EntitySummary, EquipmentView, EquippedItemView, EventsPage,
     FellowshipCommandSpec, FellowshipMemberView, FellowshipView, FriendView, FriendsCommandSpec,
-    InventoryItemDeltaView, InventoryItemView, InventoryOutcome, InventoryView,
+    HudStatusView, InventoryItemDeltaView, InventoryItemView, InventoryOutcome, InventoryView,
     ItemUseCapabilityView, ItemUseOutcome, ItemUseTargetPreview, JumpToPreview, LIVE_API_VERSION,
     LifecycleOutcome, LifecyclePhase, LifecyclePhaseView, LockToolView, MAX_DRIVE_PULSE_MS,
     MAX_RAYCAST_BATCH, MAX_WAIT_TIMEOUT_MS, OutdoorCoordsPreview, OutdoorCoordsView,
@@ -194,6 +195,13 @@ impl LiveApiEngine {
         self.inner
             .event_log
             .push(ApiEventTopic::Hud, ApiEvent::WaypointChanged { waypoint });
+    }
+
+    /// Emits a `hud` event into the semantic log when the persistent API status HUD panel changes.
+    pub fn notify_status_changed(&self, status: Option<HudStatusPanel>) {
+        self.inner
+            .event_log
+            .push(ApiEventTopic::Hud, ApiEvent::StatusChanged { status });
     }
 
     /// Emits a local `user-message` event on `automation` for `/api say` and `/bot`.
@@ -752,6 +760,15 @@ impl LiveApiEngine {
         };
         Ok(WaypointView {
             waypoint: hud.get_waypoint().await?,
+        })
+    }
+
+    pub async fn hud_status(&self) -> ApiResult<HudStatusView> {
+        let Some(hud) = &self.inner.hud else {
+            return Err(ApiError::unsupported("h3d.hud"));
+        };
+        Ok(HudStatusView {
+            status: hud.get_status().await?,
         })
     }
 
@@ -1584,6 +1601,20 @@ impl LiveApiEngine {
                 let next = hud.set_waypoint(waypoint).await?;
                 if previous != next {
                     self.notify_waypoint_changed(next);
+                }
+                Ok(immediate_accepted(self.inner.event_log.latest_seq()))
+            }
+            ApiCommand::HudSetStatus { title, content } => {
+                let hud = self
+                    .inner
+                    .hud
+                    .as_ref()
+                    .ok_or_else(|| ApiError::unsupported("h3d.hud"))?;
+                let next = normalize_status_panel(title.as_deref(), content.as_deref())?;
+                let previous = hud.get_status().await.ok().flatten();
+                hud.set_status(next.clone()).await?;
+                if previous != next {
+                    self.notify_status_changed(next);
                 }
                 Ok(immediate_accepted(self.inner.event_log.latest_seq()))
             }
@@ -2597,6 +2628,7 @@ impl LiveApiEngine {
             | ApiCommand::HudUpsertMarkers { .. }
             | ApiCommand::HudClearMarkers { .. }
             | ApiCommand::HudSetWaypoint { .. }
+            | ApiCommand::HudSetStatus { .. }
             | ApiCommand::HudPlayCue { .. } => {
                 unreachable!("direct/UI/HUD commands handled before translate_command")
             }

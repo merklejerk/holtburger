@@ -142,6 +142,8 @@ export interface ClientUiDefaults {
 	readonly shortcuts: ClientUiPanel;
 	/** Conditional notification lane. */
 	readonly toast: ClientUiPanel;
+	/** Persistent text-only Live API status panel; visible only while active. */
+	readonly apiStatus: ClientUiPanel;
 }
 
 /** Live geometry for exactly the surfaces declared by the UI contract. */
@@ -192,6 +194,7 @@ export function createClientHudLayout(
 		selectedEntity: place(defaults.selectedEntity),
 		shortcuts: place(defaults.shortcuts),
 		toast: place(defaults.toast),
+		apiStatus: place(defaults.apiStatus),
 	};
 }
 

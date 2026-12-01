@@ -1509,6 +1509,19 @@ const clientApiWaypointSchema = z
 	.strict();
 
 /** Semantic non-diegetic UI attention chime identifiers for `hud-play-cue`. */
+const clientApiStatusPanelSchema = z
+	.object({
+		title: z
+			.string()
+			.nullable()
+			.optional()
+			.transform((value) => value ?? null),
+		content: z.string(),
+	})
+	.strict()
+	.readonly();
+export type ClientApiStatusPanel = z.infer<typeof clientApiStatusPanelSchema>;
+
 const clientApiAudioCueSchema = z.enum([
 	"info",
 	"success",
@@ -1612,6 +1625,12 @@ const clientApiHudEventSchema = z.discriminatedUnion("kind", [
 		.object({
 			kind: z.literal("set-waypoint"),
 			waypoint: clientApiWaypointSchema.nullable(),
+		})
+		.strict(),
+	z
+		.object({
+			kind: z.literal("set-status"),
+			status: clientApiStatusPanelSchema.nullable(),
 		})
 		.strict(),
 	z

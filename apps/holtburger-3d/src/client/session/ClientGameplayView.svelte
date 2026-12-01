@@ -82,6 +82,7 @@
 	import ClientWorldPanel from "../world/ClientWorldPanel.svelte";
 	import HudFpsCounter from "../../app/hud/HudFpsCounter.svelte";
 	import ClientHudIcon from "../hud/ClientHudIcon.svelte";
+	import ClientApiStatusPanel from "../hud/ClientApiStatusPanel.svelte";
 	import ClientHudPanel from "../../app/hud/HudPanel.svelte";
 	import ClientSelectedEntityHud from "../hud/ClientSelectedEntityHud.svelte";
 	import ClientShortcutDock, {
@@ -1141,6 +1142,22 @@
 							? { kind: "preview", message: HUD_PREVIEW_TOAST_MESSAGE }
 							: null}
 				/>
+			</ClientHudPanel>
+		{/if}
+		{#if shell.apiStatus !== null}
+			<ClientHudPanel
+				label={shell.apiStatus.title ?? "API status"}
+				placement={settings.hudLayout.apiStatus}
+				editable={shell.hudMode === "layout"}
+				minWidth={CLIENT_UI_DEFAULTS.apiStatus.minSize.width}
+				minHeight={CLIENT_UI_DEFAULTS.apiStatus.minSize.height}
+				resizable={CLIENT_UI_DEFAULTS.apiStatus.resizable}
+				contentHitTesting="descendants"
+				{viewport}
+				onPlacementChange={(placement) =>
+					changeHudPlacement("apiStatus", placement)}
+			>
+				<ClientApiStatusPanel status={shell.apiStatus} />
 			</ClientHudPanel>
 		{/if}
 		<ClientHudPanel

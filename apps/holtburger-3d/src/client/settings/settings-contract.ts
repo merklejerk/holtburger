@@ -105,6 +105,7 @@ const clientHudLayoutSchema = z
 		selectedEntity: hudPlacementSchema,
 		shortcuts: hudPlacementSchema,
 		toast: hudPlacementSchema,
+		apiStatus: hudPlacementSchema,
 	})
 	.strict()
 	.readonly();

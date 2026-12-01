@@ -212,4 +212,11 @@ export const CLIENT_UI_DEFAULTS = {
 		minSize: { width: 200, height: 64 },
 		resizable: false,
 	},
+	apiStatus: {
+		anchor: "top-right",
+		offset: { x: 16, y: 300 },
+		size: { width: 260, height: 320 },
+		minSize: { width: 180, height: 120 },
+		resizable: true,
+	},
 } satisfies ClientUiDefaults;

@@ -36,8 +36,8 @@ use crate::sheet_views::{CharacterSheetView, EnchantmentsView};
 use crate::types::{
     ApiEventTopic, ApiInfo, ApiPreviewRequest, ApiPreviewResponse, CharacterOptionsView,
     CombatView, CommandRequest, CommandResponse, DeathLocationsView, EntityDetail, EntityFilter,
-    EntitySummary, EquipmentView, EventsPage, InventoryView, LIVE_API_VERSION, LifecyclePhase,
-    SelectionView, SelfView, SkillDefinitionView, SocialView, SpellComponentView,
+    EntitySummary, EquipmentView, EventsPage, HudStatusView, InventoryView, LIVE_API_VERSION,
+    LifecyclePhase, SelectionView, SelfView, SkillDefinitionView, SocialView, SpellComponentView,
     SpellDefinitionView, SpellInclude, SpellListFilter, SpellbookView, TradeView, VendorView,
     WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
 };
@@ -513,6 +513,13 @@ fn build_api_router() -> ApiRouter<ServerState> {
             }),
         )
         .api_route(
+            "/v1/hud/status",
+            get_with(get_hud_status, |op| {
+                op.summary("Get active persistent API status HUD panel (h3d only)")
+                    .description("Returns the active persistent text-only status panel displayed in h3d's HUD, or `null` when cleared/inactive.")
+            }),
+        )
+        .api_route(
             "/v1/world/cells",
             get_with(get_world_cells, |op| {
                 op.summary("Get resident indoor cell-portal topology")
@@ -984,6 +991,10 @@ async fn get_selection(State(state): State<ServerState>) -> HttpResult<Selection
 
 async fn get_waypoint(State(state): State<ServerState>) -> HttpResult<WaypointView> {
     Ok(Json(state.engine.waypoint().await?))
+}
+
+async fn get_hud_status(State(state): State<ServerState>) -> HttpResult<HudStatusView> {
+    Ok(Json(state.engine.hud_status().await?))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -15,9 +15,9 @@ use holtburger_core::{ClientRuntime, ClientViewEvent};
 use holtburger_live_api::event_log::{EVENT_LOG_CAPACITY, EventLog};
 use holtburger_live_api::hooks::{
     ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudMarkersUpsertRequest,
-    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudToastRequest,
-    HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS, UiPrintRequest,
-    resolve_waypoint_input,
+    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel,
+    HudToastRequest, HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS,
+    MAX_STATUS_CONTENT_CHARS, UiPrintRequest, resolve_waypoint_input,
 };
 use holtburger_live_api::server::{LiveApiServerConfig, LiveApiServerHandle, start_server};
 use holtburger_live_api::types::{
@@ -62,6 +62,7 @@ struct TestHudHook {
     toasts: Mutex<Vec<HudToastRequest>>,
     markers: Mutex<Vec<HudMarkersUpsertRequest>>,
     waypoint: Mutex<Option<HudWaypointView>>,
+    status: Mutex<Option<HudStatusPanel>>,
     cues: Mutex<Vec<HudAudioCue>>,
 }
 
@@ -96,6 +97,15 @@ impl ClientHudHook for TestHudHook {
         };
         *self.waypoint.lock().unwrap() = next.clone();
         Ok(next)
+    }
+
+    async fn get_status(&self) -> ApiResult<Option<HudStatusPanel>> {
+        Ok(self.status.lock().unwrap().clone())
+    }
+
+    async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()> {
+        *self.status.lock().unwrap() = status;
+        Ok(())
     }
 
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()> {
@@ -1932,6 +1942,198 @@ async fn tui_without_hud_hook_rejects_waypoint_and_cue_with_unsupported_capabili
     assert_eq!(cue_post.status(), StatusCode::NOT_IMPLEMENTED);
     let body: Value = cue_post.json().await.unwrap();
     assert_eq!(body["code"], "unsupported_capability");
+
+    let status_get = http
+        .get(format!("{base}/v1/hud/status"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status_get.status(), StatusCode::NOT_IMPLEMENTED);
+    let body: Value = status_get.json().await.unwrap();
+    assert_eq!(body["code"], "unsupported_capability");
+
+    let status_post = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-set-status", "content": "active" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status_post.status(), StatusCode::NOT_IMPLEMENTED);
+    let body: Value = status_post.json().await.unwrap();
+    assert_eq!(body["code"], "unsupported_capability");
+
+    drop(server);
+}
+
+#[tokio::test]
+async fn hud_status_panel_set_read_clear_events_and_validation() {
+    let fixture = spawn_synthetic_client();
+    let hud = Arc::new(TestHudHook::default());
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: None,
+            hud: Some(hud.clone()),
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let http = reqwest::Client::new();
+    let base = server.base_url();
+
+    // Initially cleared.
+    let initial: Value = http
+        .get(format!("{base}/v1/hud/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(initial["status"].is_null());
+
+    // Set with title and basic markdown body (including CRLF normalization).
+    let set_resp = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "hud-set-status",
+                "title": "  Quest Tracker  ",
+                "content": "**Current:** Area 2\r\n- Pull lever\r\n1. Pick door"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_resp.status(), StatusCode::OK);
+
+    let after_set: Value = http
+        .get(format!("{base}/v1/hud/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_set["status"]["title"], "Quest Tracker");
+    assert_eq!(
+        after_set["status"]["content"],
+        "**Current:** Area 2\n- Pull lever\n1. Pick door"
+    );
+
+    // Validation: title without content is rejected, empty content is rejected, oversized content is rejected.
+    let title_only = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-set-status", "title": "Oops" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(title_only.status(), StatusCode::BAD_REQUEST);
+
+    let empty_content = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-set-status", "content": "   \n " }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_content.status(), StatusCode::BAD_REQUEST);
+
+    let control_chars = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-set-status", "content": "bad\u{0007}bell" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(control_chars.status(), StatusCode::BAD_REQUEST);
+
+    let too_long = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "hud-set-status",
+                "content": "a".repeat(MAX_STATUS_CONTENT_CHARS + 1)
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_long.status(), StatusCode::BAD_REQUEST);
+
+    // Status updates remain allowed while automation is paused.
+    fixture.handle.set_automation_paused(true).unwrap();
+    let while_paused = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-set-status", "content": "Paused readout" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(while_paused.status(), StatusCode::OK);
+    fixture.handle.set_automation_paused(false).unwrap();
+
+    // Clearing omits content/title and emits status-changed with null.
+    let clear_resp = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-set-status" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_resp.status(), StatusCode::OK);
+
+    let after_clear: Value = http
+        .get(format!("{base}/v1/hud/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(after_clear["status"].is_null());
+
+    // Events recorded set and clear on `hud` topic.
+    let events: EventsPage = http
+        .get(format!("{base}/v1/events?topics=hud"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let status_events: Vec<&ApiEvent> = events
+        .events
+        .iter()
+        .map(|e| &e.event)
+        .filter(|e| matches!(e, ApiEvent::StatusChanged { .. }))
+        .collect();
+    assert_eq!(status_events.len(), 3);
+
+    // OpenAPI advertises /v1/hud/status.
+    let openapi: Value = http
+        .get(format!("{base}/v1/openapi.json"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(openapi["paths"]["/v1/hud/status"].is_object());
 
     drop(server);
 }

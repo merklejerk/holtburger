@@ -228,6 +228,7 @@
 		ClientDriveRequest,
 		ClientVital,
 		ClientApiState,
+		ClientApiStatusPanel,
 		ClientApiHudEvent,
 	} from "./session/host-contract";
 	import {
@@ -684,6 +685,7 @@
 	let activeJumpBeginSequence = $state<number | null>(null);
 	let toast = $state<ClientToast | null>(null);
 	let apiState = $state<ClientApiState | null>(null);
+	let apiStatus = $state.raw<ClientApiStatusPanel | null>(null);
 	let apiPausePending = $state(false);
 	let apiAudioMuted = $state(false);
 	let suppressSelectionReport = false;
@@ -1640,6 +1642,7 @@
 				navigationWaypoint.acceptCharacter(null);
 				rejectPendingScreenshots("Client session ended.");
 				apiState = null;
+				apiStatus = null;
 				apiPausePending = false;
 				apiAudioMuted = false;
 				inputGate.cancel("reset");
@@ -1653,6 +1656,7 @@
 					apiState = event.state;
 				} else {
 					apiState = null;
+					apiStatus = null;
 					rejectPendingScreenshots("Live API was stopped.");
 					gameplayPresentation?.clearApiWorldMarkers(null, performance.now());
 				}
@@ -1746,6 +1750,9 @@
 				}
 				return;
 			}
+			case "set-status":
+				apiStatus = hud.status;
+				return;
 			case "play-cue":
 				apiCuePlayer?.play(hud.cue);
 				return;
@@ -3225,6 +3232,7 @@
 					enchantments = null;
 					rejectPendingScreenshots("Client composition retired.");
 					apiState = null;
+					apiStatus = null;
 					apiPausePending = false;
 					apiAudioMuted = false;
 					session = null;
@@ -3302,6 +3310,9 @@
 		},
 		get toast() {
 			return toast;
+		},
+		get apiStatus() {
+			return apiStatus;
 		},
 	};
 

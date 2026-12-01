@@ -1882,6 +1882,7 @@
 		get toast() {
 			return toast;
 		},
+		apiStatus: null,
 	};
 
 	const gameplaySettings: ClientGameplaySettingsSurface = {

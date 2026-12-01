@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hooks::{
-    ApiError, HudMarkersUpsertRequest, HudPlayCueRequest, HudToastRequest, HudWaypointInput,
-    HudWaypointView, UiPrintRequest,
+    ApiError, HudMarkersUpsertRequest, HudPlayCueRequest, HudStatusPanel, HudToastRequest,
+    HudWaypointInput, HudWaypointView, UiPrintRequest,
 };
 use crate::sheet_views::ContractsView;
 
@@ -688,6 +688,14 @@ pub struct SelectionView {
 pub struct WaypointView {
     /// Active outdoor waypoint, or `null` when no waypoint is set.
     pub waypoint: Option<HudWaypointView>,
+}
+
+/// Active persistent API status HUD panel (`GET /v1/hud/status`, h3d only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudStatusView {
+    /// Active status panel payload, or `null` when cleared/inactive.
+    pub status: Option<HudStatusPanel>,
 }
 
 /// Known spells and active cast target (`GET /v1/self/spells`).
@@ -1703,6 +1711,19 @@ pub enum ApiCommand {
         #[serde(default)]
         waypoint: Option<HudWaypointInput>,
     },
+    /// Sets the persistent text-only API status HUD panel in h3d, or clears and hides it when
+    /// `content` is `null` or omitted (h3d only).
+    #[serde(rename_all = "camelCase")]
+    HudSetStatus {
+        /// Optional single-line heading shown in the status panel header.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Basic markdown body (`**bold**`, `*italic*`, `__underline__`, `~~strikethrough~~`,
+        /// `- ` bullets, `- [ ] ` / `- [x] ` checkboxes, `1. ` lists). Omit or pass `null` to clear
+        /// and hide the panel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+    },
     /// Plays a non-diegetic synthesized UI attention chime in h3d (respects mute and rate-limiting).
     #[serde(rename_all = "camelCase")]
     HudPlayCue {
@@ -2309,6 +2330,11 @@ pub enum ApiEvent {
     #[serde(rename_all = "camelCase")]
     WaypointChanged {
         waypoint: Option<HudWaypointView>,
+    },
+    /// Emitted on `hud` when h3d's persistent API status HUD panel changes or is cleared.
+    #[serde(rename_all = "camelCase")]
+    StatusChanged {
+        status: Option<HudStatusPanel>,
     },
     #[serde(rename_all = "camelCase")]
     AutomationPausedChanged {

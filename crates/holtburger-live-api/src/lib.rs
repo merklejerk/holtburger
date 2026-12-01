@@ -21,10 +21,12 @@ pub use event_log::{EVENT_LOG_CAPACITY, EventLog};
 pub use hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudMarkerGeometry,
     HudMarkerSpec, HudMarkersUpsertRequest, HudPlayCueRequest, HudScreenshotRequest,
-    HudScreenshotResponse, HudToastLevel, HudToastRequest, HudWaypointInput, HudWaypointView,
-    MAX_MARKER_LABEL_CHARS, MAX_WAYPOINT_LABEL_CHARS, StaticReferenceCatalogs, UiPrintRequest,
-    UiPrintStyle, resolve_waypoint_input, sanitize_single_line_label, validate_marker_color,
-    validate_marker_namespace, validate_marker_spec, validate_markers_request,
+    HudScreenshotResponse, HudStatusPanel, HudToastLevel, HudToastRequest, HudWaypointInput,
+    HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS, MAX_STATUS_TITLE_CHARS,
+    MAX_WAYPOINT_LABEL_CHARS, StaticReferenceCatalogs, UiPrintRequest, UiPrintStyle,
+    normalize_status_panel, resolve_waypoint_input, sanitize_single_line_label,
+    validate_marker_color, validate_marker_namespace, validate_marker_spec,
+    validate_markers_request,
 };
 #[cfg(feature = "server")]
 pub use server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
@@ -38,7 +40,7 @@ pub use types::{
     ApiCommand, ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest,
     ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, CellPortalView,
     CellTopologyView, CommandRequest, CommandResponse, ContactStateView, EntityDetail,
-    EntityFilter, EntityPropertiesView, EntitySummary, EquipmentView, EventsPage,
+    EntityFilter, EntityPropertiesView, EntitySummary, EquipmentView, EventsPage, HudStatusView,
     InspectionSubjectKind, InventoryItemDeltaView, InventoryItemView, InventoryView,
     ItemUseCompletionView, ItemUseOutcome, JumpToPreview, LIVE_API_VERSION, LifecyclePhase,
     LifecyclePhaseView, MAX_DRIVE_PULSE_MS, MAX_WAIT_TIMEOUT_MS, MotionEventFrame,

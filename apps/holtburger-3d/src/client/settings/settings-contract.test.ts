@@ -490,6 +490,50 @@ describe("dungeon ambient settings", () => {
 	});
 });
 
+describe("background frame rate limit settings", () => {
+	it("fills older graphics profiles and preserves saved limits", () => {
+		const { backgroundFrameRateLimit, ...older } =
+			createDefaultClientUserSettings(viewport, 0, "windows").graphics;
+		expect(clientGraphicsSettingsSchema.parse(older)).toEqual({
+			...older,
+			backgroundFrameRateLimit,
+		});
+		const { minimum, maximum } =
+			CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit;
+		for (const limit of [null, minimum, 30, maximum]) {
+			expect(
+				clientGraphicsSettingsSchema.parse({
+					...older,
+					backgroundFrameRateLimit: limit,
+				}).backgroundFrameRateLimit,
+			).toBe(limit);
+		}
+	});
+
+	it.each([
+		CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit.minimum -
+			CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit.step,
+		CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit.maximum +
+			CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit.step,
+		10.5,
+		NaN,
+		Infinity,
+		"10",
+	])("rejects invalid background frame rate limit %s", (limit) => {
+		const graphics = createDefaultClientUserSettings(
+			viewport,
+			0,
+			"windows",
+		).graphics;
+		expect(
+			clientGraphicsSettingsSchema.safeParse({
+				...graphics,
+				backgroundFrameRateLimit: limit,
+			}).success,
+		).toBe(false);
+	});
+});
+
 it("fills music volume for older profiles and preserves saved choices", () => {
 	const { musicVolume, ...older } = CLIENT_AUDIO_DEFAULTS;
 	expect(clientAudioSettingsSchema.parse(older)).toEqual({

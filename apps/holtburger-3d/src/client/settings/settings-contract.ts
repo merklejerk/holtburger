@@ -212,6 +212,14 @@ export const clientGraphicsSettingsSchema = z
 			.min(CLIENT_GRAPHICS_RANGES.renderScale.minimum)
 			.max(CLIENT_GRAPHICS_RANGES.renderScale.maximum),
 		weatherEnabled: z.boolean(),
+		/** Background FPS cap while unfocused, or null for unlimited. Older profiles inherit the baseline. */
+		backgroundFrameRateLimit: z
+			.number()
+			.int()
+			.min(CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit.minimum)
+			.max(CLIENT_GRAPHICS_RANGES.backgroundFrameRateLimit.maximum)
+			.nullable()
+			.default(CLIENT_GRAPHICS_DEFAULTS.backgroundFrameRateLimit),
 	})
 	.strict()
 	.readonly();

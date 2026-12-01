@@ -49,7 +49,7 @@
 	import { loadSoulEmotes } from "./social/soul-emotes";
 	import { ClientEmoteController } from "./social/emote-controller";
 	import type { SceneInterestMembership } from "../lib/game/runtime/render-scene-interest-controller";
-	import { startPresentationFrameLoop } from "../app/performance/presentation-frame-loop";
+	import { createPresentationFrameLoop } from "../app/performance/presentation-frame-loop";
 	import { sceneMapPoint } from "../lib/game/map/map-coordinates";
 	import type { MapWaypointTarget } from "../lib/game/map/map-waypoint";
 	import { ClientApiCuePlayer } from "./hud/api-cue-player";
@@ -782,8 +782,12 @@
 	/** The mounted composition owns one retirement, shared by preparation and unmount. */
 	let retireClientComposition: (() => Promise<void>) | null = null;
 
+	const startClientFrameLoop = createPresentationFrameLoop(
+		() => userSettings.graphics.backgroundFrameRateLimit,
+	);
+
 	const objectPreviewService = new StandardClientObjectPreviewService({
-		startFrameLoop: startPresentationFrameLoop,
+		startFrameLoop: startClientFrameLoop,
 		resolveResources: () => {
 			const assets = presentationAssets;
 			if (assets === null)
@@ -2640,7 +2644,7 @@
 		};
 		(window as ClientPerformanceWindow).__holtburgerPerformance =
 			performanceProbe;
-		const stopFrameLoop = startPresentationFrameLoop(
+		const stopFrameLoop = startClientFrameLoop(
 			(animationFrameTimeMs) => {
 				if (cancelled) return;
 				// Sample the monotonic clock once so camera, dynamic placements, and IPC receipt

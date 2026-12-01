@@ -17,6 +17,8 @@ export const SHARED_GRAPHICS_RANGES = {
 	viewDistance: { minimum: 0, maximum: 8, step: 1 },
 	verticalFovDegrees: { minimum: 50, maximum: 100, step: 1 },
 	renderScale: { minimum: 0.5, maximum: 2 },
+	/** Background FPS cap range while unfocused when limiting is enabled. */
+	backgroundFrameRateLimit: { minimum: 1, maximum: 1_000, step: 1 },
 } as const;
 
 /** Shared graphics defaults composed from shared rendering policy and view choices. */
@@ -29,6 +31,7 @@ export const SHARED_GRAPHICS_DEFAULTS = {
 	textureFiltering: SHARED_FRAME_SETTINGS.quality.textureFiltering,
 	renderScale: SHARED_FRAME_SETTINGS.quality.renderScale,
 	weatherEnabled: SHARED_FRAME_SETTINGS.weatherEnabled,
+	backgroundFrameRateLimit: 10,
 } as const;
 
 /** Narrow structural contract for shared Graphics settings controls. */
@@ -41,6 +44,8 @@ export interface SharedGraphicsSettings {
 	readonly textureFiltering: TextureFilteringPolicy;
 	readonly renderScale: number;
 	readonly weatherEnabled: boolean;
+	/** Maximum FPS while the app window lacks focus, or null for unlimited. */
+	readonly backgroundFrameRateLimit: number | null;
 }
 
 /** Additional text enlargement composed with overall UI scale. */

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFrameRateSampler } from "./frame-rate-sampler";
 import {
 	BACKGROUND_FRAME_INTERVAL_MS,
+	createPresentationFrameLoop,
 	startPresentationFrameLoop,
 } from "./presentation-frame-loop";
 
@@ -209,6 +210,40 @@ describe("presentation frame loop", () => {
 		browser.runTasks();
 		await Promise.resolve();
 		expect(browser.reportError).toHaveBeenCalledExactlyOnceWith(failure);
+		stop();
+	});
+
+	it("reads live background cadence changes including unlimited without restarting", () => {
+		const browser = browserFrames(false);
+		const frame = vi.fn();
+		let limitFps: number | null = 2;
+		const loop = createPresentationFrameLoop(() => limitFps);
+		const stop = loop(frame, () => 0);
+		browser.advance(0);
+		browser.advance(250);
+		expect(frame).toHaveBeenCalledTimes(1);
+		browser.advance(500);
+		expect(frame).toHaveBeenCalledTimes(2);
+		limitFps = null;
+		browser.advance(516);
+		expect(frame).toHaveBeenCalledTimes(3);
+		browser.advance(532);
+		expect(frame).toHaveBeenCalledTimes(4);
+		stop();
+	});
+
+	it("hits the average target rate on non-divisor display refresh rates via phase accumulation", () => {
+		const browser = browserFrames(false);
+		const frame = vi.fn();
+		const loop = createPresentationFrameLoop(() => 60);
+		const stop = loop(frame, () => 0);
+		const vblankMs = 1_000 / 144;
+		// Advance across 144 vblanks (1 second) after the initial frame at t = 0.
+		for (let tick = 0; tick <= 144; tick += 1) {
+			browser.advance(tick * vblankMs);
+		}
+		// Initial frame + 60 frames over 1 second (instead of 48 from ceiling quantization).
+		expect(frame).toHaveBeenCalledTimes(61);
 		stop();
 	});
 });

@@ -30,7 +30,7 @@
 		type HudToast,
 	} from "../app/hud/toast-center";
 	import Minimap from "../app/minimap/Minimap.svelte";
-	import { startPresentationFrameLoop } from "../app/performance/presentation-frame-loop";
+	import { createPresentationFrameLoop } from "../app/performance/presentation-frame-loop";
 	import DisplayConfirmation from "../app/settings/DisplayConfirmation.svelte";
 	import { SettingsPersistence } from "../app/settings/settings-persistence";
 	import { observeEntitySelectionColors } from "../app/theme/entity-selection-theme";
@@ -1358,7 +1358,9 @@
 					);
 				};
 
-				stopFrameLoop = startPresentationFrameLoop(step, () => 0);
+				stopFrameLoop = createPresentationFrameLoop(
+					() => userSettings.graphics.backgroundFrameRateLimit,
+				)(step, () => 0);
 			} catch (error) {
 				if (!destroyed) {
 					retainStartupFailure(error);

@@ -65,9 +65,9 @@
 </script>
 
 {#if bridge !== undefined}
-	<fieldset class="ui-fieldset ui-fieldset-section">
-		<legend>Display</legend>
-		<div class="ui-fieldset-body settings-section">
+	<details class="ui-disclosure ui-disclosure-section" open>
+		<summary>Display</summary>
+		<div class="settings-section ui-disclosure-body">
 			{#if snapshot !== null}
 				<label class="ui-checkbox"
 					><input
@@ -124,5 +124,5 @@
 			{:else}<p>Loading display settings…</p>{/if}
 			{#if error !== null}<p role="alert">{error}</p>{/if}
 		</div>
-	</fieldset>
+	</details>
 {/if}

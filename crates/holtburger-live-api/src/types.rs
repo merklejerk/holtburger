@@ -992,6 +992,8 @@ pub enum ChatCommandSpec {
     Emote {
         message: String,
     },
+    /// Triggers an animated retail soul emote (e.g. `wave`, `stretch`, `nod`). Requires `peace`
+    /// combat mode; rejected with `invalid_request` while in melee/missile/magic stance.
     SoulEmote {
         token: String,
     },
@@ -1000,13 +1002,26 @@ pub enum ChatCommandSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum FellowshipCommandSpec {
-    Create { name: String },
-    Invite { target: Guid },
-    Uninvite { target: Guid },
-    PromoteLeader { target: Guid },
+    /// Creates a new fellowship. Note: fellowship loot sharing is snapshotted by the server from
+    /// the leader's `ShareFellowshipLoot` character option at creation time, so enable it via
+    /// `set-character-option` before creating the fellowship.
+    Create {
+        name: String,
+    },
+    Invite {
+        target: Guid,
+    },
+    Uninvite {
+        target: Guid,
+    },
+    PromoteLeader {
+        target: Guid,
+    },
     Leave,
     Disband,
-    SetOpen { open: bool },
+    SetOpen {
+        open: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

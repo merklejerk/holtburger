@@ -4169,6 +4169,7 @@
             "type": "object"
           },
           {
+            "description": "Triggers an animated retail soul emote (e.g. `wave`, `stretch`, `nod`). Requires `peace`\n combat mode; rejected with `invalid_request` while in melee/missile/magic stance.",
             "properties": {
               "kind": {
                 "const": "soul-emote",
@@ -6145,6 +6146,7 @@
       "FellowshipCommandSpec": {
         "oneOf": [
           {
+            "description": "Creates a new fellowship. Note: fellowship loot sharing is snapshotted by the server from\n the leader's `ShareFellowshipLoot` character option at creation time, so enable it via\n `set-character-option` before creating the fellowship.",
             "properties": {
               "kind": {
                 "const": "create",

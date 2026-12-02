@@ -22,10 +22,11 @@ use holtburger_live_api::hooks::{
 use holtburger_live_api::server::{LiveApiServerConfig, LiveApiServerHandle, start_server};
 use holtburger_live_api::types::{
     ApiCommand, ApiEvent, ApiEventTopic, ApiPreviewRequest, ApiPreviewResponse, ApiQuery,
-    CommandRequest, CommandResponse, EventsPage, WaitPolicy, WaitUntil, WsClientFrame,
-    WsServerFrame,
+    ChatCommandSpec, CommandRequest, CommandResponse, EventsPage, WaitPolicy, WaitUntil,
+    WsClientFrame, WsServerFrame,
 };
 use holtburger_live_api::{LiveApiEngine, LiveApiEngineConfig};
+use holtburger_protocol::messages::combat::CombatMode;
 use holtburger_world::entity::Entity;
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -3320,6 +3321,67 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
     drop(server);
     let _ = shutdown_tx.send(());
     let _ = task.await;
+}
+
+#[tokio::test]
+async fn soul_emote_rejected_in_combat_stance_and_accepted_in_peace() {
+    let combat_fixture = spawn_synthetic_client_with(|client| {
+        let player_guid = client.world_mut().player.guid;
+        client
+            .world_mut()
+            .entities
+            .get_mut(player_guid)
+            .expect("player entity")
+            .properties
+            .ints
+            .insert(PropertyInt::CombatMode, CombatMode::Magic as i32);
+    });
+    let combat_engine = LiveApiEngine::start(
+        combat_fixture.handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+
+    let err = combat_engine
+        .execute(
+            ApiCommand::Chat {
+                action: ChatCommandSpec::SoulEmote {
+                    token: "wave".into(),
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect_err("soul-emote should be rejected while in magic combat mode");
+    assert_eq!(err.code, ApiErrorCode::InvalidRequest);
+    assert!(err.message.contains("peace combat mode"));
+
+    let peace_fixture = spawn_synthetic_client();
+    let peace_engine = LiveApiEngine::start(
+        peace_fixture.handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+    let ok = peace_engine
+        .execute(
+            ApiCommand::Chat {
+                action: ChatCommandSpec::SoulEmote {
+                    token: "wave".into(),
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect("soul-emote should succeed in peace mode");
+    assert!(ok.accepted);
 }
 
 #[test]

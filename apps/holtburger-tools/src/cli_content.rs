@@ -13,12 +13,13 @@ use holtburger_content::navigation_bundle::{
     BOOTSTRAP_FILE, NAVIGATION_FILE, NavigationArchive, NavigationArchiveWriter,
     NavigationBlockKind, NavigationBuilding, NavigationBuildingPortal, NavigationCell,
     NavigationPortalConnection, NavigationPortalGeometry, NavigationRoomGeometry,
-    NavigationTerrain,
+    NavigationStaticObjectPlacement, NavigationTerrain,
 };
 use holtburger_content::{
     ContentDecodeCache, ContentRepository, LandblockAsset, LandblockAssetAssembler,
     LandblockCellStructureRef, LandblockInteriorSystemAssembler, LandblockInteriorSystemAsset,
     LandblockPortalEndpoint, LandblockRoomShellAssembler, ResolvedContent, StaticColliderPlacement,
+    StaticObjectColliderPart, resolve_static_object_collision_parts,
 };
 use holtburger_dat::{
     EOR_CELL_NAMESPACE, EOR_PORTAL_NAMESPACE, HbaStreamWriter, ResourceKey,
@@ -55,6 +56,8 @@ struct NavigationStats {
     owners: usize,
     cells: u64,
     room_structures: u64,
+    static_object_shapes: u64,
+    static_object_placements: u64,
 }
 
 /// Prepared facts for one owner, ready for streaming cells and merging shared structures.
@@ -88,10 +91,12 @@ pub fn generate(source: &Path, output: &Path) -> Result<()> {
     write_zip(&content_dir, &staging.path().join("cli-content.zip"))?;
     fs::rename(staging.path(), output).context("publish complete generated output")?;
     log::info!(
-        "Generated CLI content: {} owners, {} cells, {} shared room structures",
+        "Generated CLI content: {} owners, {} cells, {} shared room structures, {} shared object shapes ({} indoor placements)",
         stats.owners,
         stats.cells,
-        stats.room_structures
+        stats.room_structures,
+        stats.static_object_shapes,
+        stats.static_object_placements
     );
     Ok(())
 }
@@ -141,12 +146,14 @@ pub fn install(source: &Path, output: &Path, selection: ContentSelection) -> Res
     }
     match nav_stats {
         Some(stats) => log::info!(
-            "Installed CLI content ({}) into {}: {} owners, {} cells, {} shared room structures",
+            "Installed CLI content ({}) into {}: {} owners, {} cells, {} shared room structures, {} shared object shapes ({} indoor placements)",
             staged_files.join(", "),
             output.display(),
             stats.owners,
             stats.cells,
-            stats.room_structures
+            stats.room_structures,
+            stats.static_object_shapes,
+            stats.static_object_placements
         ),
         None => log::info!(
             "Installed CLI content ({}) into {}",
@@ -205,7 +212,10 @@ fn build_navigation(
     let region = cache.active_region_data(content)?;
     let mut writer = NavigationArchiveWriter::create(output)?;
     let mut shared: BTreeMap<u32, BTreeMap<u32, NavigationRoomGeometry>> = BTreeMap::new();
+    // Cache resolved parts by source DID (including empty vectors for visual-only props).
+    let mut object_parts_cache: BTreeMap<u32, Vec<StaticObjectColliderPart>> = BTreeMap::new();
     let mut cell_count = 0;
+    let mut static_object_placements = 0;
     for (index, owner) in owners.iter().copied().enumerate() {
         let landblock = LandblockAssetAssembler
             .assemble(content, &cache, &region, owner)?
@@ -213,8 +223,18 @@ fn build_navigation(
         let interior = LandblockInteriorSystemAssembler
             .assemble(content, &cache, &landblock)
             .with_context(|| format!("assemble source topology 0x{owner:08X}"))?;
-        let prepared = prepare_owner(&landblock, &interior)?;
+        let prepared = prepare_owner(
+            &landblock,
+            &interior,
+            &mut object_parts_cache,
+            |source_did| resolve_static_object_collision_parts(content, &cache, source_did),
+        )?;
         if !prepared.cells.is_empty() {
+            static_object_placements += prepared
+                .cells
+                .iter()
+                .map(|cell| cell.static_objects.len() as u64)
+                .sum::<u64>();
             writer.add_cells(owner, &prepared.cells)?;
             cell_count += prepared.cells.len() as u64;
         }
@@ -243,11 +263,20 @@ fn build_navigation(
     for (environment, rooms) in shared {
         writer.add_room_geometry(environment, &rooms)?;
     }
+    let mut static_object_shapes = 0;
+    for (source_did, parts) in &object_parts_cache {
+        if !parts.is_empty() {
+            writer.add_object_geometry(*source_did, parts)?;
+            static_object_shapes += 1;
+        }
+    }
     writer.finish()?;
     Ok(NavigationStats {
         owners: owners.len(),
         cells: cell_count,
         room_structures,
+        static_object_shapes,
+        static_object_placements,
     })
 }
 
@@ -303,6 +332,8 @@ fn generate_bootstrap(content: &ContentRepository, output: &Path) -> Result<()> 
 fn prepare_owner(
     landblock: &LandblockAsset,
     interior: &LandblockInteriorSystemAsset,
+    object_parts_cache: &mut BTreeMap<u32, Vec<StaticObjectColliderPart>>,
+    mut resolve_object: impl FnMut(u32) -> Result<Vec<StaticObjectColliderPart>>,
 ) -> Result<PreparedOwner> {
     let rooms = LandblockRoomShellAssembler.assemble(landblock, interior)?;
     let shells = rooms
@@ -361,6 +392,30 @@ fn prepare_owner(
                 other_cell_id,
             });
         }
+        let mut static_objects = Vec::new();
+        for object in &cell.static_objects {
+            let has_collision = match object_parts_cache.entry(object.source_did) {
+                Entry::Occupied(entry) => !entry.get().is_empty(),
+                Entry::Vacant(entry) => {
+                    let parts = resolve_object(object.source_did).with_context(|| {
+                        format!(
+                            "resolve indoor static object 0x{:08X} in cell 0x{:08X}",
+                            object.source_did, cell.env_cell_id
+                        )
+                    })?;
+                    let non_empty = !parts.is_empty();
+                    entry.insert(parts);
+                    non_empty
+                }
+            };
+            if has_collision {
+                static_objects.push(NavigationStaticObjectPlacement {
+                    source_did: object.source_did,
+                    source_index: object.source_index,
+                    placement: object.placement,
+                });
+            }
+        }
         prepared.cells.push(NavigationCell {
             visible_cell_selectors: volume.visibility.visible_cell_selectors.clone(),
             selector,
@@ -368,6 +423,7 @@ fn prepare_owner(
             structure: cell.structure,
             placement: cell.placement,
             portals: connections,
+            static_objects,
         });
     }
     prepared.cells.sort_by_key(|cell| cell.selector);
@@ -422,15 +478,17 @@ pub fn inspect(content: &Path) -> Result<()> {
     let mut owners = 0;
     let mut cell_blocks = 0;
     let mut shared_blocks = 0;
+    let mut shared_object_blocks = 0;
     for key in archive.keys() {
         match key.kind {
             NavigationBlockKind::Terrain => owners += 1,
             NavigationBlockKind::Cells => cell_blocks += 1,
             NavigationBlockKind::SharedGeometry => shared_blocks += 1,
+            NavigationBlockKind::SharedObjectGeometry => shared_object_blocks += 1,
         }
     }
     log::info!(
-        "CLI content: {owners} terrain owners, {cell_blocks} cell blocks, {shared_blocks} shared geometry blocks"
+        "CLI content: {owners} terrain owners, {cell_blocks} cell blocks, {shared_blocks} shared room geometry blocks, {shared_object_blocks} shared object geometry blocks"
     );
     Ok(())
 }

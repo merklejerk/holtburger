@@ -164,7 +164,11 @@ fn exported_shared_rooms_preserve_placement_portals_shells_and_terrain_at_runtim
         env_cell_refs: Vec::new(),
         restrictions: Vec::new(),
     };
-    let prepared = prepare_owner(&landblock, &interior).unwrap();
+    let mut object_parts_cache = BTreeMap::new();
+    let prepared = prepare_owner(&landblock, &interior, &mut object_parts_cache, |_| {
+        Ok(Vec::new())
+    })
+    .unwrap();
     assert_eq!(prepared.structures.len(), 1);
     let temp = tempfile::TempDir::new().unwrap();
     let path = temp.path().join(NAVIGATION_FILE);

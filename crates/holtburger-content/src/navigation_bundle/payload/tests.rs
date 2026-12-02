@@ -27,6 +27,7 @@ fn cell() -> NavigationCell {
             polygon_id: 3,
             other_cell_id: 0x0101,
         }],
+        static_objects: Vec::new(),
     }
 }
 
@@ -385,4 +386,88 @@ fn visibility_lists_preserve_direction_and_reject_missing_targets() {
             .to_string()
             .contains("visibility references missing cell")
     );
+}
+
+#[test]
+fn object_geometry_and_cell_static_placements_round_trip_and_validate() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("objects.hnav");
+    let object_did = 0x0200_1234;
+    let parts = vec![
+        StaticObjectColliderPart {
+            local_placement: LandblockPlacement {
+                origin: Vector3::new(0.5, 1.0, 1.5),
+                orientation: Quaternion::identity(),
+            },
+            scale: ColliderScale::from_components(Vector3::new(1.0, 2.0, 0.5)).unwrap(),
+            shape: geometry().shell.unwrap(),
+        },
+        StaticObjectColliderPart {
+            local_placement: LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            scale: ColliderScale::uniform(1.0).unwrap(),
+            shape: Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                low_point: Vector3::new(0.0, 0.0, 0.25),
+                radius: 0.75,
+                height: 2.5,
+            })),
+        },
+        StaticObjectColliderPart {
+            local_placement: LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            scale: ColliderScale::uniform(1.0).unwrap(),
+            shape: Arc::new(CollisionShape::Ball(CollisionBall {
+                center: Vector3::new(0.0, 0.0, 1.0),
+                radius: 0.5,
+            })),
+        },
+    ];
+    let mut placed_cell = cell();
+    placed_cell
+        .static_objects
+        .push(NavigationStaticObjectPlacement {
+            source_did: object_did,
+            source_index: 7,
+            placement: placement(),
+        });
+
+    let mut writer = NavigationArchiveWriter::create(&path).unwrap();
+    assert!(writer.add_object_geometry(object_did, &[]).is_err());
+    writer.add_cells(OWNER, &[placed_cell.clone()]).unwrap();
+    writer.add_object_geometry(object_did, &parts).unwrap();
+    writer.finish().unwrap();
+
+    let archive = NavigationArchive::open(&path).unwrap();
+    let decoded_cells = archive.cells(OWNER).unwrap().unwrap();
+    assert_eq!(decoded_cells[0].static_objects.len(), 1);
+    assert_eq!(decoded_cells[0].static_objects[0].source_did, object_did);
+    assert_eq!(decoded_cells[0].static_objects[0].source_index, 7);
+    assert_eq!(
+        decoded_cells[0].static_objects[0].placement.origin,
+        placement().origin
+    );
+    let decoded_parts = archive.object_geometry(object_did).unwrap().unwrap();
+    assert_eq!(decoded_parts.len(), parts.len());
+    assert_eq!(
+        decoded_parts[0].local_placement.origin,
+        Vector3::new(0.5, 1.0, 1.5)
+    );
+    assert_eq!(decoded_parts[0].scale, parts[0].scale);
+    assert!(matches!(
+        decoded_parts[0].shape.as_ref(),
+        CollisionShape::Bsp(_)
+    ));
+    assert!(matches!(
+        decoded_parts[1].shape.as_ref(),
+        CollisionShape::Cylinder(c) if c.radius == 0.75 && c.height == 2.5
+    ));
+    assert!(matches!(
+        decoded_parts[2].shape.as_ref(),
+        CollisionShape::Ball(b) if b.radius == 0.5 && b.center == Vector3::new(0.0, 0.0, 1.0)
+    ));
+    assert!(archive.object_geometry(object_did + 1).unwrap().is_none());
 }

@@ -1,9 +1,9 @@
 //! Versioned, independently compressed prepared-navigation blocks.
 //!
 //! The 24-byte little-endian header is magic[8], version:u32, entry_count:u32,
-//! directory_offset:u64. A sorted terminal directory addresses
-//! cell-owner, shared-geometry, and terrain blocks. Each 28-byte entry is kind:u32, id:u32,
-//! offset:u64, decoded_length:u32, stored_length:u32, encoding:u32 (0 raw, 1 zstd).
+//! directory_offset:u64. A sorted terminal directory addresses cell-owner,
+//! shared-room-geometry, terrain, and shared-object-geometry blocks. Each 28-byte entry is
+//! kind:u32, id:u32, offset:u64, decoded_length:u32, stored_length:u32, encoding:u32 (0 raw, 1 zstd).
 //! Typed payloads use the explicit MessagePack schema in `payload`, retaining
 //! f32 geometry and source identities. Schema field/variant order is part of the version.
 //! Runtime reads are positioned, so existing content workers can share an opened archive.
@@ -22,12 +22,13 @@ use thiserror::Error;
 mod payload;
 pub use payload::{
     NavigationBuilding, NavigationBuildingPortal, NavigationCell, NavigationPortalConnection,
-    NavigationPortalGeometry, NavigationRoomGeometry, NavigationTerrain,
+    NavigationPortalGeometry, NavigationRoomGeometry, NavigationStaticObjectPlacement,
+    NavigationTerrain,
 };
 
 const MAGIC: [u8; 8] = *b"HLTBNAV\0";
 /// Prepared navigation format version, independent of the application's version.
-pub const NAVIGATION_FORMAT_VERSION: u32 = 4;
+pub const NAVIGATION_FORMAT_VERSION: u32 = 5;
 /// Bootstrap companion filename in a generated content directory.
 pub const BOOTSTRAP_FILE: &str = "bootstrap.hba";
 /// Prepared scene companion filename in a generated content directory.
@@ -39,12 +40,14 @@ const DIRECTORY_ENTRY_BYTES: u64 = 28;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum NavigationBlockKind {
-    /// Parsed cells indexed by normalized landblock owner.
+    /// Parsed cells (and embedded indoor static object placements) indexed by normalized owner.
     Cells = 1,
     /// Shared room structures indexed by their source Environment identity.
     SharedGeometry = 2,
     /// Resolved outdoor facts indexed by normalized landblock owner.
     Terrain = 3,
+    /// Shared indoor static object collision parts indexed by source `GfxObj`/`SetupModel` DID.
+    SharedObjectGeometry = 4,
 }
 
 /// Stable directory identity; source cell and Environment identities remain authoritative.
@@ -146,6 +149,7 @@ impl Entry {
             1 => NavigationBlockKind::Cells,
             2 => NavigationBlockKind::SharedGeometry,
             3 => NavigationBlockKind::Terrain,
+            4 => NavigationBlockKind::SharedObjectGeometry,
             other => return Err(NavigationArchiveError::BlockKind(other)),
         };
         let key = NavigationBlockKey { kind, id: wire.id };

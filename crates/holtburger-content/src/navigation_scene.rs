@@ -1,4 +1,5 @@
-//! Prepared empty-room scenes, projected into the existing collision/containment products.
+//! Prepared navigation scenes (terrain, room shells, instanced indoor static objects, and cell
+//! containment), projected into the existing collision/containment products.
 //!
 //! This layer owns archive decoding and shared geometry residency, never movement policy. The
 //! simulation coordinator continues to own scene scheduling and active landblock retention.
@@ -13,7 +14,8 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     CellCollisionPortal, CellCollisionPortalTarget, CellVisibility, CellVolume, ColliderScale,
     LandblockColliders, LandblockCollisionAsset, LandblockSceneClass, OutdoorBuildingTransit,
-    PlacedCollider, StaticColliderPlacement, TerrainCollisionGrid, TerrainCollisionSurface,
+    PlacedCollider, StaticColliderPlacement, StaticObjectColliderPart, TerrainCollisionGrid,
+    TerrainCollisionSurface, compose_landblock_placement,
     navigation_bundle::{
         NavigationArchive, NavigationCell, NavigationRoomGeometry, NavigationTerrain,
     },
@@ -21,12 +23,15 @@ use crate::{
 };
 
 type EnvironmentGeometry = BTreeMap<u32, NavigationRoomGeometry>;
+type ObjectGeometry = Arc<[StaticObjectColliderPart]>;
 
 /// Thread-safe prepared navigation source, with immutable shapes shared across cell instances.
 pub struct NavigationSceneSource {
     archive: NavigationArchive,
     /// Source Environment identities bound this cache; the full corpus has 769 small chunks.
     environments: Mutex<BTreeMap<u32, Arc<EnvironmentGeometry>>>,
+    /// Source `GfxObj`/`SetupModel` identities for solid indoor static objects (~1,743 unique DIDs).
+    objects: Mutex<BTreeMap<u32, ObjectGeometry>>,
 }
 
 impl NavigationSceneSource {
@@ -35,6 +40,7 @@ impl NavigationSceneSource {
         Self {
             archive,
             environments: Mutex::new(BTreeMap::new()),
+            objects: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -65,7 +71,9 @@ impl NavigationSceneSource {
         let claims = building_claims(&terrain, &cells)?;
         let mut colliders = Vec::new();
         let mut volumes = Vec::with_capacity(cells.len());
+        let unit_scale = ColliderScale::uniform(1.0)?;
         for cell in &cells {
+            let cell_id = (owner & 0xffff_0000) | u32::from(cell.selector);
             let environment = self.environment(cell.structure.environment_id)?;
             let room = environment
                 .get(&cell.structure.local_selector)
@@ -79,11 +87,34 @@ impl NavigationSceneSource {
                 colliders.push(PlacedCollider::new(
                     Arc::clone(shape),
                     cell.placement,
-                    ColliderScale::uniform(1.0)?,
-                    StaticColliderPlacement::EnvCellShell {
-                        cell_id: (owner & 0xffff_0000) | u32::from(cell.selector),
-                    },
+                    unit_scale,
+                    StaticColliderPlacement::EnvCellShell { cell_id },
                 )?);
+            }
+            // Preserve LandblockColliderAssembler's shell-then-objects ordering for each cell.
+            for object in &cell.static_objects {
+                let parts = self.object_geometry(object.source_did).with_context(|| {
+                    format!(
+                        "navigation cell {:08X}/{:04X} static object {} references missing DID 0x{:08X}",
+                        owner, cell.selector, object.source_index, object.source_did
+                    )
+                })?;
+                for part in parts.iter() {
+                    let placement = compose_landblock_placement(
+                        &object.placement,
+                        &part.local_placement,
+                        unit_scale,
+                    );
+                    colliders.push(PlacedCollider::new(
+                        Arc::clone(&part.shape),
+                        placement,
+                        part.scale,
+                        StaticColliderPlacement::IndoorStatic {
+                            source_cell_id: cell_id,
+                            source_index: object.source_index,
+                        },
+                    )?);
+                }
             }
             let portals = cell.portals.iter().enumerate().map(|(index, portal)| {
                 let aperture = room.portals.get(&portal.polygon_id).with_context(|| {
@@ -160,6 +191,31 @@ impl NavigationSceneSource {
                 .expect("navigation geometry cache lock should not be poisoned")
                 .entry(id)
                 .or_insert(rooms),
+        ))
+    }
+
+    fn object_geometry(&self, source_did: u32) -> Result<ObjectGeometry> {
+        if let Some(parts) = self
+            .objects
+            .lock()
+            .expect("navigation object geometry cache lock should not be poisoned")
+            .get(&source_did)
+        {
+            return Ok(Arc::clone(parts));
+        }
+        // Positioned reads and decoding do not hold the cache lock. If workers race, return the
+        // first inserted product so every instance still shares the same immutable shapes.
+        let parts: ObjectGeometry = self
+            .archive
+            .object_geometry(source_did)?
+            .with_context(|| format!("navigation is missing object geometry 0x{source_did:08X}"))?
+            .into();
+        Ok(Arc::clone(
+            self.objects
+                .lock()
+                .expect("navigation object geometry cache lock should not be poisoned")
+                .entry(source_did)
+                .or_insert(parts),
         ))
     }
 }

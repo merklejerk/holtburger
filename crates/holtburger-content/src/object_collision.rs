@@ -1206,6 +1206,141 @@ struct StaticPlacementInput {
     identity: StaticColliderPlacement,
 }
 
+/// One resolved collision part authored by a `GfxObj` or `SetupModel`, before landblock placement
+/// or whole-object scaling is applied.
+#[derive(Debug, Clone)]
+pub struct StaticObjectColliderPart {
+    /// Part-local placement relative to the object's origin (identity for single-part objects and
+    /// setup fallback volumes; resting/default frame for `SetupModel` BSP parts).
+    pub local_placement: LandblockPlacement,
+    /// Per-part authored scale (uniform `1.0` for single-part objects and fallback volumes).
+    pub scale: ColliderScale,
+    /// Shared physics BSP, cylinder, or sphere collision shape.
+    pub shape: Arc<CollisionShape>,
+}
+
+/// Resolves all collision parts authored by a static object (`GfxObj` or `SetupModel`) before
+/// applying a specific landblock placement. Returns an empty vector when the object has no
+/// physical collision geometry.
+pub fn resolve_static_object_collision_parts(
+    content: &crate::ContentRepository,
+    decode_cache: &crate::ContentDecodeCache,
+    source_did: u32,
+) -> Result<Vec<StaticObjectColliderPart>> {
+    let mut reader = ContentSourceReader::with_decode_cache(content, decode_cache);
+    let mut shapes = ShapeCache::default();
+    resolve_source_collision_parts(
+        &mut reader,
+        &mut shapes,
+        source_did,
+        LandblockObjectSourceFamily::from_did(source_did),
+    )
+}
+
+/// Composes a landblock placement with a part-local placement under a whole-object scale.
+pub fn compose_landblock_placement(
+    base: &LandblockPlacement,
+    local: &LandblockPlacement,
+    whole_object_scale: ColliderScale,
+) -> LandblockPlacement {
+    compose(base, local.origin, local.orientation, whole_object_scale)
+}
+
+fn resolve_source_collision_parts(
+    reader: &mut ContentSourceReader<'_>,
+    shapes: &mut ShapeCache,
+    source_did: u32,
+    family: LandblockObjectSourceFamily,
+) -> Result<Vec<StaticObjectColliderPart>> {
+    let identity_placement = LandblockPlacement {
+        origin: Vector3::new(0.0, 0.0, 0.0),
+        orientation: Quaternion::identity(),
+    };
+    let unit_scale = ColliderScale::uniform(1.0)?;
+    let mut parts = Vec::new();
+    match family {
+        LandblockObjectSourceFamily::GfxObj => {
+            if let Some(shape) = shapes.shape(reader, source_did)? {
+                parts.push(StaticObjectColliderPart {
+                    local_placement: identity_placement,
+                    scale: unit_scale,
+                    shape,
+                });
+            }
+        }
+        LandblockObjectSourceFamily::SetupModel => {
+            let setup = reader.setup_model(source_did).with_context(|| {
+                format!("Could not read SetupModel 0x{source_did:08X} for collision")
+            })?;
+            ensure!(
+                setup.default_scale.is_empty() || setup.default_scale.len() == setup.parts.len(),
+                "SetupModel 0x{source_did:08X} has {} default scales for {} parts",
+                setup.default_scale.len(),
+                setup.parts.len()
+            );
+            let part_frames = setup
+                .placement_frames
+                .get(&Placement::Resting)
+                .or_else(|| setup.placement_frames.get(&Placement::Default))
+                .map(|placement| placement.anim_frame.frames.as_slice());
+            if let Some(part_frames) = part_frames {
+                ensure!(
+                    part_frames.len() == setup.parts.len(),
+                    "SetupModel 0x{source_did:08X} selected placement has {} frames for {} parts",
+                    part_frames.len(),
+                    setup.parts.len()
+                );
+            }
+            let mut any_part_bsp = false;
+            for (part_index, part_id) in setup.parts.iter().enumerate() {
+                let Some(shape) = shapes.shape(reader, *part_id)? else {
+                    continue;
+                };
+                any_part_bsp = true;
+                let local_placement = match part_frames {
+                    Some(frames) => LandblockPlacement {
+                        origin: frames[part_index].origin,
+                        orientation: frames[part_index].orientation,
+                    },
+                    None => identity_placement,
+                };
+                let part_default_scale = setup
+                    .default_scale
+                    .get(part_index)
+                    .copied()
+                    .unwrap_or(Vector3::new(1.0, 1.0, 1.0));
+                let scale = ColliderScale::from_components(part_default_scale).with_context(
+                    || {
+                        format!(
+                            "SetupModel 0x{source_did:08X} part {part_index} has invalid default scale"
+                        )
+                    },
+                )?;
+                parts.push(StaticObjectColliderPart {
+                    local_placement,
+                    scale,
+                    shape,
+                });
+            }
+            // Retail collides against per-part physics BSPs only when the object has
+            // `the physics-BSP state flag` (any part carries one); otherwise it falls back to
+            // the setup's authored volumes. 172 authored setups carry both representations, so
+            // emitting volumes alongside BSP parts would double-collide them.
+            if !any_part_bsp {
+                for shape in shapes.setup_volumes(source_did, &setup)?.iter() {
+                    parts.push(StaticObjectColliderPart {
+                        local_placement: identity_placement,
+                        scale: unit_scale,
+                        shape: Arc::clone(shape),
+                    });
+                }
+            }
+        }
+        LandblockObjectSourceFamily::Other(_) => {}
+    }
+    Ok(parts)
+}
+
 fn append_placement(
     reader: &mut ContentSourceReader<'_>,
     shapes: &mut ShapeCache,
@@ -1219,98 +1354,28 @@ fn append_placement(
                 input.source_did
             )
         })?;
-    match input.family {
-        LandblockObjectSourceFamily::GfxObj => {
-            if let Some(shape) = shapes.shape(reader, input.source_did)? {
-                colliders.push(PlacedCollider::new(
-                    shape,
-                    input.placement,
-                    whole_object_scale,
-                    input.identity,
-                )?);
-            }
-        }
-        LandblockObjectSourceFamily::SetupModel => {
-            let setup = reader.setup_model(input.source_did).with_context(|| {
+    for part in resolve_source_collision_parts(reader, shapes, input.source_did, input.family)? {
+        // Whole-object scale affects both part offsets and geometry. Per-part default
+        // scale affects that part's geometry only.
+        let part_placement = compose_landblock_placement(
+            &input.placement,
+            &part.local_placement,
+            whole_object_scale,
+        );
+        let part_scale = whole_object_scale
+            .compose(part.scale.components())
+            .with_context(|| {
                 format!(
-                    "Could not read SetupModel 0x{:08X} for collision",
+                    "Collision source 0x{:08X} has invalid composed scale",
                     input.source_did
                 )
             })?;
-            ensure!(
-                setup.default_scale.is_empty() || setup.default_scale.len() == setup.parts.len(),
-                "SetupModel 0x{:08X} has {} default scales for {} parts",
-                input.source_did,
-                setup.default_scale.len(),
-                setup.parts.len()
-            );
-            let part_frames = setup
-                .placement_frames
-                .get(&Placement::Resting)
-                .or_else(|| setup.placement_frames.get(&Placement::Default))
-                .map(|placement| placement.anim_frame.frames.as_slice());
-            if let Some(part_frames) = part_frames {
-                ensure!(
-                    part_frames.len() == setup.parts.len(),
-                    "SetupModel 0x{:08X} selected placement has {} frames for {} parts",
-                    input.source_did,
-                    part_frames.len(),
-                    setup.parts.len()
-                );
-            }
-            let mut any_part_bsp = false;
-            for (part_index, part_id) in setup.parts.iter().enumerate() {
-                let Some(shape) = shapes.shape(reader, *part_id)? else {
-                    continue;
-                };
-                any_part_bsp = true;
-                // Whole-object scale affects both part offsets and geometry. Per-part default
-                // scale affects that part's geometry only.
-                let part_placement = match part_frames {
-                    Some(frames) => compose(
-                        &input.placement,
-                        frames[part_index].origin,
-                        frames[part_index].orientation,
-                        whole_object_scale,
-                    ),
-                    None => input.placement,
-                };
-                let part_default_scale = setup
-                    .default_scale
-                    .get(part_index)
-                    .copied()
-                    .unwrap_or(Vector3::new(1.0, 1.0, 1.0));
-                let part_scale = whole_object_scale
-                    .compose(part_default_scale)
-                    .with_context(|| {
-                        format!(
-                            "SetupModel 0x{:08X} part {part_index} has invalid default scale",
-                            input.source_did
-                        )
-                    })?;
-                colliders.push(PlacedCollider::new(
-                    shape,
-                    part_placement,
-                    part_scale,
-                    input.identity,
-                )?);
-            }
-            // Retail collides against per-part physics BSPs only when the object has
-            // `the physics-BSP state flag` (any part carries one); otherwise it falls back to
-            // the setup's authored volumes. 172 authored setups carry both representations, so
-            // emitting volumes alongside BSP parts would double-collide them.
-            if !any_part_bsp {
-                for shape in shapes.setup_volumes(input.source_did, &setup)?.iter() {
-                    colliders.push(PlacedCollider::new(
-                        Arc::clone(shape),
-                        input.placement,
-                        whole_object_scale,
-                        input.identity,
-                    )?);
-                }
-            }
-        }
-        LandblockObjectSourceFamily::Other(_) => {}
+        colliders.push(PlacedCollider::new(
+            part.shape,
+            part_placement,
+            part_scale,
+            input.identity,
+        )?);
     }
     Ok(())
 }

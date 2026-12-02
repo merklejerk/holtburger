@@ -42,6 +42,7 @@ fn cells() -> Vec<NavigationCell> {
                 polygon_id: APERTURE,
                 other_cell_id: SECOND,
             }],
+            static_objects: Vec::new(),
         })
         .collect()
 }
@@ -260,4 +261,85 @@ fn broken_building_claims_are_explicit_errors() {
         let message = source.load_collision(OWNER).unwrap_err().to_string();
         assert!(message.contains(expected), "case {case}: {message}");
     }
+}
+
+#[test]
+fn indoor_static_objects_instantiate_with_composed_placements_and_fail_when_missing() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("with_statics.hnav");
+    let object_did = 0x0200_4321;
+    let bsp_part = StaticObjectColliderPart {
+        local_placement: LandblockPlacement {
+            origin: Vector3::new(1.0, 2.0, 3.0),
+            orientation: Quaternion::identity(),
+        },
+        scale: ColliderScale::from_components(Vector3::new(1.0, 1.5, 2.0)).unwrap(),
+        shape: rooms().get(&STRUCTURE).unwrap().shell.clone().unwrap(),
+    };
+    let cyl_part = StaticObjectColliderPart {
+        local_placement: LandblockPlacement {
+            origin: Vector3::new(0.0, 0.5, 0.0),
+            orientation: Quaternion::identity(),
+        },
+        scale: ColliderScale::uniform(1.0).unwrap(),
+        shape: Arc::new(CollisionShape::Cylinder(crate::CollisionCylinder {
+            low_point: Vector3::zero(),
+            radius: 0.5,
+            height: 1.8,
+        })),
+    };
+    let parts = [bsp_part.clone(), cyl_part.clone()];
+    let mut cells = cells();
+    cells[0]
+        .static_objects
+        .push(crate::navigation_bundle::NavigationStaticObjectPlacement {
+            source_did: object_did,
+            source_index: 4,
+            placement: LandblockPlacement {
+                origin: Vector3::new(10.0, 20.0, 30.0),
+                orientation: Quaternion::identity(),
+            },
+        });
+
+    let mut writer = NavigationArchiveWriter::create(&path).unwrap();
+    writer.add_cells(OWNER, &cells).unwrap();
+    writer.add_room_geometry(ENVIRONMENT, &rooms()).unwrap();
+    writer.add_object_geometry(object_did, &parts).unwrap();
+    writer.add_terrain(OWNER, &terrain()).unwrap();
+    writer.finish().unwrap();
+
+    let nav_source = NavigationSceneSource::new(NavigationArchive::open(&path).unwrap());
+    let asset = nav_source.load_collision(OWNER).unwrap().unwrap();
+    // Order: FIRST shell, FIRST indoor static (BSP + Cylinder parts), SECOND shell.
+    assert_eq!(asset.static_geometry.colliders.len(), 4);
+    let indoor_bsp = &asset.static_geometry.colliders[1];
+    assert_eq!(
+        indoor_bsp.source_placement,
+        StaticColliderPlacement::IndoorStatic {
+            source_cell_id: (OWNER & 0xffff_0000) | u32::from(FIRST),
+            source_index: 4,
+        }
+    );
+    assert_eq!(indoor_bsp.placement.origin, Vector3::new(11.0, 22.0, 33.0));
+    assert_eq!(indoor_bsp.scale, bsp_part.scale);
+    assert!(matches!(indoor_bsp.shape.as_ref(), CollisionShape::Bsp(_)));
+
+    let indoor_cyl = &asset.static_geometry.colliders[2];
+    assert_eq!(indoor_cyl.placement.origin, Vector3::new(10.0, 20.5, 30.0));
+    assert_eq!(indoor_cyl.scale, cyl_part.scale);
+    assert!(matches!(
+        indoor_cyl.shape.as_ref(),
+        CollisionShape::Cylinder(c) if c.radius == 0.5 && c.height == 1.8
+    ));
+
+    // Missing shared object geometry must fail loudly, never silently omit the static object.
+    let broken_path = dir.path().join("missing_static.hnav");
+    let mut broken = NavigationArchiveWriter::create(&broken_path).unwrap();
+    broken.add_cells(OWNER, &cells).unwrap();
+    broken.add_room_geometry(ENVIRONMENT, &rooms()).unwrap();
+    broken.add_terrain(OWNER, &terrain()).unwrap();
+    broken.finish().unwrap();
+    let broken_source = NavigationSceneSource::new(NavigationArchive::open(&broken_path).unwrap());
+    let err = broken_source.load_collision(OWNER).unwrap_err().to_string();
+    assert!(err.contains("missing DID"), "{err}");
 }

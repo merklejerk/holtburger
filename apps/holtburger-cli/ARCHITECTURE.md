@@ -21,8 +21,9 @@ Local approach/follow/scoot actions delegate directly to `holtburger-core`'s sha
 (`ClientCommand::StartLocalSteering` / `StopLocalSteering`) under core's Navigation composition.
 Core validates and commits positions, retains progress through known gaps, and reports accepted
 cell changes and terminal `LocalNavigationFinished` outcomes. Local gravity/jumping/stairs are
-unsupported; remote prediction uses shared room-shell/terrain solving without furniture or peer
-collision.
+unsupported; remote prediction and spatial queries (`world.spatial`) use shared room-shell,
+instanced indoor static-object, and terrain collision without outdoor building/scenery shells or
+peer collision.
 
 Gameplay requests whose physical eligibility cannot be evaluated in this reduced composition
 are delegated to the server. This allows missile requests without inventing local ground contact;

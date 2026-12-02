@@ -14,11 +14,25 @@ use super::{
     NavigationBlockKind, Result,
 };
 use crate::{
-    BspSolid, CollisionBox, CollisionPolygon, CollisionShape, LandblockCellStructureRef,
-    LandblockPlacement, LandblockSceneClass, TerrainCellDiagonals,
+    BspSolid, ColliderScale, CollisionBall, CollisionBox, CollisionCylinder, CollisionPolygon,
+    CollisionShape, LandblockCellStructureRef, LandblockPlacement, LandblockSceneClass,
+    StaticObjectColliderPart, TerrainCellDiagonals,
 };
 
-/// One placed cell's navigation facts. Visual references and object placements are excluded.
+/// One solid static object placed inside an interior cell, referencing shared collision geometry
+/// in a `SharedObjectGeometry` block by `source_did`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NavigationStaticObjectPlacement {
+    /// Authoritative `GfxObj` or `SetupModel` identity keyed in `SharedObjectGeometry`.
+    pub source_did: u32,
+    /// Stable ordinal in the cell's authored static-object vector.
+    pub source_index: usize,
+    /// Authored landblock-local placement (not relative to the cell origin).
+    pub placement: LandblockPlacement,
+}
+
+/// One placed cell's navigation facts. Visual references are excluded; solid indoor static objects
+/// are embedded as lightweight instanced placement references.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavigationCell {
     /// Directed potentially visible local cells; the current cell is implicit.
@@ -33,6 +47,8 @@ pub struct NavigationCell {
     pub placement: LandblockPlacement,
     /// Ordered authored portal connections; geometry resides in the shared structure.
     pub portals: Vec<NavigationPortalConnection>,
+    /// Solid indoor static object placements in authored order (visual-only props omitted).
+    pub static_objects: Vec<NavigationStaticObjectPlacement>,
 }
 
 /// Per-instance portal semantics, separate from the structure's shared aperture geometry.
@@ -237,9 +253,9 @@ struct SolidWire {
 
 impl SolidWire {
     fn from_shape(shape: &CollisionShape) -> Result<Self> {
-        let solid = shape
-            .as_bsp()
-            .ok_or_else(|| NavigationArchiveError::Product("room shell must be a BSP".into()))?;
+        let solid = shape.as_bsp().ok_or_else(|| {
+            NavigationArchiveError::Product("solid geometry must be a BSP".into())
+        })?;
         Ok(Self {
             tree: TreeWire::from(&solid.bsp),
             sphere: solid.bounds,
@@ -268,11 +284,11 @@ impl SolidWire {
             || self.minimum.z > self.maximum.z
         {
             return Err(NavigationArchiveError::Product(
-                "inverted room-shell bounds".into(),
+                "inverted BSP bounds".into(),
             ));
         }
         let box_bounds = CollisionBox::from_points([self.minimum, self.maximum])
-            .ok_or_else(|| NavigationArchiveError::Product("invalid room-shell bounds".into()))?;
+            .ok_or_else(|| NavigationArchiveError::Product("invalid BSP bounds".into()))?;
         Ok(Arc::new(CollisionShape::Bsp(BspSolid {
             bsp: BspNode::from(self.tree),
             bounds: self.sphere,
@@ -292,6 +308,108 @@ impl SolidWire {
                 })
                 .collect(),
         })))
+    }
+}
+
+/// Resolved collision shape schema for instanced indoor static objects.
+#[derive(Serialize, Deserialize)]
+enum ShapeWire {
+    Bsp(SolidWire),
+    Cylinder {
+        low_point: Vector3,
+        radius: f32,
+        height: f32,
+    },
+    Ball {
+        center: Vector3,
+        radius: f32,
+    },
+}
+
+impl ShapeWire {
+    fn from_shape(shape: &CollisionShape) -> Result<Self> {
+        Ok(match shape {
+            CollisionShape::Bsp(_) => Self::Bsp(SolidWire::from_shape(shape)?),
+            CollisionShape::Cylinder(cylinder) => Self::Cylinder {
+                low_point: cylinder.low_point,
+                radius: cylinder.radius,
+                height: cylinder.height,
+            },
+            CollisionShape::Ball(ball) => Self::Ball {
+                center: ball.center,
+                radius: ball.radius,
+            },
+        })
+    }
+
+    fn into_shape(self) -> Result<Arc<CollisionShape>> {
+        match self {
+            Self::Bsp(solid) => solid.into_shape(),
+            Self::Cylinder {
+                low_point,
+                radius,
+                height,
+            } => {
+                if !vector_is_finite(low_point)
+                    || !radius.is_finite()
+                    || radius < 0.0
+                    || !height.is_finite()
+                    || height < 0.0
+                {
+                    return Err(NavigationArchiveError::Product(
+                        "invalid cylinder collider geometry".into(),
+                    ));
+                }
+                Ok(Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                    low_point,
+                    radius,
+                    height,
+                })))
+            }
+            Self::Ball { center, radius } => {
+                if !vector_is_finite(center) || !radius.is_finite() || radius < 0.0 {
+                    return Err(NavigationArchiveError::Product(
+                        "invalid sphere collider geometry".into(),
+                    ));
+                }
+                Ok(Arc::new(CollisionShape::Ball(CollisionBall {
+                    center,
+                    radius,
+                })))
+            }
+        }
+    }
+}
+
+fn vector_is_finite(vector: Vector3) -> bool {
+    vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
+}
+
+/// One resolved collision part of an instanced static object.
+#[derive(Serialize, Deserialize)]
+struct ObjectPartWire {
+    local_placement: LandblockPlacement,
+    scale: Vector3,
+    shape: ShapeWire,
+}
+
+impl ObjectPartWire {
+    fn from_part(part: &StaticObjectColliderPart) -> Result<Self> {
+        Ok(Self {
+            local_placement: part.local_placement,
+            scale: part.scale.components(),
+            shape: ShapeWire::from_shape(part.shape.as_ref())?,
+        })
+    }
+
+    fn into_part(self) -> Result<StaticObjectColliderPart> {
+        let scale = ColliderScale::from_components(self.scale)
+            .map_err(|err| NavigationArchiveError::Product(err.to_string()))?;
+        Ok(StaticObjectColliderPart {
+            local_placement: self.local_placement,
+            scale,
+            shape: self.shape.into_shape()?,
+        })
     }
 }
 
@@ -377,6 +495,30 @@ impl NavigationArchiveWriter {
         )
     }
 
+    /// Writes prepared indoor static-object collision parts, keyed by source `GfxObj`/`SetupModel` DID.
+    pub fn add_object_geometry(
+        &mut self,
+        source_did: u32,
+        parts: &[StaticObjectColliderPart],
+    ) -> Result<()> {
+        if parts.is_empty() {
+            return Err(NavigationArchiveError::Product(format!(
+                "object geometry 0x{source_did:08X} must contain at least one collision part"
+            )));
+        }
+        let wire = parts
+            .iter()
+            .map(ObjectPartWire::from_part)
+            .collect::<Result<Vec<_>>>()?;
+        self.add_block(
+            NavigationBlockKey {
+                kind: NavigationBlockKind::SharedObjectGeometry,
+                id: source_did,
+            },
+            &rmp_serde::to_vec(&wire)?,
+        )
+    }
+
     /// Writes resolved outdoor facts without source DAT records or region lookups.
     pub fn add_terrain(&mut self, owner: u32, terrain: &NavigationTerrain) -> Result<()> {
         let wire = TerrainWire {
@@ -435,6 +577,31 @@ impl NavigationArchive {
         Ok(Some(
             wire.into_iter()
                 .map(|(id, room)| Ok((id, room.into_geometry()?)))
+                .collect::<Result<_>>()?,
+        ))
+    }
+
+    /// Loads one static object's prepared collision parts; callers cache the immutable shared result.
+    pub fn object_geometry(
+        &self,
+        source_did: u32,
+    ) -> Result<Option<Vec<StaticObjectColliderPart>>> {
+        let Some(bytes) = self.read_block(NavigationBlockKey {
+            kind: NavigationBlockKind::SharedObjectGeometry,
+            id: source_did,
+        })?
+        else {
+            return Ok(None);
+        };
+        let wire: Vec<ObjectPartWire> = rmp_serde::from_slice(&bytes)?;
+        if wire.is_empty() {
+            return Err(NavigationArchiveError::Product(format!(
+                "object geometry 0x{source_did:08X} must contain at least one collision part"
+            )));
+        }
+        Ok(Some(
+            wire.into_iter()
+                .map(ObjectPartWire::into_part)
                 .collect::<Result<_>>()?,
         ))
     }

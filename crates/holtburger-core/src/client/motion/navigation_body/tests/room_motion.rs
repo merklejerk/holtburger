@@ -177,6 +177,7 @@ fn prepared_source() -> (TempDir, Arc<PreparedNavigationSource>) {
             polygon_id: APERTURE,
             other_cell_id: if selector == FIRST { SECOND } else { FIRST },
         }],
+        static_objects: Vec::new(),
     });
     writer.add_cells(OWNER, &cells).unwrap();
     writer

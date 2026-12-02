@@ -2,9 +2,12 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## In this beta
 
-- **3D client:** The rear-follow camera now recenters consistently during all kinds of movement, including steered, server-directed and targeted-jump movement.
-- **Both clients:** The live API now has expanded typed contracts, spatial queries, a jump solver and updated reference documentation for tools and scripts.
-- **Terminal client:** Content setup instructions now cover generating game data from retail DAT files.
+- **3D client:** A persistent, text-only status panel can now be driven by the live API, showing a title and basic Markdown content.
+- **3D client:** A new graphics setting caps the frame rate while the window is unfocused, and the graphics settings are reorganized.
+- **3D client:** Rendering stays active when the window is occluded, and the game recovers from WebGL2 context loss.
+- **Both clients:** Movement is more reliable. Casting turns, door states, portal traversal, indoor moves, stair navigation and position recovery are all improved.
+- **Both clients:** Navigation data now includes collision for indoor static objects, so indoor pathing and movement respect more of the environment.
+- **Both clients:** The live API adds a status HUD, more portal and stair information, and expanded bot-authoring guidance.
 
 ## Known issues
 

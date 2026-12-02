@@ -10,7 +10,7 @@ import { PRODUCTS } from "./contracts.ts";
 /** The generated CLI installation admits exactly this pair of content files. */
 export const CONTENT_FILES = ["bootstrap.hba", "navigation.hnav"] as const;
 /** HNAV header contract checked during staging; the runtime owns complete decoding. */
-export const NAVIGATION_FORMAT_VERSION = 4;
+export const NAVIGATION_FORMAT_VERSION = 5;
 /** Eight-byte magic, two u32 values and a u64 payload location. */
 export const NAVIGATION_HEADER_SIZE = 24;
 /** Admitted pair, keeping filenames and payloads in one contract. */

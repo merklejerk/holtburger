@@ -35,7 +35,6 @@ jobs:
       HOLTBURGER_SOURCE_REVISION: ${{ inputs.commit }}
       HOLTBURGER_DISTRIBUTION: ${{ inputs.kind }}
       HOLTBURGER_PRODUCT: ${{ inputs.product }}
-      electron_config_cache: ${{ runner.temp }}/electron-cache
     steps:
       - uses: actions/checkout@v7
         with:
@@ -111,6 +110,9 @@ jobs:
           path: .holtburger-local/release-artifacts/cli/*
           if-no-files-found: error
           compression-level: 0
+      - name: Configure Electron cache path
+        if: inputs.product != 'cli'
+        run: printf 'electron_config_cache=%s/electron-cache\n' "${RUNNER_TEMP}" >> "$GITHUB_ENV"
       - name: Cache Electron release archives
         if: inputs.product != 'cli'
         uses: actions/cache@v6

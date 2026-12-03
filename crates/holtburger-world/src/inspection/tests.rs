@@ -1390,3 +1390,127 @@ fn successful_refresh_replaces_supplement_while_rejection_preserves_it() {
     assert!(supplement.ratings.is_none());
     assert!(supplement.character_details.is_none());
 }
+
+#[test]
+fn successful_appraisal_replaces_and_clears_enchantment_bitfields() {
+    let guid = Guid(0x8000_0055);
+    let mut entity = Entity::new(guid, "Buffed Hauberk".into(), WorldPosition::default());
+    entity.set_int_prop(PropertyInt::ItemType, ItemType::ARMOR.bits() as i32);
+
+    let armor_response = |armor_level: i32, slashing: f32, bits: Option<(u16, u16)>| {
+        let mut flags = IdentifyResponseFlags::INT_STATS_TABLE
+            | IdentifyResponseFlags::FLOAT_STATS_TABLE
+            | IdentifyResponseFlags::ARMOR_PROFILE;
+        if bits.is_some() {
+            flags |= IdentifyResponseFlags::ARMOR_ENCHANTMENT_BITFIELD;
+        }
+        let mut response = IdentifyObjectResponseEventData {
+            object_guid: guid,
+            flags,
+            success: true,
+            armor_profile: Some(ArmorProfile {
+                slashing,
+                piercing: 1.0,
+                bludgeoning: 1.0,
+                cold: 1.0,
+                fire: 1.0,
+                acid: 1.0,
+                lightning: 1.0,
+                nether: 1.0,
+            }),
+            armor_highlight: bits.map(|(highlight, _)| highlight),
+            armor_color: bits.map(|(_, color)| color),
+            ..Default::default()
+        };
+        response
+            .properties
+            .set_int_prop(PropertyInt::ArmorLevel, armor_level);
+        response
+            .properties
+            .set_float_prop(PropertyFloat::ArmorModVsSlash, 1.3);
+        response
+    };
+
+    // Equipped appraisal: ArmorLevel + Slashing protection are beneficially enchanted,
+    // alongside weapon/resist bitfields to verify all three pairs clear on omission.
+    let mut equipped = armor_response(400, 1.8, Some((0x1 | 0x2, 0x1 | 0x2)));
+    equipped.flags |= IdentifyResponseFlags::WEAPON_ENCHANTMENT_BITFIELD
+        | IdentifyResponseFlags::RESIST_ENCHANTMENT_BITFIELD;
+    equipped.weapon_highlight = Some(0x2);
+    equipped.weapon_color = Some(0x2);
+    equipped.resist_highlight = Some(0x2000);
+    equipped.resist_color = Some(0x2000);
+    assert!(entity.apply_identify_response(&equipped));
+
+    let ObjectInspectionDetails::Item(item) = inspect_entity(&entity).unwrap().details else {
+        panic!("armor should produce item inspection");
+    };
+    assert_eq!(
+        item.armor,
+        Some(EnchantedValue {
+            effective: 400,
+            unbuffed: None,
+            enchantment: Some(EnchantmentPolarity::Beneficial),
+        })
+    );
+    let slashing = item.protections.as_ref().unwrap().slashing;
+    assert_eq!(slashing.enchantment, Some(EnchantmentPolarity::Beneficial));
+    assert_eq!(slashing.unbuffed, Some(1.3));
+
+    // Rejected appraisal must preserve existing enchantment bitfields.
+    let rejected = IdentifyObjectResponseEventData {
+        object_guid: guid,
+        success: false,
+        ..Default::default()
+    };
+    assert!(!entity.apply_identify_response(&rejected));
+    assert_eq!(entity.armor_highlight, Some(0x1 | 0x2));
+    assert_eq!(entity.weapon_highlight, Some(0x2));
+    assert_eq!(entity.resist_highlight, Some(0x2000));
+
+    // Unequipped with an external buff still on ArmorLevel only: only ArmorLevel stays styled,
+    // and omitted weapon/resist bitfields clear.
+    let external_only = armor_response(320, 1.3, Some((0x1, 0x1)));
+    assert!(entity.apply_identify_response(&external_only));
+    assert_eq!(entity.weapon_highlight, None);
+    assert_eq!(entity.weapon_color, None);
+    assert_eq!(entity.resist_highlight, None);
+    assert_eq!(entity.resist_color, None);
+
+    let ObjectInspectionDetails::Item(after_external) = inspect_entity(&entity).unwrap().details
+    else {
+        panic!("armor should produce item inspection");
+    };
+    assert_eq!(
+        after_external.armor,
+        Some(EnchantedValue {
+            effective: 320,
+            unbuffed: None,
+            enchantment: Some(EnchantmentPolarity::Beneficial),
+        })
+    );
+    let slashing = after_external.protections.as_ref().unwrap().slashing;
+    assert_eq!(slashing.enchantment, None);
+    assert_eq!(slashing.unbuffed, None);
+
+    // Unequipped with no remaining buffs: server omits ARMOR_ENCHANTMENT_BITFIELD,
+    // so highlight/color are None and all enchantment styling clears.
+    let unbuffed = armor_response(250, 1.3, None);
+    assert!(entity.apply_identify_response(&unbuffed));
+
+    let ObjectInspectionDetails::Item(after_unbuffed) = inspect_entity(&entity).unwrap().details
+    else {
+        panic!("armor should produce item inspection");
+    };
+    assert_eq!(
+        after_unbuffed.armor,
+        Some(EnchantedValue {
+            effective: 250,
+            unbuffed: None,
+            enchantment: None,
+        })
+    );
+    let slashing = after_unbuffed.protections.as_ref().unwrap().slashing;
+    assert_eq!(slashing.enchantment, None);
+    assert_eq!(slashing.unbuffed, None);
+}

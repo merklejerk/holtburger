@@ -3,9 +3,7 @@ use holtburger_common::properties::{
     PropertyBool, PropertyDataId, PropertyFloat, PropertyInt, PropertyInt64, PropertyString,
     WorldObjectProperties,
 };
-use holtburger_protocol::messages::object::events::{
-    IdentifyObjectResponseEventData, IdentifyResponseFlags,
-};
+use holtburger_protocol::messages::object::events::IdentifyObjectResponseEventData;
 use holtburger_protocol::messages::object::types::{
     ArmorLevels, ArmorProfile, CreatureProfile, HookProfile, WeaponProfile,
 };
@@ -57,8 +55,6 @@ pub(crate) fn apply_identify_response(
         data.armor_levels.as_ref(),
     ));
 
-    let flags = data.flags;
-
     clear_item_appraisal_properties(properties);
     properties.merge(data.properties.clone());
     // ACE assesses both fields (PropertyInt.cs); absent contributors mean one only
@@ -95,36 +91,23 @@ pub(crate) fn apply_identify_response(
             .unwrap_or(false),
     );
 
-    if flags.contains(IdentifyResponseFlags::ARMOR_PROFILE) {
-        *armor_profile = data.armor_profile.clone();
-    }
-    if flags.contains(IdentifyResponseFlags::CREATURE_PROFILE) {
-        *creature_profile = data.creature_profile.clone();
-    }
-    if flags.contains(IdentifyResponseFlags::WEAPON_PROFILE) {
-        *weapon_profile = data.weapon_profile.clone();
-    }
-    if flags.contains(IdentifyResponseFlags::HOOK_PROFILE) {
-        *hook_profile = data.hook_profile.clone();
-    }
-    if flags.contains(IdentifyResponseFlags::ARMOR_LEVELS) {
-        *armor_levels = data.armor_levels.clone();
-    }
-    // A successful appraisal with no spell-book block discloses an empty book.
+    // Retail behavior is to clear the appraisal profile before unpacking a new response.
+    // Every successful appraisal replaces all profile blocks, spell book entries, and
+    // enchantment bitfields so omitted flags (such as zeroed enchantment masks after
+    // unequipping an item) do not retain stale state from an earlier appraisal.
+    *armor_profile = data.armor_profile.clone();
+    *creature_profile = data.creature_profile.clone();
+    *weapon_profile = data.weapon_profile.clone();
+    *hook_profile = data.hook_profile.clone();
+    *armor_levels = data.armor_levels.clone();
     *spell_book = data.spell_book.clone();
 
-    if flags.contains(IdentifyResponseFlags::ARMOR_ENCHANTMENT_BITFIELD) {
-        *armor_highlight = data.armor_highlight;
-        *armor_color = data.armor_color;
-    }
-    if flags.contains(IdentifyResponseFlags::WEAPON_ENCHANTMENT_BITFIELD) {
-        *weapon_highlight = data.weapon_highlight;
-        *weapon_color = data.weapon_color;
-    }
-    if flags.contains(IdentifyResponseFlags::RESIST_ENCHANTMENT_BITFIELD) {
-        *resist_highlight = data.resist_highlight;
-        *resist_color = data.resist_color;
-    }
+    *armor_highlight = data.armor_highlight;
+    *armor_color = data.armor_color;
+    *weapon_highlight = data.weapon_highlight;
+    *weapon_color = data.weapon_color;
+    *resist_highlight = data.resist_highlight;
+    *resist_color = data.resist_color;
 
     true
 }

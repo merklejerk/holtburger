@@ -17,6 +17,8 @@ fn parse_option_value(raw: &str) -> Option<bool> {
     }
 }
 
+/// Parse `/tell` / `/t` using retail comma syntax (`<NAME>, <MSG>`) first so names with spaces
+/// work, falling back to splitting on the first whitespace for single-word names.
 fn parse_targeted_chat_command<'a>(
     command: &'a str,
     aliases: &[&str],
@@ -27,8 +29,12 @@ fn parse_targeted_chat_command<'a>(
     }
 
     let rest = rest.trim_start();
-    let (target, message) = rest.split_once(char::is_whitespace)?;
-    let message = message.trim_start();
+    let (target, message) = if let Some((raw_target, raw_message)) = rest.split_once(',') {
+        (raw_target.trim(), raw_message.trim_start())
+    } else {
+        let (raw_target, raw_message) = rest.split_once(char::is_whitespace)?;
+        (raw_target, raw_message.trim_start())
+    };
 
     if target.is_empty() || message.is_empty() {
         return None;
@@ -270,7 +276,7 @@ impl GameState {
         );
         self.chat.log(
             ChatMessageTags::system(),
-            "Chat: /tell <NAME> <MSG>, /reply <MSG>, /g <MSG>, /p <MSG>, :<MSG>. Start with a space to bypass local commands and emotes. Unhandled commands go to the server; only the first space is removed, and / becomes @ if it is then the first character.".to_string(),
+            "Chat: /tell <NAME>, <MSG>, /reply <MSG>, /g <MSG>, /p <MSG>, :<MSG>. Start with a space to bypass local commands and emotes. Unhandled commands go to the server; only the first space is removed, and / becomes @ if it is then the first character.".to_string(),
         );
         self.chat.log(
             ChatMessageTags::system(),
@@ -340,10 +346,11 @@ impl GameState {
                 "Show the current build version and commit hash for this client.".to_string(),
             ],
             "tell" | "t" => vec![
-                "Usage: /tell <NAME> <MSG>".to_string(),
+                "Usage: /tell <NAME>, <MSG> (or /tell <NAME> <MSG> for single-word names)"
+                    .to_string(),
                 "Send a private message to a specific player.".to_string(),
-                "Alias: /t <NAME> <MSG>".to_string(),
-                "Example: /tell Bestie meet at subway".to_string(),
+                "Alias: /t <NAME>, <MSG>".to_string(),
+                "Example: /tell Some Player, meet at subway".to_string(),
             ],
             "reply" | "r" => vec![
                 "Usage: /reply <MSG>".to_string(),
@@ -826,8 +833,8 @@ impl GameState {
             return result.with_redraw(true);
         }
 
-        if command == "/tell" || command == "/t" {
-            self.log_command_usage("Usage: /tell <NAME> <MSG>");
+        if matches!(command.split_whitespace().next(), Some("/tell" | "/t")) {
+            self.log_command_usage("Usage: /tell <NAME>, <MSG>");
             return result.with_redraw(true);
         }
 
@@ -1749,6 +1756,45 @@ mod tests {
             result.commands.first(),
             Some(ClientCommand::Tell { target: ChatTellTarget::Player { name: target }, message }) if target == "Bestie" && message == "hi there"
         ));
+    }
+
+    #[test]
+    fn tell_command_supports_multiword_names_with_comma_and_preserves_body_commas() {
+        let player_guid = Guid(0x50000001);
+        let mut state = GameState::new(player_guid, "Player".to_string(), "World".to_string());
+        state.view.focused_pane = FocusedPane::Input;
+        state
+            .chat_input
+            .input
+            .set_text("/t Some Player , hello, again");
+        state.update_layout(ratatui::layout::Rect::new(0, 0, 120, 80));
+
+        let result = state.handle_input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        assert!(matches!(
+            result.commands.first(),
+            Some(ClientCommand::Tell { target: ChatTellTarget::Player { name: target }, message })
+                if target == "Some Player" && message == "hello, again"
+        ));
+        assert_eq!(
+            parse_targeted_chat_command("/tell Some Player,", &["/tell", "/t"]),
+            None
+        );
+        assert_eq!(
+            parse_targeted_chat_command("/tell , hello", &["/tell", "/t"]),
+            None
+        );
+
+        state.chat_input.input.set_text("/tell Some Player,");
+        let incomplete = state.handle_input(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(incomplete.commands.is_empty());
+        assert!(
+            state
+                .chat
+                .messages
+                .last()
+                .is_some_and(|message| message.text == "Usage: /tell <NAME>, <MSG>")
+        );
     }
 
     #[test]

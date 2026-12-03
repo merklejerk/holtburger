@@ -303,7 +303,9 @@
 	let northGroup = $state<SVGGElement | null>(null);
 	let northOrnamentElement = $state<HTMLDivElement | null>(null);
 	let freeAnchorElement = $state<SVGCircleElement | null>(null);
+	let locationRowElement = $state<HTMLDivElement | null>(null);
 	let coordinatesElement = $state<HTMLButtonElement | null>(null);
+	let coordinateSeparatorElement = $state<HTMLSpanElement | null>(null);
 	/** Clipboard failures are cold user-action feedback, independent of the map frame. */
 	let clipboardError = $state<string | null>(null);
 	let footerElement = $state<HTMLDivElement | null>(null);
@@ -889,11 +891,25 @@
 			setAttributeIfChanged(freeAnchorElement, "cx", String(subjectX));
 			setAttributeIfChanged(freeAnchorElement, "cy", String(subjectY));
 		}
+		const showCoordinates = overlay !== null && frame.surfaceMapEligible;
+		if (!showCoordinates && clipboardError !== null) clipboardError = null;
+		if (locationRowElement) {
+			const hideRow = !showCoordinates && !coordinateDetails;
+			if (locationRowElement.hidden !== hideRow)
+				locationRowElement.hidden = hideRow;
+		}
+		if (coordinateSeparatorElement) {
+			const hideSeparator = !showCoordinates;
+			if (coordinateSeparatorElement.hidden !== hideSeparator)
+				coordinateSeparatorElement.hidden = hideSeparator;
+		}
 		if (coordinatesElement) {
-			const disabled = overlay === null;
-			if (coordinatesElement.disabled !== disabled)
-				coordinatesElement.disabled = disabled;
-			const coordinates = overlay
+			const hideCoordinates = !showCoordinates;
+			if (coordinatesElement.hidden !== hideCoordinates)
+				coordinatesElement.hidden = hideCoordinates;
+			if (coordinatesElement.disabled !== hideCoordinates)
+				coordinatesElement.disabled = hideCoordinates;
+			const coordinates = showCoordinates
 				? formatWorldMapCoordinates({
 						x: overlay.view.center.worldX,
 						z: overlay.view.center.worldZ,
@@ -1247,18 +1263,25 @@
 		/>
 	{/if}
 	<div bind:this={footerElement} class="minimap-footer">
-		<div class="minimap-location-row ui-hud-group">
+		<div
+			bind:this={locationRowElement}
+			class="minimap-location-row ui-hud-group"
+			hidden={!coordinateDetails}
+		>
 			<button
 				bind:this={coordinatesElement}
 				type="button"
 				class="minimap-coordinates ui-hud-control ui-readout"
 				disabled
+				hidden
 				aria-label="Copy minimap coordinates"
 				title="Copy coordinates"
 				onclick={(event) => copyCoordinates(event.currentTarget.innerText)}
 			></button>
 			{#if coordinateDetails}
-				<span aria-hidden="true">•</span>
+				<span bind:this={coordinateSeparatorElement} aria-hidden="true" hidden
+					>•</span
+				>
 				{@render coordinateDetails()}
 			{/if}
 		</div>
@@ -1426,6 +1449,9 @@
 			display: flex;
 			align-items: center;
 			white-space: nowrap;
+		}
+		.minimap-location-row[hidden] {
+			display: none;
 		}
 		.minimap-actions {
 			/* Bottom-left diagonal rim position, clear of the cardinal labels. */

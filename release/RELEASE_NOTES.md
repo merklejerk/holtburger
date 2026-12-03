@@ -2,10 +2,12 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## In this beta
 
-- **Both clients:** The character sheet now shows more character details: masteries, augmentations, endurance, creation date, time played, deaths, enlightenment, and starting attributes.
-- **Both clients:** Maximum luminance appears alongside available luminance, and the resistances section is renamed Innate Defenses to show that it covers innate values only.
-- **3D client:** Items bound to an action bar cell can now be examined or dropped from the cell's context menu.
-- **Both clients:** The live API exposes the same character information.
+- **Both clients:** Fixed a combat stance soft-lock that could occur when the server silently ignored a stance change.
+- **Both clients:** Combat results are now credited to your active or most recent target.
+- **Both clients:** Identifying an item now replaces its previously shown details with the latest ones.
+- **3D client:** The minimap no longer shows outdoor coordinates while you are inside a dungeon.
+- **3D client:** Dropping items into the world and selecting targets with the pointer are more reliable.
+- **Terminal client:** Character selection and account ownership are restored correctly at startup, and startup failures now show the full cause.
 
 ## Known issues
 

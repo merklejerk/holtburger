@@ -89,6 +89,8 @@ export interface ActionItemDisplay {
 	readonly alternateLabel: string | null;
 	/** A depleted instance must not turn a waiting supply binding into a drain action. */
 	readonly readyReplacement: ConsumableIdentity | null;
+	/** Confirmed player-owned item with known facts; admits direct item menu actions. */
+	readonly owned: boolean;
 	/** Confirmed player equipment state; never inferred from a submitted command. */
 	readonly equipped: boolean;
 	/** Repository-owned artwork protected by the collection's display lease. */

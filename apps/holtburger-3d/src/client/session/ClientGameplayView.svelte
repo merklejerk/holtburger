@@ -966,6 +966,7 @@
 					interactions={inventory.itemInteractions}
 					onRunChatMacro={social.onRunChatMacro}
 					onEditAction={openActionEditor}
+					onExamineItem={world.onExamineItem}
 					onSelectDragItem={(guid) =>
 						inventory.onSelectContentsItem(guid, "select")}
 					root={shell.interactionRoot}

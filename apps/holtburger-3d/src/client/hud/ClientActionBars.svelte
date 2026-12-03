@@ -83,6 +83,8 @@
 			address: ActionCellAddress,
 			kind: "chat-macro" | "loadout",
 		) => void;
+		/** Inspect a bound item without changing gameplay selection. */
+		readonly onExamineItem: (guid: number) => void;
 		/** Current layout editing policy and usable extent. */
 		editable: boolean;
 		viewport: ClientHudViewport;
@@ -105,6 +107,7 @@
 		interactions,
 		onRunChatMacro,
 		onEditAction,
+		onExamineItem,
 		editable,
 		viewport,
 		onSelectDragItem,
@@ -234,6 +237,31 @@
 		}
 		interactions.activate(content.item, content.kind, alternate);
 	}
+	function itemAction(
+		id: number,
+		slot: ActionSlotIndex,
+		action: "examine" | "drop",
+	) {
+		reconcile();
+		const content = requireActionBar(bars, id).slots[slot];
+		if (!isItemActionContent(content)) return;
+		const item = inventory.readItem(content.item);
+		if (item?.ownedByPlayer !== true || item.description.kind !== "known")
+			return;
+		if (action === "examine") {
+			onExamineItem(content.item);
+			return;
+		}
+		interactions.cancel();
+		void session
+			.submitInventory({
+				item: content.item,
+				target: { kind: "ground" },
+			})
+			.catch((error: unknown) =>
+				inventory.reportFailure(`Inventory request failed: ${String(error)}`),
+			);
+	}
 	/** Semantic updates reconcile bindings; artwork sampling only presents the result. */
 	function reconcile() {
 		// Authority can withdraw the character before Svelte unmounts this HUD subscriber.
@@ -310,6 +338,9 @@
 							keys.add(key);
 						}
 						const action = bindingAction(facts);
+						const owned =
+							facts?.ownedByPlayer === true &&
+							facts.description.kind === "known";
 						const equipped =
 							facts?.ownedByPlayer === true &&
 							facts.location.kind === "equipped";
@@ -346,6 +377,7 @@
 								facts.description.consumable?.availability === "ready"
 									? facts.description.consumable.identity
 									: null,
+							owned,
 							equipped,
 							display: key === undefined ? undefined : repository.read(key),
 						});
@@ -402,6 +434,7 @@
 		onmenu={(operation) => menu(bar.id, operation)}
 		onactivate={(slot, alternate) => activate(bar.id, slot, alternate)}
 		oneditaction={(slot, kind) => onEditAction({ bar: bar.id, slot }, kind)}
+		onitemaction={(slot, action) => itemAction(bar.id, slot, action)}
 	/>
 {/each}
 

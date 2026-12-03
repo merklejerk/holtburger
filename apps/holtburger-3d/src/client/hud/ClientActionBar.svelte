@@ -62,6 +62,8 @@
 			slot: ActionSlotIndex,
 			kind: "chat-macro" | "loadout",
 		) => void;
+		/** Run a direct item command from a bound item's context menu. */
+		onitemaction: (slot: ActionSlotIndex, action: "examine" | "drop") => void;
 	}
 	let {
 		input,
@@ -77,6 +79,7 @@
 		onmenu,
 		onactivate,
 		oneditaction,
+		onitemaction,
 	}: Props = $props();
 	const { keyboard, viewport: inputGate } = useAppInputPolicy();
 	const clientInput = useClientInput();
@@ -105,6 +108,8 @@
 		| "create-loadout"
 		| "edit-chat-macro"
 		| "edit-loadout"
+		| "examine-item"
+		| "drop-item"
 		| "clear-cell";
 	const cellMenuItems = $derived.by(
 		(): readonly PopupMenuItem<CellMenuAction>[] | null => {
@@ -151,7 +156,22 @@
 					},
 				];
 			}
+			const owned = items.get(cellMenuContent.item)?.owned === true;
 			return [
+				...(owned
+					? ([
+							{
+								action: "examine-item",
+								label: "Examine",
+								disabled: false,
+							},
+							{
+								action: "drop-item",
+								label: "Drop",
+								disabled: false,
+							},
+						] as const)
+					: []),
 				{
 					action: "clear-cell",
 					label: "Clear",
@@ -175,6 +195,10 @@
 				const slots: [...ClientActionBar["slots"]] = [...bar.slots];
 				slots[slot] = null;
 				onchange({ ...bar, slots });
+				return;
+			}
+			if (action === "examine-item" || action === "drop-item") {
+				onitemaction(slot, action === "examine-item" ? "examine" : "drop");
 				return;
 			}
 			oneditaction(

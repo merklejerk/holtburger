@@ -49,8 +49,6 @@ impl Default for NetStats {
 
 pub struct AppState {
     pub account_name: String,
-    pub account_password: String,
-    pub character_preference: Option<String>,
     pub chat_log: Option<Mutex<File>>,
     pub page: Page,
     pub client_state: ClientState,

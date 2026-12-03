@@ -9,6 +9,7 @@ use holtburger_cli::live_api::{
     TuiLiveApiEnableOutcome, TuiLiveApiEvent, TuiLiveApiMount, mount_tui_live_api,
 };
 use holtburger_cli::pages;
+use holtburger_cli::pages::selection::SelectionState;
 use holtburger_cli::scripting::ScriptDirectories;
 use holtburger_cli::state::{AppState, NetStats, QueuedScriptStartup};
 use holtburger_cli::types::{
@@ -1017,12 +1018,12 @@ async fn run() -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
+    let initial_selection =
+        SelectionState::new(args.character.clone(), Some(&character_gen_catalog));
     let mut app_state = AppState {
         account_name: account.to_string(),
-        account_password: args.password.clone(),
-        character_preference: args.character.clone(),
         chat_log,
-        page: Page::Selection(Box::default()),
+        page: Page::Selection(Box::new(initial_selection)),
         client_state: ClientState::Connected,
         verbosity: args.verbose,
         net_stats: NetStats::default(),

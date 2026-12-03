@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use holtburger_content::CharacterGenCatalog;
 use holtburger_core::client::types::CharacterManagementOperation;
 use holtburger_core::errors::is_actually_weenie_error;
 use holtburger_core::{ActionResultReason, ClientCommand, ClientViewEvent};
@@ -55,14 +58,27 @@ pub struct SelectionState {
     pub selected_character_index: usize,
     /// Automated character dashboard preference via CLI argument.
     pub character_preference: Option<String>,
-    /// Account name used to complete the world-entry handshake.
-    pub account_name: String,
     pub screen: CharacterScreen,
     pub creation: CharacterCreationState,
     pub delete_confirmation: Option<DeleteCharacterConfirmation>,
 }
 
 impl SelectionState {
+    /// Constructs selection state for both initial startup and post-game roster rebuilds.
+    pub fn new(
+        character_preference: Option<String>,
+        character_gen_catalog: Option<&Arc<CharacterGenCatalog>>,
+    ) -> Self {
+        Self {
+            character_preference,
+            creation: character_gen_catalog
+                .map_or_else(CharacterCreationState::default, |catalog| {
+                    CharacterCreationState::from_catalog(Arc::clone(catalog))
+                }),
+            ..Self::default()
+        }
+    }
+
     pub fn selected_character(&self) -> Option<&CharacterDashboardEntry> {
         self.characters.get(self.selected_character_index)
     }
@@ -143,7 +159,6 @@ impl SelectionState {
                     return UpdateResult::new().with_action(AppAction::TransitionToGame {
                         guid: char_info.character.guid,
                         name: char_info.character.name.clone(),
-                        account: self.account_name.clone(),
                     });
                 }
             }
@@ -342,7 +357,6 @@ mod tests {
             }],
             selected_character_index: 0,
             character_preference: None,
-            account_name: "account".to_string(),
             screen: CharacterScreen::Dashboard,
             creation: CharacterCreationState::default(),
             delete_confirmation: None,
@@ -465,8 +479,7 @@ mod tests {
             [AppAction::TransitionToGame {
                 guid: Guid(0x5000_0001),
                 name,
-                account,
-            }] if name == "Sho Girl" && account == "account"
+            }] if name == "Sho Girl"
         ));
     }
 

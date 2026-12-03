@@ -52,8 +52,6 @@ mod tests {
     fn selection_app() -> AppState {
         AppState {
             account_name: String::new(),
-            account_password: String::new(),
-            character_preference: None,
             chat_log: None,
             page: Page::Selection(Box::default()),
             client_state: ClientState::Connected,

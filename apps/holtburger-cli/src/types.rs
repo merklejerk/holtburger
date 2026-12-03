@@ -568,7 +568,6 @@ pub enum AppAction {
     TransitionToGame {
         guid: Guid,
         name: String,
-        account: String,
     },
     EnterSelectedCharacter,
     RestoreSelectedCharacter,

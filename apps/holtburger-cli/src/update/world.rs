@@ -1,9 +1,7 @@
-use crate::pages::selection::creation::CharacterCreationState;
 use crate::pages::selection::{CharacterDashboardEntry, SelectionState};
 use crate::state::AppState;
 use crate::types::{Page, UpdateResult};
 use holtburger_core::{ClientCommand, ClientState, ClientViewEvent};
-use std::sync::Arc;
 
 impl AppState {
     /// One roster projection serves initial selection, entry refusal, and snapshot recovery.
@@ -26,28 +24,16 @@ impl AppState {
                         .position(|entry| entry.character.guid == guid)
                 })
                 .unwrap_or(0);
+            if rejection.is_some() {
+                selection.character_preference = None;
+            }
             selection.entry_rejection = rejection;
             return;
         }
-        let character_preference = self
-            .character_preference
-            .take()
-            .filter(|_| rejection.is_none());
-        self.page = Page::Selection(Box::new(SelectionState {
-            characters,
-            selected_character_index: 0,
-            character_preference,
-            account_name: self.account_name.clone(),
-            screen: Default::default(),
-            creation: self
-                .character_gen_catalog
-                .as_ref()
-                .map_or_else(CharacterCreationState::default, |catalog| {
-                    CharacterCreationState::from_catalog(Arc::clone(catalog))
-                }),
-            delete_confirmation: None,
-            entry_rejection: rejection,
-        }));
+        let mut selection = SelectionState::new(None, self.character_gen_catalog.as_ref());
+        selection.characters = characters;
+        selection.entry_rejection = rejection;
+        self.page = Page::Selection(Box::new(selection));
     }
 
     fn apply_client_lifecycle(
@@ -242,8 +228,6 @@ mod tests {
     fn build_test_app_state(client_state: ClientState) -> AppState {
         AppState {
             account_name: "account".to_string(),
-            account_password: "password".to_string(),
-            character_preference: None,
             chat_log: None,
             page: Page::Selection(Box::default()),
             client_state,
@@ -424,5 +408,38 @@ mod tests {
             }
             other => panic!("expected chat log action, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn initial_selection_auto_selects_preference_and_preserves_account_in_game() {
+        let mut app_state = build_test_app_state(ClientState::Connected);
+        let guid = holtburger_common::Guid(0x5000_2345);
+        app_state.page = Page::Selection(Box::new(SelectionState::new(
+            Some("Mira".to_string()),
+            None,
+        )));
+
+        let list_result = app_state.handle_client_view_event(ClientViewEvent::CharacterList(vec![
+            holtburger_protocol::messages::CharacterEntry {
+                guid,
+                name: "Mira".to_string(),
+                delete_time: 0,
+            },
+        ]));
+        assert!(matches!(
+            list_result.commands.as_slice(),
+            [ClientCommand::SelectCharacter(selected)] if *selected == guid
+        ));
+
+        let mut enter_result = app_state.handle_client_view_event(ClientViewEvent::StatusUpdate {
+            state: ClientState::EnteringWorld,
+        });
+        app_state.drain_actions(&mut enter_result);
+
+        let Page::Game(game) = &app_state.page else {
+            panic!("expected game page after entering world");
+        };
+        assert_eq!(game.data.account_name, "account");
+        assert_eq!(game.data.character_name.as_deref(), Some("Mira"));
     }
 }

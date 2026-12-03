@@ -273,7 +273,6 @@ mod tests {
             }],
             selected_character_index: 0,
             character_preference: None,
-            account_name: "account".to_string(),
             screen: CharacterScreen::Dashboard,
             creation: crate::pages::selection::creation::CharacterCreationState::default(),
             delete_confirmation: Some(DeleteCharacterConfirmation::new(4, "Sho Girl".to_string())),

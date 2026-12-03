@@ -18,6 +18,12 @@ struct AttackTarget {
     name: Option<String>,
 }
 
+impl AttackTarget {
+    fn matches_name(&self, defender_name: &str) -> bool {
+        self.name.as_deref() == Some(defender_name)
+    }
+}
+
 /// One retired engagement retained briefly for committed swings and in-flight missiles.
 #[derive(Debug)]
 struct RetiredTarget {
@@ -75,7 +81,7 @@ impl CombatOutcomeAttributor {
         }
     }
 
-    /// Resolve against successfully sent targets; unrelated same-name creatures are not candidates.
+    /// Resolve against successfully sent targets; prefers active, then most recently retired.
     pub(in crate::client) fn resolve(
         &mut self,
         defender_name: &str,
@@ -83,11 +89,11 @@ impl CombatOutcomeAttributor {
     ) -> CombatOutcomeAttribution {
         self.retired
             .retain(|entry| now.duration_since(entry.retired_at) < ATTRIBUTION_HISTORY_LIFETIME);
-        resolve_candidates(
+        first_match(
             defender_name,
             self.active
                 .iter()
-                .chain(self.retired.iter().map(|entry| &entry.target)),
+                .chain(self.retired.iter().rev().map(|entry| &entry.target)),
         )
     }
 
@@ -114,7 +120,7 @@ impl CombatOutcomeAttributor {
         }
     }
 
-    /// Select source-appropriate hints, then use the same best-effort identity decision.
+    /// Select source-appropriate hints and attribute to the active or most recent match.
     pub(in crate::client) fn resolve_text(
         &mut self,
         defender_name: &str,
@@ -125,20 +131,48 @@ impl CombatOutcomeAttributor {
             .retain(|entry| now.duration_since(entry.sent_at) < ATTRIBUTION_HISTORY_LIFETIME);
         self.retired
             .retain(|entry| now.duration_since(entry.retired_at) < ATTRIBUTION_HISTORY_LIFETIME);
-        let casts = self
-            .casts
-            .iter()
-            .filter(|entry| match source {
-                TextCombatSource::NamedSpell(spell) => entry.spell_name == spell,
-                TextCombatSource::Resistance | TextCombatSource::Periodic => true,
-            })
-            .map(|entry| &entry.target);
-        let physical = self
-            .active
-            .iter()
-            .chain(self.retired.iter().map(|entry| &entry.target))
-            .filter(|_| source == TextCombatSource::Periodic);
-        resolve_candidates(defender_name, casts.chain(physical))
+        match source {
+            TextCombatSource::NamedSpell(spell) => first_match(
+                defender_name,
+                self.casts
+                    .iter()
+                    .rev()
+                    .filter(|entry| entry.spell_name == spell)
+                    .map(|entry| &entry.target),
+            ),
+            TextCombatSource::Resistance => first_match(
+                defender_name,
+                self.casts.iter().rev().map(|entry| &entry.target),
+            ),
+            TextCombatSource::Periodic => self
+                .active
+                .as_ref()
+                .filter(|target| target.matches_name(defender_name))
+                .map(|target| target.guid)
+                .or_else(|| {
+                    let retired = self
+                        .retired
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.target.matches_name(defender_name))
+                        .map(|entry| (entry.retired_at, entry.target.guid));
+                    let cast = self
+                        .casts
+                        .iter()
+                        .rev()
+                        .find(|entry| entry.target.matches_name(defender_name))
+                        .map(|entry| (entry.sent_at, entry.target.guid));
+                    // `max_by_key` returns the last maximum on ties, preferring the cast.
+                    retired
+                        .into_iter()
+                        .chain(cast)
+                        .max_by_key(|(at, _)| *at)
+                        .map(|(_, guid)| guid)
+                })
+                .map_or(CombatOutcomeAttribution::Unplaced, |target| {
+                    CombatOutcomeAttribution::Attributed { target }
+                }),
+        }
     }
 
     /// World/session discontinuities invalidate all correlation hints.
@@ -149,22 +183,18 @@ impl CombatOutcomeAttributor {
     }
 }
 
-/// Same-GUID hints corroborate one identity; distinct matching history targets remain ambiguous.
-/// ACE Player_Melee.cs:333-349 sends identical name-only feedback for primary and cleave targets.
-/// Best-effort cosmetic placement accepts that same-name secondaries may resolve to the primary.
-fn resolve_candidates<'a>(
+/// Best-effort cosmetic correlation prefers the active target, then the most recent hint.
+/// Rare overlap with an in-flight shot on a previously targeted same-name creature is accepted
+/// to avoid multi-second unplaced blackouts when switching targets or chaining kills.
+fn first_match<'a>(
     defender_name: &str,
-    candidates: impl Iterator<Item = &'a AttackTarget>,
+    mut candidates: impl Iterator<Item = &'a AttackTarget>,
 ) -> CombatOutcomeAttribution {
-    let mut candidates = candidates.filter(|target| target.name.as_deref() == Some(defender_name));
-    let Some(candidate) = candidates.next() else {
-        return CombatOutcomeAttribution::Unplaced;
-    };
-    if candidates.any(|other| other.guid != candidate.guid) {
-        return CombatOutcomeAttribution::Unplaced;
-    }
-    CombatOutcomeAttribution::Attributed {
-        target: candidate.guid,
+    match candidates.find(|target| target.matches_name(defender_name)) {
+        Some(target) => CombatOutcomeAttribution::Attributed {
+            target: target.guid,
+        },
+        None => CombatOutcomeAttribution::Unplaced,
     }
 }
 
@@ -173,7 +203,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cast_sources_refresh_expire_and_preserve_history_ambiguity_without_overwriting_physical() {
+    fn cast_sources_refresh_expire_and_prefer_most_recent_without_overwriting_physical() {
         let mut owner = CombatOutcomeAttributor::default();
         let now = Instant::now();
         owner.sent(Guid(1), Some("Drudge"), now);
@@ -195,9 +225,10 @@ mod tests {
             owner.resolve("Drudge", now),
             CombatOutcomeAttribution::Attributed { target: Guid(1) }
         );
+        // Active physical target takes precedence for periodic outcomes.
         assert_eq!(
             owner.resolve_text("Drudge", TextCombatSource::Periodic, now),
-            CombatOutcomeAttribution::Unplaced
+            CombatOutcomeAttribution::Attributed { target: Guid(1) }
         );
         assert_eq!(
             owner.resolve_text("Drudge", TextCombatSource::NamedSpell("Other"), now),
@@ -206,7 +237,11 @@ mod tests {
         owner.sent_cast(Guid(3), Some("Drudge"), "Flame", now);
         assert_eq!(
             owner.resolve_text("Drudge", TextCombatSource::NamedSpell("Flame"), now),
-            CombatOutcomeAttribution::Unplaced
+            CombatOutcomeAttribution::Attributed { target: Guid(3) }
+        );
+        assert_eq!(
+            owner.resolve_text("Drudge", TextCombatSource::Resistance, now),
+            CombatOutcomeAttribution::Attributed { target: Guid(3) }
         );
         assert_eq!(
             owner.resolve_text(
@@ -287,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_missiles_remain_ambiguous_until_expiry_and_reset_clears_everything() {
+    fn active_target_wins_over_same_name_retired_and_retired_prefers_most_recent() {
         let mut owner = CombatOutcomeAttributor::default();
         let start = Instant::now();
         owner.sent(Guid(1), Some("Drudge"), start);
@@ -295,16 +330,57 @@ mod tests {
         owner.sent(Guid(2), Some("Drudge"), start);
         assert_eq!(
             owner.resolve("Drudge", start),
-            CombatOutcomeAttribution::Unplaced
-        );
-        assert_eq!(
-            owner.resolve("Drudge", start + ATTRIBUTION_HISTORY_LIFETIME),
             CombatOutcomeAttribution::Attributed { target: Guid(2) }
         );
+        owner.retire(start + Duration::from_secs(1));
+        assert_eq!(
+            owner.resolve("Drudge", start + Duration::from_secs(2)),
+            CombatOutcomeAttribution::Attributed { target: Guid(2) }
+        );
+        assert_eq!(
+            owner.resolve(
+                "Drudge",
+                start + Duration::from_secs(1) + ATTRIBUTION_HISTORY_LIFETIME
+            ),
+            CombatOutcomeAttribution::Unplaced
+        );
+        owner.sent(Guid(3), Some("Drudge"), start);
         owner.clear();
         assert_eq!(
-            owner.resolve("Drudge", start + ATTRIBUTION_HISTORY_LIFETIME),
+            owner.resolve("Drudge", start),
             CombatOutcomeAttribution::Unplaced
+        );
+    }
+
+    #[test]
+    fn periodic_fallback_prefers_newest_timestamp_across_casts_and_retired() {
+        let mut owner = CombatOutcomeAttributor::default();
+        let start = Instant::now();
+        owner.sent(Guid(1), Some("Drudge"), start);
+        owner.retire(start + Duration::from_secs(1));
+        owner.sent_cast(
+            Guid(2),
+            Some("Drudge"),
+            "Flame",
+            start + Duration::from_secs(2),
+        );
+        assert_eq!(
+            owner.resolve_text(
+                "Drudge",
+                TextCombatSource::Periodic,
+                start + Duration::from_secs(3)
+            ),
+            CombatOutcomeAttribution::Attributed { target: Guid(2) }
+        );
+        owner.sent(Guid(3), Some("Drudge"), start + Duration::from_secs(3));
+        owner.retire(start + Duration::from_secs(4));
+        assert_eq!(
+            owner.resolve_text(
+                "Drudge",
+                TextCombatSource::Periodic,
+                start + Duration::from_secs(5)
+            ),
+            CombatOutcomeAttribution::Attributed { target: Guid(3) }
         );
     }
 

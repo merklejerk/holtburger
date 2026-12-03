@@ -11,18 +11,26 @@ import {
 } from "./entity-selection-intersection";
 
 describe("exact entity selection", () => {
-	it("distinguishes absent candidate geometry from an available empty query", () => {
-		const source = { withSpawnedEntitySelectionGeometry: () => null };
-		const ray = { start: Vec3.zero(), direction: new Vec3(0, 0, 1) };
-		expect(refineEntitySelectionCandidates(source, ray, [7], 20)).toEqual({
-			complete: false,
+	it("skips candidates without geometry and resolves remaining hits", () => {
+		const targetLandblock = "0x0101ffff" as const;
+		const origin = createLandblockWorldOrigin(targetLandblock);
+		const ray = {
+			direction: new Vec3(0, 0, -1),
+			start: new Vec3(origin.x + 3.25, origin.y + 0.25, origin.z + 10),
+		};
+		const emptySource = { withSpawnedEntitySelectionGeometry: () => null };
+		expect(refineEntitySelectionCandidates(emptySource, ray, [7], 20)).toEqual({
 			selectedGuid: null,
 			distance: null,
 		});
-		expect(refineEntitySelectionCandidates(source, ray, [], 20)).toEqual({
-			complete: true,
-			selectedGuid: null,
-			distance: null,
+		const partialSource = selectionSource(
+			new Map([[4, geometry(targetLandblock, translated(3, 0, 0))]]),
+		);
+		expect(
+			refineEntitySelectionCandidates(partialSource, ray, [7, 4], 20),
+		).toEqual({
+			selectedGuid: 4,
+			distance: 10,
 		});
 	});
 
@@ -46,7 +54,6 @@ describe("exact entity selection", () => {
 		);
 
 		expect(result).toMatchObject({
-			complete: true,
 			distance: 10,
 			selectedGuid: 4,
 		});
@@ -115,7 +122,6 @@ describe("exact entity selection", () => {
 				10,
 			),
 		).toMatchObject({
-			complete: true,
 			distance: 3,
 			selectedGuid: 7,
 		});

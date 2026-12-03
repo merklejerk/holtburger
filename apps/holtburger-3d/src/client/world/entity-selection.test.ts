@@ -1127,7 +1127,6 @@ class FakePresentation
 		const selectedGuid =
 			candidateGuids.length === 0 ? null : Math.min(...candidateGuids);
 		return {
-			complete: true,
 			distance: selectedGuid === null ? null : 1,
 			selectedGuid,
 		};

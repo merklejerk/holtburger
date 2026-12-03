@@ -339,7 +339,6 @@ export class ClientCameraAndSelectionPresenter {
 	): EntitySelectionRefinement {
 		return runtime === undefined
 			? {
-					complete: false,
 					distance: null,
 					selectedGuid: null,
 				}

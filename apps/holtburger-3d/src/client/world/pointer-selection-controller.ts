@@ -56,8 +56,6 @@ export type ClientViewportTargetPicker = (
 
 /** A click can publish only while its selected-identity intent is current. */
 interface PendingClickQuery extends PendingViewportQuery {
-	/** Inventory destinations require all geometry; selection can use rendered hits. */
-	readonly requireCompleteGeometry: boolean;
 	readonly destination: ClientViewportTargetDestination;
 }
 
@@ -120,7 +118,7 @@ export class ClientPointerSelectionController {
 						onSelected?.(guid);
 				},
 			},
-			false,
+			true,
 		);
 	}
 
@@ -130,14 +128,14 @@ export class ClientPointerSelectionController {
 		clientY: number,
 		destination: ClientViewportTargetDestination,
 	): void {
-		this.#acquirePoint(clientX, clientY, destination, true);
+		this.#acquirePoint(clientX, clientY, destination, false);
 	}
 
 	#acquirePoint(
 		clientX: number,
 		clientY: number,
 		destination: ClientViewportTargetDestination,
-		requireCompleteGeometry: boolean,
+		reportSubmissionFailure: boolean,
 	): void {
 		if (this.#destroyed || !destination.isCurrent()) return;
 		const previous = this.#pendingSelection;
@@ -160,7 +158,6 @@ export class ClientPointerSelectionController {
 		}
 		const sequence = this.#allocateSequence();
 		const pending: PendingClickQuery = {
-			requireCompleteGeometry,
 			destination,
 			ray: sampled.refinement,
 			sequence,
@@ -173,7 +170,7 @@ export class ClientPointerSelectionController {
 					return;
 				this.#pendingSelection = null;
 				destination.commit({ kind: "unavailable", reason: String(error) });
-				if (!requireCompleteGeometry) this.#onSelectionSubmissionFailed(error);
+				if (reportSubmissionFailure) this.#onSelectionSubmissionFailed(error);
 			});
 	}
 
@@ -281,11 +278,9 @@ export class ClientPointerSelectionController {
 			result.staticLimitDistance,
 		);
 		pending.destination.commit(
-			pending.requireCompleteGeometry && !refinement.complete
-				? { kind: "unavailable", reason: "World target geometry is not ready." }
-				: refinement.selectedGuid === null
-					? { kind: "empty" }
-					: { kind: "entity", guid: refinement.selectedGuid },
+			refinement.selectedGuid === null
+				? { kind: "empty" }
+				: { kind: "entity", guid: refinement.selectedGuid },
 		);
 	}
 

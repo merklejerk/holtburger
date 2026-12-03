@@ -36,7 +36,10 @@ fn apply_character_sheet(
         return UpdateResult::new();
     }
     let Some(sheet) = sheet else {
+        state.data.character_title = None;
+        state.data.maximum_luminance = None;
         state.data.level_info = None;
+        state.data.character_info = None;
         state.data.attributes.clear();
         state.data.vitals.clear();
         state.data.skills.clear();
@@ -49,7 +52,13 @@ fn apply_character_sheet(
     };
     let requote = quote_basis_changed(state, sheet);
     let data = &mut state.data;
+    if let Some(name) = &sheet.name {
+        data.character_name = Some(name.clone());
+    }
+    data.character_title = sheet.title.clone();
+    data.maximum_luminance = sheet.maximum_luminance;
     data.level_info = Some(sheet.level.clone());
+    data.character_info = Some(sheet.info.clone());
     data.attributes = sheet
         .attributes
         .iter()

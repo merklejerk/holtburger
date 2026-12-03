@@ -3,6 +3,7 @@
 use holtburger_common::Guid;
 use holtburger_common::properties::{PropertyInt, PropertyInt64, PropertyString};
 use holtburger_world::WorldState;
+use holtburger_world::player::CharacterInfo;
 use holtburger_world::progression::StatTarget;
 use holtburger_world::stats::{Attribute, CharacterLevelInfo, Resistances, Skill, Vital};
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,8 @@ pub struct ClientCharacterSheet {
     pub resistances: Resistances,
     /// Current vitae multiplier; one means no penalty.
     pub vitae: f32,
+    /// Character information facts (masteries, augmentations, milestones, fake skills, endurance).
+    pub info: CharacterInfo,
     /// A send against these target fields awaits an authoritative target change.
     pub guarded_targets: Vec<StatTarget>,
 }
@@ -130,6 +133,7 @@ impl ClientCharacterSheet {
             armor: world.player_armor(),
             resistances: world.player_resistances(),
             vitae: world.player_vitae(),
+            info: world.player_character_info(),
             guarded_targets,
         }
     }

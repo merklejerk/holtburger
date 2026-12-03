@@ -68,6 +68,16 @@ pub fn format_cost(n: u64) -> String {
     }
 }
 
+/// Formats a character played-age duration in seconds as `Xd Yh Zm`.
+pub fn format_character_age(seconds: i64) -> String {
+    let total = seconds.unsigned_abs();
+    let days = total / 86_400;
+    let hours = (total % 86_400) / 3_600;
+    let minutes = (total % 3_600) / 60;
+    let sign = if seconds < 0 { "-" } else { "" };
+    format!("{sign}{days}d {hours}h {minutes}m")
+}
+
 pub fn active_interaction_subject_guid(interaction: Option<Interaction>) -> Option<Guid> {
     match interaction {
         Some(Interaction::Moving { item_guid }) | Some(Interaction::Combining { item_guid }) => {

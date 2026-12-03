@@ -412,6 +412,7 @@ pub struct CharacterSheetView {
     pub armor: i32,
     pub resistances: Resistances,
     pub vitae: f32,
+    pub info: holtburger_world::player::CharacterInfo,
     pub guarded_targets: Vec<StatTargetView>,
 }
 
@@ -437,6 +438,7 @@ pub(crate) fn project_character_sheet(sheet: ClientCharacterSheet) -> CharacterS
         armor: sheet.armor,
         resistances: sheet.resistances,
         vitae: sheet.vitae,
+        info: sheet.info,
         guarded_targets: sheet.guarded_targets.into_iter().map(Into::into).collect(),
     }
 }

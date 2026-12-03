@@ -99,6 +99,22 @@ export const SHOWCASE_CHARACTER_SHEET = {
 		nether: 1,
 	},
 	vitae: 1,
+	info: {
+		masteries: {
+			melee: { kind: "swords" },
+			ranged: { kind: "bows" },
+			summoning: { kind: "naturalist" },
+		},
+		luminanceAugmentations: [{ kind: "baseDamage", count: 5 }],
+		augmentations: [{ kind: "jackOfAllTrades", count: 1 }],
+		creationTimestamp: 1_704_067_200,
+		ageSeconds: 90_060,
+		deaths: 2,
+		enlightenment: 1,
+		endurance: { resistance: "hardy", regeneration: "resilient" },
+		chessRank: 1450,
+		fishingSkill: 12,
+	},
 	guardedTargets: [],
 } satisfies CharacterSheet;
 

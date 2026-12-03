@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const u32 = z.number().int().nonnegative().max(0xffff_ffff);
+const i32 = z.number().int().min(-0x8000_0000).max(0x7fff_ffff);
 const decimal = z.string().regex(/^(0|[1-9]\d*)$/);
 const statId = z.string().min(1);
 const enchantmentKey = z.object({ spellId: u32, layer: u32 }).strict();
@@ -163,6 +164,156 @@ const skill = z
 	})
 	.strict();
 
+const meleeMastery = z.union([
+	z
+		.object({
+			kind: z.enum([
+				"unarmedWeapons",
+				"swords",
+				"axes",
+				"maces",
+				"spears",
+				"daggers",
+				"staves",
+				"twoHandedWeapons",
+			]),
+		})
+		.strict(),
+	z.object({ kind: z.literal("unknown"), id: i32 }).strict(),
+]);
+
+const rangedMastery = z.union([
+	z
+		.object({
+			kind: z.enum(["bows", "crossbows", "thrownWeapons", "magicalSpells"]),
+		})
+		.strict(),
+	z.object({ kind: z.literal("unknown"), id: i32 }).strict(),
+]);
+
+const summoningMastery = z.union([
+	z
+		.object({
+			kind: z.enum(["primalist", "necromancer", "naturalist"]),
+		})
+		.strict(),
+	z.object({ kind: z.literal("unknown"), id: i32 }).strict(),
+]);
+
+const enduranceTier = z.enum([
+	"none",
+	"poor",
+	"mediocre",
+	"hardy",
+	"resilient",
+	"indomitable",
+]);
+
+const luminanceAugmentationKind = z.enum([
+	"baseDamage",
+	"specDamage",
+	"baseDamageReduction",
+	"specDamageReduction",
+	"baseCritDamage",
+	"specCritDamage",
+	"baseCritReduction",
+	"specCritReduction",
+	"surgeChance",
+	"itemManaUsage",
+	"itemManaGain",
+	"healing",
+	"skilledCraft",
+	"skilledSpec",
+	"allSkills",
+]);
+
+const standardAugmentationKind = z.enum([
+	"innateStrength",
+	"innateEndurance",
+	"innateCoordination",
+	"innateQuickness",
+	"innateFocus",
+	"innateSelf",
+	"resistanceSlash",
+	"resistancePierce",
+	"resistanceBlunt",
+	"resistanceAcid",
+	"resistanceNether",
+	"resistanceFire",
+	"resistanceFrost",
+	"resistanceLightning",
+	"specializeSalvaging",
+	"specializeItemTinkering",
+	"specializeArmorTinkering",
+	"specializeMagicItemTinkering",
+	"specializeWeaponTinkering",
+	"specializeGearcraft",
+	"extraPackSlot",
+	"increasedCarryingCapacity",
+	"lessDeathItemLoss",
+	"spellsRemainPastDeath",
+	"criticalDefense",
+	"bonusXp",
+	"bonusSalvage",
+	"bonusImbueChance",
+	"fasterRegen",
+	"increasedSpellDuration",
+	"infusedCreatureMagic",
+	"infusedItemMagic",
+	"infusedLifeMagic",
+	"infusedWarMagic",
+	"infusedVoidMagic",
+	"skilledMelee",
+	"skilledMissile",
+	"skilledMagic",
+	"damageBonus",
+	"damageReduction",
+	"criticalExpertise",
+	"criticalPower",
+	"jackOfAllTrades",
+]);
+
+const characterInfoSchema = z
+	.object({
+		masteries: z
+			.object({
+				melee: meleeMastery.nullable(),
+				ranged: rangedMastery.nullable(),
+				summoning: summoningMastery.nullable(),
+			})
+			.strict(),
+		luminanceAugmentations: z.array(
+			z
+				.object({
+					kind: luminanceAugmentationKind,
+					count: u32,
+				})
+				.strict(),
+		),
+		augmentations: z.array(
+			z
+				.object({
+					kind: standardAugmentationKind,
+					count: u32,
+				})
+				.strict(),
+		),
+		creationTimestamp: u32.nullable(),
+		ageSeconds: u32.nullable(),
+		deaths: u32,
+		enlightenment: u32,
+		endurance: z
+			.object({
+				resistance: enduranceTier,
+				regeneration: enduranceTier,
+			})
+			.strict(),
+		chessRank: i32,
+		fishingSkill: i32,
+	})
+	.strict();
+export type CharacterInfo = z.infer<typeof characterInfoSchema>;
+
 export const characterSheetSchema = z
 	.object({
 		character: u32,
@@ -228,6 +379,7 @@ export const characterSheetSchema = z
 			.strict(),
 		/** Current vitae multiplier; one means no penalty. */
 		vitae: z.number().finite(),
+		info: characterInfoSchema,
 		guardedTargets: z.array(statTargetSchema),
 	})
 	.strict();

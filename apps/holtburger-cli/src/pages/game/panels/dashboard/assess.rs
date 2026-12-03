@@ -1,4 +1,4 @@
-use crate::utils::{format_cost, wrap_text};
+use crate::utils::{format_character_age, format_cost, wrap_text};
 use holtburger_common::properties::AttunedStatus;
 use holtburger_world::inspection::{
     BondedStatus, BonusKind, CreatureIdentity, CreatureInspection, Effect, GearRatingKind,
@@ -863,7 +863,7 @@ fn push_creature_info(lines: &mut Vec<Line<'static>>, creature: &CreatureInspect
                 push_labeled(
                     lines,
                     "Time in Dereth",
-                    format_character_age(value),
+                    format_character_age(i64::from(value)),
                     Color::White,
                 );
             }
@@ -891,15 +891,6 @@ fn push_creature_info(lines: &mut Vec<Line<'static>>, creature: &CreatureInspect
             }
         }
     }
-}
-
-fn format_character_age(seconds: i32) -> String {
-    let total = i64::from(seconds).unsigned_abs();
-    let days = total / 86_400;
-    let hours = total % 86_400 / 3_600;
-    let minutes = total % 3_600 / 60;
-    let sign = if seconds < 0 { "-" } else { "" };
-    format!("{sign}{days}d {hours}h {minutes}m")
 }
 
 #[cfg(test)]

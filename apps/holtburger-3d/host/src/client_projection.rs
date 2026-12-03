@@ -2124,6 +2124,14 @@ mod tests {
             armor: 0,
             resistances: Default::default(),
             vitae: 1.0,
+            info: holtburger_world::player::CharacterInfo {
+                masteries: holtburger_world::player::CharacterMasteries {
+                    melee: Some(holtburger_world::player::MeleeMastery::Swords),
+                    ranged: Some(holtburger_world::player::RangedMastery::Bows),
+                    summoning: Some(holtburger_world::player::SummoningMastery::Naturalist),
+                },
+                ..Default::default()
+            },
             guarded_targets: Vec::new(),
         };
         let projected = serde_json::to_value(&sheet).unwrap();
@@ -2136,6 +2144,10 @@ mod tests {
         assert_eq!(projected["maximumLuminance"], large_xp.to_string());
         assert_eq!(projected["level"]["currentXp"], large_xp.to_string());
         assert_eq!(projected["level"]["unspentXp"], large_xp.to_string());
+        assert_eq!(
+            projected["info"]["masteries"]["summoning"],
+            serde_json::json!({ "kind": "naturalist" })
+        );
 
         let quote = holtburger_core::ClientProgressionQuote {
             scope_id: 4,

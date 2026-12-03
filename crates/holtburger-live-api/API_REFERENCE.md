@@ -1569,6 +1569,23 @@ One primary character attribute (`CharacterSheetView.attributes`).
 | `spentXp` | `integer` (uint32) | Yes | — |
 | `start` | `integer` (uint32) | Yes | — |
 
+### CharacterInfo
+
+Complete character-information facts for the active player.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `ageSeconds` | `integer` (uint32) \| `null` | No | Total played age in seconds, when reported by the server. |
+| `augmentations` | [`StandardAugmentationEntry`](#standardaugmentationentry)[] | Yes | — |
+| `chessRank` | `integer` (int32) | Yes | Chess rating (`PropertyInt::ChessRank`, defaulting to `DEFAULT_CHESS_RANK`). |
+| `creationTimestamp` | `integer` (uint32) \| `null` | No | Unix timestamp (seconds) when the character was created, when reported by the server. |
+| `deaths` | `integer` (uint32) | Yes | Total recorded character deaths. |
+| `endurance` | [`EnduranceRating`](#endurancerating) | Yes | Qualitative resistance and regeneration ratings derived from Strength and Endurance. |
+| `enlightenment` | `integer` (uint32) | Yes | Enlightenment rank count. |
+| `fishingSkill` | `integer` (int32) | Yes | Legacy fishing skill (`PropertyInt::FakeFishingSkill`). |
+| `luminanceAugmentations` | [`LuminanceAugmentationEntry`](#luminanceaugmentationentry)[] | Yes | — |
+| `masteries` | [`CharacterMasteries`](#charactermasteries) | Yes | — |
+
 ### CharacterLevelInfo
 
 | Field | Type | Required | Description |
@@ -1581,6 +1598,16 @@ One primary character attribute (`CharacterSheetView.attributes`).
 | `unspentXp` | `string` | Yes | — |
 | `xpForNextLevel` | `string` | Yes | — |
 | `xpIntoLevel` | `string` | Yes | — |
+
+### CharacterMasteries
+
+Character mastery slots.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `melee` | [`MeleeMastery`](#meleemastery) \| `null` | No | — |
+| `ranged` | [`RangedMastery`](#rangedmastery) \| `null` | No | — |
+| `summoning` | [`SummoningMastery`](#summoningmastery) \| `null` | No | — |
 
 ### CharacterOption
 
@@ -1606,6 +1633,7 @@ Complete character sheet snapshot (`GET /v1/self/sheet`).
 | `attributes` | [`CharacterAttributeView`](#characterattributeview)[] | Yes | — |
 | `character` | [`Guid`](#guid) | Yes | — |
 | `guardedTargets` | [`StatTargetView`](#stattargetview)[] | Yes | — |
+| `info` | [`CharacterInfo`](#characterinfo) | Yes | — |
 | `level` | [`CharacterLevelInfo`](#characterlevelinfo) | Yes | — |
 | `maximumLuminance` | `string` \| `null` | No | Maximum luminance capacity as a decimal string when known. |
 | `name` | `string` \| `null` | No | — |
@@ -2009,6 +2037,21 @@ One independently effective category in one affected-stat/operation context.
 Server resolves additive and multiplicative modifiers in separate query contexts.
 
 **Values:** `"additive"`, `"multiplicative"`, `"other"`
+
+### EnduranceRating
+
+Qualitative resistance and regeneration tiers derived from current Strength and Endurance.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `regeneration` | [`EnduranceTier`](#endurancetier) | Yes | — |
+| `resistance` | [`EnduranceTier`](#endurancetier) | Yes | — |
+
+### EnduranceTier
+
+Qualitative endurance tier shown on the retail character info sheet.
+
+**Values:** `"none"`, `"poor"`, `"mediocre"`, `"hardy"`, `"resilient"`, `"indomitable"`
 
 ### EntityDetail
 
@@ -2566,6 +2609,36 @@ Signed character motion along the facing axis.
 
 **Values:** `"forward"`, `"backward"`
 
+### LuminanceAugmentationEntry
+
+One active luminance augmentation track and its rank count.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `count` | `integer` (uint32) | Yes | — |
+| `kind` | [`LuminanceAugmentationKind`](#luminanceaugmentationkind) | Yes | — |
+
+### LuminanceAugmentationKind
+
+Luminance augmentation tracks surfaced on the retail character info sheet.
+
+**Values:** `"baseDamage"`, `"specDamage"`, `"baseDamageReduction"`, `"specDamageReduction"`, `"baseCritDamage"`, `"specCritDamage"`, `"baseCritReduction"`, `"specCritReduction"`, `"surgeChance"`, `"itemManaUsage"`, `"itemManaGain"`, `"healing"`, `"skilledCraft"`, `"skilledSpec"`, `"allSkills"`
+
+### MeleeMastery
+
+Melee weapon mastery reported via `PropertyInt::MeleeMastery`.
+
+- `unarmedWeapons`
+- `swords`
+- `axes`
+- `maces`
+- `spears`
+- `daggers`
+- `staves`
+- `twoHandedWeapons`
+- `unknown`
+  Fields: `id`: `integer` (int32)
+
 ### ModifierBreakdownView
 
 Aggregate enchantment multipliers and additive modifiers applied to a stat.
@@ -2663,6 +2736,17 @@ Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`).
 | `x` | `number` (float) | Yes | — |
 | `y` | `number` (float) | Yes | — |
 | `z` | `number` (float) | Yes | — |
+
+### RangedMastery
+
+Ranged/magic mastery reported via `PropertyInt::RangedMastery`.
+
+- `bows`
+- `crossbows`
+- `thrownWeapons`
+- `magicalSpells`
+- `unknown`
+  Fields: `id`: `integer` (int32)
 
 ### RaycastHitView
 
@@ -3126,6 +3210,21 @@ Squelch/ignore database summary (`SocialView.squelch`).
 | `characters` | [`SquelchCharacterView`](#squelchcharacterview)[] | Yes | — |
 | `globals` | [`SquelchGlobalView`](#squelchglobalview) | Yes | — |
 
+### StandardAugmentationEntry
+
+One active standard augmentation track and its rank count.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `count` | `integer` (uint32) | Yes | — |
+| `kind` | [`StandardAugmentationKind`](#standardaugmentationkind) | Yes | — |
+
+### StandardAugmentationKind
+
+Standard augmentation tracks surfaced on the retail character info sheet.
+
+**Values:** `"innateStrength"`, `"innateEndurance"`, `"innateCoordination"`, `"innateQuickness"`, `"innateFocus"`, `"innateSelf"`, `"resistanceSlash"`, `"resistancePierce"`, `"resistanceBlunt"`, `"resistanceAcid"`, `"resistanceNether"`, `"resistanceFire"`, `"resistanceFrost"`, `"resistanceLightning"`, `"specializeSalvaging"`, `"specializeItemTinkering"`, `"specializeArmorTinkering"`, `"specializeMagicItemTinkering"`, `"specializeWeaponTinkering"`, `"specializeGearcraft"`, `"extraPackSlot"`, `"increasedCarryingCapacity"`, `"lessDeathItemLoss"`, `"spellsRemainPastDeath"`, `"criticalDefense"`, `"bonusXp"`, `"bonusSalvage"`, `"bonusImbueChance"`, `"fasterRegen"`, `"increasedSpellDuration"`, `"infusedCreatureMagic"`, `"infusedItemMagic"`, `"infusedLifeMagic"`, `"infusedWarMagic"`, `"infusedVoidMagic"`, `"skilledMelee"`, `"skilledMissile"`, `"skilledMagic"`, `"damageBonus"`, `"damageReduction"`, `"criticalExpertise"`, `"criticalPower"`, `"jackOfAllTrades"`
+
 ### StatFinalizationView
 
 Rounding and floor step applied when computing an effective stat value.
@@ -3147,6 +3246,16 @@ Stat target currently awaiting an authoritative progression change (`CharacterSh
   Fields: `vital`: [`VitalType`](#vitaltype)
 - `skill`
   Fields: `skill`: [`SkillType`](#skilltype)
+
+### SummoningMastery
+
+Summoning specialty reported via `PropertyInt::SummoningMastery`.
+
+- `primalist`
+- `necromancer`
+- `naturalist`
+- `unknown`
+  Fields: `id`: `integer` (int32)
 
 ### TargetedJumpFinished
 

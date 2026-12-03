@@ -687,6 +687,27 @@ export interface CharacterAttributeView {
 	start: number;
 }
 
+/** Complete character-information facts for the active player. */
+export interface CharacterInfo {
+	/** Total played age in seconds, when reported by the server. */
+	ageSeconds?: number | null;
+	augmentations: StandardAugmentationEntry[];
+	/** Chess rating (`PropertyInt::ChessRank`, defaulting to `DEFAULT_CHESS_RANK`). */
+	chessRank: number;
+	/** Unix timestamp (seconds) when the character was created, when reported by the server. */
+	creationTimestamp?: number | null;
+	/** Total recorded character deaths. */
+	deaths: number;
+	/** Qualitative resistance and regeneration ratings derived from Strength and Endurance. */
+	endurance: EnduranceRating;
+	/** Enlightenment rank count. */
+	enlightenment: number;
+	/** Legacy fishing skill (`PropertyInt::FakeFishingSkill`). */
+	fishingSkill: number;
+	luminanceAugmentations: LuminanceAugmentationEntry[];
+	masteries: CharacterMasteries;
+}
+
 export interface CharacterLevelInfo {
 	availableLuminance: string;
 	currentXp: string;
@@ -696,6 +717,13 @@ export interface CharacterLevelInfo {
 	unspentXp: string;
 	xpForNextLevel: string;
 	xpIntoLevel: string;
+}
+
+/** Character mastery slots. */
+export interface CharacterMasteries {
+	melee?: MeleeMastery | null;
+	ranged?: RangedMastery | null;
+	summoning?: SummoningMastery | null;
 }
 
 export type CharacterOption = "AutoRepeatAttacks" | "IgnoreAllegianceRequests" | "IgnoreFellowshipRequests" | "IgnoreAllTradeRequests" | "DisableMostWeatherEffects" | "AlwaysDaylightOutdoors" | "LetOtherPlayersGiveYouItems" | "KeepCombatTargetsInView" | "Display3dTooltips" | "AttemptToDeceiveOtherPlayers" | "RunAsDefaultMovement" | "StayInChatModeAfterSendingMessage" | "AdvancedCombatInterface" | "AutoTarget" | "VividTargetingIndicator" | "ShareFellowshipExpAndLuminance" | "AcceptCorpseLootingPermissions" | "ShareFellowshipLoot" | "AutomaticallyAcceptFellowshipRequests" | "SideBySideVitals" | "ShowCoordinatesByTheRadar" | "DisplaySpellDurations" | "DisableHouseRestrictionEffects" | "DragItemToPlayerOpensTrade" | "ShowAllegianceLogons" | "UseChargeAttack" | "UseCraftingChanceOfSuccessDialog" | "ListenToAllegianceChat" | "AllowOthersToSeeYourDateOfBirth" | "AllowOthersToSeeYourAge" | "AllowOthersToSeeYourChessRank" | "AllowOthersToSeeYourFishingSkill" | "AllowOthersToSeeYourNumberOfDeaths" | "DisplayTimestamps" | "SalvageMultipleMaterialsAtOnce" | "ListenToGeneralChat" | "ListenToTradeChat" | "ListenToLFGChat" | "ListenToRoleplayChat" | "AppearOffline" | "AllowOthersToSeeYourNumberOfTitles" | "UseMainPackAsDefaultForPickingUpItems" | "LeadMissileTargets" | "UseFastMissiles" | "FilterLanguage" | "ConfirmUseOfRareGems" | "ListenToSocietyChat" | "ShowYourHelmOrHeadGear" | "DisableDistanceFog" | "UseMouseTurning" | "ShowYourCloak" | "LockUI" | "ListenToPKDeathMessages" | "CharacterOptions1Default" | "CharacterOptions2Default";
@@ -716,6 +744,7 @@ export interface CharacterSheetView {
 	attributes: CharacterAttributeView[];
 	character: Guid;
 	guardedTargets: StatTargetView[];
+	info: CharacterInfo;
 	level: CharacterLevelInfo;
 	/** Maximum luminance capacity as a decimal string when known. */
 	maximumLuminance?: string | null;
@@ -1106,6 +1135,15 @@ export interface EnchantmentLayerGroup {
 
 /** Server resolves additive and multiplicative modifiers in separate query contexts. */
 export type EnchantmentOperation = "additive" | "multiplicative" | "other";
+
+/** Qualitative resistance and regeneration tiers derived from current Strength and Endurance. */
+export interface EnduranceRating {
+	regeneration: EnduranceTier;
+	resistance: EnduranceTier;
+}
+
+/** Qualitative endurance tier shown on the retail character info sheet. */
+export type EnduranceTier = "none" | "poor" | "mediocre" | "hardy" | "resilient" | "indomitable";
 
 /** Detailed entity view returned by `GET /v1/entities/{guid}`. */
 export interface EntityDetail {
@@ -1645,6 +1683,37 @@ export type LockToolView = {
 /** Signed character motion along the facing axis. */
 export type LongitudinalMotion = "forward" | "backward";
 
+/** One active luminance augmentation track and its rank count. */
+export interface LuminanceAugmentationEntry {
+	count: number;
+	kind: LuminanceAugmentationKind;
+}
+
+/** Luminance augmentation tracks surfaced on the retail character info sheet. */
+export type LuminanceAugmentationKind = "baseDamage" | "specDamage" | "baseDamageReduction" | "specDamageReduction" | "baseCritDamage" | "specCritDamage" | "baseCritReduction" | "specCritReduction" | "surgeChance" | "itemManaUsage" | "itemManaGain" | "healing" | "skilledCraft" | "skilledSpec" | "allSkills";
+
+/** Melee weapon mastery reported via `PropertyInt::MeleeMastery`. */
+export type MeleeMastery = {
+	kind: "unarmedWeapons";
+} | {
+	kind: "swords";
+} | {
+	kind: "axes";
+} | {
+	kind: "maces";
+} | {
+	kind: "spears";
+} | {
+	kind: "daggers";
+} | {
+	kind: "staves";
+} | {
+	kind: "twoHandedWeapons";
+} | {
+	id: number;
+	kind: "unknown";
+};
+
 /** Aggregate enchantment multipliers and additive modifiers applied to a stat. */
 export interface ModifierBreakdownView {
 	additive: number;
@@ -1722,6 +1791,20 @@ export interface Quaternion {
 	y: number;
 	z: number;
 }
+
+/** Ranged/magic mastery reported via `PropertyInt::RangedMastery`. */
+export type RangedMastery = {
+	kind: "bows";
+} | {
+	kind: "crossbows";
+} | {
+	kind: "thrownWeapons";
+} | {
+	kind: "magicalSpells";
+} | {
+	id: number;
+	kind: "unknown";
+};
 
 /** One ray result within `RaycastPreview`. */
 export interface RaycastHitView {
@@ -2126,6 +2209,15 @@ export interface SquelchView {
 	globals: SquelchGlobalView;
 }
 
+/** One active standard augmentation track and its rank count. */
+export interface StandardAugmentationEntry {
+	count: number;
+	kind: StandardAugmentationKind;
+}
+
+/** Standard augmentation tracks surfaced on the retail character info sheet. */
+export type StandardAugmentationKind = "innateStrength" | "innateEndurance" | "innateCoordination" | "innateQuickness" | "innateFocus" | "innateSelf" | "resistanceSlash" | "resistancePierce" | "resistanceBlunt" | "resistanceAcid" | "resistanceNether" | "resistanceFire" | "resistanceFrost" | "resistanceLightning" | "specializeSalvaging" | "specializeItemTinkering" | "specializeArmorTinkering" | "specializeMagicItemTinkering" | "specializeWeaponTinkering" | "specializeGearcraft" | "extraPackSlot" | "increasedCarryingCapacity" | "lessDeathItemLoss" | "spellsRemainPastDeath" | "criticalDefense" | "bonusXp" | "bonusSalvage" | "bonusImbueChance" | "fasterRegen" | "increasedSpellDuration" | "infusedCreatureMagic" | "infusedItemMagic" | "infusedLifeMagic" | "infusedWarMagic" | "infusedVoidMagic" | "skilledMelee" | "skilledMissile" | "skilledMagic" | "damageBonus" | "damageReduction" | "criticalExpertise" | "criticalPower" | "jackOfAllTrades";
+
 /** Rounding and floor step applied when computing an effective stat value. */
 export interface StatFinalizationView {
 	beforeRounding: number;
@@ -2144,6 +2236,18 @@ export type StatTargetView = {
 } | {
 	kind: "skill";
 	skill: SkillType;
+};
+
+/** Summoning specialty reported via `PropertyInt::SummoningMastery`. */
+export type SummoningMastery = {
+	kind: "primalist";
+} | {
+	kind: "necromancer";
+} | {
+	kind: "naturalist";
+} | {
+	id: number;
+	kind: "unknown";
 };
 
 /** Terminal outcome emitted on `jump-finished` (for admitted jumps) or returned inline on pre-flight rejections (`correlation_id: None`, no event emitted). */

@@ -270,12 +270,18 @@ impl CombatControlState {
 pub struct GameData {
     /// Current character name once selected.
     pub character_name: Option<String>,
+    /// Selected localized character title from the latest character sheet.
+    pub character_title: Option<String>,
+    /// Server-reported luminance storage capacity from the latest character sheet.
+    pub maximum_luminance: Option<u64>,
     /// Account name used for the world-entry handshake.
     pub account_name: String,
     /// Unique ID of the player character.
     pub player_guid: Option<Guid>,
     /// Info about level, luminance, and XP.
     pub level_info: Option<CharacterLevelInfo>,
+    /// Character information facts (masteries, augmentations, milestones, fake skills, endurance).
+    pub character_info: Option<holtburger_world::player::CharacterInfo>,
     /// Base and current values for Strength, Endurance, etc.
     pub attributes: HashMap<AttributeType, Attribute>,
     /// Health, Stamina, and Mana values.
@@ -341,9 +347,12 @@ impl Default for GameData {
     fn default() -> Self {
         Self {
             character_name: None,
+            character_title: None,
+            maximum_luminance: None,
             account_name: String::new(),
             player_guid: None,
             level_info: None,
+            character_info: None,
             attributes: HashMap::new(),
             vitals: HashMap::new(),
             skills: HashMap::new(),

@@ -37,6 +37,7 @@ fn character_sheet(guid: Guid) -> ClientCharacterSheet {
             ..Default::default()
         },
         vitae: 0.9,
+        info: Default::default(),
         guarded_targets: vec![],
     }
 }

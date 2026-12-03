@@ -1219,25 +1219,27 @@ impl ClientRuntime {
     fn world_event_changes_character_sheet(&self, event: &WorldEvent) -> bool {
         match event {
             WorldEvent::PropertiesUpdated { guid, updates } if *guid == self.world.player.guid => {
-                return updates.iter().any(|update| {
-                    matches!(
-                        update,
-                        PropertyUpdate::String(PropertyString::Name | PropertyString::Template, _)
-                            | PropertyUpdate::Int(
-                                PropertyInt::CharacterTitleId
-                                    | PropertyInt::AugmentationBonusSalvage
-                                    | PropertyInt::Level
-                                    | PropertyInt::AvailableSkillCredits,
-                                _,
-                            )
-                            | PropertyUpdate::Int64(
-                                PropertyInt64::TotalExperience
-                                    | PropertyInt64::AvailableExperience
-                                    | PropertyInt64::AvailableLuminance
-                                    | PropertyInt64::MaximumLuminance,
-                                _,
-                            )
-                    )
+                return updates.iter().any(|update| match update {
+                    PropertyUpdate::String(PropertyString::Name | PropertyString::Template, _) => {
+                        true
+                    }
+                    PropertyUpdate::Int(
+                        PropertyInt::CharacterTitleId
+                        | PropertyInt::Level
+                        | PropertyInt::AvailableSkillCredits,
+                        _,
+                    ) => true,
+                    PropertyUpdate::Int(prop, _) => {
+                        holtburger_world::player::is_character_info_property_int(*prop)
+                    }
+                    PropertyUpdate::Int64(
+                        PropertyInt64::TotalExperience
+                        | PropertyInt64::AvailableExperience
+                        | PropertyInt64::AvailableLuminance
+                        | PropertyInt64::MaximumLuminance,
+                        _,
+                    ) => true,
+                    _ => false,
                 });
             }
             WorldEvent::EntitySpawned(entity) | WorldEvent::EntityReplaced(entity)

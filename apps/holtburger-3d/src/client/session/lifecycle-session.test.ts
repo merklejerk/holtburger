@@ -2975,6 +2975,18 @@ function characterSheet(
 			nether: 1,
 		},
 		vitae: 1,
+		info: {
+			masteries: { melee: null, ranged: null, summoning: null },
+			luminanceAugmentations: [],
+			augmentations: [],
+			creationTimestamp: null,
+			ageSeconds: null,
+			deaths: 0,
+			enlightenment: 0,
+			endurance: { resistance: "none", regeneration: "none" },
+			chessRank: 1400,
+			fishingSkill: 0,
+		},
 		guardedTargets: [],
 	};
 }

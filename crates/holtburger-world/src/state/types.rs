@@ -309,6 +309,17 @@ impl WorldState {
         }
     }
 
+    /// Returns authoritative character-information facts for the active player.
+    pub fn player_character_info(&self) -> crate::player::CharacterInfo {
+        let (strength, endurance) =
+            crate::player::character_info::current_strength_and_endurance(&self.player.attributes);
+        crate::player::character_info::build_character_info(
+            |prop| self.player_int_property(prop),
+            strength,
+            endurance,
+        )
+    }
+
     pub(crate) fn emit_player_derived_stats(&mut self, events: &mut Vec<WorldEvent>) {
         let augmentations = self.player_skill_augmentations();
         let vitae = self.player_vitae();

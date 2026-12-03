@@ -19,6 +19,16 @@
 		progressPercent,
 	} from "../../app/ui/quantity-format";
 	import {
+		formatCharacterAge,
+		formatCreationTimestamp,
+		formatEnduranceTier,
+		formatLuminanceAugmentation,
+		formatMeleeMastery,
+		formatRangedMastery,
+		formatStandardAugmentation,
+		formatSummoningMastery,
+	} from "./character-info-format";
+	import {
 		progressionIntentKey,
 		progressionTargetKey,
 		type CharacterSheet,
@@ -60,7 +70,7 @@
 	}: Props = $props();
 	const panelId = $props.id();
 	/** App-local tab selection retains each panel's scroll and disclosure state. */
-	let activeTab = $state<"progression" | "defenses" | "spells">("progression");
+	let activeTab = $state<"progression" | "info" | "spells">("progression");
 	/** Mount the resource-owning spellbook on its first selection and retain its local state. */
 	let spellbookOpened = $state(false);
 	const tabs = [
@@ -71,10 +81,10 @@
 			panelId: `${panelId}-progression`,
 		},
 		{
-			value: "defenses",
-			label: "Defenses",
-			id: `${panelId}-defenses-tab`,
-			panelId: `${panelId}-defenses`,
+			value: "info",
+			label: "Info",
+			id: `${panelId}-info-tab`,
+			panelId: `${panelId}-info`,
 		},
 		{
 			value: "spells",
@@ -878,17 +888,20 @@
 			</div>
 		</UiTabPanel>
 		<UiTabPanel
-			id={`${panelId}-defenses`}
-			labelledBy={`${panelId}-defenses-tab`}
-			active={activeTab === "defenses"}
+			id={`${panelId}-info`}
+			labelledBy={`${panelId}-info-tab`}
+			active={activeTab === "info"}
 		>
 			{#if sheet === null}
 				<p role="status">Waiting for character details…</p>
 			{:else}
+				{@const info = sheet.info}
 				{@render spellFeedback()}
-				<h2 class="ui-section-heading">Defenses</h2>
+				<h2 class="ui-section-heading">Innate Defenses</h2>
 				<details class="stat-row" name="character-defense">
-					<summary><span>Armor</span><strong>{sheet.armor}</strong></summary>
+					<summary
+						><span>Innate Armor</span><strong>{sheet.armor}</strong></summary
+					>
 					<ul>
 						{#each defenseEffectLines({ kind: "armor" }) as line}<li>
 								{line}
@@ -920,7 +933,7 @@
 						name="character-defense"
 					>
 						<summary
-							><span>Vitae penalty</span><strong>{vitaePenaltyPercent}%</strong
+							><span>Vitae Penalty</span><strong>{vitaePenaltyPercent}%</strong
 							></summary
 						>
 						<ul>
@@ -929,6 +942,103 @@
 								</li>{/each}
 						</ul>
 					</details>{/if}
+				<h2 class="ui-section-heading">Endurance</h2>
+				<dl class="info-list">
+					<div>
+						<dt>Natural Resistance</dt>
+						<dd>{formatEnduranceTier(info.endurance.resistance)}</dd>
+					</div>
+					<div>
+						<dt>Natural Regeneration</dt>
+						<dd>{formatEnduranceTier(info.endurance.regeneration)}</dd>
+					</div>
+				</dl>
+
+				<h2 class="ui-section-heading">Masteries</h2>
+				<dl class="info-list">
+					<div>
+						<dt>Melee</dt>
+						<dd>{formatMeleeMastery(info.masteries.melee)}</dd>
+					</div>
+					<div>
+						<dt>Ranged</dt>
+						<dd>{formatRangedMastery(info.masteries.ranged)}</dd>
+					</div>
+					<div>
+						<dt>Summoning</dt>
+						<dd>{formatSummoningMastery(info.masteries.summoning)}</dd>
+					</div>
+				</dl>
+
+				{#if info.luminanceAugmentations.length > 0}
+					<h2 class="ui-section-heading">Luminance Augmentations</h2>
+					<dl class="info-list">
+						{#each info.luminanceAugmentations as entry (entry.kind)}
+							<div>
+								<dt>{formatLuminanceAugmentation(entry.kind)}</dt>
+								<dd>×{entry.count}</dd>
+							</div>
+						{/each}
+					</dl>
+				{/if}
+
+				{#if info.augmentations.length > 0}
+					<h2 class="ui-section-heading">Augmentations</h2>
+					<dl class="info-list">
+						{#each info.augmentations as entry (entry.kind)}
+							<div>
+								<dt>{formatStandardAugmentation(entry.kind)}</dt>
+								<dd>×{entry.count}</dd>
+							</div>
+						{/each}
+					</dl>
+				{/if}
+
+				<h2 class="ui-section-heading">Character Details</h2>
+				<dl class="info-list">
+					{#if info.creationTimestamp !== null}
+						<div>
+							<dt>Created</dt>
+							<dd>{formatCreationTimestamp(info.creationTimestamp)}</dd>
+						</div>
+					{/if}
+					{#if info.ageSeconds !== null}
+						<div>
+							<dt>Time in Dereth</dt>
+							<dd>{formatCharacterAge(info.ageSeconds)}</dd>
+						</div>
+					{/if}
+					<div>
+						<dt>Deaths</dt>
+						<dd>{info.deaths === 0 ? "Never" : info.deaths}</dd>
+					</div>
+					{#if info.enlightenment > 0}
+						<div>
+							<dt>Enlightenment</dt>
+							<dd>{info.enlightenment}</dd>
+						</div>
+					{/if}
+					<div>
+						<dt>Chess Rank</dt>
+						<dd>{info.chessRank}</dd>
+					</div>
+					<div>
+						<dt>Fishing Skill</dt>
+						<dd>{info.fishingSkill}</dd>
+					</div>
+				</dl>
+
+				{#if sheet.attributes.length > 0}
+					<h2 class="ui-section-heading">Innate Attributes</h2>
+					<dl class="info-list">
+						{#each sheet.attributes as attr (attr.attr_type)}
+							<div>
+								<dt>{name(attr.attr_type)}</dt>
+								<dd>{attr.start}</dd>
+							</div>
+						{/each}
+					</dl>
+				{/if}
 			{/if}
 		</UiTabPanel>
 		<UiTabPanel
@@ -1101,6 +1211,25 @@
 		}
 		.character-sheet .ui-section-heading {
 			margin-top: 0.9rem;
+		}
+		.info-list {
+			display: grid;
+			gap: 0.25rem;
+			margin: 0;
+		}
+		.info-list > div {
+			display: flex;
+			justify-content: space-between;
+			gap: 0.75rem;
+			font-size: calc(var(--ui-font-size-body) * var(--ui-text-scale));
+		}
+		.info-list dt {
+			color: var(--ui-color-text-muted);
+		}
+		.info-list dd {
+			margin: 0;
+			font-weight: 600;
+			text-align: right;
 		}
 		.stat-row {
 			border-top: 1px solid var(--ui-panel-border-color, var(--ui-color-border));

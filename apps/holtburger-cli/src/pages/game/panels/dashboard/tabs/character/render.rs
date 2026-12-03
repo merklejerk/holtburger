@@ -17,7 +17,7 @@ use super::tab::CharacterTab;
 use crate::pages::game::{GameData, ViewState};
 use crate::theme;
 use crate::types::StatType;
-use crate::utils::format_cost;
+use crate::utils::{format_character_age, format_cost};
 
 pub enum CharTabLine {
     Header(&'static str),
@@ -72,7 +72,7 @@ pub fn render_character_tab(
         let top_area = summary_chunks[0];
         bottom_area = summary_chunks[1];
 
-        let text = get_character_summary_text(info);
+        let text = get_character_summary_text(data, info);
 
         let summary = Paragraph::new(Line::from(vec![Span::styled(
             text,
@@ -99,8 +99,19 @@ pub fn render_character_tab(
     let _height = bottom_area.height as usize;
 }
 
-fn get_character_summary_text(info: &holtburger_world::stats::CharacterLevelInfo) -> String {
+fn get_character_summary_text(
+    data: &GameData,
+    info: &holtburger_world::stats::CharacterLevelInfo,
+) -> String {
     let mut parts = Vec::new();
+
+    if let Some(name) = data.character_name.as_deref() {
+        let identity = match data.character_title.as_deref() {
+            Some(title) if !title.is_empty() => format!("{name}, {title}"),
+            _ => name.to_string(),
+        };
+        parts.push(identity);
+    }
 
     if info.xp_for_next_level > 0 {
         parts.push(format!(
@@ -112,7 +123,15 @@ fn get_character_summary_text(info: &holtburger_world::stats::CharacterLevelInfo
 
     parts.push(format!("{} XP unspent", format_cost(info.unspent_xp)));
 
-    if info.available_luminance > 0 {
+    if info.level >= 200
+        && let Some(max_lum) = data.maximum_luminance.filter(|&v| v > 0)
+    {
+        parts.push(format!(
+            "{} / {} Lum",
+            format_cost(info.available_luminance),
+            format_cost(max_lum)
+        ));
+    } else if info.available_luminance > 0 {
         parts.push(format!("{} Lum", format_cost(info.available_luminance)));
     }
 
@@ -520,12 +539,12 @@ pub fn get_char_tab_lines(data: &GameData) -> Vec<CharTabLine> {
     }
     lines.push(CharTabLine::Spacer);
 
-    // 4. Resistances
-    lines.push(CharTabLine::Header("RESISTANCES"));
+    // 4. Innate Defenses
+    lines.push(CharTabLine::Header("INNATE DEFENSES"));
     if data.level_info.is_some() {
-        // Armor always first in Resistances
+        // Innate Armor always first in Innate Defenses
         lines.push(CharTabLine::Stat {
-            label: "Armor".to_string(),
+            label: "Innate Armor".to_string(),
             value: data.armor.to_string(),
             formula: None,
             progression: None,
@@ -584,7 +603,156 @@ pub fn get_char_tab_lines(data: &GameData) -> Vec<CharTabLine> {
         lines.push(CharTabLine::Spacer);
     }
 
+    // 6. Character Info (Masteries, Augmentations, Milestones, Fake Skills, Endurance)
+    if let Some(info) = &data.character_info {
+        append_character_info_sections(&mut lines, data, info);
+    }
+
     lines
+}
+
+fn push_info_row(lines: &mut Vec<CharTabLine>, label: impl Into<String>, value: impl Into<String>) {
+    lines.push(CharTabLine::Stat {
+        label: label.into(),
+        value: value.into(),
+        formula: None,
+        progression: None,
+        stat_type: None,
+        training: None,
+    });
+}
+
+fn append_character_info_sections(
+    lines: &mut Vec<CharTabLine>,
+    data: &GameData,
+    info: &holtburger_world::player::CharacterInfo,
+) {
+    lines.push(CharTabLine::Header("ENDURANCE"));
+    push_info_row(
+        lines,
+        "Natural Resistance",
+        info.endurance.resistance.label(),
+    );
+    push_info_row(
+        lines,
+        "Natural Regeneration",
+        info.endurance.regeneration.label(),
+    );
+    lines.push(CharTabLine::Spacer);
+
+    lines.push(CharTabLine::Header("MASTERIES"));
+    push_info_row(
+        lines,
+        "Melee",
+        info.masteries
+            .melee
+            .map(|m| m.label().into_owned())
+            .unwrap_or_else(|| "None".to_string()),
+    );
+    push_info_row(
+        lines,
+        "Ranged",
+        info.masteries
+            .ranged
+            .map(|m| m.label().into_owned())
+            .unwrap_or_else(|| "None".to_string()),
+    );
+    push_info_row(
+        lines,
+        "Summoning",
+        info.masteries
+            .summoning
+            .map(|m| m.label().into_owned())
+            .unwrap_or_else(|| "None".to_string()),
+    );
+    lines.push(CharTabLine::Spacer);
+
+    if !info.luminance_augmentations.is_empty() {
+        lines.push(CharTabLine::Header("LUMINANCE AUGS"));
+        for entry in &info.luminance_augmentations {
+            push_info_row(lines, entry.kind.label(), format!("x{}", entry.count));
+        }
+        lines.push(CharTabLine::Spacer);
+    }
+
+    if !info.augmentations.is_empty() {
+        lines.push(CharTabLine::Header("AUGMENTATIONS"));
+        for entry in &info.augmentations {
+            push_info_row(lines, entry.kind.label(), format!("x{}", entry.count));
+        }
+        lines.push(CharTabLine::Spacer);
+    }
+
+    lines.push(CharTabLine::Header("CHARACTER DETAILS"));
+    if let Some(ts) = info.creation_timestamp {
+        push_info_row(lines, "Created", format_unix_utc(ts));
+    }
+    if let Some(age) = info.age_seconds {
+        push_info_row(
+            lines,
+            "Time in Dereth",
+            format_character_age(i64::from(age)),
+        );
+    }
+    push_info_row(
+        lines,
+        "Deaths",
+        if info.deaths == 0 {
+            "Never".to_string()
+        } else {
+            info.deaths.to_string()
+        },
+    );
+    if info.enlightenment > 0 {
+        push_info_row(lines, "Enlightenment", info.enlightenment.to_string());
+    }
+    push_info_row(lines, "Chess Rank", info.chess_rank.to_string());
+    push_info_row(lines, "Fishing Skill", info.fishing_skill.to_string());
+    lines.push(CharTabLine::Spacer);
+
+    if !data.attributes.is_empty() {
+        let innate = [
+            ("Str", AttributeType::StrengthAttr),
+            ("End", AttributeType::EnduranceAttr),
+            ("Co", AttributeType::CoordinationAttr),
+            ("Qu", AttributeType::QuicknessAttr),
+            ("Fo", AttributeType::FocusAttr),
+            ("Se", AttributeType::SelfAttr),
+        ]
+        .into_iter()
+        .filter_map(|(short, attr)| {
+            data.attributes
+                .get(&attr)
+                .map(|stat| format!("{short} {}", stat.start))
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+        if !innate.is_empty() {
+            lines.push(CharTabLine::Header("INNATE ATTRIBUTES"));
+            push_info_row(lines, "Starting", innate);
+            lines.push(CharTabLine::Spacer);
+        }
+    }
+}
+
+fn format_unix_utc(timestamp: u32) -> String {
+    let secs = u64::from(timestamp);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    // Civil date from Unix epoch days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
 fn progression_evaluation(
@@ -726,5 +894,88 @@ mod tests {
             .expect("melee defense row should exist");
 
         assert_eq!(formula, "(Qu+Co)/3");
+    }
+
+    #[test]
+    fn get_char_tab_lines_renders_character_info_sections_and_summary_parity() {
+        use holtburger_world::player::{
+            CharacterInfo, CharacterMasteries, EnduranceRating, EnduranceTier,
+            LuminanceAugmentationEntry, LuminanceAugmentationKind, MeleeMastery, RangedMastery,
+            StandardAugmentationEntry, StandardAugmentationKind, SummoningMastery,
+        };
+        use holtburger_world::stats::CharacterLevelInfo;
+
+        let mut data = GameData::default();
+        data.player_guid = Some(Guid(1));
+        data.character_name = Some("Asheron".to_string());
+        data.character_title = Some("Archmage".to_string());
+        data.maximum_luminance = Some(1_500_000);
+        data.level_info = Some(CharacterLevelInfo {
+            level: 275,
+            available_luminance: 250_000,
+            unspent_xp: 1000,
+            unspent_skill_points: 4,
+            ..Default::default()
+        });
+        data.character_info = Some(CharacterInfo {
+            masteries: CharacterMasteries {
+                melee: Some(MeleeMastery::Swords),
+                ranged: Some(RangedMastery::Bows),
+                summoning: Some(SummoningMastery::Naturalist),
+            },
+            luminance_augmentations: vec![LuminanceAugmentationEntry {
+                kind: LuminanceAugmentationKind::BaseDamage,
+                count: 5,
+            }],
+            augmentations: vec![StandardAugmentationEntry {
+                kind: StandardAugmentationKind::JackOfAllTrades,
+                count: 1,
+            }],
+            creation_timestamp: Some(1_704_067_200),
+            age_seconds: Some(90_060),
+            deaths: 3,
+            enlightenment: 2,
+            endurance: EnduranceRating {
+                resistance: EnduranceTier::Hardy,
+                regeneration: EnduranceTier::Resilient,
+            },
+            chess_rank: 1520,
+            fishing_skill: 42,
+        });
+
+        let summary = get_character_summary_text(&data, data.level_info.as_ref().unwrap());
+        assert!(summary.contains("Asheron, Archmage"));
+        assert!(summary.contains(&format!(
+            "{} / {} Lum",
+            format_cost(250_000),
+            format_cost(1_500_000)
+        )));
+
+        let lines = get_char_tab_lines(&data);
+        let row_value = |target: &str| {
+            lines.iter().find_map(|line| match line {
+                CharTabLine::Stat { label, value, .. } if label == target => Some(value.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(row_value("Melee").as_deref(), Some("Swords"));
+        assert_eq!(row_value("Ranged").as_deref(), Some("Bows"));
+        assert_eq!(row_value("Summoning").as_deref(), Some("Naturalist"));
+        assert_eq!(row_value("Damage Rating").as_deref(), Some("x5"));
+        assert_eq!(row_value("Jack of All Trades").as_deref(), Some("x1"));
+        assert_eq!(
+            row_value("Created").as_deref(),
+            Some("2024-01-01 00:00 UTC")
+        );
+        assert_eq!(row_value("Time in Dereth").as_deref(), Some("1d 1h 1m"));
+        assert_eq!(row_value("Deaths").as_deref(), Some("3"));
+        assert_eq!(row_value("Enlightenment").as_deref(), Some("2"));
+        assert_eq!(row_value("Natural Resistance").as_deref(), Some("Hardy"));
+        assert_eq!(
+            row_value("Natural Regeneration").as_deref(),
+            Some("Resilient")
+        );
+        assert_eq!(row_value("Chess Rank").as_deref(), Some("1520"));
+        assert_eq!(row_value("Fishing Skill").as_deref(), Some("42"));
     }
 }

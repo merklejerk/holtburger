@@ -3652,6 +3652,85 @@
         ],
         "type": "object"
       },
+      "CharacterInfo": {
+        "description": "Complete character-information facts for the active player.",
+        "properties": {
+          "ageSeconds": {
+            "description": "Total played age in seconds, when reported by the server.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "augmentations": {
+            "items": {
+              "$ref": "#/components/schemas/StandardAugmentationEntry"
+            },
+            "type": "array"
+          },
+          "chessRank": {
+            "description": "Chess rating (`PropertyInt::ChessRank`, defaulting to `DEFAULT_CHESS_RANK`).",
+            "format": "int32",
+            "type": "integer"
+          },
+          "creationTimestamp": {
+            "description": "Unix timestamp (seconds) when the character was created, when reported by the server.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deaths": {
+            "description": "Total recorded character deaths.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "endurance": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EnduranceRating"
+              }
+            ],
+            "description": "Qualitative resistance and regeneration ratings derived from Strength and Endurance."
+          },
+          "enlightenment": {
+            "description": "Enlightenment rank count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fishingSkill": {
+            "description": "Legacy fishing skill (`PropertyInt::FakeFishingSkill`).",
+            "format": "int32",
+            "type": "integer"
+          },
+          "luminanceAugmentations": {
+            "items": {
+              "$ref": "#/components/schemas/LuminanceAugmentationEntry"
+            },
+            "type": "array"
+          },
+          "masteries": {
+            "$ref": "#/components/schemas/CharacterMasteries"
+          }
+        },
+        "required": [
+          "augmentations",
+          "chessRank",
+          "deaths",
+          "endurance",
+          "enlightenment",
+          "fishingSkill",
+          "luminanceAugmentations",
+          "masteries"
+        ],
+        "type": "object"
+      },
       "CharacterLevelInfo": {
         "properties": {
           "availableLuminance": {
@@ -3693,6 +3772,42 @@
           "xpForNextLevel",
           "xpIntoLevel"
         ],
+        "type": "object"
+      },
+      "CharacterMasteries": {
+        "description": "Character mastery slots.",
+        "properties": {
+          "melee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeleeMastery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ranged": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RangedMastery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summoning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SummoningMastery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
         "type": "object"
       },
       "CharacterOption": {
@@ -3807,6 +3922,9 @@
             },
             "type": "array"
           },
+          "info": {
+            "$ref": "#/components/schemas/CharacterInfo"
+          },
           "level": {
             "$ref": "#/components/schemas/CharacterLevelInfo"
           },
@@ -3864,6 +3982,7 @@
           "attributes",
           "character",
           "guardedTargets",
+          "info",
           "level",
           "resistances",
           "skills",
@@ -5551,6 +5670,34 @@
           "additive",
           "multiplicative",
           "other"
+        ],
+        "type": "string"
+      },
+      "EnduranceRating": {
+        "description": "Qualitative resistance and regeneration tiers derived from current Strength and Endurance.",
+        "properties": {
+          "regeneration": {
+            "$ref": "#/components/schemas/EnduranceTier"
+          },
+          "resistance": {
+            "$ref": "#/components/schemas/EnduranceTier"
+          }
+        },
+        "required": [
+          "regeneration",
+          "resistance"
+        ],
+        "type": "object"
+      },
+      "EnduranceTier": {
+        "description": "Qualitative endurance tier shown on the retail character info sheet.",
+        "enum": [
+          "none",
+          "poor",
+          "mediocre",
+          "hardy",
+          "resilient",
+          "indomitable"
         ],
         "type": "string"
       },
@@ -7834,6 +7981,163 @@
         ],
         "type": "string"
       },
+      "LuminanceAugmentationEntry": {
+        "description": "One active luminance augmentation track and its rank count.",
+        "properties": {
+          "count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LuminanceAugmentationKind"
+          }
+        },
+        "required": [
+          "count",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "LuminanceAugmentationKind": {
+        "description": "Luminance augmentation tracks surfaced on the retail character info sheet.",
+        "enum": [
+          "baseDamage",
+          "specDamage",
+          "baseDamageReduction",
+          "specDamageReduction",
+          "baseCritDamage",
+          "specCritDamage",
+          "baseCritReduction",
+          "specCritReduction",
+          "surgeChance",
+          "itemManaUsage",
+          "itemManaGain",
+          "healing",
+          "skilledCraft",
+          "skilledSpec",
+          "allSkills"
+        ],
+        "type": "string"
+      },
+      "MeleeMastery": {
+        "description": "Melee weapon mastery reported via `PropertyInt::MeleeMastery`.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "unarmedWeapons",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "swords",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "axes",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "maces",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "spears",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "daggers",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "staves",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "twoHandedWeapons",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "ModifierBreakdownView": {
         "description": "Aggregate enchantment multipliers and additive modifiers applied to a stat.",
         "properties": {
@@ -8130,6 +8434,76 @@
           "z"
         ],
         "type": "object"
+      },
+      "RangedMastery": {
+        "description": "Ranged/magic mastery reported via `PropertyInt::RangedMastery`.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "bows",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "crossbows",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "thrownWeapons",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "magicalSpells",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "RaycastHitView": {
         "description": "One ray result within `RaycastPreview`.",
@@ -9868,6 +10242,73 @@
         ],
         "type": "object"
       },
+      "StandardAugmentationEntry": {
+        "description": "One active standard augmentation track and its rank count.",
+        "properties": {
+          "count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StandardAugmentationKind"
+          }
+        },
+        "required": [
+          "count",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "StandardAugmentationKind": {
+        "description": "Standard augmentation tracks surfaced on the retail character info sheet.",
+        "enum": [
+          "innateStrength",
+          "innateEndurance",
+          "innateCoordination",
+          "innateQuickness",
+          "innateFocus",
+          "innateSelf",
+          "resistanceSlash",
+          "resistancePierce",
+          "resistanceBlunt",
+          "resistanceAcid",
+          "resistanceNether",
+          "resistanceFire",
+          "resistanceFrost",
+          "resistanceLightning",
+          "specializeSalvaging",
+          "specializeItemTinkering",
+          "specializeArmorTinkering",
+          "specializeMagicItemTinkering",
+          "specializeWeaponTinkering",
+          "specializeGearcraft",
+          "extraPackSlot",
+          "increasedCarryingCapacity",
+          "lessDeathItemLoss",
+          "spellsRemainPastDeath",
+          "criticalDefense",
+          "bonusXp",
+          "bonusSalvage",
+          "bonusImbueChance",
+          "fasterRegen",
+          "increasedSpellDuration",
+          "infusedCreatureMagic",
+          "infusedItemMagic",
+          "infusedLifeMagic",
+          "infusedWarMagic",
+          "infusedVoidMagic",
+          "skilledMelee",
+          "skilledMissile",
+          "skilledMagic",
+          "damageBonus",
+          "damageReduction",
+          "criticalExpertise",
+          "criticalPower",
+          "jackOfAllTrades"
+        ],
+        "type": "string"
+      },
       "StatFinalizationView": {
         "description": "Rounding and floor step applied when computing an effective stat value.",
         "properties": {
@@ -9945,6 +10386,64 @@
             "required": [
               "kind",
               "skill"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SummoningMastery": {
+        "description": "Summoning specialty reported via `PropertyInt::SummoningMastery`.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "primalist",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "necromancer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "naturalist",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
             ],
             "type": "object"
           }

@@ -820,6 +820,7 @@ mod tests {
             armor: 123,
             resistances: Default::default(),
             vitae: 0.75,
+            info: Default::default(),
             guarded_targets: Vec::new(),
         }));
         event_tx

@@ -2,12 +2,10 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## In this beta
 
-- **3D client:** A persistent, text-only status panel can now be driven by the live API, showing a title and basic Markdown content.
-- **3D client:** A new graphics setting caps the frame rate while the window is unfocused, and the graphics settings are reorganized.
-- **3D client:** Rendering stays active when the window is occluded, and the game recovers from WebGL2 context loss.
-- **Both clients:** Movement is more reliable. Casting turns, door states, portal traversal, indoor moves, stair navigation and position recovery are all improved.
-- **Both clients:** Navigation data now includes collision for indoor static objects, so indoor pathing and movement respect more of the environment.
-- **Both clients:** The live API adds a status HUD, more portal and stair information, and expanded bot-authoring guidance.
+- **Both clients:** The character sheet now shows more character details: masteries, augmentations, endurance, creation date, time played, deaths, enlightenment, and starting attributes.
+- **Both clients:** Maximum luminance appears alongside available luminance, and the resistances section is renamed Innate Defenses to show that it covers innate values only.
+- **3D client:** Items bound to an action bar cell can now be examined or dropped from the cell's context menu.
+- **Both clients:** The live API exposes the same character information.
 
 ## Known issues
 

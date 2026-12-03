@@ -303,6 +303,18 @@ pub(in crate::client) struct CharacterSessionState {
     pub(in crate::client) entity_cue_inbox: entity_cues::ClientEntityCueInbox,
 }
 
+/// Bounded lifetime for an unanswered combat-mode request; silent server no-ops must not latch admission forever.
+pub(in crate::client) const COMBAT_MODE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// One in-flight combat-mode request paired with its expiry deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::client) struct PendingCombatMode {
+    /// Requested combat mode awaiting server confirmation.
+    pub(in crate::client) mode: holtburger_protocol::messages::combat::CombatMode,
+    /// Deadline after which an unanswered request stops blocking subsequent stance commands.
+    pub(in crate::client) deadline: Instant,
+}
+
 /// Portal-epoch transient state cleared whenever a world activation or portal transition begins.
 #[derive(Default)]
 pub(in crate::client) struct PortalResyncState {
@@ -317,9 +329,8 @@ pub(in crate::client) struct PortalResyncState {
     pub(in crate::client) equipment_set: equipment_set::EquipmentSetState,
     /// Latest silent posture request waiting for a confirmed peace stance.
     pub(in crate::client) pending_rest_posture: Option<rest_posture::PendingRestPosture>,
-    /// One successfully sent stance request; mode updates retire it, never equipment receipts.
-    pub(in crate::client) pending_combat_mode:
-        Option<holtburger_protocol::messages::combat::CombatMode>,
+    /// One successfully sent stance request; mode updates or timeout retire it, never equipment receipts.
+    pub(in crate::client) pending_combat_mode: Option<PendingCombatMode>,
     /// Single-slot queued spell cast waiting for the active busy operation to finish.
     pub(in crate::client) queued_spell_cast: Option<combat::combat_runtime::QueuedSpellCast>,
     /// Single owner of dependent inventory requests and their local admission.
@@ -1623,15 +1634,16 @@ impl ClientRuntime {
                     .send(ClientViewEvent::ServerTimeUpdated { time: *time });
             }
             WorldEvent::CombatModeUpdated(mode) => {
+                self.expire_pending_combat_mode(Instant::now());
                 // ACE reports peace when a requested combat family is unavailable. Otherwise
                 // only the requested mode settles admission; unrelated modes cannot retire it.
-                if self.portal.pending_combat_mode == Some(*mode)
+                if self.pending_combat_mode() == Some(*mode)
                     || *mode == holtburger_protocol::messages::combat::CombatMode::NonCombat
                 {
                     self.portal.pending_combat_mode = None;
                 }
                 if *mode != holtburger_protocol::messages::combat::CombatMode::Magic
-                    && self.portal.pending_combat_mode
+                    && self.pending_combat_mode()
                         != Some(holtburger_protocol::messages::combat::CombatMode::Magic)
                 {
                     self.cancel_queued_spell_cast();

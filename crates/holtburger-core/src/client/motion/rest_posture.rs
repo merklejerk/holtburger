@@ -95,9 +95,10 @@ impl ClientRuntime {
             );
             return Ok(());
         }
+        let now = Instant::now();
+        self.expire_pending_combat_mode(now);
         if self
-            .portal
-            .pending_combat_mode
+            .pending_combat_mode()
             .is_some_and(|pending| pending != CombatMode::NonCombat)
         {
             self.emit_action_result(
@@ -108,7 +109,6 @@ impl ClientRuntime {
             );
             return Ok(());
         }
-        let now = Instant::now();
         self.interrupt_combat_for_movement();
         self.movement
             .enqueue_drive_intent(PlayerDriveIntent::Stop, now);

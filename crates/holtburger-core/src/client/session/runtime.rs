@@ -410,6 +410,7 @@ impl ClientRuntime {
         mut profile: RuntimeScopeProfile,
         #[cfg(feature = "runtime-fixture")] fixture_content_wait: Option<&mut Duration>,
     ) -> Result<()> {
+        self.expire_pending_combat_mode(now);
         self.advance_equipment_change(now).await?;
         self.poll_barber();
         self.advance_equipment_set(now).await?;

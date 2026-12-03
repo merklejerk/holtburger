@@ -192,12 +192,17 @@ impl ClientRuntime {
         }
         let now = Instant::now();
         // Only explicit active modes need restoration; an absent login property means peace.
-        let resume_combat = matches!(
-            self.world.player_combat_mode(),
-            CombatMode::Melee | CombatMode::Missile | CombatMode::Magic
-        ) && plan
+        // Ammo only triggers a server stance drop in missile combat.
+        let mode = self.world.player_combat_mode();
+        let affects_hands = plan
             .target
-            .intersects(MAIN_HAND_LOCATIONS | EquipMask::SHIELD | EquipMask::MISSILE_AMMO);
+            .intersects(MAIN_HAND_LOCATIONS | EquipMask::SHIELD);
+        let ammo_changes_stance =
+            mode == CombatMode::Missile && plan.target.intersects(EquipMask::MISSILE_AMMO);
+        let resume_combat = matches!(
+            mode,
+            CombatMode::Melee | CombatMode::Missile | CombatMode::Magic
+        ) && (affects_hands || ammo_changes_stance);
         self.portal.equipment_operation = Some(EquipmentOperation {
             plan,
             completed: 0,
@@ -665,5 +670,59 @@ mod tests {
             pending.advance(&world, now),
             Ok(EquipmentAdvance::Send(GameAction::PutItemInContainer(_)))
         ));
+    }
+
+    #[tokio::test]
+    async fn ammo_change_requests_peace_only_in_missile_combat() {
+        use crate::client::inventory_plan::{InventoryIntent, InventoryTarget};
+        for mode in [CombatMode::Melee, CombatMode::Magic, CombatMode::Missile] {
+            let mut client = crate::client::builder::build_test_client(ClientState::InWorld);
+            client.world = outfit(2, 1);
+            client
+                .world
+                .entities
+                .get_mut(PLAYER)
+                .expect("player")
+                .properties
+                .ints
+                .insert(PropertyInt::CombatMode, mode as i32);
+            let item = client
+                .world
+                .entities
+                .get_mut(INCOMING)
+                .expect("incoming ammo");
+            item.properties.ints.insert(
+                PropertyInt::ValidLocations,
+                EquipMask::MISSILE_AMMO.bits() as i32,
+            );
+            item.properties.ints.insert(
+                PropertyInt::ItemType,
+                holtburger_common::properties::ItemType::MISSILE_WEAPON.bits() as i32,
+            );
+            client
+                .submit_inventory_intent(
+                    InventoryIntent {
+                        item: INCOMING,
+                        target: InventoryTarget::EquipPreferred { alternate: false },
+                    },
+                    &storage_policy(&client.world),
+                )
+                .await
+                .expect("ammo change");
+            if mode == CombatMode::Missile {
+                let operation = client
+                    .portal
+                    .equipment_operation
+                    .as_ref()
+                    .expect("peace before ammo wield in missile combat");
+                assert!(operation.resume_combat);
+                assert_eq!(operation.stage, EquipmentStage::Peace);
+            } else {
+                assert!(
+                    client.portal.equipment_operation.is_none(),
+                    "ammo equip should not drop peace in {mode:?}"
+                );
+            }
+        }
     }
 }

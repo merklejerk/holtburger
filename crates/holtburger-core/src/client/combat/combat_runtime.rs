@@ -437,11 +437,24 @@ impl ClientRuntime {
                     );
                     return Ok(());
                 }
-                let mode = match current {
-                    CombatMode::NonCombat => self.world.get_suggested_combat_mode(),
-                    _ => CombatMode::NonCombat,
+                // Server motion can remain in a combat stance after CombatMode drops to NonCombat
+                // (e.g., an in-flight missile animation overwriting peace). Requesting the combat
+                // mode again is a silent no-op when server stance already matches, so resync via
+                // NonCombat first.
+                let stance_desynced_in_peace = current == CombatMode::NonCombat
+                    && self.world.resolve_player_motion_style().is_ok_and(|style| {
+                        style != MotionStance::NonCombat as u32
+                            && style != MotionStance::Invalid as u32
+                    });
+                let mode = if stance_desynced_in_peace {
+                    CombatMode::NonCombat
+                } else {
+                    match current {
+                        CombatMode::NonCombat => self.world.get_suggested_combat_mode(),
+                        _ => CombatMode::NonCombat,
+                    }
                 };
-                if mode == current {
+                if mode == current && !stance_desynced_in_peace {
                     self.emit_action_result(
                         ActionResultSource::Client,
                         ActionResultReason::General(
@@ -543,7 +556,7 @@ impl ClientRuntime {
     }
 
     fn magic_stance_allows_queued_cast(&self) -> bool {
-        match self.portal.pending_combat_mode {
+        match self.pending_combat_mode() {
             Some(CombatMode::Magic) => true,
             Some(_) => false,
             None => self.world.player_combat_mode() == CombatMode::Magic,
@@ -2704,5 +2717,72 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn toggle_combat_mode_resyncs_peace_when_motion_stance_desyncs_in_non_combat() {
+        let mut client = crate::client::builder::build_test_client(ClientState::InWorld);
+        let player_guid = Guid(1);
+        let mut player =
+            holtburger_world::entity::Entity::new(player_guid, "Archer".into(), Default::default());
+        player.properties.ints.insert(
+            holtburger_common::properties::PropertyInt::CombatMode,
+            CombatMode::NonCombat as i32,
+        );
+        client.world.player.guid = player_guid;
+        client.world.add_entity(player);
+        client.world.player.last_server_motion_style = Some(MotionStance::BowCombat);
+
+        client
+            .handle_command(ClientCommand::ToggleCombatMode)
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+        // Resyncing NonCombat while already in NonCombat must not arm pending_combat_mode.
+        assert_eq!(client.pending_combat_mode(), None);
+
+        client.world.player.last_server_motion_style = Some(MotionStance::NonCombat);
+        client
+            .handle_command(ClientCommand::ToggleCombatMode)
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 2);
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Melee));
+    }
+
+    #[test]
+    fn expiring_pending_magic_stance_cancels_queued_spell_cast() {
+        let mut client = crate::client::builder::build_test_client(ClientState::InWorld);
+        let player_guid = Guid(1);
+        let mut player =
+            holtburger_world::entity::Entity::new(player_guid, "Mage".into(), Default::default());
+        player.properties.ints.insert(
+            holtburger_common::properties::PropertyInt::CombatMode,
+            CombatMode::NonCombat as i32,
+        );
+        client.world.player.guid = player_guid;
+        client.world.add_entity(player);
+
+        let now = Instant::now();
+        let deadline = now + crate::client::COMBAT_MODE_TIMEOUT;
+        client.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
+            mode: CombatMode::Magic,
+            deadline,
+        });
+        client.portal.queued_spell_cast = Some(QueuedSpellCast {
+            action: PreparedSpellCast {
+                spell_id: 42,
+                target: None,
+            },
+            character: player_guid,
+            generation: client.conn.world_generation,
+        });
+
+        client.expire_pending_combat_mode(now);
+        assert!(client.portal.queued_spell_cast.is_some());
+
+        client.expire_pending_combat_mode(deadline);
+        assert_eq!(client.pending_combat_mode(), None);
+        assert!(client.portal.queued_spell_cast.is_none());
     }
 }

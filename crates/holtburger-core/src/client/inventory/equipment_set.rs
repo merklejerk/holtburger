@@ -399,7 +399,8 @@ impl ClientRuntime {
             self.inventory_placement.automatic,
             &storage,
         );
-        if plan.requires_stable_stance && self.portal.pending_combat_mode.is_some() {
+        self.expire_pending_combat_mode(Instant::now());
+        if plan.requires_stable_stance && self.pending_combat_mode().is_some() {
             self.equipment_set_failure(
                 bindings,
                 "A combat-mode request is still pending; activate again after stance confirmation"
@@ -601,7 +602,7 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(client.portal.pending_combat_mode, Some(CombatMode::Magic));
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Magic));
         client
             .apply_equipment_set(
                 vec![binding(INCOMING, EquipMask::MELEE_WEAPON)],
@@ -648,15 +649,15 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(client.session.game_action_sequence, 1);
-        assert_eq!(client.portal.pending_combat_mode, Some(CombatMode::Magic));
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Magic));
         client.handle_world_event(&holtburger_world::WorldEvent::CombatModeUpdated(
             CombatMode::Melee,
         ));
-        assert_eq!(client.portal.pending_combat_mode, Some(CombatMode::Magic));
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Magic));
         client.handle_world_event(&holtburger_world::WorldEvent::CombatModeUpdated(
             CombatMode::NonCombat,
         ));
-        assert_eq!(client.portal.pending_combat_mode, None);
+        assert_eq!(client.pending_combat_mode(), None);
         client
             .handle_command(crate::client::types::ClientCommand::SetCombatMode(
                 CombatMode::Magic,
@@ -664,7 +665,42 @@ mod tests {
             .await
             .unwrap();
         client.start_world_activation(crate::client::ClientWorldActivationState::Teleport, PLAYER);
-        assert_eq!(client.portal.pending_combat_mode, None);
+        assert_eq!(client.pending_combat_mode(), None);
+    }
+
+    #[tokio::test]
+    async fn unanswered_stance_request_expires_after_timeout() {
+        let mut client = build_test_client(ClientState::InWorld);
+        client.world = weapon_world(CombatMode::NonCombat);
+        client
+            .handle_command(crate::client::types::ClientCommand::SetCombatMode(
+                CombatMode::Missile,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Missile));
+        let deadline = client.portal.pending_combat_mode.unwrap().deadline;
+
+        client
+            .handle_command(crate::client::types::ClientCommand::SetCombatMode(
+                CombatMode::Melee,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        client.expire_pending_combat_mode(deadline);
+        assert_eq!(client.pending_combat_mode(), None);
+
+        client
+            .handle_command(crate::client::types::ClientCommand::SetCombatMode(
+                CombatMode::Melee,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 2);
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Melee));
     }
 
     #[tokio::test]
@@ -685,7 +721,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(client.session.game_action_sequence, 4);
-        assert_eq!(client.portal.pending_combat_mode, Some(CombatMode::Magic));
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Magic));
         assert!(!client.portal.equipment_set.awaiting_peace());
     }
 

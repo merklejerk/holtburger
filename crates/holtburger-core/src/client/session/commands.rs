@@ -773,13 +773,38 @@ impl ClientRuntime {
         Ok(())
     }
 
+    pub(in crate::client) fn pending_combat_mode(
+        &self,
+    ) -> Option<holtburger_protocol::messages::combat::CombatMode> {
+        self.portal
+            .pending_combat_mode
+            .filter(|pending| Instant::now() < pending.deadline)
+            .map(|pending| pending.mode)
+    }
+
+    pub(in crate::client) fn expire_pending_combat_mode(&mut self, now: Instant) {
+        if let Some(pending) = self.portal.pending_combat_mode
+            && now >= pending.deadline
+        {
+            self.portal.pending_combat_mode = None;
+            if pending.mode == holtburger_protocol::messages::combat::CombatMode::Magic
+                && self.world.player_combat_mode()
+                    != holtburger_protocol::messages::combat::CombatMode::Magic
+            {
+                self.cancel_queued_spell_cast();
+            }
+        }
+    }
+
     pub(in crate::client) async fn send_game_action(&mut self, action: GameAction) -> Result<()> {
+        let now = Instant::now();
+        self.expire_pending_combat_mode(now);
         let requested_mode = match &action {
             GameAction::ChangeCombatMode(data) => Some(data.mode),
             _ => None,
         };
         if let Some(mode) = requested_mode
-            && let Some(pending) = self.portal.pending_combat_mode
+            && let Some(pending) = self.pending_combat_mode()
         {
             // Server behavior can omit a reply for a redundant combat request.
             // Keep one outstanding request rather than queue uncorrelatable confirmations.
@@ -808,7 +833,10 @@ impl ClientRuntime {
             && let Some(mode) = requested_mode
             && mode != self.world.player_combat_mode()
         {
-            self.portal.pending_combat_mode = Some(mode);
+            self.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
+                mode,
+                deadline: now + crate::client::COMBAT_MODE_TIMEOUT,
+            });
         }
         if result.is_err()
             && let Some(item) = transfer

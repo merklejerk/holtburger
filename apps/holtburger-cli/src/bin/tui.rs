@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind},
@@ -906,7 +906,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{}", error);
+            eprintln!("{error:#}");
             ExitCode::FAILURE
         }
     }
@@ -1003,13 +1003,9 @@ async fn run() -> Result<()> {
         initial_events,
         character_gen_catalog,
         catalogs,
-    } = match bootstrap_client(&args, account, &host, port, &mut local_log_rx).await {
-        Ok(ready) => ready,
-        Err(e) => {
-            eprintln!("Failed to initialize client: {}", e);
-            return Ok(());
-        }
-    };
+    } = bootstrap_client(&args, account, &host, port, &mut local_log_rx)
+        .await
+        .context("Failed to initialize client")?;
 
     let live_api_port = live_api_server_port_from_args(&args);
     let mut live_api =

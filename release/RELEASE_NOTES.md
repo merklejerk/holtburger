@@ -2,12 +2,12 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## In this beta
 
-- **Both clients:** Fixed a combat stance soft-lock that could occur when the server silently ignored a stance change.
-- **Both clients:** Combat results are now credited to your active or most recent target.
-- **Both clients:** Identifying an item now replaces its previously shown details with the latest ones.
-- **3D client:** The minimap no longer shows outdoor coordinates while you are inside a dungeon.
-- **3D client:** Dropping items into the world and selecting targets with the pointer are more reliable.
-- **Terminal client:** Character selection and account ownership are restored correctly at startup, and startup failures now show the full cause.
+- **3D client:** Added an optional winter look with snowy terrain and scenery plus falling snow, enabled from the graphics settings.
+- **3D client:** The sky now dips at the horizon and blends smoothly into the distance.
+- **3D client:** Resisting a spell now shows a shell effect that fits your character.
+- **Terminal client:** Added a `/loc` command that prints your current cell, position and orientation in chat.
+- **Terminal client:** `/tell` accepts multi-word player names using a comma, for example `/tell Some Player, hello`.
+- **Both clients:** Outdoor navigation and collision are more accurate, and characters no longer get stuck in nearby geometry as easily.
 
 ## Known issues
 
@@ -18,4 +18,4 @@ Holtburger beta includes the 3D client and the terminal client (CLI).
 
 ## Updating
 
-Quit Holtburger before installing an update. Beta and nightly builds share the same installation, so installing either replaces the other. No action is required for this release.
+Quit Holtburger before installing an update. Beta and nightly builds share the same installation, so installing either replaces the other. Terminal client users should let the client download its updated navigation content when prompted; no other action is required for this release.

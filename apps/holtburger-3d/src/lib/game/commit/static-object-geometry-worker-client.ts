@@ -38,10 +38,13 @@ export class StaticObjectGeometryWorker {
 	async prepare(
 		job: StaticObjectGeometryPreparationJob,
 	): Promise<StaticObjectGeometryPreparationResult | null> {
-		// Dynamic sources remain runtime-owned. Shared definition buffers must survive static
-		// worker transfer so a later dynamic materializer still receives a complete resident.
+		// Dynamic sources and retained outdoor/EnvCell static layers remain runtime-owned.
+		// Keeping Objects and Generated buffers non-transferred allows in-place seasonal
+		// re-projection from retained raw sources without detaching buffers across landblocks.
 		const runtimeOwnedBuffers =
-			job.layer === LandblockLayerKind.EnvCells
+			job.layer === LandblockLayerKind.EnvCells ||
+			job.layer === LandblockLayerKind.Objects ||
+			job.layer === LandblockLayerKind.Generated
 				? geometryBuffers([
 						...job.source.staticResidents,
 						...job.source.dynamicSources,

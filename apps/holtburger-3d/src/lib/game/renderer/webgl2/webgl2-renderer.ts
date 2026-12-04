@@ -696,9 +696,8 @@ export class WebGL2Renderer implements Renderer {
 				this.#overlayPasses.drawParticleBatches(
 					view,
 					skyBatches,
-					this.#deviceTargets.frameClockSeconds *
-						SHARED_FRONTEND_TUNING.rendering.skyParticles.speedMultiplier,
 					SHARED_FRONTEND_TUNING.rendering.skyParticles.opacityScale,
+					SHARED_FRONTEND_TUNING.rendering.skyParticles.speedMultiplier,
 				);
 			}
 		}
@@ -816,9 +815,8 @@ export class WebGL2Renderer implements Renderer {
 				this.#overlayPasses.drawParticleBatches(
 					view,
 					view.skyParticles,
-					this.#deviceTargets.frameClockSeconds *
-						SHARED_FRONTEND_TUNING.rendering.skyParticles.speedMultiplier,
 					SHARED_FRONTEND_TUNING.rendering.skyParticles.opacityScale,
+					SHARED_FRONTEND_TUNING.rendering.skyParticles.speedMultiplier,
 				);
 			}
 		}
@@ -857,12 +855,7 @@ export class WebGL2Renderer implements Renderer {
 		);
 		// After the blended pass: particles are transparent and must not occlude the geometry they
 		// sort against.
-		this.#overlayPasses.drawParticleBatches(
-			view,
-			view.particles,
-			this.#deviceTargets.frameClockSeconds,
-			1.0,
-		);
+		this.#overlayPasses.drawParticleBatches(view, view.particles, 1.0);
 		this.#overlayPasses.drawEntityBeacons(view, null);
 		this.#overlayPasses.drawEntityOverlays(view, null);
 		this.#overlayPasses.drawSummonLeashes(view);

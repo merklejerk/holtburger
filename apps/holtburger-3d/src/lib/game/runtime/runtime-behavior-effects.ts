@@ -18,6 +18,7 @@ import type { PhysicsScriptTableSource } from "../../assets/physics-script-table
 import { selectPhysicsScript } from "../../assets/decode-physics-script-table-record";
 import type { HumanoidBodyLayout } from "../animation/humanoid-body-layout";
 import type { ResolvedSceneEnvironment } from "../environment/scene-environment";
+import type { WinterSnowfallState } from "../environment/winter-weather";
 import {
 	SKY_OBJECT_ONLY_PART_INDEX,
 	type SkyBehaviorTarget,
@@ -59,6 +60,7 @@ import {
 import type { DynamicEntitySystem } from "../systems/dynamic-entity-system";
 import { EffectSystem } from "../systems/effect-system";
 import {
+	EXTERIOR_PARTICLE_RENDER_OWNER,
 	ParticleSystem,
 	SKY_PARTICLE_RENDER_OWNER,
 	type ParticleRenderOwner,
@@ -690,10 +692,11 @@ export class BehaviorCueAndEffectsCoordinator {
 		timeSeconds: number,
 		sky: ResolvedSceneEnvironment["sky"],
 		weatherEnabled: boolean,
+		winterSnowfall?: WinterSnowfallState,
 	): void {
 		// Reconciled before the clocks advance, so a script activated by this tick's sky state runs
 		// its `t=0` records on the same tick rather than a frame late.
-		this.#skyScripts.sync(sky, weatherEnabled);
+		this.#skyScripts.sync(sky, weatherEnabled, winterSnowfall);
 		// Before either producer dispatches: a command applied this frame lands on state that has
 		// already reached this frame's behavior step, exactly as it did when animation drove it.
 		this.#effects.advance(timeSeconds);
@@ -987,8 +990,11 @@ export class BehaviorCueAndEffectsCoordinator {
 	 * to nothing every frame: a sky target is absent from a selection built out of scene node ids.
 	 */
 	#particleRenderOwner(target: BehaviorTarget): ParticleRenderOwner | null {
-		if (this.#skyTargets.has(target.targetId)) {
-			return SKY_PARTICLE_RENDER_OWNER;
+		const sky = this.#skyTargets.get(target.targetId);
+		if (sky) {
+			return sky.particleDomain === "exterior"
+				? EXTERIOR_PARTICLE_RENDER_OWNER
+				: SKY_PARTICLE_RENDER_OWNER;
 		}
 		const nodeId = sceneNodeIdOf(target.targetId);
 		const dynamics = this.#context.getDynamics();

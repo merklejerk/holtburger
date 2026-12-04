@@ -79,6 +79,22 @@ describe("object surface preparation and shared table encoding", () => {
 			);
 			expect([...data.slice(13, 16)]).toEqual([1, 1, 0.5]);
 			expect(data[16]).toBeCloseTo(surface.alphaTest);
+			expect(data[17]).toBe(0);
+			expect(data[18]).toBe(0);
+			const frosted = createObjectMaterialTable([
+				{
+					...surface,
+					winterFrost: 0.6,
+					winterFrostMode: "foliage",
+					winterFrostDesaturation: 0.38,
+				},
+			]);
+			expect(frosted[17]).toBeCloseTo(0.6);
+			expect(frosted[18]).toBeCloseTo(0.38);
+			const cappedRock = createObjectMaterialTable([
+				{ ...surface, winterFrost: 0.6, winterFrostMode: "surface" },
+			]);
+			expect(cappedRock[17]).toBeCloseTo(-0.6);
 		},
 	);
 	it("multiplies solid alpha by source opacity without applying diffuse scale or resolving textures", () => {

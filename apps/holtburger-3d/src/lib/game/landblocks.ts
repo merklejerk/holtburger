@@ -136,7 +136,9 @@ export function createLandblockWorldOrigin(
 }
 
 /** Resolve the outdoor landblock containing one canonical scene-space point. */
-export function landblockAtWorldPoint(point: Vec3): LandblockOwnerId | null {
+export function landblockAtWorldPoint(
+	point: Pick<Vec3, "x" | "z">,
+): LandblockOwnerId | null {
 	const x = Math.floor(point.x / OUTDOOR_LANDBLOCK_WORLD_SIZE);
 	const y = Math.floor(-point.z / OUTDOOR_LANDBLOCK_WORLD_SIZE);
 	if (!isOutdoorLandblock(x, y)) return null;

@@ -1,3 +1,5 @@
+import { normalizedRgbColor } from "../../../frontend-color";
+import { SHARED_FRONTEND_TUNING } from "../../../frontend-tuning";
 import { DYNAMIC_POSE_GLSL } from "./dynamic-pose-shader";
 import { OBJECT_MATERIAL_SELECTOR_ATTRIBUTE } from "../geometry";
 import {
@@ -22,6 +24,27 @@ import {
 	type WebGL2EntityGroundingUniforms,
 } from "../overlays/webgl2-entity-grounding";
 import { TRANSPARENT_CANVAS_EMISSION_GLSL } from "../transparent-canvas-emission";
+
+const WINTER_SHADER_TUNING = SHARED_FRONTEND_TUNING.rendering.winter.shader;
+function glslHexRgb(color: typeof WINTER_SHADER_TUNING.snowRimColor): string {
+	const { red, green, blue } = normalizedRgbColor(color);
+	return `vec3(${red.toFixed(4)}, ${green.toFixed(4)}, ${blue.toFixed(4)})`;
+}
+const WINTER_SNOW_RIM_GLSL = glslHexRgb(WINTER_SHADER_TUNING.snowRimColor);
+const WINTER_SNOW_CORE_GLSL = glslHexRgb(WINTER_SHADER_TUNING.snowCoreColor);
+const WINTER_FOLIAGE_CHILL_GLSL = `vec3(${WINTER_SHADER_TUNING.foliageChillTint
+	.map((v) => v.toFixed(4))
+	.join(", ")})`;
+const [WINTER_FOLIAGE_FREQ_LO, WINTER_FOLIAGE_FREQ_HI] =
+	WINTER_SHADER_TUNING.foliageNoiseFrequencies.map((v) => v.toFixed(2)) as [
+		string,
+		string,
+	];
+const [WINTER_ROCK_FREQ_LO, WINTER_ROCK_FREQ_HI] =
+	WINTER_SHADER_TUNING.rockNoiseFrequencies.map((v) => v.toFixed(2)) as [
+		string,
+		string,
+	];
 
 /**
  * Where a vertex shader reads its object transform, selected at shader compilation rather than
@@ -123,6 +146,7 @@ out float vGroundingUpFacing;`
 	const lightingCalculation = outdoorPssm
 		? `vec3 worldNormal = mat3(${transform}) * aNormal;
 	vec3 unitNormal = safeNormal(worldNormal);
+	vWorldUp = unitNormal.y;
 	vec3 lightingWithoutSun = evaluateAmbient()
 		+ aBakedLight
 		+ evaluateRuntimeLights(anchoredPosition, unitNormal);
@@ -132,9 +156,11 @@ out float vGroundingUpFacing;`
 	vOutdoorPssmViewDepth = -viewPosition.z;
 	vOutdoorPssmPosition = anchoredPosition;
 	vOutdoorPssmNormal = worldNormal;`
-		: `vLighting = evaluateSceneLighting(
+		: `vec3 worldNormal = mat3(${transform}) * aNormal;
+	vWorldUp = safeNormal(worldNormal).y;
+	vLighting = evaluateSceneLighting(
 		anchoredPosition,
-		mat3(${transform}) * aNormal,
+		worldNormal,
 		aBakedLight
 	);`;
 	const clipCalculation = outdoorPssm
@@ -162,6 +188,7 @@ out vec2 vTextureCoordinate;
 flat out vec2 vTextureOffset;
 out vec4 vInstanceColor;
 out vec3 vLighting;
+out float vWorldUp;
 ${pssmDeclarations}
 ${groundingDeclarations}
 
@@ -292,9 +319,13 @@ flat in highp int vMaterial;
 #define uPalettedClipMap (int(texelFetch(uMaterials, ivec2(3, vMaterial), 0).z))
 #define uLuminosity (texelFetch(uMaterials, ivec2(3, vMaterial), 0).w)
 #define uAlphaTest (texelFetch(uMaterials, ivec2(4, vMaterial), 0).x)
+#define uWinterFrost (texelFetch(uMaterials, ivec2(4, vMaterial), 0).y)
+#define uWinterFrostDesaturation (texelFetch(uMaterials, ivec2(4, vMaterial), 0).z)
 `
 		: `
 uniform float uAlphaTest;
+uniform float uWinterFrost;
+uniform float uWinterFrostDesaturation;
 uniform int uMaterialKind;
 uniform int uWrapRepeat;
 uniform int uPalettedClipMap;
@@ -315,10 +346,28 @@ in vec2 vTextureCoordinate;
 flat in vec2 vTextureOffset;
 in vec4 vInstanceColor;
 in vec3 vLighting;
+in float vWorldUp;
 ${distanceFog ? "in float vViewerDistance;" : ""}
 out vec4 fragmentColor;
 
 ${TRANSPARENT_CANVAS_EMISSION_GLSL}
+
+float winterFrostHash(vec2 cell) {
+	vec3 p = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p += dot(p, p.yzx + 33.33);
+	return fract((p.x + p.y) * p.z);
+}
+
+float winterFrostNoise(vec2 uv) {
+	vec2 i = floor(uv);
+	vec2 f = fract(uv);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(
+		mix(winterFrostHash(i), winterFrostHash(i + vec2(1.0, 0.0)), u.x),
+		mix(winterFrostHash(i + vec2(0.0, 1.0)), winterFrostHash(i + vec2(1.0, 1.0)), u.x),
+		u.y
+	);
+}
 
 vec2 sourceUv() {
 	vec2 coordinate = vTextureCoordinate + vTextureOffset;
@@ -430,6 +479,42 @@ vec4 sampleMaterial() {
 void main() {
 	${portalApplication}
 	vec4 color = sampleMaterial() * vInstanceColor;
+	if (uWinterFrost > 0.0) {
+		float luma = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+		// Dusted snow clumps locked to authored canopy UVs: positive uWinterFrost (0..1) drives
+		// coverage with an ice-blue perimeter shifting to bright white in the snow core, matching
+		// the authored snowy pine textures while preserving underlying foliage color.
+		float coverage = clamp(uWinterFrost, 0.0, 1.0);
+		vec2 frostUv = vTextureCoordinate + vTextureOffset;
+		float clumps =
+			winterFrostNoise(frostUv * ${WINTER_FOLIAGE_FREQ_LO}) * 0.62 +
+			winterFrostNoise(frostUv * ${WINTER_FOLIAGE_FREQ_HI}) * 0.38;
+		float snowSignal = luma * 0.85 + clumps * 0.58;
+		float threshold = mix(0.72, 0.22, coverage);
+		float snowRim = smoothstep(threshold - 0.06, threshold + 0.05, snowSignal);
+		float snowCore = smoothstep(threshold + 0.04, threshold + 0.17, snowSignal);
+		vec3 snowColor = mix(${WINTER_SNOW_RIM_GLSL}, ${WINTER_SNOW_CORE_GLSL}, snowCore);
+		vec3 chilledLeaf = mix(
+			color.rgb,
+			vec3(luma) * ${WINTER_FOLIAGE_CHILL_GLSL},
+			clamp(uWinterFrostDesaturation, 0.0, 1.0)
+		);
+		color.rgb = mix(chilledLeaf, snowColor, snowRim * 0.94);
+	} else if (uWinterFrost < 0.0) {
+		// Upward-normal snow caps for solid Generated scenery (rocks, boulders, logs): vertical
+		// sides stay bare stone/wood while upward faces receive ice-blue rimmed snow caps.
+		float coverage = clamp(-uWinterFrost, 0.0, 1.0);
+		vec2 frostUv = vTextureCoordinate + vTextureOffset;
+		float breakup =
+			winterFrostNoise(frostUv * ${WINTER_ROCK_FREQ_LO}) * 0.65 +
+			winterFrostNoise(frostUv * ${WINTER_ROCK_FREQ_HI}) * 0.35;
+		float slopeSignal = vWorldUp + (breakup - 0.5) * 0.28;
+		float threshold = mix(0.86, 0.32, coverage);
+		float snowRim = smoothstep(threshold - 0.08, threshold + 0.04, slopeSignal);
+		float snowCore = smoothstep(threshold + 0.03, threshold + 0.18, slopeSignal);
+		vec3 snowColor = mix(${WINTER_SNOW_RIM_GLSL}, ${WINTER_SNOW_CORE_GLSL}, snowCore);
+		color.rgb = mix(color.rgb, snowColor, snowRim * 0.94);
+	}
 	// Retail builds one clamped vertex color from emissive plus the lit terms, then the
 	// texture stage modulates it (sets Emissive = surface luminosity). Luminosity therefore
 	// scales the surface rather than washing it out additively.
@@ -500,6 +585,8 @@ interface WebGL2ObjectProgramBase extends WebGL2ObjectProgramCommon {
 		readonly materialKind: WebGLUniformLocation;
 		readonly paletteRect: WebGLUniformLocation;
 		readonly palettedClipMap: WebGLUniformLocation;
+		readonly winterFrost: WebGLUniformLocation;
+		readonly winterFrostDesaturation: WebGLUniformLocation;
 		readonly wrapRepeat: WebGLUniformLocation;
 	};
 }
@@ -852,6 +939,12 @@ export function createWebGL2ObjectProgram(
 				materialKind: requireWebGL2Uniform(gl, program, "uMaterialKind"),
 				paletteRect: requireWebGL2Uniform(gl, program, "uPaletteRect"),
 				palettedClipMap: requireWebGL2Uniform(gl, program, "uPalettedClipMap"),
+				winterFrost: requireWebGL2Uniform(gl, program, "uWinterFrost"),
+				winterFrostDesaturation: requireWebGL2Uniform(
+					gl,
+					program,
+					"uWinterFrostDesaturation",
+				),
 				wrapRepeat: requireWebGL2Uniform(gl, program, "uWrapRepeat"),
 			};
 			objectProgram =

@@ -292,6 +292,22 @@ export class TextureManager<TOwnerId extends string = string> {
 		}
 	}
 
+	/**
+	 * Materialize or replace one generated texture in-place while at least one owner reserves its key.
+	 *
+	 * Preserves the backend resource handle so compiled draw units observe the new texels without
+	 * handle invalidation.
+	 */
+	replaceGeneratedTexture(source: GeneratedTextureSource): void {
+		if (!this.#leases.hasLease(source.key)) return;
+		const existing = this.#texture2DResources.get(source.key);
+		if (!existing) {
+			this.upsertGeneratedTextures([source]);
+			return;
+		}
+		this.#renderResources.replaceTexture2D(existing, source.upload);
+	}
+
 	/** Drop one owner's texture retention and release resources with no remaining owner. */
 	dropOwner(owner: TOwnerId): void {
 		this.#leases.dropOwner(owner);

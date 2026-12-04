@@ -111,6 +111,7 @@ const CONTENT_HOST_COMMAND_NAMES = [
 	"load_landblock_source_batch",
 	"load_landblock_profile",
 	"load_sky_source",
+	"load_winter_presentation_source",
 	"load_texture_pixels",
 	"prepare_ui_icons",
 	"load_spell_references",

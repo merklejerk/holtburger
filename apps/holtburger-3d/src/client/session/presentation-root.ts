@@ -17,6 +17,11 @@ import type {
 	ClientGameplayPresentationFrame,
 } from "./gameplay-presentation";
 import type { FrameSettings } from "../../lib/game/renderer/renderer";
+import {
+	DEFAULT_WINTER_TERRAIN_CONFIG,
+	resolveWinterActiveForCalendar,
+	type WinterMode,
+} from "../../lib/game/environment/winter-terrain";
 import { CLIENT_AUDIO_DEFAULTS } from "../settings/settings-defaults";
 import type { ClientAudioSettings } from "../settings/settings-contract";
 
@@ -25,7 +30,7 @@ export type ClientPresentationRootOwner = ClientPregameSceneResources & {
 	/** Shared settings remain applicable before a gameplay adapter is attached. */
 	readonly runtime: Pick<
 		GamePresentationRuntime,
-		"setFrameSettings" | "setAudioSettings"
+		"setFrameSettings" | "setAudioSettings" | "setWinterPresentation"
 	>;
 	setOutputVolume(volume: number): void;
 	/** Retry failed presentation sources while retaining valid device resources and the network session. */
@@ -87,6 +92,10 @@ export class ClientPresentationRoot<
 	readonly #dependencies: Dependencies<TOwner>;
 	/** Saved mix remains independent of window attention. */
 	#audioSettings: ClientAudioSettings = CLIENT_AUDIO_DEFAULTS;
+	/** Saved seasonal winter presentation preference. */
+	#winterMode: WinterMode = "off";
+	/** Latest Dereth day index observed from gameplay environment sampling. */
+	#derethDayIndex: number | null = null;
 	/** Attention gates output without owning world-resource lifetime. */
 	#foreground = true;
 	/** Current pregame page survives world construction/retry without owning the renderer. */
@@ -118,6 +127,7 @@ export class ClientPresentationRoot<
 				this.#owner = owner;
 				if (!this.#closed) {
 					this.#applyAudioSettings();
+					this.#applyWinterPresentation();
 					dependencies.onReady(owner);
 				}
 				return owner;
@@ -226,6 +236,33 @@ export class ClientPresentationRoot<
 
 	setFrameSettings(settings: FrameSettings): void {
 		this.#owner?.runtime.setFrameSettings(settings);
+	}
+
+	/** Update the user-selected winter presentation mode (`off`, `on`, or calendar auto). */
+	setWinterMode(mode: WinterMode): void {
+		this.#winterMode = mode;
+		this.#applyWinterPresentation();
+	}
+
+	/** Update the active Dereth day index driving `"dereth"` calendar winter activation. */
+	setDerethDayIndex(dayIndex: number | null): void {
+		if (this.#derethDayIndex === dayIndex) return;
+		this.#derethDayIndex = dayIndex;
+		this.#applyWinterPresentation();
+	}
+
+	#applyWinterPresentation(): void {
+		const owner = this.#owner;
+		if (owner === null) return;
+		const enabled = resolveWinterActiveForCalendar(
+			this.#winterMode,
+			owner.activeRegion.data.calendar,
+			this.#derethDayIndex,
+		);
+		owner.runtime.setWinterPresentation({
+			enabled,
+			terrain: DEFAULT_WINTER_TERRAIN_CONFIG,
+		});
 	}
 
 	setAudioSettings(settings: ClientAudioSettings): void {

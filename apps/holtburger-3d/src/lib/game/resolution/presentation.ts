@@ -61,12 +61,21 @@ export interface ResolvedGeometry {
 	readonly bounds: AABB3 | null;
 }
 
+/** Visual-only winter snow shading mode packed onto static/dynamic object materials. */
+export type WinterFrostMode = "foliage" | "surface";
+
 /** Lossless DAT surface facts preserved independently from renderer pass policy. */
 export interface ResolvedMaterialFacts {
 	readonly rawSurfaceFlags: number;
 	readonly translucency: number;
 	readonly luminosity: number;
 	readonly diffuseScale: number;
+	/** Optional visual-only winter snow coverage (`0` = off, `0..1` = snow coverage). */
+	readonly winterFrost?: number;
+	/** Shading mode when `winterFrost > 0`: UV canopy dusting (`foliage`) or upward-normal cap (`surface`). */
+	readonly winterFrostMode?: WinterFrostMode;
+	/** Optional desaturation factor (`0..1`) applied to underlying un-dusted foliage when `winterFrostMode === "foliage"`. */
+	readonly winterFrostDesaturation?: number;
 }
 
 /** Material source before texture placement is assigned. */

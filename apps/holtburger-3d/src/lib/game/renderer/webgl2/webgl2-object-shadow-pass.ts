@@ -23,6 +23,7 @@ import {
 	bindWebGL2StaticLights,
 	createDynamicLightScratch,
 } from "../passes/webgl2-lighting";
+import { encodeWinterFrost } from "./object-material-table";
 import {
 	areStaticObjectDrawsCompatible,
 	createObjectSubmissionPhasesFromBuckets,
@@ -932,6 +933,18 @@ export class ObjectAndShadowPassExecutor {
 				state.applyUniform1f(
 					program.uniforms.luminosity,
 					compatibility.luminosity,
+				),
+			);
+			diagnostics.countUniformWrite(
+				state.applyUniform1f(
+					program.uniforms.winterFrost,
+					encodeWinterFrost(compatibility),
+				),
+			);
+			diagnostics.countUniformWrite(
+				state.applyUniform1f(
+					program.uniforms.winterFrostDesaturation,
+					compatibility.winterFrostDesaturation ?? 0,
 				),
 			);
 		}

@@ -1,9 +1,11 @@
 import type { PreparedAssetHandle } from "../behavior/prepared-asset-repository";
 import type { PreparedParticleEmitter } from "../behavior/particle-emitter-repository";
 import {
+	createFixedXzSkyBehaviorTarget,
 	createSkyBehaviorTarget,
 	skyBehaviorTargetId,
 } from "../environment/sky-behavior-targets";
+import type { WinterSnowfallState } from "../environment/winter-weather";
 import type { SceneVector3 } from "../../assets/ac-frame";
 import type {
 	BehaviorTarget,
@@ -120,22 +122,49 @@ export class SkyScriptSystem {
 	 *
 	 * Weather objects are gated on the same switch that gates their drawing, so disabling weather
 	 * tears their scripts down rather than leaving them running silently — which is the observable
-	 * half of retail's recreate-on-toggle.
+	 * half of retail's recreate-on-toggle. When optional winter snowfall is active, weather rain
+	 * and thunder scripts are suppressed and replaced by world-grid-snapped snowfall targets.
 	 */
-	sync(sky: ResolvedSkyState | null, weatherEnabled: boolean): void {
+	sync(
+		sky: ResolvedSkyState | null,
+		weatherEnabled: boolean,
+		winterSnowfall?: WinterSnowfallState,
+	): void {
 		if (this.#destroyed) return;
+		const suppressRain = winterSnowfall?.suppressRain === true;
 		const desired = new Map<BehaviorTargetId, DesiredSkyScript>();
 		for (const object of sky?.objects ?? []) {
 			if (object.particleEffectId === NO_SCRIPT_ID) continue;
-			if (object.placement.kind === "weather" && !weatherEnabled) continue;
+			if (
+				object.placement.kind === "weather" &&
+				(!weatherEnabled || suppressRain)
+			) {
+				continue;
+			}
 			desired.set(
 				skyBehaviorTargetId(sky!.dayGroupIndex, object.authoredIndex),
 				{
+					kind: "sky-object",
 					scriptId: object.particleEffectId as DatAssetId,
 					placement: object.placement,
 					orientation: object.orientation,
 				},
 			);
+		}
+		if (
+			winterSnowfall !== undefined &&
+			winterSnowfall.scriptId !== null &&
+			winterSnowfall.anchors.length > 0
+		) {
+			for (const anchor of winterSnowfall.anchors) {
+				desired.set(anchor.targetId, {
+					kind: "world-anchor",
+					scriptId: winterSnowfall.scriptId,
+					worldX: anchor.worldX,
+					worldZ: anchor.worldZ,
+					heightOffset: anchor.heightOffset,
+				});
+			}
 		}
 
 		for (const [targetId, active] of [...this.#active]) {
@@ -202,11 +231,18 @@ export class SkyScriptSystem {
 		const target: BehaviorTarget = { generation, targetId };
 		this.#dependencies.registerTarget(
 			targetId,
-			createSkyBehaviorTarget(
-				wanted.placement,
-				wanted.orientation,
-				this.#dependencies.viewerOrigin,
-			),
+			wanted.kind === "world-anchor"
+				? createFixedXzSkyBehaviorTarget(
+						wanted.worldX,
+						wanted.worldZ,
+						wanted.heightOffset,
+						this.#dependencies.viewerOrigin,
+					)
+				: createSkyBehaviorTarget(
+						wanted.placement,
+						wanted.orientation,
+						this.#dependencies.viewerOrigin,
+					),
 		);
 		this.#active.set(targetId, { scriptId: wanted.scriptId, target });
 		// Registered before installing: the script's first records run on the installing tick, and a
@@ -295,9 +331,18 @@ function releaseStaged(staged: StagedSkyAssets): void {
 	staged.closure.release();
 }
 
-/** One sky object that should be running a script right now. */
-interface DesiredSkyScript {
-	readonly scriptId: DatAssetId;
-	readonly placement: ResolvedSkyState["objects"][number]["placement"];
-	readonly orientation: ResolvedSkyState["objects"][number]["orientation"];
-}
+/** One sky object or winter snowfall anchor that should be running a script right now. */
+type DesiredSkyScript =
+	| {
+			readonly kind: "sky-object";
+			readonly scriptId: DatAssetId;
+			readonly placement: ResolvedSkyState["objects"][number]["placement"];
+			readonly orientation: ResolvedSkyState["objects"][number]["orientation"];
+	  }
+	| {
+			readonly kind: "world-anchor";
+			readonly scriptId: DatAssetId;
+			readonly worldX: number;
+			readonly worldZ: number;
+			readonly heightOffset: number;
+	  };

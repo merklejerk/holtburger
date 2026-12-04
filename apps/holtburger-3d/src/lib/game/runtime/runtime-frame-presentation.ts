@@ -911,17 +911,26 @@ export class FramePresentationCoordinator {
 		return this.#presentOpaquePortalLoading();
 	}
 
+	get isCameraOutdoor(): boolean {
+		return !this.#cameraInsideSealedCell();
+	}
+
 	drawSceneFrame(
 		renderer: Renderer,
 		extent: RenderExtent,
 		timeSeconds: number,
 		portalTransition: PortalTransitionFrame | undefined,
 		fogCoverage: TerrainFogCoverage | null,
+		suppressRainWeather = false,
 	): RendererFrameFeedback {
 		const anchorLandblockId = this.#camera.placement.landblockId;
 		const summonLeashes = this.#prepareSummons(timeSeconds);
 		const entityShells = this.#prepareEntityShells(timeSeconds);
 		this.#resolveNodeEntityOverlays();
+		const frameSettings =
+			suppressRainWeather && this.#frameSettings.weatherEnabled
+				? { ...this.#frameSettings, weatherEnabled: false }
+				: this.#frameSettings;
 		return renderer.drawFrame({
 			anchorLandblockId,
 			dynamicLights:
@@ -939,7 +948,7 @@ export class FramePresentationCoordinator {
 				),
 			},
 			extent,
-			frameSettings: this.#frameSettings,
+			frameSettings,
 			portalTransition,
 			outdoorLights: this.#context.outdoorLights,
 			selectionTarget: this.#selectedEntityRenderTarget(),

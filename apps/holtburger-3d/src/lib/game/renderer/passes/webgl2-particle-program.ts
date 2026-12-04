@@ -109,6 +109,8 @@ uniform mat4 uProjection;
 uniform mat4 uView;
 /** Shared runtime clock; every particle derives its own elapsed time from its birth stamp. */
 uniform float uClockSeconds;
+/** Multiplier applied to each particle's elapsed age after subtracting birthTime (1.0 for world particles). */
+uniform float uElapsedTimeScale;
 /** One of PARTICLE_ORIENTATION, constant per drawn range because it is a per-mesh fact. */
 uniform int uOrientation;
 /** Axis held fixed when uOrientation is axis-locked. */
@@ -256,7 +258,7 @@ mat3 orientationBasis(ParticleRecord record, vec3 worldPosition, float elapsed) 
 
 void main() {
 	ParticleRecord record = readParticleRecord(uInstanceBase + gl_InstanceID);
-	float elapsed = max(uClockSeconds - record.birthTime, 0.0);
+	float elapsed = max(uClockSeconds - record.birthTime, 0.0) * uElapsedTimeScale;
 	float lifespan = record.lifespan;
 	// Clamped, matching retail: a particle past its lifespan holds its final appearance.
 	float progress = lifespan > 0.0 ? min(elapsed / lifespan, 1.0) : 1.0;
@@ -401,6 +403,7 @@ export interface WebGL2ParticleProgram {
 		readonly base: WebGLUniformLocation;
 		readonly cameraPosition: WebGLUniformLocation;
 		readonly clockSeconds: WebGLUniformLocation;
+		readonly elapsedTimeScale: WebGLUniformLocation;
 		readonly lockedAxis: WebGLUniformLocation;
 		readonly materialKind: WebGLUniformLocation;
 		readonly materialColor: WebGLUniformLocation;
@@ -456,6 +459,7 @@ export function createWebGL2ParticleProgram(
 		base: requireWebGL2Uniform(gl, program, "uBase"),
 		cameraPosition: requireWebGL2Uniform(gl, program, "uCameraPosition"),
 		clockSeconds: requireWebGL2Uniform(gl, program, "uClockSeconds"),
+		elapsedTimeScale: requireWebGL2Uniform(gl, program, "uElapsedTimeScale"),
 		lockedAxis: requireWebGL2Uniform(gl, program, "uLockedAxis"),
 		materialKind: requireWebGL2Uniform(gl, program, "uMaterialKind"),
 		materialColor: requireWebGL2Uniform(gl, program, "uMaterialColor"),

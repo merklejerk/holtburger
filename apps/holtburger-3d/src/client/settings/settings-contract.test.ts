@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { WINTER_MODES } from "../../lib/game/environment/winter-mode";
 import { SPELL_BAR_INDICES } from "../magic/spell-bar-state";
 import {
 	clientAudioSettingsSchema,
@@ -532,6 +533,46 @@ describe("background frame rate limit settings", () => {
 			}).success,
 		).toBe(false);
 	});
+});
+
+describe("winter season settings", () => {
+	it("fills older graphics profiles with default northern-hemisphere and preserves all saved winter modes", () => {
+		const { winterMode, ...older } = createDefaultClientUserSettings(
+			viewport,
+			0,
+			"windows",
+		).graphics;
+		expect(winterMode).toBe("northern-hemisphere");
+		expect(clientGraphicsSettingsSchema.parse(older)).toEqual({
+			...older,
+			winterMode: "northern-hemisphere",
+		});
+		for (const mode of WINTER_MODES) {
+			expect(
+				clientGraphicsSettingsSchema.parse({
+					...older,
+					winterMode: mode,
+				}).winterMode,
+			).toBe(mode);
+		}
+	});
+
+	it.each(["auto", "summer", "winter", 1, true, null])(
+		"rejects invalid winter mode %s",
+		(mode) => {
+			const graphics = createDefaultClientUserSettings(
+				viewport,
+				0,
+				"windows",
+			).graphics;
+			expect(
+				clientGraphicsSettingsSchema.safeParse({
+					...graphics,
+					winterMode: mode,
+				}).success,
+			).toBe(false);
+		},
+	);
 });
 
 it("fills music volume for older profiles and preserves saved choices", () => {

@@ -65,6 +65,7 @@ pub mod stat_icons;
 mod terrain_color;
 pub mod ui_icons;
 pub mod weenie_appearance;
+pub mod winter_presentation_source;
 pub mod world_map;
 
 pub use content_responses::*;
@@ -72,6 +73,7 @@ pub use explorer_entity_wire::*;
 pub use landblock_source_batch::LandblockSourceLayer;
 pub use shared_host_content::SharedHostContent;
 pub use sky_source::load_sky_source_bytes;
+pub use winter_presentation_source::load_winter_presentation_source_bytes;
 
 /// Host identity and readiness state returned by the status command.
 #[derive(Debug, Clone, Serialize)]

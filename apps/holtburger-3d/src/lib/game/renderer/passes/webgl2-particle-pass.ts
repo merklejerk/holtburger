@@ -53,6 +53,8 @@ export interface ParticleDrawContext {
 	/** Scene origin of this frame's render anchor, which records are re-anchored against. */
 	readonly anchorOrigin: readonly [number, number, number];
 	readonly clockSeconds: number;
+	/** Multiplier applied to per-particle elapsed age after subtracting `birthTime`. Defaults to 1. */
+	readonly elapsedTimeScale?: number;
 	readonly samplers: WebGL2TextureSamplerCatalog;
 	/** Renderer-owned device-state mirror shared with object submission. */
 	readonly state: WebGL2DeviceStateApplicator;
@@ -203,6 +205,10 @@ export class WebGL2ParticlePass {
 		gl.uniformMatrix4fv(program.uniforms.projection, false, context.projection);
 		gl.uniformMatrix4fv(program.uniforms.view, false, context.view);
 		gl.uniform1f(program.uniforms.clockSeconds, context.clockSeconds);
+		gl.uniform1f(
+			program.uniforms.elapsedTimeScale,
+			context.elapsedTimeScale ?? 1.0,
+		);
 		gl.uniform1f(program.uniforms.opacityScale, opacityScale);
 		gl.uniform3f(
 			program.uniforms.cameraPosition,

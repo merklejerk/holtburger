@@ -17,6 +17,7 @@ import type { ClientGameplayPresentationResources } from "./gameplay-presentatio
 export interface ClientEnvironmentPresenterOptions {
 	readonly onWeatherPresets?: (presets: readonly ClientWeatherPreset[]) => void;
 	readonly onEnvironmentIssue?: (issue: string | null) => void;
+	readonly onDayIndex?: (dayIndex: number | null) => void;
 }
 
 /**
@@ -38,10 +39,13 @@ export class ClientEnvironmentPresenter {
 	#activeResources: ClientGameplayPresentationResources | null = null;
 	readonly #onWeatherPresets: ClientEnvironmentPresenterOptions["onWeatherPresets"];
 	readonly #onEnvironmentIssue: ClientEnvironmentPresenterOptions["onEnvironmentIssue"];
+	readonly #onDayIndex: ClientEnvironmentPresenterOptions["onDayIndex"];
+	#lastDayIndex: number | null = null;
 
 	constructor(options: ClientEnvironmentPresenterOptions) {
 		this.#onWeatherPresets = options.onWeatherPresets;
 		this.#onEnvironmentIssue = options.onEnvironmentIssue;
+		this.#onDayIndex = options.onDayIndex;
 	}
 
 	/** True server display facts; this capability is never routed through the override adapter. */
@@ -74,6 +78,10 @@ export class ClientEnvironmentPresenter {
 		this.#activeResources = null;
 		this.#environmentSources = null;
 		this.#lastEnvironmentAtMs = Number.NEGATIVE_INFINITY;
+		if (this.#lastDayIndex !== null) {
+			this.#lastDayIndex = null;
+			this.#onDayIndex?.(null);
+		}
 		this.#onWeatherPresets?.([]);
 		this.#onEnvironmentIssue?.(null);
 	}
@@ -114,6 +122,10 @@ export class ClientEnvironmentPresenter {
 		const sample = sources.presentation.read();
 		if (sample !== null) {
 			resources.runtime.setSceneEnvironment(sample.environment);
+			if (sample.selection.dayIndex !== this.#lastDayIndex) {
+				this.#lastDayIndex = sample.selection.dayIndex;
+				this.#onDayIndex?.(sample.selection.dayIndex);
+			}
 		}
 	}
 }

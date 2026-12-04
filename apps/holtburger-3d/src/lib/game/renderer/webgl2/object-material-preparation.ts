@@ -67,6 +67,9 @@ export function prepareObjectSurface<TTexture, TSampler>(
 				? 200 / 255
 				: 0,
 		luminosity: material.source.luminosity,
+		winterFrost: material.source.winterFrost ?? 0,
+		winterFrostMode: material.source.winterFrostMode ?? "foliage",
+		winterFrostDesaturation: material.source.winterFrostDesaturation ?? 0,
 		palettedClipMap: material.palettedClipMap,
 		wrapRepeat: material.sampler.wrap === TextureWrapMode.Repeat,
 	};

@@ -72,6 +72,33 @@ export class GeometryManager<TOwnerId extends string = string> {
 		this.#geometryBytes.set(source.key, geometryByteLength(source.geometry));
 	}
 
+	/**
+	 * Materialize or replace complete geometry in-place while at least one owner reserves its key.
+	 *
+	 * Preserves the backend resource handle so compiled draw units observe the new buffers without
+	 * handle invalidation.
+	 */
+	replaceGeometry(source: GeometrySource): void {
+		if (!this.#leases.hasLease(source.key)) return;
+		const existing = this.#geometry.get(source.key);
+		if (!existing) {
+			this.upsertGeometry(source);
+			return;
+		}
+		try {
+			this.#renderResources.replaceGeometry(existing, source.geometry);
+		} catch (cause) {
+			if (cause instanceof AggregateError) throw cause;
+			throw new GeometryCreationError(
+				`Geometry ${source.key} replacement failed.`,
+				{
+					cause,
+				},
+			);
+		}
+		this.#geometryBytes.set(source.key, geometryByteLength(source.geometry));
+	}
+
 	getResource(key: GeometryKey): GeometryResourceKey {
 		const geometry = this.#geometry.get(key);
 		if (!geometry) throw new Error(`Geometry ${key} does not exist.`);

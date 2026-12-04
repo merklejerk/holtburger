@@ -7,6 +7,22 @@ import type {
 } from "../systems/combat-effects-system";
 import type { SetupSidewaysSpan } from "../resolution/presentation";
 import type { SkySourcePresentations } from "../../assets/decode-sky-record";
+import type { WinterPresentationBundle } from "../../assets/decode-winter-presentation-record";
+import type { WinterPresentationSourceLoader } from "../../assets/winter-presentation-source";
+import {
+	DEFAULT_WINTER_FOLIAGE_CONFIG,
+	winterFoliageConfigsEqual,
+	type WinterFoliageConfig,
+} from "../environment/winter-scenery-projection";
+import {
+	DEFAULT_WINTER_TERRAIN_CONFIG,
+	winterTerrainConfigsEqual,
+	type WinterTerrainConfig,
+} from "../environment/winter-terrain";
+import {
+	INACTIVE_WINTER_SNOWFALL,
+	resolveWinterSnowfallState,
+} from "../environment/winter-weather";
 import type { CommitPipeline } from "../commit/types";
 import type { StaticObjectLayerArtifact } from "../commit/artifacts";
 import { GeometryManager } from "../geometry/geometry-manager";
@@ -141,12 +157,22 @@ export {
 	type StaticObjectRuntimeDiagnostics,
 };
 
+/** Public runtime control input for optional winter seasonal presentation. */
+export interface WinterPresentationSettings {
+	readonly enabled: boolean;
+	readonly terrain: WinterTerrainConfig;
+	/** Optional foliage/rock frost policy; defaults to dusting foliage and capping Generated rocks. */
+	readonly foliage?: WinterFoliageConfig;
+}
+
 /** Runtime-owned collaborators that tests may replace with focused fakes. */
 export interface GamePresentationRuntimeDependencies {
 	readonly physicsScriptTableSource: PhysicsScriptTableSource;
 	readonly audioDevice: AudioDevice;
 	readonly soundTableSource: SoundTableSource;
 	readonly particleMeshSource: ParticleMeshSource;
+	/** Optional lazy winter resource bundle loader; invoked only when winter mode activates. */
+	readonly winterPresentationSource?: WinterPresentationSourceLoader;
 	/** Borrowed CPU preparation; composition destroys it after all presentations retire. */
 	readonly presentationAssets: PresentationAssetService;
 	readonly terrainGenerator: TerrainGenerator;
@@ -197,6 +223,18 @@ export class GamePresentationRuntime {
 	readonly #spawnedEntities: SpawnedEntityLifecycleCoordinator;
 	readonly #staticStreaming: StaticSceneStreamingCoordinator;
 	readonly #framePresentation: FramePresentationCoordinator;
+	readonly #winterPresentationSource: WinterPresentationSourceLoader | null;
+	#winterDesired: {
+		readonly enabled: boolean;
+		readonly terrain: WinterTerrainConfig;
+		readonly foliage: WinterFoliageConfig;
+	} = {
+		enabled: false,
+		terrain: DEFAULT_WINTER_TERRAIN_CONFIG,
+		foliage: DEFAULT_WINTER_FOLIAGE_CONFIG,
+	};
+	#winterBundle: WinterPresentationBundle | null = null;
+	#winterLoadInFlight: Promise<WinterPresentationBundle> | null = null;
 
 	protected constructor(
 		renderResources: RendererResourceManager,
@@ -204,6 +242,8 @@ export class GamePresentationRuntime {
 		dependencies: GamePresentationRuntimeDependencies,
 	) {
 		this.#presentationAssets = dependencies.presentationAssets;
+		this.#winterPresentationSource =
+			dependencies.winterPresentationSource ?? null;
 		this.#texturePreparer = this.#presentationAssets.texturePreparer;
 		this.#geometry = new GeometryManager<ResourceOwnerId>(renderResources);
 		this.#residentAtlas = new ResidentTextureAtlas<ResourceOwnerId>(
@@ -440,6 +480,7 @@ export class GamePresentationRuntime {
 		frameSettings: FrameSettings,
 		roll?: UniformRoll,
 		workerFactories?: GamePresentationRuntimeWorkerFactories,
+		winterPresentationSource?: WinterPresentationSourceLoader,
 	): Promise<GamePresentationRuntime> {
 		const terrainGenerator = await (workerFactories === undefined
 			? WorkerTerrainGenerator.build()
@@ -457,6 +498,7 @@ export class GamePresentationRuntime {
 				presentationAssets,
 				roll,
 				soundTableSource,
+				winterPresentationSource,
 				staticGeometryPreparer:
 					typeof Worker === "undefined"
 						? new InlineStaticObjectGeometryPreparer()
@@ -994,10 +1036,29 @@ export class GamePresentationRuntime {
 		// (`animate_static_object`), and statics are this population.
 		const frameProfile = this.#telemetry.presentationProfiler;
 		frameProfile?.beginFrame();
+		const sky = this.#framePresentation.environment.sky;
+		const weatherEnabled = this.#framePresentation.frameSettings.weatherEnabled;
+		const winterSnowfall = this.#winterDesired.enabled
+			? resolveWinterSnowfallState({
+					weatherEnabled,
+					winterEnabled: true,
+					isOutdoor:
+						this.#framePresentation.isCameraOutdoor &&
+						this.#staticStreaming.resolvedSceneTarget()?.kind !== "dungeon",
+					sky,
+					viewerPosition: this.#framePresentation.cameraPosition,
+					terrain: this.#winterDesired.terrain,
+					snowWeatherScriptId: this.#winterBundle?.snowWeatherScriptId ?? null,
+					standingTerrainCode: this.#staticStreaming.queryOutdoorTerrainCode(
+						this.#framePresentation.cameraPosition,
+					),
+				})
+			: INACTIVE_WINTER_SNOWFALL;
 		this.#behaviorEffects.advanceEffectsAndParticles(
 			timeSeconds,
-			this.#framePresentation.environment.sky,
-			this.#framePresentation.frameSettings.weatherEnabled,
+			sky,
+			weatherEnabled,
+			winterSnowfall,
 		);
 		frameProfile?.mark("effects");
 		if (this.#audio.listenerEnabled) {
@@ -1016,12 +1077,91 @@ export class GamePresentationRuntime {
 			timeSeconds,
 			portalTransition,
 			this.#staticStreaming.terrainFogCoverage(),
+			winterSnowfall.suppressRain,
 		);
 		frameProfile?.mark("render");
 		const loadingReceipt = this.#framePresentation.presentOpaquePortalLoading();
 		this.#behaviorEffects.completeAnimationFrame(feedback, timeSeconds);
 		frameProfile?.finishFrame();
 		return loadingReceipt ?? feedback.portalTransitionReceipt;
+	}
+
+	/**
+	 * Enable, disable, or retune optional winter seasonal presentation.
+	 *
+	 * Zero-cost when disabled: the host winter resource bundle (`HBWN`) is never requested until
+	 * winter is first activated, then cached for instant zero-IPC toggling.
+	 */
+	setWinterPresentation(settings: WinterPresentationSettings): void {
+		if (this.#telemetry.destroyed) return;
+		const nextFoliage = settings.foliage ?? DEFAULT_WINTER_FOLIAGE_CONFIG;
+		if (
+			this.#winterDesired.enabled === settings.enabled &&
+			winterTerrainConfigsEqual(
+				this.#winterDesired.terrain,
+				settings.terrain,
+			) &&
+			winterFoliageConfigsEqual(this.#winterDesired.foliage, nextFoliage)
+		) {
+			return;
+		}
+		this.#winterDesired = {
+			enabled: settings.enabled,
+			terrain: settings.terrain,
+			foliage: nextFoliage,
+		};
+		if (!settings.enabled) {
+			this.#staticStreaming.setWinterPresentation(null);
+			return;
+		}
+		if (
+			this.#winterBundle !== null ||
+			this.#winterPresentationSource === null
+		) {
+			this.#staticStreaming.setWinterPresentation({
+				terrain: settings.terrain,
+				foliage: nextFoliage,
+				bundle: this.#winterBundle,
+			});
+			return;
+		}
+		if (this.#winterLoadInFlight !== null) {
+			return;
+		}
+		const loadPromise =
+			this.#winterPresentationSource.loadWinterPresentationSource();
+		this.#winterLoadInFlight = loadPromise;
+		this.#telemetry.trackRealizationContinuation(
+			loadPromise.then(
+				(bundle) => {
+					if (this.#winterLoadInFlight === loadPromise) {
+						this.#winterLoadInFlight = null;
+					}
+					this.#winterBundle = bundle;
+					if (this.#telemetry.destroyed || !this.#winterDesired.enabled) {
+						return;
+					}
+					this.#staticStreaming.setWinterPresentation({
+						terrain: this.#winterDesired.terrain,
+						foliage: this.#winterDesired.foliage,
+						bundle,
+					});
+				},
+				(cause: unknown) => {
+					if (this.#winterLoadInFlight === loadPromise) {
+						this.#winterLoadInFlight = null;
+					}
+					if (this.#telemetry.destroyed) return;
+					this.#telemetry.reportContentFailure(
+						cause instanceof Error
+							? cause
+							: new Error(
+									`Winter presentation source failed: ${String(cause)}`,
+								),
+					);
+				},
+			),
+		);
 	}
 
 	getPresentationProfile(): PresentationProfile | null {

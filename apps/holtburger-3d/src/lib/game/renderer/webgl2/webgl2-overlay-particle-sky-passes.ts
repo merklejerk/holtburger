@@ -437,8 +437,8 @@ export class SkyParticleOverlayAndSelectionPasses {
 
 	#createParticleDrawContext(
 		view: PreparedViewGeometry,
-		clockSeconds: number,
 		opacityScale: number,
+		elapsedTimeScale: number,
 	): ParticleDrawContext {
 		// The view names its own anchor landblock, so the origin records re-anchor against comes
 		// from the same place the view transform did.
@@ -450,7 +450,8 @@ export class SkyParticleOverlayAndSelectionPasses {
 				view.cameraPosition.y,
 				view.cameraPosition.z,
 			],
-			clockSeconds,
+			clockSeconds: this.#deviceTargets.frameClockSeconds,
+			elapsedTimeScale,
 			gl: this.#deviceTargets.gl,
 			opacityScale,
 			projection: mat4ToFloat32Array(
@@ -485,15 +486,15 @@ export class SkyParticleOverlayAndSelectionPasses {
 	drawParticleBatches(
 		view: PreparedView,
 		batches: readonly ParticleDrawRange[],
-		clockSeconds: number,
 		opacityScale: number,
+		elapsedTimeScale = 1.0,
 	): void {
 		if (batches.length === 0 || opacityScale <= 0) return;
 		this.#executeParticlePass((pass) => {
 			const context = this.#createParticleDrawContext(
 				view,
-				clockSeconds,
 				opacityScale,
+				elapsedTimeScale,
 			);
 			pass.draw(context, batches);
 		});
@@ -504,11 +505,7 @@ export class SkyParticleOverlayAndSelectionPasses {
 		particlesByScope: ReadonlyMap<string, readonly ParticleDrawRange[]>,
 	): void {
 		this.#executeParticlePass((pass) => {
-			const context = this.#createParticleDrawContext(
-				view,
-				this.#deviceTargets.frameClockSeconds,
-				1.0,
-			);
+			const context = this.#createParticleDrawContext(view, 1.0, 1.0);
 			pass.drawWorld(context, particlesByScope);
 		});
 	}

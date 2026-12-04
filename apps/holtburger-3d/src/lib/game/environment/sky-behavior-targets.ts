@@ -39,6 +39,8 @@ export interface SkyBehaviorTarget {
 	readonly originOf: () => SceneVector3;
 	/** Current `CalcFrame` orientation paired in AC-authored and render-space representations. */
 	readonly rotationOf: () => ResolvedFrameRotation;
+	/** Render domain owning particles emitted by this target (`"sky"` backdrop vs `"exterior"` world). */
+	readonly particleDomain: "sky" | "exterior";
 }
 
 /**
@@ -86,6 +88,37 @@ export function createSkyBehaviorTarget(
 			]);
 		},
 		rotationOf: () => rotation,
+		particleDomain: "sky",
+	};
+}
+
+/** Identity AC and render rotation shared by world-grid snowfall emitter targets. */
+const IDENTITY_AC_ROTATION: AcRotation = {
+	columns: [acVector3([1, 0, 0]), acVector3([0, 1, 0]), acVector3([0, 0, 1])],
+};
+
+const IDENTITY_FRAME_ROTATION: ResolvedFrameRotation = {
+	ac: IDENTITY_AC_ROTATION,
+	render: renderQuaternionFromAcRotation(IDENTITY_AC_ROTATION),
+};
+
+/**
+ * Build a sky behavior target pinned to stationary world XZ coordinates while tracking live
+ * viewer altitude, used for world-grid-snapped winter snowfall emitters.
+ */
+export function createFixedXzSkyBehaviorTarget(
+	worldX: number,
+	worldZ: number,
+	heightOffset: number,
+	viewerOrigin: () => SceneVector3,
+): SkyBehaviorTarget {
+	return {
+		originOf: () => {
+			const viewer = viewerOrigin();
+			return sceneVector3([worldX, viewer[1] + heightOffset, worldZ]);
+		},
+		rotationOf: () => IDENTITY_FRAME_ROTATION,
+		particleDomain: "exterior",
 	};
 }
 

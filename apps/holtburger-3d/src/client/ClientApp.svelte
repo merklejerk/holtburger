@@ -1245,6 +1245,8 @@
 			);
 		if (accepted.verticalFovDegrees !== previous.verticalFovDegrees)
 			gameplayPresentation?.setFieldOfView(accepted.verticalFovDegrees);
+		if (accepted.winterMode !== previous.winterMode)
+			presentationRoot?.setWinterMode(accepted.winterMode);
 		applyFrameGraphics(accepted);
 	}
 	let inputController: CharacterInputController | null = null;
@@ -2565,6 +2567,9 @@
 						if (issue !== null)
 							toastCenter.publish({ message: issue, tone: "warning" });
 					},
+					onDayIndex: (dayIndex) => {
+						if (!cancelled) presentationRoot?.setDerethDayIndex(dayIndex);
+					},
 				});
 				// Cold preferences seed each gameplay adapter; edits use the live setters above.
 				presentation.setEnvironmentOverrides(
@@ -2623,6 +2628,7 @@
 				textureFilteringCapabilities = owner.textureFilteringCapabilities;
 				root.setForeground(audioForeground);
 				root.setAudioSettings(userSettings.audio);
+				root.setWinterMode(userSettings.graphics.winterMode);
 				applyFrameGraphics(userSettings.graphics);
 			},
 			onError: reportPresentationError,

@@ -23,6 +23,7 @@ import {
 	type TerrainCompositionTable,
 } from "./composition-table";
 import type { TerrainGenerator } from "./terrain-generator";
+import { sampleLandblockTerrainCode } from "../environment/winter-terrain";
 import {
 	sampleTerrainSurface,
 	type TerrainSurfaceSample,
@@ -50,22 +51,36 @@ interface ResolvedTerrainSource<TOwnerId extends string> {
 /** One installed landblock's authored terrain, paired with the block it belongs to. */
 export interface InstalledTerrain {
 	readonly landblockId: LandblockOwnerId;
+	/** Authoritative authored terrain generation source (raw DAT samples, used by ambient audio). */
 	readonly generation: TerrainGenerationSource;
+	/** Visual terrain samples (projected when seasonal presentation is active; aliases `generation.terrainSamples` otherwise). */
+	readonly visualTerrainSamples: Uint16Array;
 }
+
+/** Optional pure projection from authored terrain generation source to visual terrain samples. */
+export type VisualTerrainSampleProjector = (
+	generation: TerrainGenerationSource,
+) => Uint16Array;
 
 interface LoadingTerrainInstallation<TOwnerId extends string> {
 	readonly kind: "loading";
 	readonly source: ResolvedTerrainSource<TOwnerId>;
+	readonly visualTerrainSamples: Uint16Array;
+	readonly generationToken: number;
 }
 
 interface FailedTerrainInstallation<TOwnerId extends string> {
 	readonly kind: "failed";
 	readonly source: ResolvedTerrainSource<TOwnerId>;
+	readonly visualTerrainSamples: Uint16Array;
+	readonly generationToken: number;
 }
 
 interface RealizedTerrainInstallation<TOwnerId extends string> {
 	readonly kind: "realized";
 	readonly source: ResolvedTerrainSource<TOwnerId>;
+	readonly visualTerrainSamples: Uint16Array;
+	readonly generationToken: number;
 	readonly resources: RealizedTerrainResources;
 	/**
 	 * The landblock's draw unit, assembled once when it realizes.
@@ -117,10 +132,12 @@ export class TerrainSystem<
 	 */
 	readonly #residentDrawUnits = new Set<LandblockOwnerId>();
 	/**
-	 * Bumped whenever the installed set changes, so consumers that derive from *which* landblocks are
-	 * resident can tell that their derivation is stale without diffing the set themselves.
+	 * Bumped whenever the installed set or visual terrain projection changes, so consumers that
+	 * derive from resident terrain can tell their derivation is stale without diffing every frame.
 	 */
 	#installationRevision = 0;
+	#visualTerrainProjector: VisualTerrainSampleProjector | null = null;
+	#nextGenerationToken = 0;
 	#destroyed = false;
 
 	constructor(
@@ -185,13 +202,62 @@ export class TerrainSystem<
 			this.#releaseSourceResources(source);
 			throw error;
 		}
+		const visualTerrainSamples = this.#projectVisualSamples(input.generation);
+		const generationToken = ++this.#nextGenerationToken;
 		const installation: LoadingTerrainInstallation<TOwnerId> = {
 			kind: "loading",
 			source,
+			visualTerrainSamples,
+			generationToken,
 		};
 		this.#installations.set(input.landblockId, installation);
 		this.#installationRevision += 1;
-		void this.#generateAndRealize(input.landblockId, installation);
+		void this.#generateAndRealize(
+			input.landblockId,
+			source,
+			visualTerrainSamples,
+			generationToken,
+		);
+	}
+
+	/**
+	 * Update the optional visual terrain sample projector and re-generate affected landblocks in-place.
+	 *
+	 * Preserves authoritative `generation.terrainSamples` untouched (so ambient audio never shifts),
+	 * skips landblocks whose projected samples are byte-identical, and keeps previously realized draw
+	 * units visible while worker generation runs so sliders and toggles never flicker empty ground.
+	 */
+	setVisualTerrainProjector(
+		projector: VisualTerrainSampleProjector | null,
+	): void {
+		if (this.#destroyed) return;
+		this.#visualTerrainProjector = projector;
+		let anyChanged = false;
+		for (const [landblockId, installation] of this.#installations) {
+			if (installation.kind === "failed") continue;
+			const nextSamples = this.#projectVisualSamples(
+				installation.source.input.generation,
+			);
+			if (uint16ArraysEqual(nextSamples, installation.visualTerrainSamples)) {
+				continue;
+			}
+			anyChanged = true;
+			const generationToken = ++this.#nextGenerationToken;
+			this.#installations.set(landblockId, {
+				...installation,
+				visualTerrainSamples: nextSamples,
+				generationToken,
+			});
+			void this.#generateAndRealize(
+				landblockId,
+				installation.source,
+				nextSamples,
+				generationToken,
+			);
+		}
+		if (anyChanged) {
+			this.#installationRevision += 1;
+		}
 	}
 
 	/** Drop one terrain source and release resources retained by its layer owner. */
@@ -260,7 +326,11 @@ export class TerrainSystem<
 
 	*listInstalledTerrain(): Generator<InstalledTerrain> {
 		for (const [landblockId, installation] of this.#installations) {
-			yield { generation: installation.source.input.generation, landblockId };
+			yield {
+				generation: installation.source.input.generation,
+				visualTerrainSamples: installation.visualTerrainSamples,
+				landblockId,
+			};
 		}
 	}
 
@@ -295,6 +365,32 @@ export class TerrainSystem<
 		);
 	}
 
+	/** Read the unmodified raw DAT terrain source for one installed landblock, or null if absent. */
+	getRawTerrainSource(
+		landblockId: LandblockOwnerId,
+	): TerrainGenerationSource | null {
+		return (
+			this.#installations.get(landblockId)?.source.input.generation ?? null
+		);
+	}
+
+	/** Sample the raw authored DAT terrain code (0..31) nearest one world point, or null if absent. */
+	queryTerrainCodeAtWorldPoint(point: Pick<Vec3, "x" | "z">): number | null {
+		const landblockId = landblockAtWorldPoint(point);
+		if (!landblockId) return null;
+		const installation = this.#installations.get(landblockId);
+		if (!installation) return null;
+		const generation = installation.source.input.generation;
+		const origin = createLandblockWorldOrigin(landblockId);
+		return sampleLandblockTerrainCode(
+			generation.terrainSamples,
+			point.x - origin.x,
+			point.z - origin.z,
+			generation.gridSize,
+			generation.tileSize,
+		);
+	}
+
 	/** Reject all later worker completions and clear terrain source state. */
 	async destroy(): Promise<void> {
 		if (this.#destroyed) return;
@@ -308,32 +404,71 @@ export class TerrainSystem<
 		this.#nodeLandblocks.clear();
 	}
 
+	#projectVisualSamples(generation: TerrainGenerationSource): Uint16Array {
+		return this.#visualTerrainProjector === null
+			? generation.terrainSamples
+			: this.#visualTerrainProjector(generation);
+	}
+
 	async #generateAndRealize(
 		landblockId: LandblockOwnerId,
-		installation: LoadingTerrainInstallation<TOwnerId>,
+		source: ResolvedTerrainSource<TOwnerId>,
+		visualTerrainSamples: Uint16Array,
+		generationToken: number,
 	): Promise<void> {
 		try {
-			const result = await this.#generator.generate(
-				installation.source.input.generation,
-			);
-			if (this.#installations.get(landblockId) !== installation) return;
-			const resources = this.#realizeResult(installation.source, result);
-			if (this.#installations.get(landblockId) !== installation) return;
+			const generation =
+				visualTerrainSamples === source.input.generation.terrainSamples
+					? source.input.generation
+					: {
+							...source.input.generation,
+							terrainSamples: visualTerrainSamples,
+						};
+			const result = await this.#generator.generate(generation);
+			const current = this.#installations.get(landblockId);
+			if (
+				current === undefined ||
+				current.source !== source ||
+				current.generationToken !== generationToken
+			) {
+				return;
+			}
+			const resources = this.#realizeResult(source, result);
+			const afterRealize = this.#installations.get(landblockId);
+			if (
+				afterRealize === undefined ||
+				afterRealize.source !== source ||
+				afterRealize.generationToken !== generationToken
+			) {
+				return;
+			}
 			this.#installations.set(landblockId, {
 				kind: "realized",
-				source: installation.source,
+				source,
+				visualTerrainSamples,
+				generationToken,
 				resources,
-				drawUnit: this.#buildDrawUnit(landblockId, installation.source),
+				drawUnit: this.#buildDrawUnit(landblockId, source),
 			});
 			this.#syncSceneBoundsForLandblock(landblockId);
 		} catch (error) {
-			if (this.#installations.get(landblockId) !== installation) return;
+			const current = this.#installations.get(landblockId);
+			if (
+				current === undefined ||
+				current.source !== source ||
+				current.generationToken !== generationToken
+			) {
+				return;
+			}
 			// Geometry publication precedes the generated surface fields. Release the whole source owner
 			// on any failure so a failed installation cannot retain a partial device realization.
-			this.#releaseSourceResources(installation.source);
+			this.#releaseSourceResources(source);
+			this.#residentDrawUnits.delete(landblockId);
 			this.#installations.set(landblockId, {
 				kind: "failed",
-				source: installation.source,
+				source,
+				visualTerrainSamples,
+				generationToken,
 			});
 			console.error(error);
 		}
@@ -343,16 +478,14 @@ export class TerrainSystem<
 		source: ResolvedTerrainSource<TOwnerId>,
 		result: TerrainGenerationResult,
 	): RealizedTerrainResources {
-		this.#geometry.upsertGeometry({
+		this.#geometry.replaceGeometry({
 			geometry: result.geometry,
 			key: source.geometry,
 		});
-		this.#textures.upsertGeneratedTextures([
-			{
-				key: source.generatedTextures.surfaceField,
-				upload: createTerrainSurfaceUpload(result.surfaceField),
-			},
-		]);
+		this.#textures.replaceGeneratedTexture({
+			key: source.generatedTextures.surfaceField,
+			upload: createTerrainSurfaceUpload(result.surfaceField),
+		});
 		return {
 			bounds: result.bounds,
 		};
@@ -463,4 +596,13 @@ export function createTerrainCompositionUpload(
 		mipLevels: 1,
 		width: table.width,
 	};
+}
+
+function uint16ArraysEqual(a: Uint16Array, b: Uint16Array): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
 }

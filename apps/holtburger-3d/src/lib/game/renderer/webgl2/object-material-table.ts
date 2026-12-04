@@ -11,6 +11,21 @@ const MATERIAL_KIND = {
 	index16: 3,
 } as const;
 
+/**
+ * Encode typed winter frost settings into the single GPU float consumed by `uWinterFrost`:
+ * `0` = off, `+coverage` = canopy foliage dusting, `-coverage` = upward-normal surface snow cap.
+ */
+export function encodeWinterFrost(
+	surface: Pick<
+		PreparedObjectSurface<unknown, unknown>,
+		"winterFrost" | "winterFrostMode"
+	>,
+): number {
+	const coverage = surface.winterFrost ?? 0;
+	if (coverage <= 0) return 0;
+	return surface.winterFrostMode === "surface" ? -coverage : coverage;
+}
+
 /** Pack renderer-resolved surface data; physical texture bindings remain batch-owned. */
 export function createObjectMaterialTable<TTexture, TSampler>(
 	surfaces: readonly PreparedObjectSurface<TTexture, TSampler>[],
@@ -29,6 +44,8 @@ export function createObjectMaterialTable<TTexture, TSampler>(
 		data[offset + 14] = Number(surface.palettedClipMap);
 		data[offset + 15] = surface.luminosity;
 		data[offset + 16] = surface.alphaTest;
+		data[offset + 17] = encodeWinterFrost(surface);
+		data[offset + 18] = surface.winterFrostDesaturation ?? 0;
 	}
 	return data;
 }

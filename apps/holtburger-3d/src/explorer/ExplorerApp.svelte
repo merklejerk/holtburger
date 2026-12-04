@@ -4,6 +4,11 @@
 		retainRendererFailure,
 		retainStartupFailure,
 	} from "../app/desktop/app-failure-report";
+	import {
+		DEFAULT_WINTER_TERRAIN_CONFIG,
+		resolveWinterActiveForCalendar,
+		type WinterTerrainConfig,
+	} from "../lib/game/environment/winter-terrain";
 	import { webGL2UploadErrorChecksEnabled } from "../lib/game/webgl/diagnostics";
 	import { APP_PERSISTENCE_TUNING } from "../app/desktop/app-tuning";
 	import { bindClientAudioForeground } from "../app/desktop/audio-foreground";
@@ -63,6 +68,10 @@
 	import type { ActiveRegionSource } from "../lib/assets/active-region-source";
 	import { hostWorldMapSource } from "../lib/assets/world-map-source";
 	import type { SceneEnvironmentSelection } from "../lib/game/environment/scene-environment";
+	import {
+		DEFAULT_WINTER_FOLIAGE_CONFIG,
+		type WinterFoliageConfig,
+	} from "../lib/game/environment/winter-scenery-projection";
 	import type { ExplorerCameraMode } from "../lib/game/motion/host-physical-fly-path";
 	import { EMPTY_ENTITY_OVERLAY_FRAME } from "../lib/game/renderer/overlays/entity-overlay-policy";
 	import type { FrameSettings } from "../lib/game/renderer/renderer";
@@ -339,6 +348,38 @@
 		displayDiagnostics.updateTextureFiltering(graphics.textureFiltering);
 		displayDiagnostics.updateRenderScale(graphics.renderScale);
 		displayDiagnostics.updateWeather(graphics.weatherEnabled);
+		syncWinterPresentation();
+	}
+
+	let winterTerrain = $state<WinterTerrainConfig>(
+		DEFAULT_WINTER_TERRAIN_CONFIG,
+	);
+	let winterFoliage = $state<WinterFoliageConfig>(
+		DEFAULT_WINTER_FOLIAGE_CONFIG,
+	);
+
+	function syncWinterPresentation(): void {
+		if (gameRuntime === undefined) return;
+		const enabled = resolveWinterActiveForCalendar(
+			userSettings.graphics.winterMode,
+			activeRegion?.data.calendar,
+			environmentSelection.dayIndex,
+		);
+		gameRuntime.setWinterPresentation({
+			enabled,
+			terrain: winterTerrain,
+			foliage: winterFoliage,
+		});
+	}
+
+	function handleWinterTerrainChange(next: WinterTerrainConfig): void {
+		winterTerrain = next;
+		syncWinterPresentation();
+	}
+
+	function handleWinterFoliageChange(next: WinterFoliageConfig): void {
+		winterFoliage = next;
+		syncWinterPresentation();
 	}
 
 	function persistExplorerWorld(patch: Partial<ExplorerWorldSettings>): void {
@@ -825,6 +866,13 @@
 		timeOfDay: EXPLORER_TUNING.environment.defaultTimeOfDay,
 		dayGroupOverride: EXPLORER_TUNING.environment.defaultDayGroupOverride,
 	});
+	const winterActive = $derived(
+		resolveWinterActiveForCalendar(
+			userSettings.graphics.winterMode,
+			activeRegion?.data.calendar,
+			environmentSelection.dayIndex,
+		),
+	);
 	let clockFollowing = $state(false);
 	let frameSettings = $state<FrameSettings>(
 		untrack(() => buildFrameSettings(initialUserSettings.graphics)),
@@ -1075,7 +1123,9 @@
 			frameSettings = settings;
 		},
 		onEnvironmentSelectionChange: (selection) => {
+			const dayChanged = selection.dayIndex !== environmentSelection.dayIndex;
 			environmentSelection = selection;
+			if (dayChanged) syncWinterPresentation();
 		},
 		onClockFollowingChange: (enabled) => {
 			clockFollowing = enabled;
@@ -1280,6 +1330,7 @@
 				cameraAuthority.setAudioFollowsCamera(audioFollowsCamera);
 				syncCameraInputSettings(userSettings.input, userSettings.explorerInput);
 				syncNameplateVisibility(userSettings.explorerWorld.showNameplates);
+				syncWinterPresentation();
 				entityController.attachRuntime(presentation.runtime);
 				runtimeReady = true;
 
@@ -1694,6 +1745,12 @@
 					cameraAuthority.setInterestFollowsCamera(enabled);
 					persistExplorerWorld({ interestFollowsCamera: enabled });
 				}}
+				winterMode={userSettings.graphics.winterMode}
+				{winterActive}
+				{winterTerrain}
+				onWinterTerrainChange={handleWinterTerrainChange}
+				{winterFoliage}
+				onWinterFoliageChange={handleWinterFoliageChange}
 			/>
 		</HudWindow>
 

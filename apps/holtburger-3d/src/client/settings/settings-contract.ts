@@ -12,6 +12,7 @@ import {
 import { MAX_ACTION_BARS } from "../hud/action-bar-contract.js";
 import { CLIENT_INSPECTION_PREVIEW_HEIGHT } from "../inventory/inspection-layout.js";
 import { ENTITY_SHADOW_MODES } from "../../lib/game/renderer/shadows/entity-shadow-modes.js";
+import { WINTER_MODES } from "../../lib/game/environment/winter-mode.js";
 import { TEXTURE_FILTERING_POLICIES } from "../../lib/game/renderer/webgl2/texture-filtering-policy.js";
 import {
 	CLIENT_AUDIO_DEFAULTS,
@@ -213,6 +214,10 @@ export const clientGraphicsSettingsSchema = z
 			.min(CLIENT_GRAPHICS_RANGES.renderScale.minimum)
 			.max(CLIENT_GRAPHICS_RANGES.renderScale.maximum),
 		weatherEnabled: z.boolean(),
+		/** Optional seasonal winter presentation; older profiles default to `"northern-hemisphere"`. */
+		winterMode: z
+			.enum(WINTER_MODES)
+			.default(CLIENT_GRAPHICS_DEFAULTS.winterMode),
 		/** Background FPS cap while unfocused, or null for unlimited. Older profiles inherit the baseline. */
 		backgroundFrameRateLimit: z
 			.number()

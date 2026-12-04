@@ -46,6 +46,8 @@ pub struct SharedHostContent {
     spell_components: Arc<Mutex<Option<Arc<SpellComponentCatalog>>>>,
     /// Static creation calculator, shared by allocation requests.
     pub creation_stats: Arc<crate::character_creation::CharacterCreationStatsService>,
+    /// Lazy closed winter presentation bundle, built once only when Winter mode is enabled.
+    winter_presentation_bytes: Arc<tokio::sync::OnceCell<Vec<u8>>>,
 }
 
 impl SharedHostContent {
@@ -76,6 +78,7 @@ impl SharedHostContent {
                 crate::character_creation::CharacterCreationStatsService::default(),
             ),
             soul_emotes: Arc::new(Mutex::new(None)),
+            winter_presentation_bytes: Arc::new(tokio::sync::OnceCell::new()),
         })
     }
 
@@ -120,6 +123,17 @@ impl SharedHostContent {
         let catalog = Arc::new(self.repository.read_soul_emote_catalog()?);
         *cached = Some(Arc::clone(&catalog));
         Ok(catalog)
+    }
+
+    /// Lazily builds and caches the closed winter presentation bundle on first activation.
+    pub async fn winter_presentation_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = self
+            .winter_presentation_bytes
+            .get_or_try_init(|| {
+                crate::load_winter_presentation_source_bytes(&self.runtime, &self.repository)
+            })
+            .await?;
+        Ok(bytes.clone())
     }
 
     /// Loads the client bootstrap once while keeping DAT policy out of the core client runtime.
@@ -229,6 +243,7 @@ pub enum SharedContentCommand {
         request: LoadLandblockProfileRequest,
     },
     LoadSkySource,
+    LoadWinterPresentationSource,
     /// Small static component dictionary, loaded lazily by inspectors.
     LoadSpellComponents,
     /// Static artwork shared by creation and progression.
@@ -268,6 +283,7 @@ pub const SHARED_CONTENT_COMMAND_NAMES: &[&str] = &[
     "load_landblock_source_batch",
     "load_landblock_profile",
     "load_sky_source",
+    "load_winter_presentation_source",
     "load_texture_pixels",
     "prepare_ui_icons",
     "load_spell_references",
@@ -399,6 +415,13 @@ pub async fn dispatch_shared_content(
         ),
         LoadSkySource => Ok(HostResponse::Binary(
             crate::load_sky_source_bytes(&runtime.content().runtime)
+                .await
+                .map_err(resource_request_error)?,
+        )),
+        LoadWinterPresentationSource => Ok(HostResponse::Binary(
+            runtime
+                .content()
+                .winter_presentation_bytes()
                 .await
                 .map_err(resource_request_error)?,
         )),

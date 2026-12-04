@@ -4,6 +4,17 @@
 	import UiTabPanel from "../../app/ui/UiTabPanel.svelte";
 	import UiTabs from "../../app/ui/UiTabs.svelte";
 	import type { SceneEnvironmentSelection } from "../../lib/game/environment/scene-environment";
+	import {
+		DEFAULT_WINTER_FOLIAGE_CONFIG,
+		winterFoliageConfigsEqual,
+		type WinterFoliageConfig,
+	} from "../../lib/game/environment/winter-scenery-projection";
+	import {
+		DEFAULT_WINTER_TERRAIN_CONFIG,
+		winterTerrainConfigsEqual,
+		type WinterMode,
+		type WinterTerrainConfig,
+	} from "../../lib/game/environment/winter-terrain";
 	import type { SceneInterestRadii } from "../../lib/game/runtime/types";
 	import { EXPLORER_TUNING } from "../explorer-tuning";
 	import {
@@ -25,6 +36,12 @@
 		readonly onRadiiChange: (radii: SceneInterestRadii) => void;
 		readonly interestFollowsCamera: boolean;
 		readonly updateInterestFollowsCamera: (enabled: boolean) => void;
+		readonly winterMode: WinterMode;
+		readonly winterActive: boolean;
+		readonly winterTerrain: WinterTerrainConfig;
+		readonly onWinterTerrainChange: (terrain: WinterTerrainConfig) => void;
+		readonly winterFoliage: WinterFoliageConfig;
+		readonly onWinterFoliageChange: (foliage: WinterFoliageConfig) => void;
 	}
 
 	const {
@@ -38,6 +55,12 @@
 		onRadiiChange,
 		interestFollowsCamera,
 		updateInterestFollowsCamera,
+		winterMode,
+		winterActive,
+		winterTerrain,
+		onWinterTerrainChange,
+		winterFoliage,
+		onWinterFoliageChange,
 	}: Props = $props();
 
 	let activeTab = $state<SceneTab>("environment");
@@ -83,6 +106,18 @@
 						: Number(value)
 					: Number(value),
 		});
+	}
+	function toggleWinterTerrainField(
+		field: keyof WinterTerrainConfig,
+		checked: boolean,
+	): void {
+		onWinterTerrainChange({ ...winterTerrain, [field]: checked });
+	}
+	function toggleWinterFoliageField(
+		field: "frostFoliage" | "frostRocks",
+		checked: boolean,
+	): void {
+		onWinterFoliageChange({ ...winterFoliage, [field]: checked });
 	}
 </script>
 
@@ -152,6 +187,103 @@
 					Regional sky data is not loaded yet.
 				</p>
 			{/if}
+
+			<details class="ui-disclosure ui-disclosure-section" open={winterActive}>
+				<summary>Winter presentation</summary>
+				<div class="ui-disclosure-body">
+					{#if !winterActive}
+						<p class="explorer-control-note">
+							{winterMode === "off"
+								? "Winter season is off in Graphics settings."
+								: "Winter mode is inactive for the current calendar date."}
+						</p>
+					{/if}
+					<fieldset class="explorer-section" disabled={!runtimeReady}>
+						<ToggleField
+							checked={winterFoliage.frostFoliage}
+							label="Frost foliage"
+							checkedLabel="On"
+							uncheckedLabel="Off"
+							onCheckedChange={(checked) =>
+								toggleWinterFoliageField("frostFoliage", checked)}
+						/>
+						<ToggleField
+							checked={winterFoliage.frostRocks}
+							label="Snow on rocks"
+							checkedLabel="On"
+							uncheckedLabel="Off"
+							onCheckedChange={(checked) =>
+								toggleWinterFoliageField("frostRocks", checked)}
+						/>
+						<ToggleField
+							checked={winterTerrain.includeGrassland}
+							label="Grassland"
+							checkedLabel="Snow"
+							uncheckedLabel="Original"
+							onCheckedChange={(checked) =>
+								toggleWinterTerrainField("includeGrassland", checked)}
+						/>
+						<ToggleField
+							checked={winterTerrain.includeBarrenRock}
+							label="Barren rock"
+							checkedLabel="Snow"
+							uncheckedLabel="Original"
+							onCheckedChange={(checked) =>
+								toggleWinterTerrainField("includeBarrenRock", checked)}
+						/>
+						<ToggleField
+							checked={winterTerrain.includePatchyGrassland}
+							label="Patchy grassland"
+							checkedLabel="Snow"
+							uncheckedLabel="Original"
+							onCheckedChange={(checked) =>
+								toggleWinterTerrainField("includePatchyGrassland", checked)}
+						/>
+						<ToggleField
+							checked={winterTerrain.includeLushGrass}
+							label="Lush grass"
+							checkedLabel="Snow"
+							uncheckedLabel="Original"
+							onCheckedChange={(checked) =>
+								toggleWinterTerrainField("includeLushGrass", checked)}
+						/>
+						<ToggleField
+							checked={winterTerrain.includeForestFloor}
+							label="Forest floor"
+							checkedLabel="Snow"
+							uncheckedLabel="Original"
+							onCheckedChange={(checked) =>
+								toggleWinterTerrainField("includeForestFloor", checked)}
+						/>
+						<ToggleField
+							checked={winterTerrain.includeDirt}
+							label="Dirt"
+							checkedLabel="Snow"
+							uncheckedLabel="Original"
+							onCheckedChange={(checked) =>
+								toggleWinterTerrainField("includeDirt", checked)}
+						/>
+						<button
+							type="button"
+							class="ui-button"
+							disabled={winterTerrainConfigsEqual(
+								winterTerrain,
+								DEFAULT_WINTER_TERRAIN_CONFIG,
+							) &&
+								winterFoliageConfigsEqual(
+									winterFoliage,
+									DEFAULT_WINTER_FOLIAGE_CONFIG,
+								)}
+							onclick={() => {
+								onWinterTerrainChange(DEFAULT_WINTER_TERRAIN_CONFIG);
+								onWinterFoliageChange(DEFAULT_WINTER_FOLIAGE_CONFIG);
+							}}
+						>
+							Reset winter defaults
+						</button>
+					</fieldset>
+				</div>
+			</details>
 		</div>
 	</UiTabPanel>
 

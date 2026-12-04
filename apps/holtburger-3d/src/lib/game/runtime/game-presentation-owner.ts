@@ -9,6 +9,7 @@ import { CachedLandblockProfileSource } from "../../assets/landblock-profile-sou
 import { LandblockSourceHostBatch } from "../../assets/landblock-source-host-batch";
 import { PhysicsScriptTableHostSource } from "../../assets/physics-script-table-host-source";
 import { SkyHostSource } from "../../assets/sky-host-source";
+import { WinterPresentationHostSource } from "../../assets/winter-presentation-host-source";
 import { SoundTableHostSource } from "../../assets/sound-table-host-source";
 import { WebAudioDevice } from "../../assets/web-audio-device";
 import type { ActiveRegionSource } from "../../assets/active-region-source";
@@ -87,6 +88,7 @@ export class GamePresentationOwner {
 		readonly profileSource: CachedLandblockProfileSource;
 		readonly runtime: GamePresentationRuntime;
 		readonly skySource: SkyHostSource;
+		readonly winterPresentationSource: WinterPresentationHostSource;
 		readonly staticDetailOwner: ActiveRegionStaticDetailOwner;
 		readonly textureFilteringCapabilities: TextureFilteringCapabilities;
 		readonly retryOptionalContent: () => Promise<void>;
@@ -125,6 +127,7 @@ export class GamePresentationOwner {
 		let profileSource: CachedLandblockProfileSource | undefined;
 		let staticDetailOwner: ActiveRegionStaticDetailOwner | undefined;
 		let skySource: SkyHostSource | undefined;
+		let winterPresentationSource: WinterPresentationHostSource | undefined;
 		let device: WebGL2Device | undefined;
 		let commitPipeline: StandardCommitPipeline | undefined;
 		let runtime: GamePresentationRuntime | undefined;
@@ -161,6 +164,9 @@ export class GamePresentationOwner {
 				audioTuning.placementSmoothingSeconds,
 				audioTuning.loudnessCurveExponent,
 			);
+			winterPresentationSource = new WinterPresentationHostSource(
+				hostTransport,
+			);
 			runtime = await GamePresentationRuntime.build(
 				device,
 				commitPipeline,
@@ -170,6 +176,9 @@ export class GamePresentationOwner {
 				soundTableSource,
 				presentationResources.particleMeshSource(),
 				frameSettings,
+				undefined,
+				undefined,
+				winterPresentationSource,
 			);
 			signal?.throwIfAborted();
 			const liveRuntime = runtime;
@@ -232,6 +241,7 @@ export class GamePresentationOwner {
 				audioContext,
 				runtime,
 				skySource,
+				winterPresentationSource,
 				staticDetailOwner,
 				textureFilteringCapabilities,
 				retryOptionalContent: async () => {
@@ -264,6 +274,7 @@ export class GamePresentationOwner {
 					profileSource,
 					runtime,
 					skySource,
+					winterPresentationSource,
 					staticDetailOwner,
 				});
 			} catch (cleanupError) {
@@ -313,6 +324,7 @@ interface PresentationParts {
 	readonly profileSource?: CachedLandblockProfileSource;
 	readonly runtime?: GamePresentationRuntime;
 	readonly skySource?: SkyHostSource;
+	readonly winterPresentationSource?: WinterPresentationHostSource;
 	readonly staticDetailOwner?: ActiveRegionStaticDetailOwner;
 }
 
@@ -361,6 +373,12 @@ function createPresentationTeardown(
 	);
 	stack.add("presentation-runtime", parts.runtime?.destroy.bind(parts.runtime));
 	stack.add("sky-source", parts.skySource?.destroy.bind(parts.skySource));
+	stack.add(
+		"winter-presentation-source",
+		parts.winterPresentationSource?.destroy.bind(
+			parts.winterPresentationSource,
+		),
+	);
 	return stack;
 }
 

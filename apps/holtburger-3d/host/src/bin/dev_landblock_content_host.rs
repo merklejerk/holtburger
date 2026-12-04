@@ -20,7 +20,7 @@ use holtburger_3d_host::{
     load_landblock_profile_response, load_landblock_source_batch_bytes,
     load_motion_table_closure_ids, load_particle_emitter_bytes, load_particle_meshes_bytes,
     load_physics_script_bytes, load_physics_script_table_bytes, load_sky_source_bytes,
-    load_sound_table_bytes, load_texture_pixels_bytes,
+    load_sound_table_bytes, load_texture_pixels_bytes, load_winter_presentation_source_bytes,
     setup_visual_source::load_setup_visual_source_bytes,
 };
 use holtburger_content::{ContentDecodeCache, ContentRepository};
@@ -187,6 +187,14 @@ async fn handle_connection(mut stream: TcpStream, state: &DevHostState) -> anyho
             Ok(bytes) => write_response(&mut stream, 200, "application/octet-stream", &bytes).await,
             Err(error) => write_error(&mut stream, error).await,
         },
+        ("POST", "/winter-presentation-source") => {
+            match load_winter_presentation_source_bytes(runtime, &state.repository).await {
+                Ok(bytes) => {
+                    write_response(&mut stream, 200, "application/octet-stream", &bytes).await
+                }
+                Err(error) => write_error(&mut stream, error).await,
+            }
+        }
         ("POST", "/landblock-source-batch") => {
             let request = serde_json::from_slice::<LandblockSourceBatchRequest>(&request.body)?;
             let started_at = Instant::now();

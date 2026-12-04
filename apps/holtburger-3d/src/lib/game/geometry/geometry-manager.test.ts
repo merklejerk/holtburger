@@ -99,6 +99,46 @@ describe("GeometryManager", () => {
 		expect(geometry.getResource(previousKey)).toBe("geometry-resource:0");
 		expect(resources.released).toEqual(["geometry-resource:1"]);
 	});
+
+	it("replaces resident geometry in-place under the same backend handle and ignores unleased keys", () => {
+		const resources = new FakeRendererResourceManager();
+		const geometry = new GeometryManager<string>(resources);
+		const key = createTerrainGeometryKey("0x1111ffff");
+		const unleasedKey = createTerrainGeometryKey("0x2222ffff");
+
+		// Unleased replacement is a no-op.
+		geometry.replaceGeometry({
+			geometry: createTerrainGeometry(),
+			key: unleasedKey,
+		});
+		expect(resources.created).toEqual([]);
+		expect(resources.replaced).toEqual([]);
+
+		// First replace on a leased-but-unrealized key creates the handle.
+		geometry.reserveKeys("terrain:a", [key]);
+		geometry.replaceGeometry({ geometry: createTerrainGeometry(), key });
+		const handle = geometry.getResource(key);
+		expect(resources.created).toEqual([handle]);
+		expect(resources.replaced).toEqual([]);
+		const initialBytes = geometry.getResourceBytes();
+
+		// Subsequent replace mutates the existing backend handle in-place.
+		const replacement: RenderGeometryData = {
+			indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
+			kind: "terrain",
+			normals: new Float32Array(12),
+			positions: new Float32Array(12),
+			terrainColorCodes: new Uint8Array([15, 15, 15, 15]),
+			textureCoordinates: new Float32Array(8),
+		};
+		geometry.replaceGeometry({ geometry: replacement, key });
+		expect(geometry.getResource(key)).toBe(handle);
+		expect(resources.created).toEqual([handle]);
+		expect(resources.replaced).toEqual([
+			{ geometry: replacement, key: handle },
+		]);
+		expect(geometry.getResourceBytes()).toBeGreaterThan(initialBytes);
+	});
 });
 
 function createTerrainGeometry(): RenderGeometryData {
@@ -114,6 +154,10 @@ function createTerrainGeometry(): RenderGeometryData {
 
 class FakeRendererResourceManager implements RendererResourceManager {
 	readonly created: GeometryResourceKey[] = [];
+	readonly replaced: Array<{
+		readonly key: GeometryResourceKey;
+		readonly geometry: RenderGeometryData;
+	}> = [];
 	readonly released: RenderResourceKey[] = [];
 	failOnCreateNumber: number | null = null;
 	#nextGeometry = 0;
@@ -131,8 +175,7 @@ class FakeRendererResourceManager implements RendererResourceManager {
 		key: GeometryResourceKey,
 		geometry: RenderGeometryData,
 	): void {
-		void key;
-		void geometry;
+		this.replaced.push({ geometry, key });
 	}
 
 	createTexture2D(upload: Texture2DUpload): Texture2DResourceKey {

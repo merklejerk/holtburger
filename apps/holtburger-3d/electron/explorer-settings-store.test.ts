@@ -65,6 +65,7 @@ describe("Explorer settings persistence and Client isolation", () => {
 			...loaded.settings.graphics,
 			verticalFovDegrees: 90,
 			weatherEnabled: false,
+			winterMode: "dereth" as const,
 		};
 		const nextWorld = {
 			...loaded.settings.explorerWorld,
@@ -96,6 +97,7 @@ describe("Explorer settings persistence and Client isolation", () => {
 		expect(reloadedUser.repaired).toEqual([]);
 		expect(reloadedUser.settings.graphics.verticalFovDegrees).toBe(90);
 		expect(reloadedUser.settings.graphics.weatherEnabled).toBe(false);
+		expect(reloadedUser.settings.graphics.winterMode).toBe("dereth");
 		expect(reloadedUser.settings.explorerWorld.flySpeed).toBe(320);
 		expect(reloadedUser.settings.explorerWorld.interestFollowsCamera).toBe(
 			false,

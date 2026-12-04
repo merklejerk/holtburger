@@ -244,6 +244,123 @@ describe("TerrainSystem", () => {
 		expect(reportError).not.toHaveBeenCalled();
 		reportError.mockRestore();
 	});
+
+	it("re-projects visualTerrainSamples in-place without flickering draw units or mutating raw terrainSamples", async () => {
+		const generator = new DeferredTerrainGenerator();
+		const resources = new FakeRendererResourceManager();
+		const terrain = createTerrainSystem(generator, resources);
+		const installation = createInstallation("0xa9b4ffff");
+		const originalRaw = installation.generation.terrainSamples.slice();
+		const nodeId = installTerrain(terrain, installation);
+		const initialRevision = terrain.installationRevision;
+
+		generator.resolve(createGenerationResult(1));
+		await vi.waitFor(() => expect(terrain.getDrawUnit(nodeId)).not.toBeNull());
+		const drawUnitBefore = terrain.getDrawUnit(nodeId);
+		const createdAfterInit = resources.created.length;
+
+		// Apply a snow projector that remaps terrain code 1 -> 15 (Snow).
+		terrain.setVisualTerrainProjector((gen) => {
+			const next = gen.terrainSamples.slice();
+			next.fill(15 << 2);
+			return next;
+		});
+
+		// Previous draw unit stays live while worker regenerates (zero flicker).
+		expect(terrain.getDrawUnit(nodeId)).toBe(drawUnitBefore);
+		expect(terrain.installationRevision).toBe(initialRevision + 1);
+
+		// Raw generation.terrainSamples stays completely unmodified for ambient audio;
+		// visualTerrainSamples reflects the projected snow samples for minimap & 3D terrain.
+		const installed = [...terrain.listInstalledTerrain()][0]!;
+		expect(installed.generation.terrainSamples).toEqual(originalRaw);
+		expect(installed.visualTerrainSamples[0]).toBe(15 << 2);
+
+		// Identical re-projection is a no-op (does not bump revision or queue worker work).
+		const revisionAfterFirst = terrain.installationRevision;
+		const callsBeforeNoop = generator.inputs.length;
+		terrain.setVisualTerrainProjector((gen) => {
+			const next = gen.terrainSamples.slice();
+			next.fill(15 << 2);
+			return next;
+		});
+		expect(terrain.installationRevision).toBe(revisionAfterFirst);
+		expect(generator.inputs.length).toBe(callsBeforeNoop);
+
+		// Completing the snow re-projection must replace both GPU geometry and surfaceField in-place.
+		generator.resolve(createGenerationResult(15));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(terrain.getDrawUnit(nodeId)).not.toBeNull();
+		expect(
+			generator.inputs[generator.inputs.length - 1]?.terrainSamples[0],
+		).toBe(15 << 2);
+		expect(resources.created.length).toBe(createdAfterInit);
+		expect(resources.replacedGeometry).toHaveLength(1);
+		expect(resources.replacedTextures).toHaveLength(1);
+		expect(
+			resources.replacedGeometry[0]?.geometry.kind === "terrain"
+				? resources.replacedGeometry[0].geometry.terrainColorCodes[0]
+				: -1,
+		).toBe(15);
+		expect(resources.replacedTextures[0]?.upload.data[0]).toBe(15);
+
+		// Clearing projector restores raw samples by reference and replaces GPU buffers back.
+		terrain.setVisualTerrainProjector(null);
+		const restored = [...terrain.listInstalledTerrain()][0]!;
+		expect(restored.visualTerrainSamples).toBe(
+			restored.generation.terrainSamples,
+		);
+		generator.resolve(createGenerationResult(1));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(resources.replacedGeometry).toHaveLength(2);
+		expect(resources.replacedTextures).toHaveLength(2);
+		expect(resources.replacedTextures[1]?.upload.data[0]).toBe(1);
+	});
+
+	it("drops stale visual re-projection completions when superseded by a newer projection", async () => {
+		const generator = new QueuedTerrainGenerator();
+		const resources = new FakeRendererResourceManager();
+		const terrain = createTerrainSystem(generator, resources);
+		const installation = createInstallation("0xa9b4ffff");
+		const nodeId = installTerrain(terrain, installation);
+
+		generator.completeRunning(createGenerationResult(1));
+		await vi.waitFor(() => expect(terrain.getDrawUnit(nodeId)).not.toBeNull());
+		const createdAfterInit = resources.created.length;
+
+		// Rapid toggle: projection A followed immediately by projection B.
+		terrain.setVisualTerrainProjector((gen) => {
+			const next = gen.terrainSamples.slice();
+			next[0] = 15 << 2;
+			return next;
+		});
+		terrain.setVisualTerrainProjector((gen) => {
+			const next = gen.terrainSamples.slice();
+			next[0] = 15 << 2;
+			next[1] = 15 << 2;
+			return next;
+		});
+		expect(generator.states).toEqual(["running", "queued"]);
+
+		// Completing stale A must not overwrite GPU state.
+		generator.completeRunning(createGenerationResult(9));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(resources.created.length).toBe(createdAfterInit);
+		expect(resources.replacedGeometry).toHaveLength(0);
+		expect(resources.replacedTextures).toHaveLength(0);
+
+		// Completing latest B replaces GPU state in-place with B's payload.
+		generator.completeRunning(createGenerationResult(15));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(terrain.getDrawUnit(nodeId)).not.toBeNull();
+		expect(resources.replacedGeometry).toHaveLength(1);
+		expect(resources.replacedTextures).toHaveLength(1);
+		expect(resources.replacedTextures[0]?.upload.data[0]).toBe(15);
+	});
 });
 
 const oceanInterest = (landblockId: "0x0000ffff" | "0xfefeffff") =>
@@ -486,7 +603,11 @@ const TERRAIN_VARIATION = {
 	minVertexSaturation: 0,
 } as const;
 
-function createGenerationResult(): TerrainGenerationResult {
+function createGenerationResult(terrainCode = 0): TerrainGenerationResult {
+	const terrainColorCodes = new Uint8Array(3).fill(terrainCode);
+	const cellPcodes = new Uint32Array(
+		TERRAIN_GRID_CELLS * TERRAIN_GRID_CELLS,
+	).fill(terrainCode);
 	return {
 		bounds: GENERATED_BOUNDS,
 		geometry: {
@@ -494,11 +615,11 @@ function createGenerationResult(): TerrainGenerationResult {
 			kind: "terrain",
 			normals: new Float32Array(9),
 			positions: new Float32Array(9),
-			terrainColorCodes: new Uint8Array(3),
+			terrainColorCodes,
 			textureCoordinates: new Float32Array(6),
 		},
 		surfaceField: {
-			cellPcodes: new Uint32Array(TERRAIN_GRID_CELLS * TERRAIN_GRID_CELLS),
+			cellPcodes,
 			height: TERRAIN_GRID_CELLS,
 			width: TERRAIN_GRID_CELLS,
 		},
@@ -712,6 +833,14 @@ function preparedTextureSource(fact: TextureFact): PreparedTextureSource {
 class FakeRendererResourceManager implements RendererResourceManager {
 	readonly created: RenderResourceKey[] = [];
 	readonly createdTextures: Texture2DResourceKey[] = [];
+	readonly replacedGeometry: Array<{
+		readonly key: GeometryResourceKey;
+		readonly geometry: RenderGeometryData;
+	}> = [];
+	readonly replacedTextures: Array<{
+		readonly key: Texture2DResourceKey;
+		readonly upload: Texture2DUpload;
+	}> = [];
 	readonly released: RenderResourceKey[] = [];
 	/** Zero-based creation ordinal at which a two-dimensional texture upload fails. */
 	failTexture2DCreationAt: number | undefined;
@@ -730,8 +859,7 @@ class FakeRendererResourceManager implements RendererResourceManager {
 		key: GeometryResourceKey,
 		geometry: RenderGeometryData,
 	): void {
-		void key;
-		void geometry;
+		this.replacedGeometry.push({ geometry, key });
 	}
 
 	createTexture2D(upload: Texture2DUpload): Texture2DResourceKey {
@@ -750,8 +878,7 @@ class FakeRendererResourceManager implements RendererResourceManager {
 	}
 
 	replaceTexture2D(key: Texture2DResourceKey, upload: Texture2DUpload): void {
-		void key;
-		void upload;
+		this.replacedTextures.push({ key, upload });
 	}
 
 	createTextureArray(

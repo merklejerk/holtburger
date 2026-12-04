@@ -17,6 +17,7 @@ describe("createWebGL2ParticleProgram", () => {
 			{ name: "uParticleRecords", unit: PARTICLE_TEXTURE_UNITS.records },
 		]);
 		expect(program.uniforms.clockSeconds).toBeDefined();
+		expect(program.uniforms.elapsedTimeScale).toBeDefined();
 	});
 
 	it("fails loudly when the program does not link", () => {
@@ -61,6 +62,16 @@ describe("createWebGL2ParticleProgram", () => {
 		expect(fragmentSource).toContain("sampleIndexedPaletteLinear");
 		expect(fragmentSource).toContain("paletteIndexAt");
 		expect(fragmentSource).toContain("indexedColorAt");
+	});
+
+	it("scales elapsed age after subtracting birthTime so speed multipliers never clamp negative", () => {
+		const fixture = fakeGl();
+		createWebGL2ParticleProgram(fixture.gl);
+		const vertexSource = fixture.sources[0] ?? "";
+
+		expect(vertexSource).toContain(
+			"float elapsed = max(uClockSeconds - record.birthTime, 0.0) * uElapsedTimeScale;",
+		);
 	});
 });
 

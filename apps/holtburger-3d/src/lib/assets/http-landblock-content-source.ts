@@ -32,6 +32,11 @@ import {
 	type SkySourcePresentations,
 } from "./decode-sky-record";
 import type { SkySourceLoader } from "./sky-source";
+import {
+	decodeWinterPresentationRecord,
+	type WinterPresentationBundle,
+} from "./decode-winter-presentation-record";
+import type { WinterPresentationSourceLoader } from "./winter-presentation-source";
 import type {
 	LandblockSourceBatch,
 	LandblockSourceBatchSource,
@@ -79,7 +84,8 @@ export class HttpLandblockContentSource
 		SoundTableSource,
 		ParticleMeshSource,
 		SetupVisualSource,
-		SkySourceLoader
+		SkySourceLoader,
+		WinterPresentationSourceLoader
 {
 	readonly #baseUrl: URL;
 	readonly #activeRegion: ActiveRegionSource;
@@ -161,6 +167,12 @@ export class HttpLandblockContentSource
 
 	async loadSkySource(): Promise<SkySourcePresentations> {
 		return decodeSkySourceRecord(await this.#postBinary("sky-source", {}));
+	}
+
+	async loadWinterPresentationSource(): Promise<WinterPresentationBundle> {
+		return decodeWinterPresentationRecord(
+			await this.#postBinary("winter-presentation-source", {}),
+		);
 	}
 
 	async loadTexturePixels(

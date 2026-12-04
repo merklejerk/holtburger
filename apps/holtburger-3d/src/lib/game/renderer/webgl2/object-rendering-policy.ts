@@ -1,6 +1,9 @@
 import { SHARED_FRONTEND_TUNING } from "../../../frontend-tuning";
 import type { ObjectMaterialOrdering } from "../../resolution/object-material-planner";
-import type { RetailGeometryVisibility } from "../../resolution/presentation";
+import type {
+	RetailGeometryVisibility,
+	WinterFrostMode,
+} from "../../resolution/presentation";
 import { retainsRetailGeometry } from "../retail-geometry-visibility";
 import type { DynamicAppearance } from "../../systems/dynamic-appearance";
 import type { ActiveDynamicPart } from "../../systems/components";
@@ -271,6 +274,12 @@ export interface PreparedObjectSurface<TTexture, TSampler> {
 	readonly alphaTest: number;
 	/** Authored emissive contribution, preserving the existing object shader semantics. */
 	readonly luminosity: number;
+	/** Optional visual-only winter snow coverage (`0` = off, `0..1` = snow coverage). */
+	readonly winterFrost?: number;
+	/** Shading mode when `winterFrost > 0` (`foliage` canopy dusting vs upward-normal `surface` cap). */
+	readonly winterFrostMode?: WinterFrostMode;
+	/** Optional desaturation factor (`0..1`) applied to underlying foliage when frosted. */
+	readonly winterFrostDesaturation?: number;
 	/** Indexed texture clip-map rejection, independent from direct-color alpha rejection. */
 	readonly palettedClipMap: boolean;
 	/** Geometry-authored wrapping within the selected atlas rectangle. */
@@ -342,6 +351,11 @@ export function staticObjectDrawStateEquals<TGeometry, TTexture, TSampler>(
 		left.palettedClipMap === right.palettedClipMap &&
 		left.alphaTest === right.alphaTest &&
 		left.luminosity === right.luminosity &&
+		(left.winterFrost ?? 0) === (right.winterFrost ?? 0) &&
+		(left.winterFrostMode ?? "foliage") ===
+			(right.winterFrostMode ?? "foliage") &&
+		(left.winterFrostDesaturation ?? 0) ===
+			(right.winterFrostDesaturation ?? 0) &&
 		preparedObjectMaterialEquals(left.material, right.material) &&
 		preparedObjectDetailEquals(left.detail, right.detail)
 	);

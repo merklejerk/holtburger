@@ -5,8 +5,19 @@ import type { StaticObjectGeometryWorker } from "../commit/static-object-geometr
 import type { StaticObjectLayerArtifact } from "../commit/artifacts";
 import type { EnvCellMaterializationPlan } from "../commit/env-cell-materialization";
 import type { CommitPipeline, LandblockLayerCommit } from "../commit/types";
+import type { WinterPresentationBundle } from "../../assets/decode-winter-presentation-record";
 import { OutdoorLightIndex } from "../environment/outdoor-light-index";
 import type { TerrainFogCoverage } from "../environment/terrain-fog";
+import {
+	authoredDynamicSourcesProjectionEqual,
+	outdoorStaticSourcesProjectionEqual,
+	projectWinterOutdoorStaticLayer,
+	type WinterFoliageConfig,
+} from "../environment/winter-scenery-projection";
+import {
+	projectWinterTerrainSamples,
+	type WinterTerrainConfig,
+} from "../environment/winter-terrain";
 import type { EnvCellId, LandblockOwnerId } from "../game-types";
 import type { GeometryManager } from "../geometry/geometry-manager";
 import { OUTDOOR_LANDBLOCK_WORLD_SIZE } from "../landblocks";
@@ -173,6 +184,26 @@ export interface StaticSceneStreamingContext {
 	) => void;
 }
 
+/** Active seasonal presentation policy applied to terrain and outdoor static layers. */
+export interface ActiveWinterStaticPresentation {
+	readonly terrain: WinterTerrainConfig;
+	readonly foliage: WinterFoliageConfig;
+	readonly bundle: WinterPresentationBundle | null;
+}
+
+interface ActiveOutdoorRealization {
+	readonly interestRevision: SceneInterestRevision;
+	readonly realizationRevision: SceneInterestRevision;
+}
+
+interface RetainedOutdoorStaticSource {
+	readonly landblockId: LandblockOwnerId;
+	readonly layer: LandblockLayerKind.Objects | LandblockLayerKind.Generated;
+	readonly rawSource: ResolvedOutdoorStaticLayerSource;
+	publishedSource: ResolvedOutdoorStaticLayerSource;
+	companionCommitted: boolean;
+}
+
 /**
  * Owns static scene/asset streaming, layer realization, terrain/ocean/env-cell/map
  * installation, regional static details, and scene activation & availability.
@@ -237,6 +268,20 @@ export class StaticSceneStreamingCoordinator {
 		LandblockOwnerId,
 		EnvCellBehaviors<AuthoredDynamicSource[]>
 	>();
+	/** Active winter presentation projection applied to terrain and outdoor scenery. */
+	#winterPresentation: ActiveWinterStaticPresentation | null = null;
+	/** Monotonic outdoor realization revision decoupling presentation re-projection from scene interest. */
+	#nextOutdoorRealizationRevision = 0;
+	/** Exact active interest and realization revisions for each resident outdoor static layer. */
+	readonly #activeOutdoorRealizations = new Map<
+		OwnerId,
+		ActiveOutdoorRealization
+	>();
+	/** Unmodified Objects/Generated sources retained while resident for zero-IPC seasonal re-projection. */
+	readonly #retainedOutdoorSources = new Map<
+		OwnerId,
+		RetainedOutdoorStaticSource
+	>();
 
 	constructor(context: StaticSceneStreamingContext) {
 		this.#context = context;
@@ -256,6 +301,16 @@ export class StaticSceneStreamingCoordinator {
 				if (parsed.layer !== layer) {
 					throw new Error(
 						`Static realization owner ${owner} does not match layer ${layer}.`,
+					);
+				}
+				if (isOutdoorStaticLayer(layer)) {
+					const active = this.#activeOutdoorRealizations.get(owner);
+					if (active === undefined || active.realizationRevision !== revision) {
+						return false;
+					}
+					return this.#sceneInterestCoordinator.ownsDispatch(
+						{ id: parsed.landblockId, layer },
+						active.interestRevision,
 					);
 				}
 				return this.#sceneInterestCoordinator.ownsDispatch(
@@ -605,6 +660,11 @@ export class StaticSceneStreamingCoordinator {
 		return this.#terrain.querySurfaceAtWorldPoint(point);
 	}
 
+	/** Sample the raw authored DAT terrain code (0..31) under one world point, or null if absent. */
+	queryOutdoorTerrainCode(point: Pick<Vec3, "x" | "z">): number | null {
+		return this.#terrain.queryTerrainCodeAtWorldPoint(point);
+	}
+
 	listInstalledTerrain(): Iterable<InstalledTerrain> {
 		return this.#terrain.listInstalledTerrain();
 	}
@@ -647,7 +707,81 @@ export class StaticSceneStreamingCoordinator {
 		return this.#envCellRealizer.destroy();
 	}
 
+	/**
+	 * Apply or clear optional winter presentation across terrain and resident outdoor static layers.
+	 *
+	 * Re-projects only landblocks whose visual output actually changed, using monotonic realization
+	 * revisions so stale re-projections cancel cleanly without detaching buffers or flickering frames.
+	 */
+	setWinterPresentation(
+		presentation: ActiveWinterStaticPresentation | null,
+	): void {
+		this.#winterPresentation = presentation;
+		this.#terrain.setVisualTerrainProjector(
+			presentation === null
+				? null
+				: (generation) =>
+						projectWinterTerrainSamples(
+							generation.terrainSamples,
+							presentation.terrain,
+						),
+		);
+		for (const [ownerId, retained] of this.#retainedOutdoorSources) {
+			this.#reprojectRetainedOutdoorSource(ownerId, retained);
+		}
+	}
+
+	#reprojectRetainedOutdoorSource(
+		ownerId: OwnerId,
+		retained: RetainedOutdoorStaticSource,
+	): void {
+		const active = this.#activeOutdoorRealizations.get(ownerId);
+		if (
+			active === undefined ||
+			!this.#sceneInterestCoordinator.ownsDispatch(
+				{ id: retained.landblockId, layer: retained.layer },
+				active.interestRevision,
+			)
+		) {
+			return;
+		}
+		const nextProjected = this.#projectOutdoorSource(
+			retained.rawSource,
+			retained.layer,
+		);
+		if (
+			outdoorStaticSourcesProjectionEqual(
+				nextProjected,
+				retained.publishedSource,
+			)
+		) {
+			return;
+		}
+		const dynamicsChanged = !authoredDynamicSourcesProjectionEqual(
+			nextProjected.dynamicSources,
+			retained.publishedSource.dynamicSources,
+		);
+		retained.publishedSource = nextProjected;
+		const nextRealizationRevision = this.#mintOutdoorRealizationRevision();
+		this.#activeOutdoorRealizations.set(ownerId, {
+			interestRevision: active.interestRevision,
+			realizationRevision: nextRealizationRevision,
+		});
+		this.#dispatchOutdoorStaticRealization(
+			ownerId,
+			retained.landblockId,
+			retained.layer,
+			active.interestRevision,
+			nextRealizationRevision,
+			nextProjected,
+			retained,
+			dynamicsChanged,
+		);
+	}
+
 	destroyStaticLayers(): Promise<void> {
+		this.#activeOutdoorRealizations.clear();
+		this.#retainedOutdoorSources.clear();
 		return this.#staticLayerRealizer.destroy();
 	}
 
@@ -748,6 +882,43 @@ export class StaticSceneStreamingCoordinator {
 				presentation: artifact.commit.presentation,
 			},
 		});
+		// If Objects or Generated arrived before Terrain for this landblock while Winter is active,
+		// re-project them now that per-vertex terrain codes are available.
+		if (this.#winterPresentation !== null) {
+			for (const layer of [
+				LandblockLayerKind.Objects,
+				LandblockLayerKind.Generated,
+			] as const) {
+				const ownerId = landblockLayerToOwnerId(artifact.landblockId, layer);
+				const retained = this.#retainedOutdoorSources.get(ownerId);
+				if (retained !== undefined) {
+					this.#reprojectRetainedOutdoorSource(ownerId, retained);
+				}
+			}
+		}
+	}
+
+	#mintOutdoorRealizationRevision(): SceneInterestRevision {
+		this.#nextOutdoorRealizationRevision += 1;
+		return this.#nextOutdoorRealizationRevision as SceneInterestRevision;
+	}
+
+	#projectOutdoorSource(
+		rawSource: ResolvedOutdoorStaticLayerSource,
+		layer: OutdoorStaticLayerKind,
+	): ResolvedOutdoorStaticLayerSource {
+		const winter = this.#winterPresentation;
+		if (winter === null || layer === LandblockLayerKind.Buildings) {
+			return rawSource;
+		}
+		return projectWinterOutdoorStaticLayer(
+			rawSource,
+			layer,
+			this.#terrain.getRawTerrainSource(rawSource.landblockId),
+			winter.terrain,
+			winter.bundle,
+			winter.foliage,
+		).source;
 	}
 
 	#realizeOutdoorStaticLayer(
@@ -758,70 +929,117 @@ export class StaticSceneStreamingCoordinator {
 		>,
 		revision: SceneInterestRevision,
 	): void {
-		const factCollectionStartedAt = performance.now();
-		const textureRequirements = collectStaticObjectTextureDependencies(
+		const projectedSource = this.#projectOutdoorSource(
 			artifact.commit.source,
+			artifact.layer,
 		);
+		const realizationRevision = this.#mintOutdoorRealizationRevision();
+		this.#activeOutdoorRealizations.set(ownerId, {
+			interestRevision: revision,
+			realizationRevision,
+		});
+		let retained: RetainedOutdoorStaticSource | null = null;
+		if (
+			artifact.layer === LandblockLayerKind.Objects ||
+			artifact.layer === LandblockLayerKind.Generated
+		) {
+			retained = {
+				landblockId: artifact.landblockId,
+				layer: artifact.layer,
+				rawSource: artifact.commit.source,
+				publishedSource: projectedSource,
+				companionCommitted: false,
+			};
+			this.#retainedOutdoorSources.set(ownerId, retained);
+		}
+		this.#dispatchOutdoorStaticRealization(
+			ownerId,
+			artifact.landblockId,
+			artifact.layer,
+			revision,
+			realizationRevision,
+			projectedSource,
+			retained,
+		);
+	}
+
+	#dispatchOutdoorStaticRealization(
+		ownerId: OwnerId,
+		landblockId: LandblockOwnerId,
+		layer: OutdoorStaticLayerKind,
+		interestRevision: SceneInterestRevision,
+		realizationRevision: SceneInterestRevision,
+		source: ResolvedOutdoorStaticLayerSource,
+		retained: RetainedOutdoorStaticSource | null,
+		forceCompanion = false,
+	): void {
+		const factCollectionStartedAt = performance.now();
+		const textureRequirements = collectStaticObjectTextureDependencies(source);
 		this.#context.recordTextureFactCollection(
 			performance.now() - factCollectionStartedAt,
 		);
+		const needsCompanion =
+			retained === null || !retained.companionCommitted || forceCompanion;
 		this.#context.trackRealizationContinuation(
 			this.#staticLayerRealizer
 				.realize({
-					layer: artifact.layer,
+					layer,
 					owner: ownerId,
-					prepareCompanion: () =>
-						this.#context.prepareStaticAuthoredDynamics(
-							ownerId,
-							artifact.layer,
-							artifact.landblockId,
-							artifact.commit.source.dynamicSources,
-						),
-					revision,
-					source: artifact.commit.source,
+					prepareCompanion: needsCompanion
+						? () =>
+								this.#context.prepareStaticAuthoredDynamics(
+									ownerId,
+									layer,
+									landblockId,
+									source.dynamicSources,
+								)
+						: undefined,
+					revision: realizationRevision,
+					source,
 					textureRequirements,
 				})
 				.then(async (result) => {
 					if (result.kind !== "published") return;
-					if (artifact.commit.source.kind === LandblockLayerKind.Buildings) {
-						this.#mapGeometry.installBuildings(artifact.commit.source);
+					if (retained !== null) {
+						retained.companionCommitted = true;
+					}
+					if (source.kind === LandblockLayerKind.Buildings) {
+						this.#mapGeometry.installBuildings(source);
 					}
 					this.#context.setStaticObjectLayerDiagnostics(ownerId, {
 						...(result.geometry?.geometryDiagnostics ??
 							EMPTY_STATIC_OBJECT_GEOMETRY_DIAGNOSTICS),
-						cullingGroup: artifact.layer,
+						cullingGroup: layer,
 						expectedResidentCount:
-							artifact.commit.source.staticResidents.length +
-							artifact.commit.source.dynamicSources.length,
-						layer: artifact.layer,
-						landblockId: artifact.landblockId,
-						materializedStaticResidentCount:
-							artifact.commit.source.staticResidents.length,
-						promotedDynamicResidentCount:
-							artifact.commit.source.dynamicSources.length,
-						resolvedStaticResidentCount:
-							artifact.commit.source.staticResidents.length,
-						runtimeDynamicResidentCount:
-							artifact.commit.source.dynamicSources.length,
+							source.staticResidents.length + source.dynamicSources.length,
+						layer,
+						landblockId,
+						materializedStaticResidentCount: source.staticResidents.length,
+						promotedDynamicResidentCount: source.dynamicSources.length,
+						resolvedStaticResidentCount: source.staticResidents.length,
+						runtimeDynamicResidentCount: source.dynamicSources.length,
 						sceneNodeCount: result.geometry?.objects.length ?? 0,
 						staticArtifactInstalled: result.geometry !== null,
 					});
 				})
 				.catch((error) => {
+					const active = this.#activeOutdoorRealizations.get(ownerId);
 					if (
+						active === undefined ||
+						active.realizationRevision !== realizationRevision ||
 						!this.#sceneInterestCoordinator.ownsDispatch(
-							{ id: artifact.landblockId, layer: artifact.layer },
-							revision,
+							{ id: landblockId, layer },
+							interestRevision,
 						)
 					)
 						return;
 					console.error(error);
 					this.#publishSceneAvailability({
 						kind: "scene-content-failed",
-						layer: artifact.layer,
+						layer,
 						message: error instanceof Error ? error.message : String(error),
-						residency: { envCellId: null, landblockId: artifact.landblockId },
-						revision,
+						residency: { envCellId: null, landblockId },
+						revision: interestRevision,
 					});
 				}),
 		);
@@ -1007,9 +1225,18 @@ export class StaticSceneStreamingCoordinator {
 		revision: SceneInterestRevision,
 	): void {
 		const ownerId = landblockLayerToOwnerId(landblockId, layer);
+		const activeOutdoor = this.#activeOutdoorRealizations.get(ownerId);
+		this.#activeOutdoorRealizations.delete(ownerId);
+		this.#retainedOutdoorSources.delete(ownerId);
 		if (isOutdoorStaticLayer(layer)) {
+			const evictRevision =
+				activeOutdoor?.realizationRevision ??
+				(Math.max(
+					this.#nextOutdoorRealizationRevision,
+					revision,
+				) as SceneInterestRevision);
 			this.#context.trackPresentationWork(
-				this.#staticLayerRealizer.evict(ownerId, revision),
+				this.#staticLayerRealizer.evict(ownerId, evictRevision),
 			);
 		} else if (layer === LandblockLayerKind.EnvCells) {
 			this.#context.trackPresentationWork(

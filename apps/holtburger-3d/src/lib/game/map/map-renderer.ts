@@ -100,6 +100,8 @@ interface MapTerrainBuffers {
 	readonly vertexCount: number;
 	readonly originX: number;
 	readonly originZ: number;
+	/** Sample array reference used to build these buffers, for O(1) visual re-projection checks. */
+	readonly visualTerrainSamples: Uint16Array;
 }
 
 /**
@@ -179,7 +181,13 @@ export class MapRenderer {
 			const installed = new Set<LandblockOwnerId>();
 			for (const terrain of this.#source.listInstalledTerrain()) {
 				installed.add(terrain.landblockId);
-				if (!this.#terrain.has(terrain.landblockId)) {
+				const existing = this.#terrain.get(terrain.landblockId);
+				if (!existing) {
+					this.#terrain.set(terrain.landblockId, this.#createBuffers(terrain));
+				} else if (
+					existing.visualTerrainSamples !== terrain.visualTerrainSamples
+				) {
+					this.#deleteBuffers(existing);
 					this.#terrain.set(terrain.landblockId, this.#createBuffers(terrain));
 				}
 			}
@@ -541,7 +549,14 @@ export class MapRenderer {
 
 	#createBuffers(terrain: InstalledTerrain): MapTerrainBuffers {
 		const gl = this.#gl;
-		const mesh = buildMapTerrainMesh(terrain.generation);
+		const generation =
+			terrain.visualTerrainSamples === terrain.generation.terrainSamples
+				? terrain.generation
+				: {
+						...terrain.generation,
+						terrainSamples: terrain.visualTerrainSamples,
+					};
+		const mesh = buildMapTerrainMesh(generation);
 		const origin = createLandblockWorldOrigin(terrain.landblockId);
 		const vertexArray = gl.createVertexArray();
 		if (!vertexArray) {
@@ -580,6 +595,7 @@ export class MapRenderer {
 			originX: origin.x,
 			originZ: origin.z,
 			vertexArray,
+			visualTerrainSamples: terrain.visualTerrainSamples,
 		};
 	}
 

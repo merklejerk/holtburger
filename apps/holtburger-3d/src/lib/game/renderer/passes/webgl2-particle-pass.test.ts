@@ -72,6 +72,7 @@ function fakeGl() {
 	const draws: number[] = [];
 	const blendFuncs: Array<[number, number]> = [];
 	const intUniforms: Array<[string, number]> = [];
+	const floatUniforms: Array<[string, number]> = [];
 	const vec3Uniforms: Array<[string, number, number, number]> = [];
 	const vec4Uniforms: Array<[string, number, number, number, number]> = [];
 	const samplerBinds: Array<{
@@ -150,7 +151,8 @@ function fakeGl() {
 		texImage2D,
 		texParameteri: () => undefined,
 		texSubImage2D,
-		uniform1f: () => undefined,
+		uniform1f: (location: { name: string }, value: number) =>
+			floatUniforms.push([location.name, value]),
 		uniform1i: (location: { name: string }, value: number) =>
 			intUniforms.push([location.name, value]),
 		uniform3f: (location: { name: string }, x: number, y: number, z: number) =>
@@ -173,6 +175,7 @@ function fakeGl() {
 	return {
 		calls: { blendFuncs, texImage2D, texSubImage2D },
 		draws,
+		floatUniforms,
 		gl,
 		intUniforms,
 		samplerBinds,
@@ -470,5 +473,18 @@ describe("WebGL2ParticlePass", () => {
 				unit: 2,
 			},
 		]);
+	});
+
+	it("binds unscaled clockSeconds alongside elapsedTimeScale", () => {
+		const { floatUniforms, gl } = fakeGl();
+		const pass = new WebGL2ParticlePass(() => GEOMETRY);
+		pass.beginFrame(emptyRecordFrame());
+
+		pass.draw({ ...context(gl), clockSeconds: 42, elapsedTimeScale: 0.5 }, [
+			batch(2, 3),
+		]);
+
+		expect(floatUniforms).toContainEqual(["uClockSeconds", 42]);
+		expect(floatUniforms).toContainEqual(["uElapsedTimeScale", 0.5]);
 	});
 });

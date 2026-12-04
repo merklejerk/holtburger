@@ -268,6 +268,34 @@ type FrontendFrameDefaultsTuning = Pick<
 > &
 	FrameSettings["quality"];
 
+/** Default terrain-type remapping onto snow ground for optional winter presentation. */
+export interface FrontendWinterTerrainTuning {
+	/** Remap `Grassland` (1) to `Snow` (15). */
+	readonly includeGrassland: boolean;
+	/** Remap `BarrenRock` (0) to `Snow` (15). */
+	readonly includeBarrenRock: boolean;
+	/** Remap `PatchyGrassland` (9) to `Snow` (15). */
+	readonly includePatchyGrassland: boolean;
+	/** Remap `LushGrass` (3) to `Snow` (15). */
+	readonly includeLushGrass: boolean;
+	/** Remap `forestfloor` (21) to `Snow` (15). */
+	readonly includeForestFloor: boolean;
+	/** Remap `PackedDirt` (7) and `PatchyDirt` (8) to `Snow` (15). */
+	readonly includeDirt: boolean;
+}
+
+/** Default scenery foliage frosting and rock snow-cap controls for optional winter presentation. */
+export interface FrontendWinterSceneryTuning {
+	/** Apply snow-dusting frost shading to leafy trees and shrubs on snow terrain. */
+	readonly frostFoliage: boolean;
+	/** Apply upward-normal snow caps to Generated rocks, boulders, and fallen logs. */
+	readonly frostRocks: boolean;
+	/** Snow dusting coverage (`0..1`) shared by foliage frosting and rock snow caps. */
+	readonly frostCoverage: number;
+	/** Desaturation factor (`0..1`) applied to underlying un-dusted foliage when frosted. */
+	readonly foliageDesaturation: number;
+}
+
 /** Shared renderer appearance, resource budgets, and initial display choices. */
 interface FrontendRenderingTuning {
 	/** Selection mask/filter resolution divisor, finite and at least one. */
@@ -318,6 +346,37 @@ interface FrontendRenderingTuning {
 		readonly opacityScale: number;
 		/** Multiplier applied to sky-particle simulation time. */
 		readonly speedMultiplier: number;
+	};
+	/** Optional winter seasonal presentation defaults and procedural snow-shader appearance. */
+	readonly winter: {
+		/** Default terrain-type remapping onto snow ground. */
+		readonly terrain: FrontendWinterTerrainTuning;
+		/** Default scenery foliage frosting and rock snow-cap controls. */
+		readonly scenery: FrontendWinterSceneryTuning;
+		/** World-grid snowfall emitter ring active during Rainy weather on snow terrain. */
+		readonly snowfall: {
+			/** Coarse world-space grid spacing between stationary snowfall emitters (meters). */
+			readonly gridSpacingMeters: number;
+			/** Half-extent in grid cells around the viewer (`2` => `5x5` emitters). */
+			readonly gridHalfExtentCells: number;
+			/** Deterministic per-cell horizontal jitter amplitude (meters). */
+			readonly cellJitterMeters: number;
+			/** Vertical offset relative to viewer altitude for snowfall emitter anchors (meters). */
+			readonly anchorHeightOffsetMeters: number;
+		};
+		/** Procedural snow-dusting and rock snow-cap fragment shader appearance. */
+		readonly shader: {
+			/** Ice-blue perimeter tint at the outer edge of snow clumps and rock caps. */
+			readonly snowRimColor: HexRgbColor;
+			/** Bright snow-white core color inside snow clumps and rock caps. */
+			readonly snowCoreColor: HexRgbColor;
+			/** Cool RGB multiplier applied to desaturated underlying foliage before snow blending. */
+			readonly foliageChillTint: readonly [number, number, number];
+			/** Two-octave UV frequencies for foliage snow dusting clumps. */
+			readonly foliageNoiseFrequencies: readonly [number, number];
+			/** Two-octave UV frequencies for rock snow-cap edge breakup. */
+			readonly rockNoiseFrequencies: readonly [number, number];
+		};
 	};
 	/** Initial dynamic frame choices shared by both frontends. */
 	readonly frameDefaults: FrontendFrameDefaultsTuning;

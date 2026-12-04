@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { AABB2, Vec2 } from "../math/types";
 import { TERRAIN_TYPE_COUNT } from "../terrain/pcode";
-import type {
-	RendererResourceManager,
-	Texture2DResourceKey,
+import {
+	IntegerTexture2DFormat,
+	type RendererResourceManager,
+	type Texture2DResourceKey,
+	type Texture2DUpload,
 } from "../renderer/resource-manager";
 import {
 	createAssetTextureKey,
+	createTerrainSurfaceTextureKey,
 	createTextureArrayKey,
 	packedObjectTexturePreparation,
 	TexturePurpose,
@@ -209,5 +212,65 @@ describe("TextureManager", () => {
 		} finally {
 			error.mockRestore();
 		}
+	});
+
+	it("replaces resident generated textures in-place under the same backend handle and ignores unleased keys", () => {
+		const created: Array<{
+			readonly key: Texture2DResourceKey;
+			readonly upload: Texture2DUpload;
+		}> = [];
+		const replaced: Array<{
+			readonly key: Texture2DResourceKey;
+			readonly upload: Texture2DUpload;
+		}> = [];
+		let nextTexture = 0;
+		const resources = {
+			createTexture2D(upload: Texture2DUpload): Texture2DResourceKey {
+				const key = `texture-2d-resource:${nextTexture++}` as const;
+				created.push({ key, upload });
+				return key;
+			},
+			replaceTexture2D(
+				key: Texture2DResourceKey,
+				upload: Texture2DUpload,
+			): void {
+				replaced.push({ key, upload });
+			},
+		} as unknown as RendererResourceManager;
+		const manager = new TextureManager(resources, {} as TexturePreparer);
+		const key = createTerrainSurfaceTextureKey("0x7c64ffff");
+		const unleasedKey = createTerrainSurfaceTextureKey("0x7d64ffff");
+		const summerUpload: Texture2DUpload = {
+			data: new Uint32Array([1]),
+			format: IntegerTexture2DFormat.R32UI,
+			height: 1,
+			mipLevels: 1,
+			width: 1,
+		};
+		const winterUpload: Texture2DUpload = {
+			data: new Uint32Array([15]),
+			format: IntegerTexture2DFormat.R32UI,
+			height: 1,
+			mipLevels: 1,
+			width: 1,
+		};
+
+		// Unleased key is ignored.
+		manager.replaceGeneratedTexture({ key: unleasedKey, upload: summerUpload });
+		expect(created).toEqual([]);
+		expect(replaced).toEqual([]);
+
+		// First replace on a leased key creates the texture resource.
+		manager.reserveKeys("terrain:0x7c64ffff", [key]);
+		manager.replaceGeneratedTexture({ key, upload: summerUpload });
+		const handle = manager.getTexture2DResource(key);
+		expect(created).toEqual([{ key: handle, upload: summerUpload }]);
+		expect(replaced).toEqual([]);
+
+		// Subsequent replace updates the existing handle in-place.
+		manager.replaceGeneratedTexture({ key, upload: winterUpload });
+		expect(manager.getTexture2DResource(key)).toBe(handle);
+		expect(created).toHaveLength(1);
+		expect(replaced).toEqual([{ key: handle, upload: winterUpload }]);
 	});
 });

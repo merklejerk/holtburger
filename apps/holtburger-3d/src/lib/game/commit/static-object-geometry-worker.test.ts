@@ -749,6 +749,35 @@ describe("prepareStaticObjectGeometry", () => {
 			}),
 		).toThrow("singular instance transform");
 	});
+
+	it("keeps Objects and Generated input ArrayBuffers runtime-owned across repeated worker preparations", async () => {
+		const worker = new StaticObjectGeometryWorker({
+			createGeometryWorker: () => new TransferWorkerPort(),
+		});
+		try {
+			const sharedTree = resident("opaque", Mat4.identity(), new Vec3(1, 1, 1));
+			const positionsBuffer =
+				sharedTree.presentation.parts[0]!.geometry.positions.buffer;
+
+			const objectsFirst = await worker.prepare({
+				layer: LandblockLayerKind.Objects,
+				resourceNamespace: "static-install:objects-1" as const,
+				source: objectsSource([sharedTree]),
+			});
+			expect(objectsFirst).not.toBeNull();
+			expect(positionsBuffer.byteLength).toBeGreaterThan(0);
+
+			const generatedSecond = await worker.prepare({
+				layer: LandblockLayerKind.Generated,
+				resourceNamespace: "static-install:generated-2" as const,
+				source: generatedSource([sharedTree]),
+			});
+			expect(generatedSecond).not.toBeNull();
+			expect(positionsBuffer.byteLength).toBeGreaterThan(0);
+		} finally {
+			worker.destroy();
+		}
+	});
 });
 
 class TransferWorkerPort implements ClosedWorkerPort {

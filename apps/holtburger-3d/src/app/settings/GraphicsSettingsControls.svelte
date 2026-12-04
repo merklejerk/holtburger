@@ -8,6 +8,10 @@
 	} from "./shared-settings-contract";
 	import { ENTITY_SHADOW_MODES } from "../../lib/game/renderer/shadows/entity-shadow-modes";
 	import {
+		WINTER_MODES,
+		type WinterMode,
+	} from "../../lib/game/environment/winter-mode";
+	import {
 		resolveTextureFilteringPolicy,
 		supportedTextureFilteringPolicies,
 		type TextureFilteringCapabilities,
@@ -73,6 +77,14 @@
 		}
 	}
 
+	const winterModeLabels: Readonly<Record<WinterMode, string>> = {
+		off: "Off",
+		on: "On",
+		"northern-hemisphere": "Auto (Northern Hemisphere)",
+		"southern-hemisphere": "Auto (Southern Hemisphere)",
+		dereth: "Auto (Dereth Calendar)",
+	};
+
 	function resetGraphics(): void {
 		onGraphicsChange(
 			showViewDistance
@@ -131,6 +143,21 @@
 						})}
 				/> Weather</label
 			>
+			<label
+				>Winter season
+				<select
+					value={graphics.winterMode}
+					onchange={(event) =>
+						onGraphicsChange({
+							...graphics,
+							winterMode: event.currentTarget.value as WinterMode,
+						})}
+				>
+					{#each WINTER_MODES as mode}<option value={mode}
+							>{winterModeLabels[mode]}</option
+						>{/each}
+				</select>
+			</label>
 		</div>
 	</details>
 	<details class="ui-disclosure ui-disclosure-section" open>

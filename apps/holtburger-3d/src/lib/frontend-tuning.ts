@@ -670,6 +670,42 @@ export const SHARED_FRONTEND_TUNING = {
 			 */
 			speedMultiplier: 0.5,
 		},
+		/**
+		 * Optional winter seasonal presentation defaults and visual tuning shared by both frontends.
+		 */
+		winter: {
+			/** Retail-faithful defaults: snow on `Grassland`, `BarrenRock`, and `PatchyGrassland`. */
+			terrain: {
+				includeGrassland: true,
+				includeBarrenRock: true,
+				includePatchyGrassland: true,
+				includeLushGrass: false,
+				includeForestFloor: false,
+				includeDirt: false,
+			},
+			/** Calibrated foliage snow dusting + upward-normal rock snow caps on snow terrain. */
+			scenery: {
+				frostFoliage: true,
+				frostRocks: true,
+				frostCoverage: 0.33,
+				foliageDesaturation: 0.5,
+			},
+			/** Stationary `5x5` ring of authentic DAT snowfall emitters (`0x33000113`) during rain. */
+			snowfall: {
+				gridSpacingMeters: 14,
+				gridHalfExtentCells: 2,
+				cellJitterMeters: 4.5,
+				anchorHeightOffsetMeters: -2.0,
+			},
+			/** Two-tone ice-blue rim shifting to bright snow-white core, matching authored snow art. */
+			shader: {
+				snowRimColor: hexRgb("#9ec7e6"),
+				snowCoreColor: hexRgb("#f0f5fc"),
+				foliageChillTint: [0.88, 0.95, 1.04],
+				foliageNoiseFrequencies: [18.0, 44.0],
+				rockNoiseFrequencies: [8.0, 22.0],
+			},
+		},
 		frameDefaults: {
 			/** White ambient in sealed interiors; retail uses 0.2. */
 			sealedInteriorAmbientLevel: 0.3,

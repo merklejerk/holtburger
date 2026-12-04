@@ -1,4 +1,5 @@
 import { SHARED_FRAME_SETTINGS } from "../../lib/frontend-frame-settings.js";
+import type { WinterMode } from "../../lib/game/environment/winter-mode.js";
 import type { EntityShadowMode } from "../../lib/game/renderer/shadows/entity-shadow-modes.js";
 import type { TextureFilteringPolicy } from "../../lib/game/renderer/webgl2/texture-filtering-policy.js";
 
@@ -31,6 +32,7 @@ export const SHARED_GRAPHICS_DEFAULTS = {
 	textureFiltering: SHARED_FRAME_SETTINGS.quality.textureFiltering,
 	renderScale: SHARED_FRAME_SETTINGS.quality.renderScale,
 	weatherEnabled: SHARED_FRAME_SETTINGS.weatherEnabled,
+	winterMode: "northern-hemisphere" as WinterMode,
 	backgroundFrameRateLimit: 10,
 } as const;
 
@@ -44,6 +46,8 @@ export interface SharedGraphicsSettings {
 	readonly textureFiltering: TextureFilteringPolicy;
 	readonly renderScale: number;
 	readonly weatherEnabled: boolean;
+	/** Optional seasonal winter presentation policy (`"off"` by default). */
+	readonly winterMode: WinterMode;
 	/** Maximum FPS while the app window lacks focus, or null for unlimited. */
 	readonly backgroundFrameRateLimit: number | null;
 }

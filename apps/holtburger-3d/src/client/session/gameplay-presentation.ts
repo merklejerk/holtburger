@@ -348,6 +348,8 @@ export interface ClientGameplayPresentationDependencies {
 	readonly onWeatherPresets?: (presets: readonly ClientWeatherPreset[]) => void;
 	/** Saved-content mismatch is a settings issue, not a terminal rendering failure. */
 	readonly onEnvironmentIssue?: (issue: string | null) => void;
+	/** Called whenever the active Dereth day index changes or clears (for seasonal calendar mode). */
+	readonly onDayIndex?: (dayIndex: number | null) => void;
 	/** App-owned resources borrowed only for this gameplay adapter's lifetime. */
 	readonly resources: ClientGameplayPresentationResources;
 	/** Cold initial nameplate presentation mode; live edits arrive via `setNameplateMode`. */
@@ -412,6 +414,7 @@ export class ClientGameplayPresentation {
 		this.#environment = new ClientEnvironmentPresenter({
 			onWeatherPresets: dependencies.onWeatherPresets,
 			onEnvironmentIssue: dependencies.onEnvironmentIssue,
+			onDayIndex: dependencies.onDayIndex,
 		});
 		this.#scenePortal = new ClientScenePortalCoordinator({
 			onSceneMembership: dependencies.onSceneMembership,

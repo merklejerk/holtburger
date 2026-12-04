@@ -52,6 +52,7 @@ function fixture() {
 		clearSceneInterest: vi.fn(() => ({ revision: receipt.revision })),
 		setFrameSettings: vi.fn(),
 		setAudioSettings: vi.fn(),
+		setWinterPresentation: vi.fn(),
 	} satisfies ClientPresentationRootOwner["runtime"];
 	const owner = {
 		runtime,

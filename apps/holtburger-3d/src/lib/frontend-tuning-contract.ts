@@ -298,6 +298,20 @@ interface FrontendRenderingTuning {
 		/** Multiplier applied to authored weather-object opacity. */
 		readonly opacityScale: number;
 	};
+	/** Celestial sky presentation policy. */
+	readonly sky: {
+		/**
+		 * Downward angular dip (in degrees) pulling the celestial horizon below eye level (`0°`)
+		 * while keeping the zenith pinned at `+90°`. Zero keeps the authored `0°` horizon.
+		 */
+		readonly horizonDipDegrees: number;
+		/**
+		 * Elevation band above the dipped horizon (in degrees) over which celestial sky layers
+		 * dissolve into the frame clear/fog color, hiding the authored mesh cutoff and lower
+		 * hemisphere. Zero disables the fade and restores retail's unattenuated sky pass.
+		 */
+		readonly horizonFadeDegrees: number;
+	};
 	/** Sky-attached particle opacity and simulation rate. */
 	readonly skyParticles: {
 		/** Multiplier applied to authored sky-particle opacity. */

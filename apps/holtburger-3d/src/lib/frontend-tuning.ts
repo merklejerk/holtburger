@@ -626,6 +626,37 @@ export const SHARED_FRONTEND_TUNING = {
 			 */
 			opacityScale: 1.0,
 		},
+		/**
+		 * Celestial sky presentation policy, which is ours to shape rather than inherit.
+		 *
+		 * RETAIL DIVERGENCE: retail leaves celestial sky meshes at their authored `0°` horizon and
+		 * draws them unattenuated all the way to `y = 0` (with the lower sky-dome hemisphere drawn
+		 * unfogged below it), relying on ground-level terrain and short distance fog to conceal the
+		 * seam. At high elevations or in Explorer free-fly, distant terrain dips below `pitch = 0°`,
+		 * exposing both the sharp cloud/star cutoff at `y = 0` and the unfogged lower sky
+		 * hemisphere. We pull before-world celestial layers slightly below eye level and fade them
+		 * smoothly into the frame clear/fog color across the bottom elevation band.
+		 *
+		 * Why departing is safe: both adjustments affect only decorative `before-world` celestial
+		 * draws (`after-landscape` weather, sky scripts, and lighting evaluation are untouched),
+		 * and no authored content or script observes sky-pass pixel output.
+		 *
+		 * Set both `horizonDipDegrees` and `horizonFadeDegrees` to `0` to restore retail's sky pass
+		 * exactly.
+		 */
+		sky: {
+			/**
+			 * Downward angular dip (in degrees) applied to before-world celestial geometry in the
+			 * sky vertex shader, remapping `[0°, 90°]` to `[-dip°, 90°]` while preserving radius
+			 * and azimuth. Clamped at `45°`; `0` disables the warp.
+			 */
+			horizonDipDegrees: 6,
+			/**
+			 * Elevation band above the dipped horizon (in degrees) over which before-world
+			 * celestial layers fade smoothly into the frame clear/fog color. `0` disables the fade.
+			 */
+			horizonFadeDegrees: 8,
+		},
 		/** Authored sky and starfield particle presentation tuning. */
 		skyParticles: {
 			/**

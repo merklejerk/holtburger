@@ -25,6 +25,25 @@ export const SKY_MATERIAL_KIND = {
 } as const;
 
 /**
+ * How the horizon fade attenuates a sky surface's contribution to match its hardware blend state.
+ *
+ * Every celestial sky draw blends over the cleared framebuffer (`clearColor` = fog or background
+ * color), so attenuating each surface's contribution to zero at `elevation <= 0` dissolves both
+ * the authored `y = 0` horizon cutoff and the unfogged lower sky hemisphere into the frame's
+ * fog/clear color without double-blending or additive halo artifacts.
+ */
+export const SKY_HORIZON_FADE_MODE = {
+	/** No horizon attenuation (after-landscape weather, or when horizon fade is disabled). */
+	none: 0,
+	/** Standard alpha / opaque `(SRC_ALPHA, ONE_MINUS_SRC_ALPHA)`: scale output alpha. */
+	alpha: 1,
+	/** Inverse alpha `(ONE_MINUS_SRC_ALPHA, SRC_ALPHA)`: drive output alpha toward 1. */
+	inverseAlpha: 2,
+	/** Additive `(*, ONE)`: scale output RGB toward 0. */
+	additive: 3,
+} as const;
+
+/**
  * Sky vertex stage.
  *
  * Celestial objects are orientation-only: retail leaves them at the viewer cell's origin
@@ -49,15 +68,37 @@ uniform mat4 uView;
 uniform mat4 uModel;
 /** Authored \`tex_velocity\` phase for this draw, already wrapped into [0, 1). */
 uniform vec2 uTextureOffset;
+/** Downward angular horizon dip in radians; zero disables the warp. */
+uniform float uHorizonDipRadians;
 ${portalDeclaration}
 
 out vec2 vTextureCoordinate;
+/** Camera-relative render-frame direction (Y-up), used to evaluate horizon elevation. */
+out vec3 vSkyDirection;
 
 void main() {
 	// The normal attribute is bound by the shared object geometry layout but unused: retail draws
 	// the sky with lighting suppressed, so there is nothing to light against.
 	vTextureCoordinate = aTextureCoordinate + uTextureOffset;
-	vec4 clipPosition = uProjection * uView * uModel * vec4(aPosition, 1.0);
+	vec3 worldPosition = (uModel * vec4(aPosition, 1.0)).xyz;
+	if (uHorizonDipRadians > 0.0) {
+		float radius = length(worldPosition);
+		if (radius > 0.0) {
+			const float HALF_PI = 1.57079632679;
+			float theta = asin(clamp(worldPosition.y / radius, -1.0, 1.0));
+			float dippedTheta = theta >= 0.0
+				? HALF_PI - (HALF_PI - theta) * ((HALF_PI + uHorizonDipRadians) / HALF_PI)
+				: max(theta - uHorizonDipRadians, -HALF_PI);
+			float horizLength = length(worldPosition.xz);
+			float dippedHoriz = radius * cos(dippedTheta);
+			vec2 dippedXz = horizLength > 0.0
+				? worldPosition.xz * (dippedHoriz / horizLength)
+				: vec2(0.0);
+			worldPosition = vec3(dippedXz.x, radius * sin(dippedTheta), dippedXz.y);
+		}
+	}
+	vSkyDirection = worldPosition;
+	vec4 clipPosition = uProjection * uView * vec4(worldPosition, 1.0);
 	${portalTransform}
 	gl_Position = clipPosition;
 }
@@ -97,8 +138,13 @@ uniform float uDiffuse;
 uniform float uLuminosity;
 /** Authored \`transparent\`, applied as alpha \`1 - t\`. */
 uniform float uAlpha;
+/** Blend-aware horizon fade mode from \`SKY_HORIZON_FADE_MODE\`. */
+uniform int uHorizonFadeMode;
+/** \`vec2(sin(bottom), sin(top))\` elevation ramp over which sky layers reach full strength. */
+uniform vec2 uHorizonFadeBounds;
 
 in vec2 vTextureCoordinate;
+in vec3 vSkyDirection;
 out vec4 fragmentColor;
 
 int paletteIndex() {
@@ -137,10 +183,21 @@ void main() {
 	// Both uniforms already carry the day group's authored replacement where one exists and
 	// the surface's own value where it does not, which is retail's -1 sentinel behaviour.
 	float brightness = uLuminosity > 0.0 ? uLuminosity : uDiffuse;
-	fragmentColor = vec4(
-		color.rgb * brightness,
-		color.a * uAlpha
-	);
+	vec3 finalRgb = color.rgb * brightness;
+	float finalAlpha = color.a * uAlpha;
+	if (uHorizonFadeMode != ${SKY_HORIZON_FADE_MODE.none} && uHorizonFadeBounds.y > uHorizonFadeBounds.x) {
+		float dirLength = length(vSkyDirection);
+		float elevation = dirLength > 0.0 ? vSkyDirection.y / dirLength : 1.0;
+		float fade = smoothstep(uHorizonFadeBounds.x, uHorizonFadeBounds.y, elevation);
+		if (uHorizonFadeMode == ${SKY_HORIZON_FADE_MODE.additive}) {
+			finalRgb *= fade;
+		} else if (uHorizonFadeMode == ${SKY_HORIZON_FADE_MODE.inverseAlpha}) {
+			finalAlpha = mix(1.0, finalAlpha, fade);
+		} else {
+			finalAlpha *= fade;
+		}
+	}
+	fragmentColor = vec4(finalRgb, finalAlpha);
 }
 `;
 }
@@ -160,6 +217,9 @@ export interface WebGL2SkyProgram {
 		readonly diffuse: WebGLUniformLocation;
 		readonly luminosity: WebGLUniformLocation;
 		readonly alpha: WebGLUniformLocation;
+		readonly horizonDipRadians: WebGLUniformLocation;
+		readonly horizonFadeMode: WebGLUniformLocation;
+		readonly horizonFadeBounds: WebGLUniformLocation;
 	};
 }
 
@@ -211,6 +271,17 @@ export function createWebGL2SkyProgram(
 			alpha: requireWebGL2Uniform(gl, program, "uAlpha"),
 			alphaTest: requireWebGL2Uniform(gl, program, "uAlphaTest"),
 			diffuse: requireWebGL2Uniform(gl, program, "uDiffuse"),
+			horizonDipRadians: requireWebGL2Uniform(
+				gl,
+				program,
+				"uHorizonDipRadians",
+			),
+			horizonFadeBounds: requireWebGL2Uniform(
+				gl,
+				program,
+				"uHorizonFadeBounds",
+			),
+			horizonFadeMode: requireWebGL2Uniform(gl, program, "uHorizonFadeMode"),
 			luminosity: requireWebGL2Uniform(gl, program, "uLuminosity"),
 			materialKind: requireWebGL2Uniform(gl, program, "uMaterialKind"),
 			model: requireWebGL2Uniform(gl, program, "uModel"),

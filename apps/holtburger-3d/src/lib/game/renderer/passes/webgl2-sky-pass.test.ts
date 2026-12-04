@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { Mat4, AABB3, Vec3 } from "../../math/types";
-import { skyViewMatrix, WebGL2SkyPass } from "./webgl2-sky-pass";
+import {
+	resolveSkyHorizonPolicy,
+	skyHorizonFadeMode,
+	skyViewMatrix,
+	WebGL2SkyPass,
+} from "./webgl2-sky-pass";
 import { HostCommandError } from "../../../host/host-command-result";
 import { resolveObjectBehavior } from "../../resolution/object-resident-classifier";
 import type { SkySourcePresentations } from "../../../assets/decode-sky-record";
@@ -8,6 +13,7 @@ import type { TexturePreparer } from "../../textures/texture-preparer";
 import {
 	createSkyFragmentShader,
 	createSkyVertexShader,
+	SKY_HORIZON_FADE_MODE,
 } from "./webgl2-sky-program";
 
 describe("skyViewMatrix", () => {
@@ -170,5 +176,112 @@ describe("portal sky shader variants", () => {
 
 		expect(shader).not.toContain("uPortalEnvelopeDepth");
 		expect(shader).toContain("vec4 color = uMaterialKind");
+	});
+
+	it("declares every uniform and varying used across both sky shader stages", () => {
+		for (const portalAtlas of [false, true]) {
+			expect(undeclaredShaderNames(createSkyVertexShader(portalAtlas))).toEqual(
+				[],
+			);
+		}
+		expect(undeclaredShaderNames(createSkyFragmentShader())).toEqual([]);
+	});
+});
+
+function undeclaredShaderNames(shader: string): readonly string[] {
+	const declared = new Set<string>();
+	for (const match of shader.matchAll(
+		/\b(?:uniform|in|out)\s+\w+\s+([uv][A-Za-z0-9_]*)/g,
+	)) {
+		if (match[1] !== undefined) declared.add(match[1]);
+	}
+	const used = new Set<string>();
+	for (const match of shader.matchAll(/\b([uv][A-Z][A-Za-z0-9_]*)\b/g)) {
+		if (match[1] !== undefined) used.add(match[1]);
+	}
+	return [...used].filter((name) => !declared.has(name)).sort();
+}
+
+describe("sky horizon policy helpers", () => {
+	it("derives consistent dip radians and sine fade bounds from positive and non-positive angles", () => {
+		expect(resolveSkyHorizonPolicy(0, 0)).toEqual({
+			dipRadians: 0,
+			fadeBounds: null,
+		});
+		expect(resolveSkyHorizonPolicy(-10, -5)).toEqual({
+			dipRadians: 0,
+			fadeBounds: null,
+		});
+		expect(resolveSkyHorizonPolicy(6, 0)).toEqual({
+			dipRadians: (6 * Math.PI) / 180,
+			fadeBounds: null,
+		});
+
+		const undipped = resolveSkyHorizonPolicy(0, 30);
+		expect(undipped.dipRadians).toBe(0);
+		expect(undipped.fadeBounds).not.toBeNull();
+		if (undipped.fadeBounds !== null) {
+			expect(undipped.fadeBounds[0]).toBeCloseTo(0, 6);
+			expect(undipped.fadeBounds[1]).toBeCloseTo(0.5, 6);
+		}
+
+		const dipped = resolveSkyHorizonPolicy(10, 30);
+		expect(dipped.dipRadians).toBeCloseTo((10 * Math.PI) / 180, 6);
+		expect(dipped.fadeBounds).not.toBeNull();
+		if (dipped.fadeBounds !== null) {
+			expect(dipped.fadeBounds[0]).toBeCloseTo(
+				Math.sin((-10 * Math.PI) / 180),
+				6,
+			);
+			expect(dipped.fadeBounds[1]).toBeCloseTo(
+				Math.sin((20 * Math.PI) / 180),
+				6,
+			);
+			expect(dipped.fadeBounds[1]).toBeGreaterThan(dipped.fadeBounds[0]);
+		}
+
+		const clamped = resolveSkyHorizonPolicy(90, 120);
+		expect(clamped.dipRadians).toBeCloseTo(Math.PI / 4, 6);
+		expect(clamped.fadeBounds).not.toBeNull();
+		if (clamped.fadeBounds !== null) {
+			expect(clamped.fadeBounds[0]).toBeCloseTo(Math.sin(-Math.PI / 4), 6);
+			expect(clamped.fadeBounds[1]).toBeCloseTo(
+				Math.sin((75 * Math.PI) / 180),
+				6,
+			);
+		}
+	});
+
+	it("maps every sky blend policy to the matching attenuation mode", () => {
+		expect(
+			skyHorizonFadeMode(
+				{ source: "src-alpha", destination: "one-minus-src-alpha" },
+				false,
+			),
+		).toBe(SKY_HORIZON_FADE_MODE.none);
+		expect(
+			skyHorizonFadeMode(
+				{ source: "src-alpha", destination: "one-minus-src-alpha" },
+				true,
+			),
+		).toBe(SKY_HORIZON_FADE_MODE.alpha);
+		expect(
+			skyHorizonFadeMode(
+				{ source: "one-minus-src-alpha", destination: "src-alpha" },
+				true,
+			),
+		).toBe(SKY_HORIZON_FADE_MODE.inverseAlpha);
+		expect(
+			skyHorizonFadeMode({ source: "one", destination: "one" }, true),
+		).toBe(SKY_HORIZON_FADE_MODE.additive);
+		expect(
+			skyHorizonFadeMode({ source: "src-alpha", destination: "one" }, true),
+		).toBe(SKY_HORIZON_FADE_MODE.additive);
+		expect(
+			skyHorizonFadeMode(
+				{ source: "one-minus-src-alpha", destination: "one" },
+				true,
+			),
+		).toBe(SKY_HORIZON_FADE_MODE.additive);
 	});
 });

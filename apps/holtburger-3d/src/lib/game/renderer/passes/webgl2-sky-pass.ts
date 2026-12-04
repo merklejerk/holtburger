@@ -8,10 +8,15 @@ import {
 import { mat4ToFloat32Array, multiplyMat4 } from "../../math/matrices";
 import { createTexture2DUpload } from "../../textures/texture-manager";
 import { resolveObjectMaterialRanges } from "../../commit/object-material-ranges";
-import { SKY_MATERIAL_KIND, SKY_TEXTURE_UNITS } from "./webgl2-sky-program";
+import {
+	SKY_HORIZON_FADE_MODE,
+	SKY_MATERIAL_KIND,
+	SKY_TEXTURE_UNITS,
+} from "./webgl2-sky-program";
 import {
 	objectBlendPolicy,
 	sourceOpacity,
+	type ObjectBlendPolicy,
 } from "../webgl2/object-rendering-policy";
 import { SHARED_FRONTEND_TUNING } from "../../../frontend-tuning";
 import { Mat4, Vec3 } from "../../math/types";
@@ -317,6 +322,16 @@ export class WebGL2SkyPass {
 		gl.enable(gl.BLEND);
 		gl.uniformMatrix4fv(program.uniforms.projection, false, context.projection);
 		gl.uniformMatrix4fv(program.uniforms.view, false, context.view);
+		// RETAIL DIVERGENCE: `horizonDipDegrees` and `horizonFadeDegrees` pull before-world
+		// celestial layers slightly below `0°` and dissolve them into the frame's clear/fog color
+		// — see `SHARED_FRONTEND_TUNING.rendering.sky` for rationale and how to restore retail's
+		// unattenuated sky pass.
+		const fadeBounds = SKY_HORIZON_POLICY.fadeBounds;
+		gl.uniform2f(
+			program.uniforms.horizonFadeBounds,
+			fadeBounds?.[0] ?? 0,
+			fadeBounds?.[1] ?? 0,
+		);
 
 		for (const object of drawn) {
 			const resources = this.resolveObject(object.gfxObjectId);
@@ -343,6 +358,13 @@ export class WebGL2SkyPass {
 				object.placement.kind === "weather"
 					? SHARED_FRONTEND_TUNING.rendering.weather.opacityScale
 					: 1;
+			const isBeforeWorldCelestial =
+				pass === "before-world" && object.placement.kind === "celestial";
+			gl.uniform1f(
+				program.uniforms.horizonDipRadians,
+				isBeforeWorldCelestial ? SKY_HORIZON_POLICY.dipRadians : 0,
+			);
+			const applyHorizonFade = isBeforeWorldCelestial && fadeBounds !== null;
 			for (const range of resources.ranges) {
 				this.#drawRange(
 					context,
@@ -350,6 +372,7 @@ export class WebGL2SkyPass {
 					orientation,
 					object.material,
 					opacityScale,
+					applyHorizonFade,
 				);
 			}
 		}
@@ -366,6 +389,7 @@ export class WebGL2SkyPass {
 		orientation: Mat4,
 		material: ResolvedSkyState["objects"][number]["material"],
 		opacityScale: number,
+		applyHorizonFade: boolean,
 	): void {
 		const { gl, program } = context;
 		const geometry = this.#resources.getGeometry(range.geometry);
@@ -429,6 +453,10 @@ export class WebGL2SkyPass {
 			sourceOpacity(range.source.translucency) *
 				(1 - (material.translucency ?? 0)) *
 				opacityScale,
+		);
+		gl.uniform1i(
+			program.uniforms.horizonFadeMode,
+			skyHorizonFadeMode(blend, applyHorizonFade),
 		);
 		this.#bindTexture(context, SKY_TEXTURE_UNITS.base, range.base, range.wrap);
 		// Palette lookups are exact texel fetches, so their wrap mode never applies.
@@ -498,6 +526,57 @@ export function skyViewMatrix(view: Mat4, target: Float32Array): Float32Array {
 	target[13] = 0;
 	target[14] = 0;
 	return target;
+}
+
+/** Maximum downward angular horizon dip permitted to avoid severe polar distortion. */
+const MAXIMUM_HORIZON_DIP_DEGREES = 45;
+
+/** Pre-resolved horizon dip and elevation fade bounds shared across all sky draws. */
+export interface SkyHorizonPolicy {
+	/** Downward angular dip in radians; zero disables the vertex-stage warp. */
+	readonly dipRadians: number;
+	/** `[sin(bottom), sin(top)]` elevation fade ramp, or null when fading is disabled. */
+	readonly fadeBounds: readonly [number, number] | null;
+}
+
+/**
+ * Derive consistent dip radians and `[sin(bottom), sin(top)]` fade bounds once from the authored
+ * tuning angles so the vertex warp and fragment fade never disagree on the clamped dip.
+ */
+export function resolveSkyHorizonPolicy(
+	dipDegrees: number,
+	fadeDegrees: number,
+): SkyHorizonPolicy {
+	const clampedDipDegrees =
+		dipDegrees > 0 ? Math.min(dipDegrees, MAXIMUM_HORIZON_DIP_DEGREES) : 0;
+	const dipRadians = (clampedDipDegrees * Math.PI) / 180;
+	if (!(fadeDegrees > 0)) {
+		return { dipRadians, fadeBounds: null };
+	}
+	const topDegrees = Math.min(fadeDegrees - clampedDipDegrees, 90);
+	return {
+		dipRadians,
+		fadeBounds: [Math.sin(-dipRadians), Math.sin((topDegrees * Math.PI) / 180)],
+	};
+}
+
+/** Immutable sky horizon policy derived once from `SHARED_FRONTEND_TUNING`. */
+const SKY_HORIZON_POLICY = resolveSkyHorizonPolicy(
+	SHARED_FRONTEND_TUNING.rendering.sky.horizonDipDegrees,
+	SHARED_FRONTEND_TUNING.rendering.sky.horizonFadeDegrees,
+);
+
+/** Map a sky surface's hardware blend policy to the matching horizon-fade attenuation mode. */
+export function skyHorizonFadeMode(
+	blend: ObjectBlendPolicy,
+	applyHorizonFade: boolean,
+): number {
+	if (!applyHorizonFade) return SKY_HORIZON_FADE_MODE.none;
+	if (blend.destination === "one") return SKY_HORIZON_FADE_MODE.additive;
+	if (blend.source === "one-minus-src-alpha") {
+		return SKY_HORIZON_FADE_MODE.inverseAlpha;
+	}
+	return SKY_HORIZON_FADE_MODE.alpha;
 }
 
 /** Sky objects have no authored source scale; only their setup-default geometry scale applies. */

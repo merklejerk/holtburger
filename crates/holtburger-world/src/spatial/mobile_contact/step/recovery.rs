@@ -252,6 +252,158 @@ pub(crate) fn evaluate_recovery_destination(
     }
 }
 
+/// Result of one bounded, non-atomic static separation tick on a dynamic body.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IncrementalStaticSeparationOutcome {
+    /// Body has no terrain or static collider penetration; ready for normal gravity coasting.
+    Clear,
+    /// Applied one bounded separation step (terrain lift or static sweep) and updated pose/membership.
+    Advanced {
+        /// Accepted world pose after the bounded step.
+        pose: WorldPosition,
+        /// Updated collision-domain membership matching `pose`.
+        membership: SpatialMembership,
+    },
+    /// Body is still overlapping static geometry or missing scene coverage and could not advance.
+    Stalled,
+}
+
+/// Applies at most one bounded, static-only separation step (terrain lift or hard sweep) without
+/// atomic rollback. Peer entities are ignored so callers with `ENTITY_RESPONSE` excluded settle
+/// smoothly out of static penetration over successive ticks.
+pub(crate) fn step_incremental_static_separation(
+    collision: &CollisionScene,
+    candidate: &SpatialBody,
+    max_travel: f32,
+) -> Result<IncrementalStaticSeparationOutcome> {
+    ensure!(
+        max_travel.is_finite() && max_travel > 0.0,
+        "incremental separation travel budget must be finite and positive"
+    );
+    let PreparedDestination {
+        anchor,
+        hard,
+        mut working,
+        ..
+    } = match prepare_destination(candidate, &[])? {
+        Ok(prepared) => prepared,
+        Err(_) => return Ok(IncrementalStaticSeparationOutcome::Clear),
+    };
+
+    // Step 1: Bounded vertical terrain lift for grounded bodies buried beneath outdoor terrain.
+    if working.grounded.is_some() {
+        let primary = working.mobile.spheres.primary();
+        let terrain_penetration = match collision.terrain_penetration(PlacementRequest {
+            anchor,
+            center: primary.center,
+            radius: primary.radius,
+            placement: &working.contact.membership,
+        }) {
+            Ok(delta) => delta,
+            Err(error) if error.is_missing_coverage() => {
+                return Ok(IncrementalStaticSeparationOutcome::Stalled);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(height_delta) = terrain_penetration
+            && height_delta > CONTACT_EPSILON
+        {
+            let lift = height_delta.min(max_travel);
+            let mut lifted = candidate.pose;
+            lifted.coords = working.root + Vector3::new(0.0, 0.0, lift);
+            let definition = candidate
+                .physical
+                .as_ref()
+                .context("grounded separation body lost physical definition")?
+                .definition;
+            let membership = match crate::spatial::physical_body::resolve_physical_body_placement(
+                collision,
+                lifted,
+                definition,
+                working.contact.membership.committed_cell(),
+            ) {
+                Ok(membership) => membership,
+                Err(error) if error.is_missing_coverage() => {
+                    return Ok(IncrementalStaticSeparationOutcome::Stalled);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let pose = crate::spatial::physical_body::place_body_pose(
+                lifted,
+                membership.committed_cell(),
+            )?;
+            return Ok(IncrementalStaticSeparationOutcome::Advanced { pose, membership });
+        }
+    }
+
+    // Step 2: Bounded static-collider contact separation along the shared separating direction.
+    let clearance = match placement_clearance(
+        collision,
+        &hard,
+        &[],
+        anchor,
+        &working.contact,
+        working.mobile.spheres,
+        &working.contact.membership,
+    ) {
+        Ok(clearance) => clearance,
+        Err(error)
+            if error
+                .downcast_ref::<CollisionQueryError>()
+                .is_some_and(CollisionQueryError::is_missing_coverage) =>
+        {
+            return Ok(IncrementalStaticSeparationOutcome::Stalled);
+        }
+        Err(error) => return Err(error),
+    };
+    match clearance {
+        PlacementClearance::Clear => Ok(IncrementalStaticSeparationOutcome::Clear),
+        PlacementClearance::Blocked(_) => Ok(IncrementalStaticSeparationOutcome::Stalled),
+        PlacementClearance::Overlapping { correction, .. } => {
+            let travel = correction.length();
+            if !travel.is_finite() || travel <= CONTACT_EPSILON {
+                return Ok(IncrementalStaticSeparationOutcome::Stalled);
+            }
+            let step = if travel > max_travel {
+                correction * (max_travel / travel)
+            } else {
+                correction
+            };
+            let swept = match sweep_body_motion(
+                collision,
+                &hard,
+                anchor,
+                &working.contact,
+                working.mobile.spheres,
+                step,
+            ) {
+                Ok(swept) => swept,
+                Err(error) if error.is_missing_coverage() => {
+                    return Ok(IncrementalStaticSeparationOutcome::Stalled);
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let accepted = swept.path.primary().final_point().center()
+                - working.mobile.spheres.primary().center;
+            if accepted.length() <= CONTACT_EPSILON {
+                return Ok(IncrementalStaticSeparationOutcome::Stalled);
+            }
+            working.root = working.root + accepted;
+            working.contact.membership = swept.path.membership().clone();
+            let mut pose = candidate.pose;
+            pose.coords = working.root;
+            let pose = crate::spatial::physical_body::place_body_pose(
+                pose,
+                working.contact.membership.committed_cell(),
+            )?;
+            Ok(IncrementalStaticSeparationOutcome::Advanced {
+                pose,
+                membership: working.contact.membership,
+            })
+        }
+    }
+}
+
 /// Resolve a discontinuous arrival with bounded whole-body contact separation.
 /// RETAIL DIVERGENCE: retail sliding placement can search radial candidates up to four meters
 /// away. Contact-driven correction instead follows observed overlaps within a body-scaled travel

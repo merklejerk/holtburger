@@ -20,10 +20,13 @@ retention; the TUI does not infer entity lifetime from its display or geometric 
 Local approach/follow/scoot actions delegate directly to `holtburger-core`'s shared local steering
 (`ClientCommand::StartLocalSteering` / `StopLocalSteering`) under core's Navigation composition.
 Core validates and commits positions, retains progress through known gaps, and reports accepted
-cell changes and terminal `LocalNavigationFinished` outcomes. Local gravity/jumping/stairs are
-unsupported; remote prediction and spatial queries (`world.spatial`) use shared room-shell,
-instanced indoor static-object, and terrain collision without outdoor building/scenery shells or
-peer collision.
+cell changes and terminal `LocalNavigationFinished` outcomes. Active steering retains phase-through
+travel without peer collision; when idle, core prepares a model-free local physical body (with
+`ENTITY_RESPONSE` excluded) and settles resting poses via bounded incremental static separation and
+gravity coasting. Local jumping remains unsupported; remote prediction, idle local settling, and
+spatial queries (`world.spatial`) use HNAV v6 full static collision (terrain, outdoor building
+shells, explicit outdoor statics, runtime generated scenery, room shells, and instanced indoor
+statics) without peer collision.
 
 Gameplay requests whose physical eligibility cannot be evaluated in this reduced composition
 are delegated to the server. This allows missile requests without inventing local ground contact;

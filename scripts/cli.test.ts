@@ -22,10 +22,7 @@ function invoke(script: string, args: readonly string[], directory: string) {
 
 const helpCommands: readonly [string, string[]][] = [
   ["scripts/dev.ts", []],
-  ...["cli", "client", "explorer", "site"].map(
-    (mode) => ["scripts/dev.ts", [mode]] as [string, string[]],
-  ),
-  ["scripts/dev.ts", ["tool", "dat2hba"]],
+  ["scripts/dev.ts", ["tool"]],
   ["scripts/release/suite.ts", []],
   ...[
     "plan",
@@ -64,6 +61,31 @@ test("orchestration help succeeds before required paths, CI environment, or exte
     );
     assert.match(result.output, /Show help/);
     assert.doesNotMatch(result.output, /\n\s+at /);
+  }
+  const usageChecks: readonly [string, string[], string][] = [
+    ["scripts/release/version.ts", ["check"], "npm run version:check --"],
+    [
+      "scripts/release/version.ts",
+      ["bump"],
+      "npm run version:bump -- <version>",
+    ],
+    [
+      "scripts/release/content.ts",
+      ["fetch"],
+      "npm run content:fetch -- <output>",
+    ],
+    [
+      "scripts/release/content.ts",
+      ["stage"],
+      "npm run content:stage -- <archive>",
+    ],
+    ["scripts/checks/notices.ts", ["check"], "npm run check:notices --"],
+    ["scripts/checks/notices.ts", ["generate"], "npm run generate:notices --"],
+  ];
+  for (const [script, args, expectedUsage] of usageChecks) {
+    const result = invoke(script, [...args, "--help"], directory);
+    assert.equal(result.status, 0, result.output);
+    assert.equal(result.output.split("\n", 1)[0], expectedUsage);
   }
 });
 

@@ -119,6 +119,17 @@ pub enum CollisionQueryError {
     },
 }
 
+impl CollisionQueryError {
+    /// True when the query failed solely because required landblock or cell coverage is not yet
+    /// resident in the snapshot (as opposed to invalid geometric inputs).
+    pub(crate) const fn is_missing_coverage(&self) -> bool {
+        matches!(
+            self,
+            Self::UnavailableOwner { .. } | Self::UnknownMotionCell { .. }
+        )
+    }
+}
+
 /// Result of an exceptional query permitted to inspect only the topology currently available.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UncoveredCollisionQuery<T> {

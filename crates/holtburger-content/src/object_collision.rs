@@ -1341,6 +1341,36 @@ fn resolve_source_collision_parts(
     Ok(parts)
 }
 
+/// Instantiates one static object's resolved collision parts into `colliders` using the canonical
+/// whole-object and per-part scale composition order.
+pub fn append_static_object_parts(
+    colliders: &mut Vec<PlacedCollider>,
+    parts: &[StaticObjectColliderPart],
+    placement: &LandblockPlacement,
+    whole_object_scale: ColliderScale,
+    identity: StaticColliderPlacement,
+    source_did: u32,
+) -> Result<()> {
+    for part in parts {
+        // Whole-object scale affects both part offsets and geometry. Per-part default
+        // scale affects that part's geometry only.
+        let part_placement =
+            compose_landblock_placement(placement, &part.local_placement, whole_object_scale);
+        let part_scale = whole_object_scale
+            .compose(part.scale.components())
+            .with_context(|| {
+                format!("Collision source 0x{source_did:08X} has invalid composed scale")
+            })?;
+        colliders.push(PlacedCollider::new(
+            Arc::clone(&part.shape),
+            part_placement,
+            part_scale,
+            identity,
+        )?);
+    }
+    Ok(())
+}
+
 fn append_placement(
     reader: &mut ContentSourceReader<'_>,
     shapes: &mut ShapeCache,
@@ -1354,30 +1384,15 @@ fn append_placement(
                 input.source_did
             )
         })?;
-    for part in resolve_source_collision_parts(reader, shapes, input.source_did, input.family)? {
-        // Whole-object scale affects both part offsets and geometry. Per-part default
-        // scale affects that part's geometry only.
-        let part_placement = compose_landblock_placement(
-            &input.placement,
-            &part.local_placement,
-            whole_object_scale,
-        );
-        let part_scale = whole_object_scale
-            .compose(part.scale.components())
-            .with_context(|| {
-                format!(
-                    "Collision source 0x{:08X} has invalid composed scale",
-                    input.source_did
-                )
-            })?;
-        colliders.push(PlacedCollider::new(
-            part.shape,
-            part_placement,
-            part_scale,
-            input.identity,
-        )?);
-    }
-    Ok(())
+    let parts = resolve_source_collision_parts(reader, shapes, input.source_did, input.family)?;
+    append_static_object_parts(
+        colliders,
+        &parts,
+        &input.placement,
+        whole_object_scale,
+        input.identity,
+        input.source_did,
+    )
 }
 
 /// Compose a landblock placement with a part-local frame.

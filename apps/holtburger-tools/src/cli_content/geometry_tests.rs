@@ -185,7 +185,10 @@ fn exported_shared_rooms_preserve_placement_portals_shells_and_terrain_at_runtim
         )
         .unwrap();
     writer
-        .add_terrain(OWNER, &prepare_terrain(&landblock))
+        .add_terrain(
+            OWNER,
+            &prepare_terrain(&landblock, &mut object_parts_cache, |_| Ok(Vec::new())).unwrap(),
+        )
         .unwrap();
     writer.finish().unwrap();
     let source = NavigationSceneSource::new(NavigationArchive::open(path).unwrap());

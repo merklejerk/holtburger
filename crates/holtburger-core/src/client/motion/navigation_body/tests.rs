@@ -275,6 +275,8 @@ async fn navigation_activation_waits_for_coverage_then_enters_without_model_body
                 terrain_samples: vec![0; grid_size * grid_size],
                 cell_diagonals: TerrainCellDiagonals::for_landblock(owner.0),
                 buildings: Vec::new(),
+                explicit_objects: Vec::new(),
+                visual_explicit_points: Vec::new(),
             },
         )
         .unwrap();

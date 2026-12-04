@@ -16,7 +16,7 @@ use super::{
 use crate::{
     BspSolid, ColliderScale, CollisionBall, CollisionBox, CollisionCylinder, CollisionPolygon,
     CollisionShape, LandblockCellStructureRef, LandblockPlacement, LandblockSceneClass,
-    StaticObjectColliderPart, TerrainCellDiagonals,
+    SceneryBoundary, SceneryTemplateParams, StaticObjectColliderPart, TerrainCellDiagonals,
 };
 
 /// One solid static object placed inside an interior cell, referencing shared collision geometry
@@ -93,18 +93,27 @@ pub struct NavigationTerrain {
     pub tile_size: f32,
     /// Resolved vertex heights; source height-table indices are not needed.
     pub heights: Vec<f32>,
-    /// Authored samples supplying the collision water classification.
+    /// Authored samples supplying terrain collision, roads, and generated scenery.
     pub terrain_samples: Vec<u16>,
-    /// Resolved triangle diagonals used by terrain collision.
+    /// Resolved triangle diagonals used by terrain collision and scenery height sampling.
     pub cell_diagonals: TerrainCellDiagonals,
-    /// Ordered building registrations needed to associate outdoor entrances with cell portals.
+    /// Ordered building registrations carrying both portal entrances and solid shell references.
     pub buildings: Vec<NavigationBuilding>,
+    /// Solid explicit outdoor static object placements in authored order.
+    pub explicit_objects: Vec<NavigationStaticObjectPlacement>,
+    /// Non-solid explicit outdoor object `(x, y)` origins retained for generated-scenery spacing.
+    pub visual_explicit_points: Vec<[f32; 2]>,
 }
 
-/// Building transition metadata; model geometry and visual identity are deliberately excluded.
+/// Building transition metadata and optional solid exterior shell reference.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavigationBuilding {
-    /// Authored landblock-local building placement used by entrance registration.
+    /// Authoritative building DID in `SharedObjectGeometry`, or `None` when the building has no
+    /// solid collision parts.
+    pub source_did: Option<u32>,
+    /// Stable ordinal in `LandblockInfo.buildings` for `BuildingShell` collider identity parity.
+    pub source_index: usize,
+    /// Authored landblock-local building placement used by entrance registration and shell placement.
     pub placement: LandblockPlacement,
     /// Ordered entrance records; their indices retain authored portal identity.
     pub portals: Vec<NavigationBuildingPortal>,
@@ -117,6 +126,28 @@ pub struct NavigationBuildingPortal {
     pub other_cell_id: u16,
     /// Portal-vector selector in that destination cell.
     pub other_portal_id: u16,
+}
+
+/// Prepared boundary and solidity facts for one generated-scenery source DID.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NavigationScenerySource {
+    /// Retail `obj_within_block` boundary acceptance rule pre-extracted from portal content.
+    pub boundary: SceneryBoundary,
+    /// Whether `SharedObjectGeometry` contains collision parts for this DID.
+    pub has_collision: bool,
+}
+
+/// Self-contained runtime generated-scenery catalog stored as `SceneryCatalog` (`id = 0`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NavigationSceneryCatalog {
+    /// Per-terrain-type list of scene-type indices (from `RegionDesc.terrain_info`).
+    pub terrain_scene_types: Vec<Vec<u32>>,
+    /// Per-scene-type list of `Scene` DIDs (from `RegionDesc.scene_info`).
+    pub scene_types: Vec<Vec<u32>>,
+    /// Pre-extracted templates for each referenced `Scene` DID, preserving authored ordinals.
+    pub scenes: BTreeMap<u32, Vec<SceneryTemplateParams>>,
+    /// Pre-extracted boundary and solidity facts keyed by scenery object DID.
+    pub sources: BTreeMap<u32, NavigationScenerySource>,
 }
 
 /// Stable tree schema, preserving all runtime physics-node facts.
@@ -451,9 +482,9 @@ enum SceneClassWire {
     Mixed,
 }
 
-/// Prepared terrain schema, retaining source samples and resolved triangulation.
+/// Prepared terrain schema, retaining source samples, resolved triangulation, and outdoor placements.
 #[derive(Serialize, Deserialize)]
-struct TerrainWire {
+pub(super) struct TerrainWire {
     class: SceneClassWire,
     grid_size: u32,
     tile_size: f32,
@@ -461,6 +492,8 @@ struct TerrainWire {
     samples: Vec<u16>,
     diagonals: Vec<u8>,
     buildings: Vec<NavigationBuilding>,
+    explicit_objects: Vec<NavigationStaticObjectPlacement>,
+    visual_explicit_points: Vec<[f32; 2]>,
 }
 
 impl NavigationArchiveWriter {
@@ -519,7 +552,7 @@ impl NavigationArchiveWriter {
         )
     }
 
-    /// Writes resolved outdoor facts without source DAT records or region lookups.
+    /// Stages resolved outdoor facts for 4x4 superblock grouping on [`Self::finish`].
     pub fn add_terrain(&mut self, owner: u32, terrain: &NavigationTerrain) -> Result<()> {
         let wire = TerrainWire {
             class: match terrain.scene_class {
@@ -534,14 +567,21 @@ impl NavigationArchiveWriter {
             samples: terrain.terrain_samples.clone(),
             diagonals: terrain.cell_diagonals.to_cell_bytes(),
             buildings: terrain.buildings.clone(),
+            explicit_objects: terrain.explicit_objects.clone(),
+            visual_explicit_points: terrain.visual_explicit_points.clone(),
         };
         validate_terrain(&wire)?;
+        self.stage_terrain_wire(owner, wire)
+    }
+
+    /// Writes the singleton prepared generated-scenery catalog (`id = 0`).
+    pub fn add_scenery_catalog(&mut self, catalog: &NavigationSceneryCatalog) -> Result<()> {
         self.add_block(
             NavigationBlockKey {
-                kind: NavigationBlockKind::Terrain,
-                id: owner,
+                kind: NavigationBlockKind::SceneryCatalog,
+                id: 0,
             },
-            &rmp_serde::to_vec(&wire)?,
+            &rmp_serde::to_vec(catalog)?,
         )
     }
 }
@@ -606,30 +646,69 @@ impl NavigationArchive {
         ))
     }
 
-    /// Loads resolved terrain; source region data is not involved.
+    /// Loads resolved terrain from its 4x4 superblock; source region data is not involved.
     pub fn terrain(&self, owner: u32) -> Result<Option<NavigationTerrain>> {
+        let sb_id = super::terrain_superblock_id(owner);
+        if let Some(superblock) = self.cached_terrain_superblock(sb_id) {
+            return Ok(superblock.get(&owner).cloned());
+        }
         let Some(bytes) = self.read_block(NavigationBlockKey {
             kind: NavigationBlockKind::Terrain,
-            id: owner,
+            id: sb_id,
         })?
         else {
             return Ok(None);
         };
-        let wire: TerrainWire = rmp_serde::from_slice(&bytes)?;
-        let cell_diagonals = validate_terrain(&wire)?;
-        Ok(Some(NavigationTerrain {
-            scene_class: match wire.class {
-                SceneClassWire::Dungeon => LandblockSceneClass::DungeonOnly,
-                SceneClassWire::Outdoor => LandblockSceneClass::OutdoorOnly,
-                SceneClassWire::Mixed => LandblockSceneClass::OutdoorWithEnvCells,
-            },
-            grid_size: wire.grid_size as usize,
-            tile_size: wire.tile_size,
-            heights: wire.heights,
-            terrain_samples: wire.samples,
-            cell_diagonals,
-            buildings: wire.buildings,
-        }))
+        let wire_entries: Vec<(u32, TerrainWire)> = rmp_serde::from_slice(&bytes)?;
+        let mut decoded = BTreeMap::new();
+        let mut previous_owner: Option<u32> = None;
+        for (entry_owner, wire) in wire_entries {
+            if super::terrain_superblock_id(entry_owner) != sb_id {
+                return Err(NavigationArchiveError::Product(format!(
+                    "terrain owner 0x{entry_owner:08X} does not belong to superblock 0x{sb_id:04X}"
+                )));
+            }
+            if previous_owner.is_some_and(|prev| prev >= entry_owner) {
+                return Err(NavigationArchiveError::Product(format!(
+                    "terrain superblock 0x{sb_id:04X} owners must be strictly increasing"
+                )));
+            }
+            previous_owner = Some(entry_owner);
+            let cell_diagonals = validate_terrain(&wire)?;
+            decoded.insert(
+                entry_owner,
+                NavigationTerrain {
+                    scene_class: match wire.class {
+                        SceneClassWire::Dungeon => LandblockSceneClass::DungeonOnly,
+                        SceneClassWire::Outdoor => LandblockSceneClass::OutdoorOnly,
+                        SceneClassWire::Mixed => LandblockSceneClass::OutdoorWithEnvCells,
+                    },
+                    grid_size: wire.grid_size as usize,
+                    tile_size: wire.tile_size,
+                    heights: wire.heights,
+                    terrain_samples: wire.samples,
+                    cell_diagonals,
+                    buildings: wire.buildings,
+                    explicit_objects: wire.explicit_objects,
+                    visual_explicit_points: wire.visual_explicit_points,
+                },
+            );
+        }
+        let cached = self.insert_terrain_superblock(sb_id, Arc::new(decoded));
+        Ok(cached.get(&owner).cloned())
+    }
+
+    /// Loads the prepared runtime generated-scenery catalog, when present in the archive.
+    pub fn scenery_catalog(&self) -> Result<Option<NavigationSceneryCatalog>> {
+        let Some(bytes) = self.read_block(NavigationBlockKey {
+            kind: NavigationBlockKind::SceneryCatalog,
+            id: 0,
+        })?
+        else {
+            return Ok(None);
+        };
+        let catalog: NavigationSceneryCatalog = rmp_serde::from_slice(&bytes)?;
+        Ok(Some(catalog))
     }
 }
 

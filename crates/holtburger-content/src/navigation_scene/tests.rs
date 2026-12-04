@@ -101,12 +101,16 @@ fn terrain() -> NavigationTerrain {
         cell_diagonals: TerrainCellDiagonals::from_cell_bytes(&vec![0; TERRAIN_GRID_CELLS.pow(2)])
             .unwrap(),
         buildings: vec![NavigationBuilding {
+            source_did: None,
+            source_index: 0,
             placement: placement(),
             portals: vec![NavigationBuildingPortal {
                 other_cell_id: SECOND,
                 other_portal_id: 0,
             }],
         }],
+        explicit_objects: Vec::new(),
+        visual_explicit_points: Vec::new(),
     }
 }
 
@@ -342,4 +346,144 @@ fn indoor_static_objects_instantiate_with_composed_placements_and_fail_when_miss
     let broken_source = NavigationSceneSource::new(NavigationArchive::open(&broken_path).unwrap());
     let err = broken_source.load_collision(OWNER).unwrap_err().to_string();
     assert!(err.contains("missing DID"), "{err}");
+}
+
+#[test]
+fn outdoor_explicit_generated_scenery_and_building_shells_preserve_assembler_order() {
+    use crate::navigation_bundle::{
+        NavigationSceneryCatalog, NavigationScenerySource, NavigationStaticObjectPlacement,
+    };
+    use crate::{CollisionBall, SceneryBoundary, SceneryTemplateParams};
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("outdoor_parity.hnav");
+    let explicit_did = 0x0100_0010;
+    let scenery_did = 0x0100_0020;
+    let building_did = 0x0200_0030;
+    let scene_did = 0x1200_0001;
+
+    let ball_part = |r: f32| StaticObjectColliderPart {
+        local_placement: LandblockPlacement {
+            origin: Vector3::zero(),
+            orientation: Quaternion::identity(),
+        },
+        scale: ColliderScale::uniform(1.0).unwrap(),
+        shape: Arc::new(CollisionShape::Ball(CollisionBall {
+            center: Vector3::zero(),
+            radius: r,
+        })),
+    };
+
+    let mut t = terrain();
+    t.buildings[0].source_did = Some(building_did);
+    t.buildings[0].source_index = 2;
+    t.buildings[0].placement = LandblockPlacement {
+        origin: Vector3::new(100.0, 100.0, 0.0),
+        orientation: Quaternion::identity(),
+    };
+    t.explicit_objects.push(NavigationStaticObjectPlacement {
+        source_did: explicit_did,
+        source_index: 5,
+        placement: LandblockPlacement {
+            origin: Vector3::new(50.0, 50.0, 0.0),
+            orientation: Quaternion::identity(),
+        },
+    });
+    // Place a visual-only explicit object right where cell (0,0)'s scenery template would spawn
+    // (10, 10) to verify visual_explicit_points suppresses generated scenery within 2 m.
+    t.visual_explicit_points.push([10.0, 10.0]);
+
+    let catalog = NavigationSceneryCatalog {
+        terrain_scene_types: vec![vec![0]],
+        scene_types: vec![vec![scene_did]],
+        scenes: BTreeMap::from([(
+            scene_did,
+            vec![SceneryTemplateParams {
+                object_id: scenery_did,
+                base_frame: LandblockPlacement {
+                    origin: Vector3::new(10.0, 10.0, 0.0),
+                    orientation: Quaternion::identity(),
+                },
+                frequency: 1.0,
+                displace_x: 0.0,
+                displace_y: 0.0,
+                min_scale: 1.5,
+                max_scale: 1.5,
+                max_rotation_degrees: 0.0,
+                min_slope: 0.0,
+                max_slope: 1.0,
+                align: false,
+                is_weenie: false,
+            }],
+        )]),
+        sources: BTreeMap::from([(
+            scenery_did,
+            NavigationScenerySource {
+                boundary: SceneryBoundary::PointOnly,
+                has_collision: true,
+            },
+        )]),
+    };
+
+    let mut writer = NavigationArchiveWriter::create(&path).unwrap();
+    writer.add_cells(OWNER, &cells()).unwrap();
+    writer.add_room_geometry(ENVIRONMENT, &rooms()).unwrap();
+    writer
+        .add_object_geometry(explicit_did, &[ball_part(1.0)])
+        .unwrap();
+    writer
+        .add_object_geometry(scenery_did, &[ball_part(2.0)])
+        .unwrap();
+    writer
+        .add_object_geometry(building_did, &[ball_part(3.0)])
+        .unwrap();
+    writer.add_scenery_catalog(&catalog).unwrap();
+    writer.add_terrain(OWNER, &t).unwrap();
+    writer.finish().unwrap();
+
+    let nav_source = NavigationSceneSource::new(NavigationArchive::open(&path).unwrap());
+    let asset = nav_source.load_collision(OWNER).unwrap().unwrap();
+    let colliders = &asset.static_geometry.colliders;
+
+    // First collider must be OutdoorExplicit (index 5).
+    assert_eq!(
+        colliders[0].source_placement,
+        StaticColliderPlacement::OutdoorExplicit { source_index: 5 }
+    );
+    // Followed by OutdoorGenerated colliders with scale 1.5, none at (10, 10) due to visual point.
+    let generated_end = colliders
+        .iter()
+        .position(|c| {
+            matches!(
+                c.source_placement,
+                StaticColliderPlacement::BuildingShell { .. }
+            )
+        })
+        .expect("building shell should follow generated scenery");
+    assert!(
+        generated_end > 1,
+        "expected at least one generated scenery collider"
+    );
+    for gen_collider in &colliders[1..generated_end] {
+        assert!(matches!(
+            gen_collider.source_placement,
+            StaticColliderPlacement::OutdoorGenerated { .. }
+        ));
+        assert_eq!(gen_collider.scale, ColliderScale::uniform(1.5).unwrap());
+        let dx = gen_collider.placement.origin.x - 10.0;
+        let dy = gen_collider.placement.origin.y - 10.0;
+        assert!(
+            dx * dx + dy * dy >= 4.0,
+            "visual explicit point should suppress nearby scenery"
+        );
+    }
+    // BuildingShell follows OutdoorGenerated, then interior EnvCellShells follow BuildingShell.
+    assert_eq!(
+        colliders[generated_end].source_placement,
+        StaticColliderPlacement::BuildingShell { source_index: 2 }
+    );
+    assert!(matches!(
+        colliders[generated_end + 1].source_placement,
+        StaticColliderPlacement::EnvCellShell { .. }
+    ));
 }

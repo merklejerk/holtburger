@@ -203,12 +203,20 @@ fn terrain() -> NavigationTerrain {
         terrain_samples: vec![0x40; size * size],
         cell_diagonals: TerrainCellDiagonals::for_landblock(OWNER),
         buildings: vec![NavigationBuilding {
+            source_did: Some(0x0100_0001),
+            source_index: 0,
             placement: placement(),
             portals: vec![NavigationBuildingPortal {
                 other_cell_id: 0x0100,
                 other_portal_id: 1,
             }],
         }],
+        explicit_objects: vec![NavigationStaticObjectPlacement {
+            source_did: 0x0200_0002,
+            source_index: 3,
+            placement: placement(),
+        }],
+        visual_explicit_points: vec![[12.0, 34.0]],
     }
 }
 
@@ -320,6 +328,8 @@ fn malformed_terrain_dimensions_and_choices_are_rejected() {
         samples: source.terrain_samples,
         diagonals: source.cell_diagonals.to_cell_bytes(),
         buildings: source.buildings,
+        explicit_objects: source.explicit_objects,
+        visual_explicit_points: source.visual_explicit_points,
     };
     let grid = wire.grid_size;
     wire.grid_size -= 1;

@@ -244,7 +244,7 @@ export function generateNotices(root: string, tool: string): void {
 
 if (import.meta.main) {
   await runCli(
-    commandLine("npm run <check:notices|generate:notices> --")
+    commandLine("node scripts/checks/notices.ts")
       .command(
         "tool-version",
         "Print the required cargo-about version",
@@ -256,7 +256,7 @@ if (import.meta.main) {
       .command(
         "check",
         "Verify checked-in notices against locked inputs",
-        {},
+        (builder) => builder.usage("npm run check:notices --"),
         () => {
           checkNotices(ROOT);
         },
@@ -265,7 +265,7 @@ if (import.meta.main) {
         "generate",
         "Regenerate notices using the pinned cargo-about",
         (builder) =>
-          builder.option("cargo-about", {
+          builder.usage("npm run generate:notices --").option("cargo-about", {
             type: "string",
             default: "cargo-about",
             coerce: nonEmpty,

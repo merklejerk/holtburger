@@ -10,7 +10,7 @@ import { PRODUCTS } from "./contracts.ts";
 /** The generated CLI installation admits exactly this pair of content files. */
 export const CONTENT_FILES = ["bootstrap.hba", "navigation.hnav"] as const;
 /** HNAV header contract checked during staging; the runtime owns complete decoding. */
-export const NAVIGATION_FORMAT_VERSION = 5;
+export const NAVIGATION_FORMAT_VERSION = 6;
 /** Eight-byte magic, two u32 values and a u64 payload location. */
 export const NAVIGATION_HEADER_SIZE = 24;
 /** Admitted pair, keeping filenames and payloads in one contract. */
@@ -275,12 +275,13 @@ export async function fetchExplorerContent(
 
 if (import.meta.main) {
   await runCli(
-    commandLine("npm run content:<command> --")
+    commandLine("node scripts/release/content.ts")
       .command(
         "fetch <output>",
         "Download and verify a pinned content archive",
         (builder) =>
           builder
+            .usage("npm run content:fetch -- <output>")
             .positional("output", {
               ...requiredString,
               describe: "New content destination directory",
@@ -311,6 +312,7 @@ if (import.meta.main) {
         "Verify and unpack an explicit content archive",
         (builder) =>
           builder
+            .usage("npm run content:stage -- <archive>")
             .positional("archive", {
               ...requiredString,
               describe: "Input ZIP archive",

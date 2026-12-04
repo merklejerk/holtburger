@@ -1080,6 +1080,7 @@ impl MovementSystem {
         &mut self,
         world: &mut WorldState,
         collision: &holtburger_world::CollisionScene,
+        now: Instant,
         input: LocalNavigationInput,
     ) -> Result<Vec<WorldEvent>> {
         let LocalNavigationInput {
@@ -1143,7 +1144,18 @@ impl MovementSystem {
         if pose == committed {
             return Ok(Vec::new());
         }
-        Ok(world.set_local_player_runtime_pose(pose))
+        // When a model-free physical body is attached for idle settling, relocate it through the
+        // scene transaction so cell membership, contact, and residual velocity stay coherent across
+        // indoor/outdoor crossings instead of carrying stale topology into the next idle tick.
+        if world
+            .scene
+            .body(SpatialBodyId::LocalPlayer(world.player.guid))
+            .is_some_and(|body| body.physical.is_some())
+        {
+            Ok(world.relocate_local_player_runtime_body(pose, now))
+        } else {
+            Ok(world.set_local_player_runtime_pose(pose))
+        }
     }
 
     pub(crate) fn take_pending_jump_attempt(&mut self) -> Option<PendingJumpAttempt> {

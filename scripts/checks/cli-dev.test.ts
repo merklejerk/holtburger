@@ -186,3 +186,51 @@ test(
     ]);
   },
 );
+
+test(
+  "Node launchers forward --help directly and stop consuming --release after --",
+  { skip: process.platform === "win32" },
+  (t) => {
+    assert.deepEqual(
+      launch(t, ["--help"], {}, ["tool", "cli-content"]).args.slice(-2),
+      ["--", "--help"],
+    );
+    assert.deepEqual(
+      launch(t, ["--release", "--help"], {}, ["tool", "cli-content"]).args,
+      [
+        "run",
+        "--release",
+        "--manifest-path",
+        join(ROOT, "Cargo.toml"),
+        "-p",
+        "holtburger-tools",
+        "--bin",
+        "cli-content",
+        "--",
+        "--help",
+      ],
+    );
+    assert.deepEqual(launch(t, ["--help"], {}, ["cli"]).args.slice(-2), [
+      "--",
+      "--help",
+    ]);
+    assert.deepEqual(
+      launch(t, ["--", "--release"], {}, ["cli"]).args.slice(0, 2),
+      ["run", "--manifest-path"],
+    );
+    assert.deepEqual(
+      launch(t, ["--", "--release"], {}, ["cli"]).args.slice(-2),
+      ["--", "--release"],
+    );
+    for (const mode of ["client", "explorer"]) {
+      assert.deepEqual(launch(t, ["--help"], {}, [mode]).args.slice(-2), [
+        "--",
+        "--help",
+      ]);
+    }
+    assert.deepEqual(launch(t, ["--help"], {}, ["site"]).args.slice(-2), [
+      "--",
+      "--help",
+    ]);
+  },
+);

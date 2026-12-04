@@ -160,6 +160,8 @@ fn prepared_source() -> (TempDir, Arc<PreparedNavigationSource>) {
                 terrain_samples: vec![0; grid_size * grid_size],
                 cell_diagonals: TerrainCellDiagonals::for_landblock(OWNER),
                 buildings: Vec::new(),
+                explicit_objects: Vec::new(),
+                visual_explicit_points: Vec::new(),
             },
         )
         .unwrap();
@@ -423,4 +425,321 @@ async fn navigation_activation_accepts_outside_point_once_resident_cell_is_loade
         .expect("resident dungeon cell activation must not disconnect on outside coordinates");
     assert!(client.portal.activation.is_none());
     assert_eq!(client.conn.state, ClientState::InWorld);
+}
+
+fn outdoor_source_with_wall(wall_x: Option<f32>) -> (TempDir, Arc<PreparedNavigationSource>) {
+    use holtburger_content::navigation_bundle::NavigationStaticObjectPlacement;
+    use holtburger_content::{ColliderScale, StaticObjectColliderPart};
+
+    let (temp, _hba_source) = source(vec![Sphere {
+        center: Vector3::new(0.0, 0.0, 0.5),
+        radius: 0.5,
+    }]);
+    let mut writer = NavigationArchiveWriter::create(temp.path().join(NAVIGATION_FILE)).unwrap();
+    let grid_size = TERRAIN_GRID_CELLS + 1;
+    let mut explicit_objects = Vec::new();
+    if let Some(wx) = wall_x {
+        let wall_did = 0x0100_9999;
+        let normal = Vector3::new(-1.0, 0.0, 0.0);
+        let bounds = Sphere {
+            center: Vector3::zero(),
+            radius: 5.0,
+        };
+        let wall = CollisionPolygon {
+            vertices: vec![
+                Vector3::new(0.0, -4.0, 0.0),
+                Vector3::new(0.0, 4.0, 0.0),
+                Vector3::new(0.0, 4.0, 4.0),
+                Vector3::new(0.0, -4.0, 4.0),
+            ],
+            normal,
+            d: 0.0,
+        };
+        let shape = Arc::new(CollisionShape::Bsp(BspSolid {
+            bsp: BspNode::Leaf(BspLeaf {
+                index: 0,
+                solid: 0,
+                sphere: Some(bounds),
+                poly_ids: vec![0],
+            }),
+            bounds,
+            box_bounds: CollisionBox::from_points([
+                Vector3::new(-0.1, -4.0, 0.0),
+                Vector3::new(0.1, 4.0, 4.0),
+            ])
+            .unwrap(),
+            polygons: HashMap::from([(0, wall)]),
+        }));
+        writer
+            .add_object_geometry(
+                wall_did,
+                &[StaticObjectColliderPart {
+                    local_placement: placement(),
+                    scale: ColliderScale::uniform(1.0).unwrap(),
+                    shape,
+                }],
+            )
+            .unwrap();
+        explicit_objects.push(NavigationStaticObjectPlacement {
+            source_did: wall_did,
+            source_index: 0,
+            placement: LandblockPlacement {
+                origin: Vector3::new(wx, 24.0, 0.0),
+                orientation: Quaternion::identity(),
+            },
+        });
+    }
+    writer
+        .add_terrain(
+            OWNER,
+            &NavigationTerrain {
+                scene_class: LandblockSceneClass::OutdoorOnly,
+                grid_size,
+                tile_size: holtburger_common::position::METERS_PER_LANDBLOCK
+                    / TERRAIN_GRID_CELLS as f32,
+                heights: vec![0.0; grid_size * grid_size],
+                terrain_samples: vec![0; grid_size * grid_size],
+                cell_diagonals: TerrainCellDiagonals::for_landblock(OWNER),
+                buildings: Vec::new(),
+                explicit_objects,
+                visual_explicit_points: Vec::new(),
+            },
+        )
+        .unwrap();
+    writer.finish().unwrap();
+    let content = prepared_content(temp.path());
+    (temp, content)
+}
+
+async fn prepare_outdoor_local_player(
+    content: Arc<PreparedNavigationSource>,
+    initial: WorldPosition,
+) -> (
+    WorldState,
+    ClientCollisionCoordinator,
+    Arc<crate::SimulationSceneSnapshot>,
+) {
+    let player_guid = Guid(0x5000_0001);
+    let mut world = WorldState::synthetic();
+    world.seed_local_player_entity(player_guid, "Player", initial);
+    world
+        .entities
+        .get_mut(player_guid)
+        .unwrap()
+        .properties
+        .set_did_prop(PropertyDataId::Setup, Guid(SETUP));
+    world
+        .entities
+        .get_mut(player_guid)
+        .unwrap()
+        .physics
+        .reconcile(resolve_effective_entity_physics_state(
+            PhysicsState::GRAVITY,
+        ));
+    let body_id = SpatialBodyId::LocalPlayer(player_guid);
+    let mut coordinator = ClientCollisionCoordinator::with_policy(
+        content.clone(),
+        ClientBodyPolicy::Navigation(Arc::new(NavigationBodySource::new(content))),
+    );
+    coordinator.observe(&mut world);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            coordinator.poll(&mut world, Instant::now());
+            if coordinator.snapshot().revision > 0
+                && world
+                    .scene
+                    .body(body_id)
+                    .is_some_and(|body| body.physical.is_some())
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let snapshot = coordinator.snapshot();
+    (world, coordinator, snapshot)
+}
+
+#[tokio::test]
+async fn local_navigation_player_prepares_no_peer_body_and_drops_to_terrain_when_idle() {
+    use holtburger_world::{ContactState, PhysicalCollisionExclusions};
+
+    let (_temp, content) = outdoor_source_with_wall(None);
+    let initial = WorldPosition::from_outdoor_frame(
+        Guid(OWNER),
+        Vector3::new(24.0, 24.0, 2.0),
+        Quaternion::identity(),
+    );
+    let (mut world, _coordinator, snapshot) = prepare_outdoor_local_player(content, initial).await;
+    let player_id = SpatialBodyId::LocalPlayer(world.player.guid);
+    assert!(
+        world
+            .scene
+            .body(player_id)
+            .unwrap()
+            .physical
+            .as_ref()
+            .unwrap()
+            .collision_filter
+            .excludes(PhysicalCollisionExclusions::ENTITY_RESPONSE)
+    );
+
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let start = Instant::now();
+    let dt = Duration::from_secs_f32(1.0 / 30.0);
+    for step in 1..=90 {
+        simulation::tick(
+            start + dt * step,
+            dt,
+            &mut world,
+            &mut movement,
+            Some(&snapshot),
+        )
+        .unwrap();
+    }
+    let body = world.scene.body(player_id).unwrap();
+    assert!(
+        body.pose.coords.z.abs() < 0.05,
+        "floating TUI player should drop to flat terrain z=0: {:?}",
+        body.pose.coords
+    );
+    assert_eq!(body.contact, ContactState::Grounded);
+    assert!(body.physical.as_ref().unwrap().is_settled());
+}
+
+#[tokio::test]
+async fn local_navigation_player_separates_incrementally_while_yawing_then_grounds() {
+    use holtburger_world::ContactState;
+
+    let (_temp, content) = outdoor_source_with_wall(None);
+    let initial = WorldPosition::from_outdoor_frame(
+        Guid(OWNER),
+        Vector3::new(24.0, 24.0, -0.7),
+        Quaternion::identity(),
+    );
+    let (mut world, _coordinator, snapshot) = prepare_outdoor_local_player(content, initial).await;
+    let player_id = SpatialBodyId::LocalPlayer(world.player.guid);
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let start = Instant::now();
+    let dt = Duration::from_secs_f32(1.0 / 30.0);
+
+    // Queue standalone yaw on the first separation tick; settling must continue uninterrupted.
+    movement.enqueue_drive_intent(
+        crate::client::movement_types::PlayerDriveIntent::RotateFacing { delta_radians: 0.5 },
+        start,
+    );
+    let _ = movement.prepare_tick(start, &mut world);
+    simulation::tick(start + dt, dt, &mut world, &mut movement, Some(&snapshot)).unwrap();
+    let after_first = world.scene.body(player_id).unwrap().pose;
+    assert!(
+        after_first.coords.z > initial.coords.z && after_first.coords.z < -0.1,
+        "first tick should apply one bounded incremental lift: {:?}",
+        after_first.coords
+    );
+    assert_ne!(
+        after_first.rotation, initial.rotation,
+        "standalone yaw must still apply during incremental separation"
+    );
+
+    for step in 2..=60 {
+        simulation::tick(
+            start + dt * step,
+            dt,
+            &mut world,
+            &mut movement,
+            Some(&snapshot),
+        )
+        .unwrap();
+    }
+    let final_body = world.scene.body(player_id).unwrap();
+    assert!(
+        final_body.pose.coords.z.abs() < 0.05,
+        "buried player should lift out and settle on z=0 terrain: {:?}",
+        final_body.pose.coords
+    );
+    assert_eq!(final_body.contact, ContactState::Grounded);
+}
+
+#[tokio::test]
+async fn local_navigation_steering_ghosts_through_static_wall_and_settles_after_stopping() {
+    use holtburger_world::ContactState;
+
+    let (_temp, content) = outdoor_source_with_wall(Some(26.0));
+    let initial = WorldPosition::from_outdoor_frame(
+        Guid(OWNER),
+        Vector3::new(24.0, 24.0, 2.0),
+        Quaternion::identity(),
+    );
+    let (mut world, _coordinator, snapshot) = prepare_outdoor_local_player(content, initial).await;
+    let player_id = SpatialBodyId::LocalPlayer(world.player.guid);
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let start = Instant::now();
+    let dt = Duration::from_secs_f32(1.0 / 30.0);
+
+    // 1. Idle ticks start gravity drop.
+    for step in 1..=3 {
+        simulation::tick(
+            start + dt * step,
+            dt,
+            &mut world,
+            &mut movement,
+            Some(&snapshot),
+        )
+        .unwrap();
+    }
+    let mid_drop_z = world.scene.body(player_id).unwrap().pose.coords.z;
+    assert!(
+        mid_drop_z < initial.coords.z,
+        "idle ticks should start dropping"
+    );
+
+    // 2. Active navigation immediately interrupts settling and ghosts straight through x=26 wall.
+    for step in 4..=18 {
+        let now = start + dt * step;
+        let events = movement
+            .advance_navigation(
+                &mut world,
+                &snapshot.scene,
+                now,
+                crate::client::movement::LocalNavigationInput {
+                    interval: dt,
+                    facing_rotation: None,
+                    authored_offset: Some(holtburger_common::RigidTransform {
+                        translation: Vector3::new(0.3, 0.0, 0.0),
+                        rotation: Quaternion::identity(),
+                    }),
+                    sticky_target: None,
+                },
+            )
+            .unwrap();
+        assert!(!events.is_empty());
+    }
+    let past_wall = world.scene.body(player_id).unwrap().pose;
+    assert!(
+        past_wall.coords.x > 27.0,
+        "TUI navigation must phase through x=26 wall: {:?}",
+        past_wall.coords
+    );
+
+    // 3. Once navigation stops, idle ticks settle the player down onto z=0 terrain on the far side.
+    for step in 19..=90 {
+        simulation::tick(
+            start + dt * step,
+            dt,
+            &mut world,
+            &mut movement,
+            Some(&snapshot),
+        )
+        .unwrap();
+    }
+    let settled = world.scene.body(player_id).unwrap();
+    assert!(settled.pose.coords.x > 27.0);
+    assert!(
+        settled.pose.coords.z.abs() < 0.05,
+        "player should settle to ground after passing through wall: {:?}",
+        settled.pose.coords
+    );
+    assert_eq!(settled.contact, ContactState::Grounded);
 }

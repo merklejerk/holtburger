@@ -108,7 +108,7 @@ fn manual_release_and_pulse_expiry_retire_gap_progress_before_authored_motion() 
         };
         for _ in 0..4 {
             movement
-                .advance_navigation(&mut world, &scene, input())
+                .advance_navigation(&mut world, &scene, now, input())
                 .unwrap();
         }
         assert_eq!(world.local_player_runtime_pose(), Some(start));
@@ -118,7 +118,7 @@ fn manual_release_and_pulse_expiry_retire_gap_progress_before_authored_motion() 
         let _prepared = movement.prepare_tick(now + duration, &mut world);
         assert!(!movement.has_active_manual_drive());
         movement
-            .advance_navigation(&mut world, &scene, input())
+            .advance_navigation(&mut world, &scene, now, input())
             .unwrap();
         assert_eq!(
             world.local_player_runtime_pose(),
@@ -227,7 +227,7 @@ fn terminal_movement_boundaries_retire_gap_progress_before_authored_motion() {
         // Accumulate hidden x=8 progress while canonical placement stays in the first room.
         for _ in 0..4 {
             movement
-                .advance_navigation(&mut world, &scene, input())
+                .advance_navigation(&mut world, &scene, now, input())
                 .unwrap();
         }
         assert_eq!(world.local_player_runtime_pose(), Some(start));
@@ -248,7 +248,7 @@ fn terminal_movement_boundaries_retire_gap_progress_before_authored_motion() {
             }
         }
         movement
-            .advance_navigation(&mut world, &scene, input())
+            .advance_navigation(&mut world, &scene, now, input())
             .unwrap();
         assert_eq!(
             world.local_player_runtime_pose(),
@@ -418,6 +418,7 @@ fn server_directed_local_travel_reaches_destination_height_without_fabricating_c
             .advance_navigation(
                 &mut world,
                 &scene,
+                Instant::now(),
                 LocalNavigationInput {
                     interval: dt,
                     facing_rotation: None,
@@ -957,6 +958,7 @@ fn indoor_move_to_position_toward_subfloor_portal_completes_on_floor_plane() {
             .advance_navigation(
                 &mut world,
                 &collision,
+                Instant::now(),
                 LocalNavigationInput {
                     interval: dt,
                     facing_rotation: None,

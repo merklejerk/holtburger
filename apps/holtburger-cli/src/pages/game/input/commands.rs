@@ -271,7 +271,7 @@ impl GameState {
     fn log_command_help_overview(&mut self) {
         self.chat.log(
             ChatMessageTags::system(),
-            "Available commands: /?, /help, /version, /quit, /exit, /clear, /combat, /lie, /sit, /kneel, /stand, /scoot, /ls, /lifestone, /arena, /mp, /pkl, /hq, /swear, /unswear, /permit, /unpermit, /corpse, /corpses, /consent, /die, /rip, /logopolis, /script, /scripts, /run, /unrun, /t, /tell, /r, /reply, /g, /guild, /p, /party, /create-party, /invite, /promote, /leave, /uninvite, /options, /option, /fillcomps"
+            "Available commands: /?, /help, /version, /loc, /quit, /exit, /clear, /combat, /lie, /sit, /kneel, /stand, /scoot, /ls, /lifestone, /arena, /mp, /pkl, /hq, /swear, /unswear, /permit, /unpermit, /corpse, /corpses, /consent, /die, /rip, /logopolis, /script, /scripts, /run, /unrun, /t, /tell, /r, /reply, /g, /guild, /p, /party, /create-party, /invite, /promote, /leave, /uninvite, /options, /option, /fillcomps"
                 .to_string(),
         );
         self.chat.log(
@@ -344,6 +344,10 @@ impl GameState {
             "version" => vec![
                 "Usage: /version".to_string(),
                 "Show the current build version and commit hash for this client.".to_string(),
+            ],
+            "loc" => vec![
+                "Usage: /loc".to_string(),
+                "Show your current AC cell, position, and orientation in chat.".to_string(),
             ],
             "tell" | "t" => vec![
                 "Usage: /tell <NAME>, <MSG> (or /tell <NAME> <MSG> for single-word names)"
@@ -772,6 +776,21 @@ impl GameState {
             return result.with_redraw(true);
         }
 
+        if super::location::is_location_command(submitted_command) {
+            match self.data.runtime_player_position() {
+                Some(position) => self.chat.log(
+                    ChatMessageTags::system(),
+                    super::location::format_player_location(position),
+                ),
+                None => self.chat.log(
+                    ChatMessageTags::warning(),
+                    "Player location is unavailable.".to_string(),
+                ),
+            }
+            result.merge(self.finish_input_command_submission(submitted_command));
+            return result.with_redraw(true);
+        }
+
         if command.trim() == "/logopolis" {
             result.merge(self.finish_input_command_submission(submitted_command));
             result.actions.push(
@@ -1150,8 +1169,10 @@ mod tests {
     use crate::pages::game::GameState;
     use crate::types::{AppAction, AppUiAction, ContextView, FocusedPane};
     use crossterm::event::KeyModifiers;
-    use holtburger_common::CharacterOption;
-    use holtburger_common::{CharacterOptions1, CharacterOptions2, Guid};
+    use holtburger_common::{
+        CharacterOption, CharacterOptions1, CharacterOptions2, Guid, Quaternion, Vector3,
+        position::WorldPosition,
+    };
     use holtburger_core::PlayerCharacterOptions;
 
     #[test]
@@ -2370,5 +2391,65 @@ mod tests {
             state.chat_input.input_history.last().map(String::as_str),
             Some("/wave hello")
         );
+    }
+
+    #[test]
+    fn loc_command_prints_player_pose_locally_without_sending_talk() {
+        for submitted in ["@loc", "/loc", "@LOC", "/LOC"] {
+            let mut state = GameState::new(Guid(0x5000_0001), "Player".into(), "World".into());
+            state.data.player_pos = Some(WorldPosition {
+                landblock_id: Guid(0xda55_0123),
+                coords: Vector3::new(1.234_567_9, -2.0, 3.0),
+                rotation: Quaternion {
+                    w: 0.123_456_78,
+                    x: -0.000_001,
+                    y: 0.5,
+                    z: -0.5,
+                },
+            });
+
+            let result = state.handle_prefixed_command(submitted);
+
+            assert!(result.commands.is_empty());
+            assert!(result.redraw_requested());
+            assert!(state.chat.messages.iter().any(|message| {
+                message.text
+                    == "Player(AC) cell=0xda550123 pos=(1.235, -2, 3) quat(wxyz)=(0.1235, 0, 0.5, -0.5)"
+            }));
+        }
+    }
+
+    #[test]
+    fn loc_command_warns_when_player_location_is_unavailable() {
+        let mut state = GameState::new(Guid(0x5000_0001), "Player".into(), "World".into());
+
+        let result = state.handle_prefixed_command("@loc");
+
+        assert!(result.commands.is_empty());
+        assert!(
+            state
+                .chat
+                .messages
+                .iter()
+                .any(|message| message.text == "Player location is unavailable.")
+        );
+    }
+
+    #[test]
+    fn loc_variants_with_extra_args_or_suffix_still_forward_to_server() {
+        for (submitted, expected_talk) in [
+            ("@location", "@location"),
+            ("@loc extra", "@loc extra"),
+            ("/loc extra", "@loc extra"),
+        ] {
+            let mut state = GameState::new(Guid(0x5000_0001), "Player".into(), "World".into());
+
+            let result = state.handle_prefixed_command(submitted);
+
+            assert!(matches!(
+                result.commands.as_slice(),
+                [ClientCommand::Talk(text)] if text == expected_talk
+            ));
+        }
     }
 }

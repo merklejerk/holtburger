@@ -275,12 +275,13 @@ export async function fetchExplorerContent(
 
 if (import.meta.main) {
   await runCli(
-    commandLine("npm run content:<command> --")
+    commandLine("node scripts/release/content.ts")
       .command(
         "fetch <output>",
         "Download and verify a pinned content archive",
         (builder) =>
           builder
+            .usage("npm run content:fetch -- <output>")
             .positional("output", {
               ...requiredString,
               describe: "New content destination directory",
@@ -311,6 +312,7 @@ if (import.meta.main) {
         "Verify and unpack an explicit content archive",
         (builder) =>
           builder
+            .usage("npm run content:stage -- <archive>")
             .positional("archive", {
               ...requiredString,
               describe: "Input ZIP archive",

@@ -175,20 +175,27 @@ export function bumpVersion(version: string, root: string): void {
 
 if (import.meta.main) {
   await runCli(
-    commandLine("npm run version:<command> --")
-      .command("check", "Check suite versions and release channel", {}, () => {
-        const current = checkVersions(ROOT);
-        validateChannelVersion(readChannel(ROOT), current, "release");
-        console.log(current);
-      })
+    commandLine("node scripts/release/version.ts")
+      .command(
+        "check",
+        "Check suite versions and release channel",
+        (builder) => builder.usage("npm run version:check --"),
+        () => {
+          const current = checkVersions(ROOT);
+          validateChannelVersion(readChannel(ROOT), current, "release");
+          console.log(current);
+        },
+      )
       .command(
         "bump <version>",
         "Update suite versions and lockfiles",
         (builder) =>
-          builder.positional("version", {
-            ...requiredString,
-            describe: "Next suite SemVer",
-          }),
+          builder
+            .usage("npm run version:bump -- <version>")
+            .positional("version", {
+              ...requiredString,
+              describe: "Next suite SemVer",
+            }),
         (args) => {
           validateReleaseIncrement(checkVersions(ROOT), args.version);
           bumpVersion(args.version, ROOT);

@@ -156,8 +156,8 @@ Run developer tasks from the repository root:
 
 Prefix these names with `npm run`. Use `npm run` alone to list commands.
 Pass arguments after `--`; orchestration CLIs support `--help` before doing work.
-The launch wrapper forwards app arguments; use an additional `--` to forward an
-app's own `--help`, for example `npm run tool:dat-tool -- -- --help`.
+The launch wrapper forwards app arguments (including `--help`) unchanged, for
+example `npm run tool:dat-tool -- --help`.
 Rust tool wrappers accept `--release` for optimized builds.
 Launchers preserve terminal input, exit status and explicitly configured environment values.
 Release commands produce distributions; `dev:*:release` launches optimized development builds.

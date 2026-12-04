@@ -424,21 +424,17 @@ fn prepare_owner(
         }
         let mut static_objects = Vec::new();
         for object in &cell.static_objects {
-            let has_collision = match object_parts_cache.entry(object.source_did) {
-                Entry::Occupied(entry) => !entry.get().is_empty(),
-                Entry::Vacant(entry) => {
-                    let parts = resolve_object(object.source_did).with_context(|| {
-                        format!(
-                            "resolve indoor static object 0x{:08X} in cell 0x{:08X}",
-                            object.source_did, cell.env_cell_id
-                        )
-                    })?;
-                    let non_empty = !parts.is_empty();
-                    entry.insert(parts);
-                    non_empty
-                }
-            };
-            if has_collision {
+            if resolve_cached_object_solidity(
+                object_parts_cache,
+                object.source_did,
+                &mut resolve_object,
+            )
+            .with_context(|| {
+                format!(
+                    "resolve indoor static object 0x{:08X} in cell 0x{:08X}",
+                    object.source_did, cell.env_cell_id
+                )
+            })? {
                 static_objects.push(NavigationStaticObjectPlacement {
                     source_did: object.source_did,
                     source_index: object.source_index,

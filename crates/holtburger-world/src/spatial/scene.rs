@@ -1649,13 +1649,7 @@ impl SpatialScene {
             Err(error)
                 if error
                     .downcast_ref::<super::CollisionQueryError>()
-                    .is_some_and(|err| {
-                        matches!(
-                            err,
-                            super::CollisionQueryError::UnavailableOwner { .. }
-                                | super::CollisionQueryError::UnknownMotionCell { .. }
-                        )
-                    }) =>
+                    .is_some_and(super::CollisionQueryError::is_missing_coverage) =>
             {
                 return Ok(super::IncrementalStaticSeparationOutcome::Stalled);
             }

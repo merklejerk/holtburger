@@ -264,25 +264,14 @@ pub(crate) fn resolve_generated_scenery_from_source(
         .scene_info
         .as_ref()
         .context("RegionDesc has no scene payload required for generated scenery")?;
-    let occupied_points = landblock
+    let explicit_points = landblock
         .explicit_objects
         .iter()
-        .map(|object| object.placement.origin)
-        .chain(
-            landblock
-                .buildings
-                .iter()
-                .map(|building| building.placement.origin),
-        )
-        .map(|origin| (origin.x, origin.y))
-        .collect::<Vec<_>>();
-    let occupied_building_cells = landblock
+        .map(|object| (object.placement.origin.x, object.placement.origin.y));
+    let building_points = landblock
         .buildings
         .iter()
-        .map(|building| {
-            cell_for_local_position(building.placement.origin.x, building.placement.origin.y)
-        })
-        .collect::<HashSet<_>>();
+        .map(|building| (building.placement.origin.x, building.placement.origin.y));
     let terrain = SceneryTerrainView {
         grid_size: landblock.terrain.grid_size,
         tile_size: landblock.terrain.tile_size,
@@ -297,8 +286,8 @@ pub(crate) fn resolve_generated_scenery_from_source(
     resolve_generated_scenery_core(
         landblock.landblock_id,
         &terrain,
-        occupied_points,
-        &occupied_building_cells,
+        explicit_points,
+        building_points,
         &mut lookup,
     )
 }
@@ -306,10 +295,16 @@ pub(crate) fn resolve_generated_scenery_from_source(
 pub(crate) fn resolve_generated_scenery_core(
     landblock_id: u32,
     terrain: &SceneryTerrainView<'_>,
-    mut occupied_points: Vec<(f32, f32)>,
-    occupied_building_cells: &HashSet<(usize, usize)>,
+    explicit_points: impl IntoIterator<Item = (f32, f32)>,
+    building_points: impl IntoIterator<Item = (f32, f32)>,
     lookup: &mut impl SceneryLookup,
 ) -> Result<GeneratedSceneryAsset> {
+    let mut occupied_points: Vec<(f32, f32)> = explicit_points.into_iter().collect();
+    let mut occupied_building_cells = HashSet::new();
+    for (x, y) in building_points {
+        occupied_points.push((x, y));
+        occupied_building_cells.insert(cell_for_local_position(x, y));
+    }
     let mut objects = Vec::new();
     let block_x = (landblock_id >> 24) * 8;
     let block_y = ((landblock_id >> 16) & 0xff) * 8;
@@ -436,7 +431,7 @@ struct TerrainSample {
     normal: Vector3,
 }
 
-pub(crate) fn cell_for_local_position(x: f32, y: f32) -> (usize, usize) {
+fn cell_for_local_position(x: f32, y: f32) -> (usize, usize) {
     (
         (x / GENERATED_SCENERY_CELL_SIZE).floor().clamp(0.0, 7.0) as usize,
         (y / GENERATED_SCENERY_CELL_SIZE).floor().clamp(0.0, 7.0) as usize,

@@ -7,7 +7,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
@@ -19,9 +19,7 @@ use crate::{
     LandblockSceneClass, OutdoorBuildingTransit, PlacedCollider, SceneryTemplateParams,
     StaticColliderPlacement, StaticObjectColliderPart, TerrainCollisionGrid,
     TerrainCollisionSurface, append_static_object_parts,
-    generated_scenery::{
-        SceneryLookup, SceneryTerrainView, cell_for_local_position, resolve_generated_scenery_core,
-    },
+    generated_scenery::{SceneryLookup, SceneryTerrainView, resolve_generated_scenery_core},
     navigation_bundle::{
         NavigationArchive, NavigationCell, NavigationRoomGeometry, NavigationSceneryCatalog,
         NavigationTerrain,
@@ -145,26 +143,15 @@ impl NavigationSceneSource {
             }
 
             if let Some(catalog) = self.scenery_catalog()? {
-                let occupied_points =
-                    terrain
-                        .explicit_objects
-                        .iter()
-                        .map(|object| (object.placement.origin.x, object.placement.origin.y))
-                        .chain(terrain.visual_explicit_points.iter().map(|&[x, y]| (x, y)))
-                        .chain(terrain.buildings.iter().map(|building| {
-                            (building.placement.origin.x, building.placement.origin.y)
-                        }))
-                        .collect::<Vec<_>>();
-                let occupied_building_cells = terrain
+                let explicit_points = terrain
+                    .explicit_objects
+                    .iter()
+                    .map(|object| (object.placement.origin.x, object.placement.origin.y))
+                    .chain(terrain.visual_explicit_points.iter().map(|&[x, y]| (x, y)));
+                let building_points = terrain
                     .buildings
                     .iter()
-                    .map(|building| {
-                        cell_for_local_position(
-                            building.placement.origin.x,
-                            building.placement.origin.y,
-                        )
-                    })
-                    .collect::<HashSet<_>>();
+                    .map(|building| (building.placement.origin.x, building.placement.origin.y));
                 let view = SceneryTerrainView {
                     grid_size: terrain.grid_size,
                     tile_size: terrain.tile_size,
@@ -178,8 +165,8 @@ impl NavigationSceneSource {
                 let generated = resolve_generated_scenery_core(
                     owner,
                     &view,
-                    occupied_points,
-                    &occupied_building_cells,
+                    explicit_points,
+                    building_points,
                     &mut lookup,
                 )?;
                 for (source_index, object) in generated.objects.iter().enumerate() {

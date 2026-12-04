@@ -268,14 +268,6 @@ pub enum IncrementalStaticSeparationOutcome {
     Stalled,
 }
 
-fn is_missing_coverage_error(error: &CollisionQueryError) -> bool {
-    matches!(
-        error,
-        CollisionQueryError::UnavailableOwner { .. }
-            | CollisionQueryError::UnknownMotionCell { .. }
-    )
-}
-
 /// Applies at most one bounded, static-only separation step (terrain lift or hard sweep) without
 /// atomic rollback. Peer entities are ignored so callers with `ENTITY_RESPONSE` excluded settle
 /// smoothly out of static penetration over successive ticks.
@@ -308,7 +300,7 @@ pub(crate) fn step_incremental_static_separation(
             placement: &working.contact.membership,
         }) {
             Ok(delta) => delta,
-            Err(error) if is_missing_coverage_error(&error) => {
+            Err(error) if error.is_missing_coverage() => {
                 return Ok(IncrementalStaticSeparationOutcome::Stalled);
             }
             Err(error) => return Err(error.into()),
@@ -317,32 +309,29 @@ pub(crate) fn step_incremental_static_separation(
             && height_delta > CONTACT_EPSILON
         {
             let lift = height_delta.min(max_travel);
-            let spheres = translated_spheres(working.mobile.spheres, Vector3::new(0.0, 0.0, lift))?;
-            let transit = |sphere: GroundedSphere| -> Result<Option<SpatialMembership>> {
-                match collision.transit_cell(crate::spatial::CellTransitRequest {
-                    anchor,
-                    previous_cell: working.contact.membership.committed_cell(),
-                    center: sphere.center,
-                    radius: sphere.radius,
-                }) {
-                    Ok(membership) => Ok(Some(membership)),
-                    Err(error) if is_missing_coverage_error(&error) => Ok(None),
-                    Err(error) => Err(error.into()),
-                }
-            };
-            let Some(mut membership) = transit(spheres.primary())? else {
-                return Ok(IncrementalStaticSeparationOutcome::Stalled);
-            };
-            if let Some(upper) = spheres.upper_constraint() {
-                let Some(upper_membership) = transit(upper)? else {
+            let mut lifted = candidate.pose;
+            lifted.coords = working.root + Vector3::new(0.0, 0.0, lift);
+            let definition = candidate
+                .physical
+                .as_ref()
+                .context("grounded separation body lost physical definition")?
+                .definition;
+            let membership = match crate::spatial::physical_body::resolve_physical_body_placement(
+                collision,
+                lifted,
+                definition,
+                working.contact.membership.committed_cell(),
+            ) {
+                Ok(membership) => membership,
+                Err(error) if error.is_missing_coverage() => {
                     return Ok(IncrementalStaticSeparationOutcome::Stalled);
-                };
-                membership = membership.merge_reached(upper_membership);
-            }
-            let mut pose = candidate.pose;
-            pose.coords = working.root + Vector3::new(0.0, 0.0, lift);
-            let pose =
-                crate::spatial::physical_body::place_body_pose(pose, membership.committed_cell())?;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let pose = crate::spatial::physical_body::place_body_pose(
+                lifted,
+                membership.committed_cell(),
+            )?;
             return Ok(IncrementalStaticSeparationOutcome::Advanced { pose, membership });
         }
     }
@@ -361,7 +350,7 @@ pub(crate) fn step_incremental_static_separation(
         Err(error)
             if error
                 .downcast_ref::<CollisionQueryError>()
-                .is_some_and(is_missing_coverage_error) =>
+                .is_some_and(CollisionQueryError::is_missing_coverage) =>
         {
             return Ok(IncrementalStaticSeparationOutcome::Stalled);
         }
@@ -389,7 +378,7 @@ pub(crate) fn step_incremental_static_separation(
                 step,
             ) {
                 Ok(swept) => swept,
-                Err(error) if is_missing_coverage_error(&error) => {
+                Err(error) if error.is_missing_coverage() => {
                     return Ok(IncrementalStaticSeparationOutcome::Stalled);
                 }
                 Err(error) => return Err(error.into()),

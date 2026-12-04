@@ -13,13 +13,16 @@ use holtburger_content::navigation_bundle::{
     BOOTSTRAP_FILE, NAVIGATION_FILE, NavigationArchive, NavigationArchiveWriter,
     NavigationBlockKind, NavigationBuilding, NavigationBuildingPortal, NavigationCell,
     NavigationPortalConnection, NavigationPortalGeometry, NavigationRoomGeometry,
-    NavigationStaticObjectPlacement, NavigationTerrain,
+    NavigationSceneryCatalog, NavigationScenerySource, NavigationStaticObjectPlacement,
+    NavigationTerrain,
 };
 use holtburger_content::{
-    ContentDecodeCache, ContentRepository, LandblockAsset, LandblockAssetAssembler,
-    LandblockCellStructureRef, LandblockInteriorSystemAssembler, LandblockInteriorSystemAsset,
-    LandblockPortalEndpoint, LandblockRoomShellAssembler, ResolvedContent, StaticColliderPlacement,
-    StaticObjectColliderPart, resolve_static_object_collision_parts,
+    ActiveRegionData, ContentDecodeCache, ContentRepository, LandblockAsset,
+    LandblockAssetAssembler, LandblockCellStructureRef, LandblockInteriorSystemAssembler,
+    LandblockInteriorSystemAsset, LandblockObjectSourceFamily, LandblockPortalEndpoint,
+    LandblockRoomShellAssembler, LandblockSceneClass, ResolvedContent, SceneryBoundary,
+    SceneryTemplateParams, StaticColliderPlacement, StaticObjectColliderPart,
+    extract_scenery_boundary, resolve_static_object_collision_parts,
 };
 use holtburger_dat::{
     EOR_CELL_NAMESPACE, EOR_PORTAL_NAMESPACE, HbaStreamWriter, ResourceKey,
@@ -57,7 +60,10 @@ struct NavigationStats {
     cells: u64,
     room_structures: u64,
     static_object_shapes: u64,
-    static_object_placements: u64,
+    indoor_static_placements: u64,
+    outdoor_explicit_placements: u64,
+    outdoor_building_shells: u64,
+    scenery_scenes: usize,
 }
 
 /// Prepared facts for one owner, ready for streaming cells and merging shared structures.
@@ -91,12 +97,15 @@ pub fn generate(source: &Path, output: &Path) -> Result<()> {
     write_zip(&content_dir, &staging.path().join("cli-content.zip"))?;
     fs::rename(staging.path(), output).context("publish complete generated output")?;
     log::info!(
-        "Generated CLI content: {} owners, {} cells, {} shared room structures, {} shared object shapes ({} indoor placements)",
+        "Generated CLI content: {} owners, {} cells, {} shared room structures, {} shared object shapes ({} indoor, {} outdoor explicit, {} building shells, {} scenery scenes)",
         stats.owners,
         stats.cells,
         stats.room_structures,
         stats.static_object_shapes,
-        stats.static_object_placements
+        stats.indoor_static_placements,
+        stats.outdoor_explicit_placements,
+        stats.outdoor_building_shells,
+        stats.scenery_scenes
     );
     Ok(())
 }
@@ -146,14 +155,17 @@ pub fn install(source: &Path, output: &Path, selection: ContentSelection) -> Res
     }
     match nav_stats {
         Some(stats) => log::info!(
-            "Installed CLI content ({}) into {}: {} owners, {} cells, {} shared room structures, {} shared object shapes ({} indoor placements)",
+            "Installed CLI content ({}) into {}: {} owners, {} cells, {} shared room structures, {} shared object shapes ({} indoor, {} outdoor explicit, {} building shells, {} scenery scenes)",
             staged_files.join(", "),
             output.display(),
             stats.owners,
             stats.cells,
             stats.room_structures,
             stats.static_object_shapes,
-            stats.static_object_placements
+            stats.indoor_static_placements,
+            stats.outdoor_explicit_placements,
+            stats.outdoor_building_shells,
+            stats.scenery_scenes
         ),
         None => log::info!(
             "Installed CLI content ({}) into {}",
@@ -215,7 +227,13 @@ fn build_navigation(
     // Cache resolved parts by source DID (including empty vectors for visual-only props).
     let mut object_parts_cache: BTreeMap<u32, Vec<StaticObjectColliderPart>> = BTreeMap::new();
     let mut cell_count = 0;
-    let mut static_object_placements = 0;
+    let mut indoor_static_placements = 0;
+    let mut outdoor_explicit_placements = 0;
+    let mut outdoor_building_shells = 0;
+    let scenery_catalog =
+        prepare_scenery_catalog(content, &cache, &region, &mut object_parts_cache)?;
+    let scenery_scenes = scenery_catalog.scenes.len();
+    writer.add_scenery_catalog(&scenery_catalog)?;
     for (index, owner) in owners.iter().copied().enumerate() {
         let landblock = LandblockAssetAssembler
             .assemble(content, &cache, &region, owner)?
@@ -230,7 +248,7 @@ fn build_navigation(
             |source_did| resolve_static_object_collision_parts(content, &cache, source_did),
         )?;
         if !prepared.cells.is_empty() {
-            static_object_placements += prepared
+            indoor_static_placements += prepared
                 .cells
                 .iter()
                 .map(|cell| cell.static_objects.len() as u64)
@@ -249,7 +267,16 @@ fn build_navigation(
                 }
             }
         }
-        writer.add_terrain(owner, &prepare_terrain(&landblock))?;
+        let terrain = prepare_terrain(&landblock, &mut object_parts_cache, |source_did| {
+            resolve_static_object_collision_parts(content, &cache, source_did)
+        })?;
+        outdoor_explicit_placements += terrain.explicit_objects.len() as u64;
+        outdoor_building_shells += terrain
+            .buildings
+            .iter()
+            .filter(|building| building.source_did.is_some())
+            .count() as u64;
+        writer.add_terrain(owner, &terrain)?;
         if (index + 1) % 1000 == 0 {
             log::info!(
                 "prepared {} / {} owners, {} cells",
@@ -276,7 +303,10 @@ fn build_navigation(
         cells: cell_count,
         room_structures,
         static_object_shapes,
-        static_object_placements,
+        indoor_static_placements,
+        outdoor_explicit_placements,
+        outdoor_building_shells,
+        scenery_scenes,
     })
 }
 
@@ -430,30 +460,192 @@ fn prepare_owner(
     Ok(prepared)
 }
 
-fn prepare_terrain(landblock: &LandblockAsset) -> NavigationTerrain {
-    NavigationTerrain {
+fn resolve_cached_object_solidity(
+    object_parts_cache: &mut BTreeMap<u32, Vec<StaticObjectColliderPart>>,
+    source_did: u32,
+    resolve_object: &mut impl FnMut(u32) -> Result<Vec<StaticObjectColliderPart>>,
+) -> Result<bool> {
+    match object_parts_cache.entry(source_did) {
+        Entry::Occupied(entry) => Ok(!entry.get().is_empty()),
+        Entry::Vacant(entry) => {
+            let parts = resolve_object(source_did)?;
+            let non_empty = !parts.is_empty();
+            entry.insert(parts);
+            Ok(non_empty)
+        }
+    }
+}
+
+fn prepare_scenery_catalog(
+    content: &ContentRepository,
+    cache: &ContentDecodeCache,
+    region: &ActiveRegionData,
+    object_parts_cache: &mut BTreeMap<u32, Vec<StaticObjectColliderPart>>,
+) -> Result<NavigationSceneryCatalog> {
+    let terrain_info = region
+        .descriptor
+        .terrain_info
+        .as_ref()
+        .context("RegionDesc has no terrain payload required for generated scenery")?;
+    let scene_info = region
+        .descriptor
+        .scene_info
+        .as_ref()
+        .context("RegionDesc has no scene payload required for generated scenery")?;
+    let terrain_scene_types = terrain_info
+        .terrain_types
+        .iter()
+        .map(|tt| tt.scene_types.clone())
+        .collect::<Vec<_>>();
+    let scene_types = scene_info
+        .scene_types
+        .iter()
+        .map(|st| st.scenes.clone())
+        .collect::<Vec<_>>();
+
+    let mut scenes = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    for scene_list in &scene_types {
+        for &scene_id in scene_list {
+            if scenes.contains_key(&scene_id) {
+                continue;
+            }
+            let scene = cache
+                .scene(content, scene_id)
+                .with_context(|| format!("decode Scene 0x{scene_id:08X} for scenery catalog"))?;
+            let templates = scene
+                .object_templates
+                .iter()
+                .map(SceneryTemplateParams::from)
+                .collect::<Vec<_>>();
+            for template in &templates {
+                if template.is_weenie
+                    || matches!(
+                        LandblockObjectSourceFamily::from_did(template.object_id),
+                        LandblockObjectSourceFamily::Other(_)
+                    )
+                    || sources.contains_key(&template.object_id)
+                {
+                    continue;
+                }
+                let boundary = extract_scenery_boundary(content, cache, template.object_id)
+                    .with_context(|| {
+                        format!(
+                            "extract scenery boundary for DID 0x{:08X}",
+                            template.object_id
+                        )
+                    })?;
+                let has_collision = if matches!(boundary, SceneryBoundary::Missing) {
+                    false
+                } else {
+                    resolve_cached_object_solidity(
+                        object_parts_cache,
+                        template.object_id,
+                        &mut |did| resolve_static_object_collision_parts(content, cache, did),
+                    )
+                    .with_context(|| {
+                        format!(
+                            "resolve generated scenery object 0x{:08X}",
+                            template.object_id
+                        )
+                    })?
+                };
+                sources.insert(
+                    template.object_id,
+                    NavigationScenerySource {
+                        boundary,
+                        has_collision,
+                    },
+                );
+            }
+            scenes.insert(scene_id, templates);
+        }
+    }
+
+    Ok(NavigationSceneryCatalog {
+        terrain_scene_types,
+        scene_types,
+        scenes,
+        sources,
+    })
+}
+
+fn prepare_terrain(
+    landblock: &LandblockAsset,
+    object_parts_cache: &mut BTreeMap<u32, Vec<StaticObjectColliderPart>>,
+    mut resolve_object: impl FnMut(u32) -> Result<Vec<StaticObjectColliderPart>>,
+) -> Result<NavigationTerrain> {
+    let is_outdoor = landblock.scene_class != LandblockSceneClass::DungeonOnly;
+    let mut buildings = Vec::with_capacity(landblock.buildings.len());
+    for building in &landblock.buildings {
+        let source_did = if is_outdoor
+            && resolve_cached_object_solidity(
+                object_parts_cache,
+                building.source_did,
+                &mut resolve_object,
+            )
+            .with_context(|| {
+                format!(
+                    "resolve outdoor building 0x{:08X} in owner 0x{:08X}",
+                    building.source_did, landblock.landblock_id
+                )
+            })? {
+            Some(building.source_did)
+        } else {
+            None
+        };
+        buildings.push(NavigationBuilding {
+            source_did,
+            source_index: building.source_index,
+            placement: building.placement,
+            portals: building
+                .portals
+                .iter()
+                .map(|portal| NavigationBuildingPortal {
+                    other_cell_id: portal.other_cell_id,
+                    other_portal_id: portal.other_portal_id,
+                })
+                .collect(),
+        });
+    }
+
+    let mut explicit_objects = Vec::new();
+    let mut visual_explicit_points = Vec::new();
+    if is_outdoor {
+        for object in &landblock.explicit_objects {
+            if resolve_cached_object_solidity(
+                object_parts_cache,
+                object.source_did,
+                &mut resolve_object,
+            )
+            .with_context(|| {
+                format!(
+                    "resolve outdoor explicit object 0x{:08X} in owner 0x{:08X}",
+                    object.source_did, landblock.landblock_id
+                )
+            })? {
+                explicit_objects.push(NavigationStaticObjectPlacement {
+                    source_did: object.source_did,
+                    source_index: object.source_index,
+                    placement: object.placement,
+                });
+            } else {
+                visual_explicit_points.push([object.placement.origin.x, object.placement.origin.y]);
+            }
+        }
+    }
+
+    Ok(NavigationTerrain {
         scene_class: landblock.scene_class,
         grid_size: landblock.terrain.grid_size,
         tile_size: landblock.terrain.tile_size,
         heights: landblock.terrain.heights.clone(),
         terrain_samples: landblock.terrain.terrain_samples.clone(),
         cell_diagonals: landblock.terrain.cell_diagonals.clone(),
-        buildings: landblock
-            .buildings
-            .iter()
-            .map(|building| NavigationBuilding {
-                placement: building.placement,
-                portals: building
-                    .portals
-                    .iter()
-                    .map(|portal| NavigationBuildingPortal {
-                        other_cell_id: portal.other_cell_id,
-                        other_portal_id: portal.other_portal_id,
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
+        buildings,
+        explicit_objects,
+        visual_explicit_points,
+    })
 }
 
 fn write_zip(content: &Path, output: &Path) -> Result<()> {
@@ -475,20 +667,24 @@ pub fn inspect(content: &Path) -> Result<()> {
     holtburger_content::installation::require_directory(content)?;
     ContentRepository::from_hba_path(content.join(BOOTSTRAP_FILE))?;
     let archive = NavigationArchive::open(content.join(NAVIGATION_FILE))?;
-    let mut owners = 0;
+    let mut terrain_superblocks = 0;
     let mut cell_blocks = 0;
     let mut shared_blocks = 0;
     let mut shared_object_blocks = 0;
+    let mut dictionary_blocks = 0;
+    let mut scenery_catalog_blocks = 0;
     for key in archive.keys() {
         match key.kind {
-            NavigationBlockKind::Terrain => owners += 1,
+            NavigationBlockKind::Terrain => terrain_superblocks += 1,
             NavigationBlockKind::Cells => cell_blocks += 1,
             NavigationBlockKind::SharedGeometry => shared_blocks += 1,
             NavigationBlockKind::SharedObjectGeometry => shared_object_blocks += 1,
+            NavigationBlockKind::CompressionDictionary => dictionary_blocks += 1,
+            NavigationBlockKind::SceneryCatalog => scenery_catalog_blocks += 1,
         }
     }
     log::info!(
-        "CLI content: {owners} terrain owners, {cell_blocks} cell blocks, {shared_blocks} shared room geometry blocks, {shared_object_blocks} shared object geometry blocks"
+        "CLI content: {terrain_superblocks} terrain superblocks, {cell_blocks} cell blocks, {shared_blocks} shared room geometry blocks, {shared_object_blocks} shared object geometry blocks, {dictionary_blocks} dictionaries, {scenery_catalog_blocks} scenery catalogs"
     );
     Ok(())
 }

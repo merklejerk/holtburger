@@ -181,5 +181,26 @@ impl NavigationBodySource {
     }
 }
 
+impl crate::client::collision::ClientBodySource for NavigationBodySource {
+    fn prepare_body(
+        &self,
+        facts: crate::client::collision::ClientEntityBodyFacts,
+    ) -> Result<DynamicPhysicalBodyDefinition> {
+        NavigationBodySource::prepare_body(
+            self,
+            NavigationBodyFacts {
+                guid: facts.guid,
+                instance_sequence: facts.instance_sequence,
+                setup_did: Some(facts.setup_did),
+                physics: facts.physics,
+                object_scale: facts.object_scale,
+                is_contact_character: facts.is_contact_character,
+                friction: facts.friction,
+                elasticity: facts.elasticity,
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests;

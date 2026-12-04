@@ -128,7 +128,7 @@ pub struct LandblockRestriction {
 }
 
 /// Authored placement in Asheron's Call landblock-local coordinates.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LandblockPlacement {
     /// Local translation.
     pub origin: Vector3,
@@ -157,7 +157,7 @@ pub enum LandblockObjectSourceFamily {
 }
 
 impl LandblockObjectSourceFamily {
-    pub(crate) fn from_did(did: u32) -> Self {
+    pub fn from_did(did: u32) -> Self {
         match (did >> 24) as u8 {
             0x01 => Self::GfxObj,
             0x02 => Self::SetupModel,

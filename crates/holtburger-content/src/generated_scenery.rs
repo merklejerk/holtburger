@@ -4,11 +4,15 @@ use anyhow::{Context, Result};
 use holtburger_common::math::{Quaternion, Vector3};
 use holtburger_dat::EOR_PORTAL_NAMESPACE;
 use holtburger_dat::file_type::{GfxObj, RegionDesc, SceneObjectTemplate, SetupModel};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::ContentRepository;
 use crate::source_reader::ContentSourceReader;
-use crate::{LandblockAsset, LandblockObjectSourceFamily, LandblockPlacement, LandblockTerrain};
+use crate::{
+    LandblockAsset, LandblockObjectSourceFamily, LandblockPlacement, TerrainCellDiagonals,
+};
 
 const GENERATED_SCENERY_CELL_SIZE: f32 = 24.0;
 const GENERATED_SCENERY_BLOCK_SIZE: f32 = 192.0;
@@ -80,13 +84,187 @@ impl GeneratedSceneryAssetAssembler {
     }
 }
 
+/// Pre-extracted template fields consumed by generated-scenery placement.
+///
+/// Retaining `is_weenie` preserves authored template ordinals used by retail's RNG hashes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneryTemplateParams {
+    /// Authored `GfxObj` or `SetupModel` DID to instantiate.
+    pub object_id: u32,
+    /// Template base placement (origin + orientation).
+    pub base_frame: LandblockPlacement,
+    /// Placement acceptance threshold in `[0, 1]`.
+    pub frequency: f32,
+    /// Random X displacement extent within the cell.
+    pub displace_x: f32,
+    /// Random Y displacement extent within the cell.
+    pub displace_y: f32,
+    /// Minimum uniform placement scale.
+    pub min_scale: f32,
+    /// Maximum uniform placement scale.
+    pub max_scale: f32,
+    /// Maximum random yaw rotation in degrees when `align` is false.
+    pub max_rotation_degrees: f32,
+    /// Minimum accepted terrain normal Z component.
+    pub min_slope: f32,
+    /// Maximum accepted terrain normal Z component.
+    pub max_slope: f32,
+    /// Whether retail aligns heading downhill along the terrain normal.
+    pub align: bool,
+    /// Whether this template represents a server-spawned weenie (skipped during static generation).
+    pub is_weenie: bool,
+}
+
+impl From<&SceneObjectTemplate> for SceneryTemplateParams {
+    fn from(template: &SceneObjectTemplate) -> Self {
+        Self {
+            object_id: template.object_id,
+            base_frame: LandblockPlacement {
+                origin: template.base_frame.origin,
+                orientation: template.base_frame.orientation,
+            },
+            frequency: template.frequency,
+            displace_x: template.displace_x,
+            displace_y: template.displace_y,
+            min_scale: template.min_scale,
+            max_scale: template.max_scale,
+            max_rotation_degrees: template.max_rotation_degrees,
+            min_slope: template.min_slope,
+            max_slope: template.max_slope,
+            align: template.align != 0,
+            is_weenie: template.weenie_object_id != 0,
+        }
+    }
+}
+
+/// One local bounding sphere used by retail's generated-scenery landblock boundary test.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SceneryBoundarySphere {
+    /// Sphere center in the object's local frame.
+    pub center: Vector3,
+    /// Sphere radius in metres.
+    pub radius: f32,
+}
+
+/// Pre-extracted retail landblock-boundary acceptance rule for one scenery source DID.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SceneryBoundary {
+    /// Source DID or one of its setup parts is missing from portal content; always rejected.
+    Missing,
+    /// Only the unscaled placement origin must lie within `[0, 192)`.
+    PointOnly,
+    /// One bounding sphere (`GfxObj` physics BSP root or `SetupModel` sorting sphere).
+    Sphere(SceneryBoundarySphere),
+    /// All cylinder spheres of a non-BSP `SetupModel` must lie inside the landblock.
+    CylSpheres(Vec<SceneryBoundarySphere>),
+}
+
+impl SceneryBoundary {
+    /// Evaluates retail's `obj_within_block` predicate against `frame`.
+    pub fn within_landblock(&self, frame: &LandblockPlacement) -> bool {
+        match self {
+            Self::Missing => false,
+            Self::PointOnly => point_inside_landblock(frame.origin.x, frame.origin.y),
+            Self::Sphere(sphere) => {
+                placed_circle_within_landblock(frame, sphere.center, sphere.radius)
+            }
+            Self::CylSpheres(spheres) => spheres
+                .iter()
+                .all(|sphere| placed_circle_within_landblock(frame, sphere.center, sphere.radius)),
+        }
+    }
+}
+
+/// Extracts the exact retail landblock-boundary predicate for one scenery object DID.
+pub fn extract_scenery_boundary(
+    content: &ContentRepository,
+    decode_cache: &crate::ContentDecodeCache,
+    source_did: u32,
+) -> Result<SceneryBoundary> {
+    let mut reader = ContentSourceReader::with_decode_cache(content, decode_cache);
+    extract_scenery_boundary_from_reader(
+        &mut reader,
+        source_did,
+        LandblockObjectSourceFamily::from_did(source_did),
+    )
+}
+
+/// Borrowed terrain grid facts consumed by generated-scenery resolution.
+pub(crate) struct SceneryTerrainView<'a> {
+    pub grid_size: usize,
+    pub tile_size: f32,
+    pub heights: &'a [f32],
+    pub terrain_samples: &'a [u16],
+    pub cell_diagonals: &'a TerrainCellDiagonals,
+}
+
+/// Storage-independent scene and boundary provider shared by full HBA and HNAV scenery resolution.
+pub(crate) trait SceneryLookup {
+    fn scene_ids_for_sample(&self, terrain_type: usize, scenery_type: usize) -> Option<&[u32]>;
+    fn scene_templates(&mut self, scene_id: u32) -> Result<Cow<'_, [SceneryTemplateParams]>>;
+    fn source_within_landblock(
+        &mut self,
+        source_did: u32,
+        source_family: LandblockObjectSourceFamily,
+        frame: &LandblockPlacement,
+    ) -> Result<bool>;
+}
+
+struct SourceReaderSceneryLookup<'a, 'b> {
+    reader: &'a mut ContentSourceReader<'b>,
+    region: &'a RegionDesc,
+}
+
+impl SceneryLookup for SourceReaderSceneryLookup<'_, '_> {
+    fn scene_ids_for_sample(&self, terrain_type: usize, scenery_type: usize) -> Option<&[u32]> {
+        let terrain_info = self.region.terrain_info.as_ref()?;
+        let scene_info = self.region.scene_info.as_ref()?;
+        let scene_info_index = terrain_info
+            .terrain_types
+            .get(terrain_type)
+            .and_then(|tt| tt.scene_types.get(scenery_type))
+            .copied()?;
+        let scene_type = scene_info.scene_types.get(scene_info_index as usize)?;
+        Some(&scene_type.scenes)
+    }
+
+    fn scene_templates(&mut self, scene_id: u32) -> Result<Cow<'_, [SceneryTemplateParams]>> {
+        let scene = self.reader.scene(scene_id)?;
+        Ok(Cow::Owned(
+            scene
+                .object_templates
+                .iter()
+                .map(SceneryTemplateParams::from)
+                .collect(),
+        ))
+    }
+
+    fn source_within_landblock(
+        &mut self,
+        source_did: u32,
+        source_family: LandblockObjectSourceFamily,
+        frame: &LandblockPlacement,
+    ) -> Result<bool> {
+        let boundary =
+            extract_scenery_boundary_from_reader(self.reader, source_did, source_family)?;
+        Ok(boundary.within_landblock(frame))
+    }
+}
+
 pub(crate) fn resolve_generated_scenery_from_source(
     source_reader: &mut ContentSourceReader<'_>,
     landblock: &LandblockAsset,
     region: &RegionDesc,
 ) -> Result<GeneratedSceneryAsset> {
-    let mut objects = Vec::new();
-    let mut occupied_points = landblock
+    region
+        .terrain_info
+        .as_ref()
+        .context("RegionDesc has no terrain payload required for generated scenery")?;
+    region
+        .scene_info
+        .as_ref()
+        .context("RegionDesc has no scene payload required for generated scenery")?;
+    let occupied_points = landblock
         .explicit_objects
         .iter()
         .map(|object| object.placement.origin)
@@ -105,40 +283,51 @@ pub(crate) fn resolve_generated_scenery_from_source(
             cell_for_local_position(building.placement.origin.x, building.placement.origin.y)
         })
         .collect::<HashSet<_>>();
-    let landblock_id = landblock.landblock_id;
+    let terrain = SceneryTerrainView {
+        grid_size: landblock.terrain.grid_size,
+        tile_size: landblock.terrain.tile_size,
+        heights: &landblock.terrain.heights,
+        terrain_samples: &landblock.terrain.terrain_samples,
+        cell_diagonals: &landblock.terrain.cell_diagonals,
+    };
+    let mut lookup = SourceReaderSceneryLookup {
+        reader: source_reader,
+        region,
+    };
+    resolve_generated_scenery_core(
+        landblock.landblock_id,
+        &terrain,
+        occupied_points,
+        &occupied_building_cells,
+        &mut lookup,
+    )
+}
+
+pub(crate) fn resolve_generated_scenery_core(
+    landblock_id: u32,
+    terrain: &SceneryTerrainView<'_>,
+    mut occupied_points: Vec<(f32, f32)>,
+    occupied_building_cells: &HashSet<(usize, usize)>,
+    lookup: &mut impl SceneryLookup,
+) -> Result<GeneratedSceneryAsset> {
+    let mut objects = Vec::new();
     let block_x = (landblock_id >> 24) * 8;
     let block_y = ((landblock_id >> 16) & 0xff) * 8;
-    let terrain_info = region
-        .terrain_info
-        .as_ref()
-        .context("RegionDesc has no terrain payload required for generated scenery")?;
-    let scene_info = region
-        .scene_info
-        .as_ref()
-        .context("RegionDesc has no scene payload required for generated scenery")?;
 
     // Retail enumerates CellLandblock samples in x-major DAT order. The foundation stores
     // canonical row-major samples, so preserve retail ordering explicitly while indexing the
     // canonical grid.
-    for terrain_index in 0..landblock.terrain.terrain_samples.len() {
-        let cell_x = terrain_index / landblock.terrain.grid_size;
-        let cell_y = terrain_index % landblock.terrain.grid_size;
-        let canonical_index = cell_y * landblock.terrain.grid_size + cell_x;
-        let terrain = landblock.terrain.terrain_samples[canonical_index];
-        let terrain_type = usize::from((terrain >> 2) & 0x1f);
-        let scenery_type = usize::from(terrain >> 11);
-        let Some(scene_info_index) = terrain_info
-            .terrain_types
-            .get(terrain_type)
-            .and_then(|terrain_type| terrain_type.scene_types.get(scenery_type))
-            .copied()
-        else {
+    for terrain_index in 0..terrain.terrain_samples.len() {
+        let cell_x = terrain_index / terrain.grid_size;
+        let cell_y = terrain_index % terrain.grid_size;
+        let canonical_index = cell_y * terrain.grid_size + cell_x;
+        let sample = terrain.terrain_samples[canonical_index];
+        let terrain_type = usize::from((sample >> 2) & 0x1f);
+        let scenery_type = usize::from(sample >> 11);
+        let Some(scenes) = lookup.scene_ids_for_sample(terrain_type, scenery_type) else {
             continue;
         };
-        let Some(scene_type) = scene_info.scene_types.get(scene_info_index as usize) else {
-            continue;
-        };
-        if scene_type.scenes.is_empty() {
+        if scenes.is_empty() {
             continue;
         }
 
@@ -146,11 +335,11 @@ pub(crate) fn resolve_generated_scenery_from_source(
         let cell_y = cell_y as u32;
         let global_cell_x = block_x + cell_x;
         let global_cell_y = block_y + cell_y;
-        let scene_id = select_generated_scene_id(&scene_type.scenes, global_cell_x, global_cell_y);
-        let scene = source_reader.scene(scene_id)?;
+        let scene_id = select_generated_scene_id(scenes, global_cell_x, global_cell_y);
+        let templates = lookup.scene_templates(scene_id)?.into_owned();
 
-        for (template_index, template) in scene.object_templates.iter().enumerate() {
-            if template.weenie_object_id != 0 {
+        for (template_index, template) in templates.iter().enumerate() {
+            if template.is_weenie {
                 continue;
             }
             if generated_template_noise(global_cell_x, global_cell_y, template_index as u32)
@@ -172,7 +361,7 @@ pub(crate) fn resolve_generated_scenery_from_source(
             {
                 continue;
             }
-            if generated_scenery_on_road(&landblock.terrain, local_x, local_y) {
+            if generated_scenery_on_road(terrain, local_x, local_y) {
                 continue;
             }
             if occupied_building_cells.contains(&cell_for_local_position(local_x, local_y)) {
@@ -184,7 +373,7 @@ pub(crate) fn resolve_generated_scenery_from_source(
                 continue;
             }
 
-            let terrain_sample = sample_landblock_terrain(&landblock.terrain, local_x, local_y)?;
+            let terrain_sample = sample_landblock_terrain(terrain, local_x, local_y)?;
             if !generated_template_matches_slope(template, terrain_sample.normal.z) {
                 continue;
             }
@@ -203,12 +392,7 @@ pub(crate) fn resolve_generated_scenery_from_source(
                 template_index as u32,
                 terrain_sample,
             );
-            if !generated_source_within_landblock(
-                source_reader,
-                template.object_id,
-                source_family,
-                &frame,
-            )? {
+            if !lookup.source_within_landblock(template.object_id, source_family, &frame)? {
                 continue;
             }
 
@@ -252,7 +436,7 @@ struct TerrainSample {
     normal: Vector3,
 }
 
-fn cell_for_local_position(x: f32, y: f32) -> (usize, usize) {
+pub(crate) fn cell_for_local_position(x: f32, y: f32) -> (usize, usize) {
     (
         (x / GENERATED_SCENERY_CELL_SIZE).floor().clamp(0.0, 7.0) as usize,
         (y / GENERATED_SCENERY_CELL_SIZE).floor().clamp(0.0, 7.0) as usize,
@@ -289,7 +473,7 @@ fn generated_template_noise(global_cell_x: u32, global_cell_y: u32, template_ind
 }
 
 fn displace_generated_template(
-    template: &SceneObjectTemplate,
+    template: &SceneryTemplateParams,
     global_cell_x: u32,
     global_cell_y: u32,
     template_index: u32,
@@ -334,7 +518,7 @@ fn displace_generated_template(
 }
 
 fn scale_generated_template(
-    template: &SceneObjectTemplate,
+    template: &SceneryTemplateParams,
     global_cell_x: u32,
     global_cell_y: u32,
     template_index: u32,
@@ -353,13 +537,13 @@ fn scale_generated_template(
 }
 
 fn build_generated_template_frame(
-    template: &SceneObjectTemplate,
+    template: &SceneryTemplateParams,
     global_cell_x: u32,
     global_cell_y: u32,
     template_index: u32,
     terrain_sample: TerrainSample,
 ) -> LandblockPlacement {
-    let orientation = if template.align != 0 {
+    let orientation = if template.align {
         let downhill = Vector3::new(-terrain_sample.normal.x, -terrain_sample.normal.y, 0.0);
         // Retail heading extraction returns zero for a near-zero XY vector, including flat
         // ground.
@@ -401,82 +585,74 @@ fn set_generated_heading(base: Quaternion, degrees: f32) -> Quaternion {
     }
 }
 
-fn generated_source_within_landblock(
+fn extract_scenery_boundary_from_reader(
     source_reader: &mut ContentSourceReader<'_>,
     source_did: u32,
     source_family: LandblockObjectSourceFamily,
-    frame: &LandblockPlacement,
-) -> Result<bool> {
+) -> Result<SceneryBoundary> {
     if !source_reader.resource_exists(EOR_PORTAL_NAMESPACE, source_did) {
-        return Ok(false);
+        return Ok(SceneryBoundary::Missing);
     }
 
     match source_family {
         LandblockObjectSourceFamily::SetupModel => {
             let setup_model = source_reader.setup_model(source_did)?;
-            setup_model_within_landblock(source_reader, &setup_model, frame)
+            let mut any_part_has_physics = false;
+            for part_id in &setup_model.parts {
+                if !source_reader.resource_exists(EOR_PORTAL_NAMESPACE, *part_id) {
+                    return Ok(SceneryBoundary::Missing);
+                }
+                let part = source_reader.gfx_obj(*part_id)?;
+                any_part_has_physics |= part.physics_bsp.is_some();
+            }
+            Ok(extract_setup_model_boundary(
+                &setup_model,
+                any_part_has_physics,
+            ))
         }
         LandblockObjectSourceFamily::GfxObj => {
             let gfx_obj = source_reader.gfx_obj(source_did)?;
-            gfx_obj_within_landblock(&gfx_obj, frame)
+            extract_gfx_obj_boundary(&gfx_obj)
         }
-        LandblockObjectSourceFamily::Other(_) => Ok(false),
+        LandblockObjectSourceFamily::Other(_) => Ok(SceneryBoundary::Missing),
     }
 }
 
-fn setup_model_within_landblock(
-    source_reader: &mut ContentSourceReader<'_>,
-    setup_model: &SetupModel,
-    frame: &LandblockPlacement,
-) -> Result<bool> {
-    let mut any_part_has_physics = false;
-    for part_id in &setup_model.parts {
-        if !source_reader.resource_exists(EOR_PORTAL_NAMESPACE, *part_id) {
-            return Ok(false);
-        }
-        let part = source_reader.gfx_obj(*part_id)?;
-        any_part_has_physics |= part.physics_bsp.is_some();
-    }
-
-    Ok(setup_model_boundary_within_landblock(
-        setup_model,
-        any_part_has_physics,
-        frame,
-    ))
-}
-
-fn setup_model_boundary_within_landblock(
+fn extract_setup_model_boundary(
     setup_model: &SetupModel,
     any_part_has_physics: bool,
-    frame: &LandblockPlacement,
-) -> bool {
+) -> SceneryBoundary {
     if any_part_has_physics {
-        return placed_circle_within_landblock(
-            frame,
-            setup_model.sorting_sphere.center,
-            setup_model.sorting_sphere.radius,
-        );
+        return SceneryBoundary::Sphere(SceneryBoundarySphere {
+            center: setup_model.sorting_sphere.center,
+            radius: setup_model.sorting_sphere.radius,
+        });
     }
 
     if !setup_model.cyl_spheres.is_empty() {
-        return setup_model
-            .cyl_spheres
-            .iter()
-            .all(|sphere| placed_circle_within_landblock(frame, sphere.origin, sphere.radius));
-    }
-
-    if !setup_model.spheres.is_empty() {
-        return placed_circle_within_landblock(
-            frame,
-            setup_model.sorting_sphere.center,
-            setup_model.sorting_sphere.radius,
+        return SceneryBoundary::CylSpheres(
+            setup_model
+                .cyl_spheres
+                .iter()
+                .map(|sphere| SceneryBoundarySphere {
+                    center: sphere.origin,
+                    radius: sphere.radius,
+                })
+                .collect(),
         );
     }
 
-    point_inside_landblock(frame.origin.x, frame.origin.y)
+    if !setup_model.spheres.is_empty() {
+        return SceneryBoundary::Sphere(SceneryBoundarySphere {
+            center: setup_model.sorting_sphere.center,
+            radius: setup_model.sorting_sphere.radius,
+        });
+    }
+
+    SceneryBoundary::PointOnly
 }
 
-fn gfx_obj_within_landblock(gfx_obj: &GfxObj, frame: &LandblockPlacement) -> Result<bool> {
+fn extract_gfx_obj_boundary(gfx_obj: &GfxObj) -> Result<SceneryBoundary> {
     if let Some(physics_bsp) = &gfx_obj.physics_bsp {
         let sphere = physics_bsp.sphere().with_context(|| {
             format!(
@@ -484,16 +660,29 @@ fn gfx_obj_within_landblock(gfx_obj: &GfxObj, frame: &LandblockPlacement) -> Res
                 gfx_obj.id
             )
         })?;
-        Ok(placed_circle_within_landblock(
-            frame,
-            sphere.center,
-            sphere.radius,
-        ))
+        Ok(SceneryBoundary::Sphere(SceneryBoundarySphere {
+            center: sphere.center,
+            radius: sphere.radius,
+        }))
     } else {
         // Retail's synthetic simple setup has no sphere/cylinder arrays in this branch, so
         // obj_within_block tests the unscaled object origin. The drawing BSP sphere is irrelevant.
-        Ok(point_inside_landblock(frame.origin.x, frame.origin.y))
+        Ok(SceneryBoundary::PointOnly)
     }
+}
+
+#[cfg(test)]
+fn setup_model_boundary_within_landblock(
+    setup_model: &SetupModel,
+    any_part_has_physics: bool,
+    frame: &LandblockPlacement,
+) -> bool {
+    extract_setup_model_boundary(setup_model, any_part_has_physics).within_landblock(frame)
+}
+
+#[cfg(test)]
+fn gfx_obj_within_landblock(gfx_obj: &GfxObj, frame: &LandblockPlacement) -> Result<bool> {
+    Ok(extract_gfx_obj_boundary(gfx_obj)?.within_landblock(frame))
 }
 
 fn placed_circle_within_landblock(
@@ -534,7 +723,7 @@ fn generated_template_random(
     ) * GENERATED_SCENERY_RANDOM_UNIT
 }
 
-fn generated_scenery_on_road(terrain: &LandblockTerrain, x: f32, y: f32) -> bool {
+fn generated_scenery_on_road(terrain: &SceneryTerrainView<'_>, x: f32, y: f32) -> bool {
     let cell_x = (x / GENERATED_SCENERY_CELL_SIZE).floor() as i32;
     let cell_y = (y / GENERATED_SCENERY_CELL_SIZE).floor() as i32;
     let road_width = 5.0;
@@ -572,14 +761,18 @@ fn generated_scenery_on_road(terrain: &LandblockTerrain, x: f32, y: f32) -> bool
     }
 }
 
-fn get_road(terrain: &LandblockTerrain, x: i32, y: i32) -> u16 {
+fn get_road(terrain: &SceneryTerrainView<'_>, x: i32, y: i32) -> u16 {
     if !(0..9).contains(&x) || !(0..9).contains(&y) {
         return 0;
     }
     terrain.terrain_samples[y as usize * terrain.grid_size + x as usize] & 0x03
 }
 
-fn sample_landblock_terrain(terrain: &LandblockTerrain, x: f32, y: f32) -> Result<TerrainSample> {
+fn sample_landblock_terrain(
+    terrain: &SceneryTerrainView<'_>,
+    x: f32,
+    y: f32,
+) -> Result<TerrainSample> {
     // Candidates have already passed the half-open landblock bounds check. Use the
     // foundation's authored vertices, not the water-adjusted collision surface.
     let cell_x = (x / terrain.tile_size).floor() as usize;
@@ -625,13 +818,14 @@ fn sample_landblock_terrain(terrain: &LandblockTerrain, x: f32, y: f32) -> Resul
     })
 }
 
-fn generated_template_matches_slope(template: &SceneObjectTemplate, normal_z: f32) -> bool {
+fn generated_template_matches_slope(template: &SceneryTemplateParams, normal_z: f32) -> bool {
     normal_z >= template.min_slope && normal_z <= template.max_slope
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LandblockTerrain;
     use holtburger_common::Sphere;
     use holtburger_common::properties::GfxObjFlags;
     use holtburger_dat::file_type::setup_model::CylSphere;
@@ -754,7 +948,7 @@ mod tests {
             };
             for (x, y, height, normal) in cases {
                 let sample = sample_landblock_terrain(
-                    &terrain,
+                    &terrain_view(&terrain),
                     (column as f32 + x) * terrain.tile_size,
                     (row as f32 + y) * terrain.tile_size,
                 )
@@ -769,12 +963,12 @@ mod tests {
     fn triangle_normal_drives_slope_acceptance_and_flat_alignment() {
         let (terrain, column, row) = test_terrain(true);
         let mut template = test_template();
-        template.align = 1;
+        template.align = true;
         template.min_slope = 0.99;
         template.base_frame.origin.z = 123.0;
         let sample = |x, y| {
             sample_landblock_terrain(
-                &terrain,
+                &terrain_view(&terrain),
                 (column as f32 + x) * terrain.tile_size,
                 (row as f32 + y) * terrain.tile_size,
             )
@@ -800,7 +994,7 @@ mod tests {
     #[test]
     fn aligned_scenery_faces_downhill_in_authored_axes() {
         let mut template = test_template();
-        template.align = 1;
+        template.align = true;
         for downhill in [
             Vector3::new(1.0, 0.0, 0.0),
             Vector3::new(0.0, -1.0, 0.0),
@@ -828,7 +1022,7 @@ mod tests {
         let (mut terrain, column, row) = test_terrain(true);
         terrain.terrain_samples.fill(0x10 << 2);
         let sample = sample_landblock_terrain(
-            &terrain,
+            &terrain_view(&terrain),
             (column as f32 + 0.25) * terrain.tile_size,
             (row as f32 + 0.75) * terrain.tile_size,
         )
@@ -933,10 +1127,20 @@ mod tests {
         );
     }
 
-    fn test_template() -> SceneObjectTemplate {
-        SceneObjectTemplate {
+    fn terrain_view(terrain: &LandblockTerrain) -> SceneryTerrainView<'_> {
+        SceneryTerrainView {
+            grid_size: terrain.grid_size,
+            tile_size: terrain.tile_size,
+            heights: &terrain.heights,
+            terrain_samples: &terrain.terrain_samples,
+            cell_diagonals: &terrain.cell_diagonals,
+        }
+    }
+
+    fn test_template() -> SceneryTemplateParams {
+        SceneryTemplateParams {
             object_id: 0x01000001,
-            base_frame: holtburger_dat::file_type::scene::SceneFrame {
+            base_frame: LandblockPlacement {
                 origin: Vector3::zero(),
                 orientation: Quaternion::identity(),
             },
@@ -948,9 +1152,8 @@ mod tests {
             max_rotation_degrees: 360.0,
             min_slope: 0.0,
             max_slope: 1.0,
-            align: 0,
-            orient: 0,
-            weenie_object_id: 0,
+            align: false,
+            is_weenie: false,
         }
     }
 

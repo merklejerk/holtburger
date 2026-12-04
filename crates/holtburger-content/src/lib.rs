@@ -47,7 +47,8 @@ pub use contracts::{
 pub use decode_cache::ContentDecodeCache;
 pub use generated_scenery::{
     GeneratedSceneryAsset, GeneratedSceneryAssetAssembler, GeneratedSceneryIdentity,
-    GeneratedSceneryObject,
+    GeneratedSceneryObject, SceneryBoundary, SceneryBoundarySphere, SceneryTemplateParams,
+    extract_scenery_boundary,
 };
 pub use interior::{
     LandblockBuildingPortalRef, LandblockCellStructureRef, LandblockEnvCell,
@@ -86,9 +87,9 @@ pub use object_collision::{
     ColliderScale, CollisionBall, CollisionBox, CollisionCylinder, CollisionPolygon,
     CollisionShape, LandblockColliderAssembler, LandblockColliders, LandblockCollisionAsset,
     LandblockRoomShellAssembler, OutdoorBuildingTransit, PlacedCollider, PlacedCollisionShape,
-    StaticColliderPlacement, StaticObjectColliderPart, compose_landblock_placement,
-    resolve_gfx_obj_collision_shape, resolve_setup_volume_collision_shapes,
-    resolve_static_object_collision_parts,
+    StaticColliderPlacement, StaticObjectColliderPart, append_static_object_parts,
+    compose_landblock_placement, resolve_gfx_obj_collision_shape,
+    resolve_setup_volume_collision_shapes, resolve_static_object_collision_parts,
 };
 pub use repository::{
     ContentRepository, ContentSelectionError, MotionReferenceData, ResolvedContent,

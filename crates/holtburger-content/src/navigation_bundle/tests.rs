@@ -24,14 +24,15 @@ fn fixture(payload: &[u8], entries: &[WireEntry]) -> NamedTempFile {
     .unwrap();
     assert_eq!(file.as_file_mut().stream_position().unwrap(), HEADER_BYTES);
     file.write_all(payload).unwrap();
+    let mut raw_directory = Cursor::new(Vec::new());
     for entry in entries {
-        let before = file.as_file_mut().stream_position().unwrap();
-        entry.write(file.as_file_mut()).unwrap();
-        assert_eq!(
-            file.as_file_mut().stream_position().unwrap() - before,
-            DIRECTORY_ENTRY_BYTES
-        );
+        let before = raw_directory.position();
+        entry.write(&mut raw_directory).unwrap();
+        assert_eq!(raw_directory.position() - before, DIRECTORY_ENTRY_BYTES);
     }
+    let compressed_directory =
+        zstd::encode_all(Cursor::new(raw_directory.into_inner()), 3).unwrap();
+    file.write_all(&compressed_directory).unwrap();
     file
 }
 
@@ -259,4 +260,80 @@ fn compressed_length_mismatch_is_checked_on_read() {
             Err(NavigationArchiveError::DecodedLength(CELLS))
         ));
     }
+}
+
+#[test]
+fn dictionary_compressed_blocks_roundtrip_and_are_deterministic() {
+    let dir = TempDir::new().unwrap();
+    let mut raw_files = Vec::new();
+    for name in ["first.hnav", "second.hnav"] {
+        let path = dir.path().join(name);
+        let mut writer = NavigationArchiveWriter::create(&path).unwrap();
+        for idx in 0..80u32 {
+            let key = NavigationBlockKey {
+                kind: NavigationBlockKind::Cells,
+                id: 0x0100_ffff + (idx << 16),
+            };
+            let payload = format!(
+                "cell-header selector={idx:04x} visible=[0100,0101,0102,0103] plane=(0,0,1,0) portal=outside idx={idx}"
+            )
+            .repeat(6);
+            writer.add_block(key, payload.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        raw_files.push(std::fs::read(&path).unwrap());
+        let archive = NavigationArchive::open(&path).unwrap();
+        assert!(
+            archive
+                .dictionaries
+                .contains_key(&NavigationBlockKind::Cells)
+        );
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|e| e.encoding == Encoding::ZstdDict)
+        );
+        for idx in 0..80u32 {
+            let key = NavigationBlockKey {
+                kind: NavigationBlockKind::Cells,
+                id: 0x0100_ffff + (idx << 16),
+            };
+            let expected = format!(
+                "cell-header selector={idx:04x} visible=[0100,0101,0102,0103] plane=(0,0,1,0) portal=outside idx={idx}"
+            )
+            .repeat(6);
+            assert_eq!(
+                archive.read_block(key).unwrap().unwrap(),
+                expected.as_bytes()
+            );
+        }
+    }
+    assert_eq!(raw_files[0], raw_files[1]);
+}
+
+#[test]
+fn zstd_dict_block_without_matching_dictionary_is_rejected_on_open() {
+    let payload = b"not-even-read";
+    let entry = WireEntry {
+        encoding: 2,
+        ..raw_entry(CELLS, payload.len() as u32)
+    };
+    let file = fixture(payload, &[entry]);
+    assert!(matches!(
+        NavigationArchive::open(file.path()),
+        Err(NavigationArchiveError::MissingDictionary(CELLS))
+    ));
+}
+
+#[test]
+fn terrain_superblock_ids_group_adjacent_4x4_landblocks() {
+    assert_eq!(terrain_superblock_id(0x0000_ffff), 0x0000);
+    assert_eq!(terrain_superblock_id(0x0303_ffff), 0x0000);
+    assert_eq!(terrain_superblock_id(0x0400_ffff), 0x0100);
+    assert_eq!(terrain_superblock_id(0x0004_ffff), 0x0001);
+    assert_eq!(
+        terrain_superblock_id(0x8609_ffff),
+        ((0x86 / 4) << 8) | (0x09 / 4)
+    );
 }

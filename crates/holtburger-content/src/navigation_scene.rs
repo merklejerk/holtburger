@@ -1,11 +1,13 @@
-//! Prepared navigation scenes (terrain, room shells, instanced indoor static objects, and cell
-//! containment), projected into the existing collision/containment products.
+//! Prepared navigation scenes (terrain, outdoor static objects/buildings/scenery, room shells,
+//! instanced indoor static objects, and cell containment), projected into the existing
+//! collision/containment products.
 //!
 //! This layer owns archive decoding and shared geometry residency, never movement policy. The
 //! simulation coordinator continues to own scene scheduling and active landblock retention.
 
 use std::{
-    collections::BTreeMap,
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -13,11 +15,16 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     CellCollisionPortal, CellCollisionPortalTarget, CellVisibility, CellVolume, ColliderScale,
-    LandblockColliders, LandblockCollisionAsset, LandblockSceneClass, OutdoorBuildingTransit,
-    PlacedCollider, StaticColliderPlacement, StaticObjectColliderPart, TerrainCollisionGrid,
-    TerrainCollisionSurface, compose_landblock_placement,
+    LandblockColliders, LandblockCollisionAsset, LandblockObjectSourceFamily, LandblockPlacement,
+    LandblockSceneClass, OutdoorBuildingTransit, PlacedCollider, SceneryTemplateParams,
+    StaticColliderPlacement, StaticObjectColliderPart, TerrainCollisionGrid,
+    TerrainCollisionSurface, append_static_object_parts,
+    generated_scenery::{
+        SceneryLookup, SceneryTerrainView, cell_for_local_position, resolve_generated_scenery_core,
+    },
     navigation_bundle::{
-        NavigationArchive, NavigationCell, NavigationRoomGeometry, NavigationTerrain,
+        NavigationArchive, NavigationCell, NavigationRoomGeometry, NavigationSceneryCatalog,
+        NavigationTerrain,
     },
     normalize_landblock_id,
 };
@@ -25,13 +32,53 @@ use crate::{
 type EnvironmentGeometry = BTreeMap<u32, NavigationRoomGeometry>;
 type ObjectGeometry = Arc<[StaticObjectColliderPart]>;
 
+struct CatalogSceneryLookup<'a> {
+    catalog: &'a NavigationSceneryCatalog,
+}
+
+impl SceneryLookup for CatalogSceneryLookup<'_> {
+    fn scene_ids_for_sample(&self, terrain_type: usize, scenery_type: usize) -> Option<&[u32]> {
+        let scene_info_index = self
+            .catalog
+            .terrain_scene_types
+            .get(terrain_type)
+            .and_then(|indices| indices.get(scenery_type))
+            .copied()?;
+        self.catalog
+            .scene_types
+            .get(scene_info_index as usize)
+            .map(Vec::as_slice)
+    }
+
+    fn scene_templates(&mut self, scene_id: u32) -> Result<Cow<'_, [SceneryTemplateParams]>> {
+        let templates = self.catalog.scenes.get(&scene_id).with_context(|| {
+            format!("navigation scenery catalog is missing Scene 0x{scene_id:08X}")
+        })?;
+        Ok(Cow::Borrowed(templates.as_slice()))
+    }
+
+    fn source_within_landblock(
+        &mut self,
+        source_did: u32,
+        _source_family: LandblockObjectSourceFamily,
+        frame: &LandblockPlacement,
+    ) -> Result<bool> {
+        let source = self.catalog.sources.get(&source_did).with_context(|| {
+            format!("navigation scenery catalog is missing boundary for DID 0x{source_did:08X}")
+        })?;
+        Ok(source.boundary.within_landblock(frame))
+    }
+}
+
 /// Thread-safe prepared navigation source, with immutable shapes shared across cell instances.
 pub struct NavigationSceneSource {
     archive: NavigationArchive,
     /// Source Environment identities bound this cache; the full corpus has 769 small chunks.
     environments: Mutex<BTreeMap<u32, Arc<EnvironmentGeometry>>>,
-    /// Source `GfxObj`/`SetupModel` identities for solid indoor static objects (~1,743 unique DIDs).
+    /// Source `GfxObj`/`SetupModel` identities for solid static objects across indoor and outdoor scenes.
     objects: Mutex<BTreeMap<u32, ObjectGeometry>>,
+    /// Lazily decoded singleton generated-scenery catalog (`None` outer = not loaded yet).
+    scenery_catalog: Mutex<Option<Option<Arc<NavigationSceneryCatalog>>>>,
 }
 
 impl NavigationSceneSource {
@@ -41,6 +88,7 @@ impl NavigationSceneSource {
             archive,
             environments: Mutex::new(BTreeMap::new()),
             objects: Mutex::new(BTreeMap::new()),
+            scenery_catalog: Mutex::new(None),
         }
     }
 
@@ -52,7 +100,9 @@ impl NavigationSceneSource {
             .map(|terrain| terrain.scene_class))
     }
 
-    /// Loads terrain, placed room shells, and containment; missing coverage returns `None`.
+    /// Loads terrain, outdoor static colliders (explicit, generated scenery, building shells),
+    /// placed room shells, indoor static colliders, and containment in exact
+    /// `LandblockColliderAssembler` order. Missing coverage returns `None`.
     /// Missing references inside available coverage are errors, never open space.
     pub fn load_collision(&self, raw_owner: u32) -> Result<Option<LandblockCollisionAsset>> {
         let owner = normalize_landblock_id(raw_owner);
@@ -72,6 +122,124 @@ impl NavigationSceneSource {
         let mut colliders = Vec::new();
         let mut volumes = Vec::with_capacity(cells.len());
         let unit_scale = ColliderScale::uniform(1.0)?;
+
+        // Match LandblockColliderAssembler::assemble_outdoor order: explicit -> generated -> buildings.
+        if terrain.scene_class != LandblockSceneClass::DungeonOnly {
+            for object in &terrain.explicit_objects {
+                let parts = self.object_geometry(object.source_did).with_context(|| {
+                    format!(
+                        "navigation owner 0x{owner:08X} outdoor static object {} references missing DID 0x{:08X}",
+                        object.source_index, object.source_did
+                    )
+                })?;
+                append_static_object_parts(
+                    &mut colliders,
+                    &parts,
+                    &object.placement,
+                    unit_scale,
+                    StaticColliderPlacement::OutdoorExplicit {
+                        source_index: object.source_index,
+                    },
+                    object.source_did,
+                )?;
+            }
+
+            if let Some(catalog) = self.scenery_catalog()? {
+                let occupied_points =
+                    terrain
+                        .explicit_objects
+                        .iter()
+                        .map(|object| (object.placement.origin.x, object.placement.origin.y))
+                        .chain(terrain.visual_explicit_points.iter().map(|&[x, y]| (x, y)))
+                        .chain(terrain.buildings.iter().map(|building| {
+                            (building.placement.origin.x, building.placement.origin.y)
+                        }))
+                        .collect::<Vec<_>>();
+                let occupied_building_cells = terrain
+                    .buildings
+                    .iter()
+                    .map(|building| {
+                        cell_for_local_position(
+                            building.placement.origin.x,
+                            building.placement.origin.y,
+                        )
+                    })
+                    .collect::<HashSet<_>>();
+                let view = SceneryTerrainView {
+                    grid_size: terrain.grid_size,
+                    tile_size: terrain.tile_size,
+                    heights: &terrain.heights,
+                    terrain_samples: &terrain.terrain_samples,
+                    cell_diagonals: &terrain.cell_diagonals,
+                };
+                let mut lookup = CatalogSceneryLookup {
+                    catalog: catalog.as_ref(),
+                };
+                let generated = resolve_generated_scenery_core(
+                    owner,
+                    &view,
+                    occupied_points,
+                    &occupied_building_cells,
+                    &mut lookup,
+                )?;
+                for (source_index, object) in generated.objects.iter().enumerate() {
+                    let source = catalog.sources.get(&object.source_did).with_context(|| {
+                        format!(
+                            "navigation scenery catalog is missing source entry for DID 0x{:08X}",
+                            object.source_did
+                        )
+                    })?;
+                    if !source.has_collision {
+                        continue;
+                    }
+                    let parts = self.object_geometry(object.source_did).with_context(|| {
+                        format!(
+                            "navigation owner 0x{owner:08X} generated scenery {source_index} references missing DID 0x{:08X}",
+                            object.source_did
+                        )
+                    })?;
+                    let whole_object_scale =
+                        ColliderScale::uniform(object.scale).with_context(|| {
+                            format!(
+                                "navigation owner 0x{owner:08X} generated scenery {source_index} has invalid scale {}",
+                                object.scale
+                            )
+                        })?;
+                    append_static_object_parts(
+                        &mut colliders,
+                        &parts,
+                        &object.placement,
+                        whole_object_scale,
+                        StaticColliderPlacement::OutdoorGenerated { source_index },
+                        object.source_did,
+                    )?;
+                }
+            }
+
+            for building in &terrain.buildings {
+                let Some(source_did) = building.source_did else {
+                    continue;
+                };
+                let parts = self.object_geometry(source_did).with_context(|| {
+                    format!(
+                        "navigation owner 0x{owner:08X} building {} references missing DID 0x{source_did:08X}",
+                        building.source_index
+                    )
+                })?;
+                append_static_object_parts(
+                    &mut colliders,
+                    &parts,
+                    &building.placement,
+                    unit_scale,
+                    StaticColliderPlacement::BuildingShell {
+                        source_index: building.source_index,
+                    },
+                    source_did,
+                )?;
+            }
+        }
+
+        // Preserve LandblockColliderAssembler's shell-then-objects ordering for each interior cell.
         for cell in &cells {
             let cell_id = (owner & 0xffff_0000) | u32::from(cell.selector);
             let environment = self.environment(cell.structure.environment_id)?;
@@ -91,7 +259,6 @@ impl NavigationSceneSource {
                     StaticColliderPlacement::EnvCellShell { cell_id },
                 )?);
             }
-            // Preserve LandblockColliderAssembler's shell-then-objects ordering for each cell.
             for object in &cell.static_objects {
                 let parts = self.object_geometry(object.source_did).with_context(|| {
                     format!(
@@ -99,46 +266,54 @@ impl NavigationSceneSource {
                         owner, cell.selector, object.source_index, object.source_did
                     )
                 })?;
-                for part in parts.iter() {
-                    let placement = compose_landblock_placement(
-                        &object.placement,
-                        &part.local_placement,
-                        unit_scale,
-                    );
-                    colliders.push(PlacedCollider::new(
-                        Arc::clone(&part.shape),
-                        placement,
-                        part.scale,
-                        StaticColliderPlacement::IndoorStatic {
-                            source_cell_id: cell_id,
-                            source_index: object.source_index,
-                        },
-                    )?);
-                }
+                append_static_object_parts(
+                    &mut colliders,
+                    &parts,
+                    &object.placement,
+                    unit_scale,
+                    StaticColliderPlacement::IndoorStatic {
+                        source_cell_id: cell_id,
+                        source_index: object.source_index,
+                    },
+                    object.source_did,
+                )?;
             }
-            let portals = cell.portals.iter().enumerate().map(|(index, portal)| {
-                let aperture = room.portals.get(&portal.polygon_id).with_context(|| {
-                    format!("navigation cell {:08X}/{:04X} portal {index} has no aperture {}",
-                        owner, cell.selector, portal.polygon_id)
-                })?;
-                let target = if portal.flags & 0x04 != 0 {
-                    CellCollisionPortalTarget::Outdoor
-                } else {
-                    ensure!(cells.binary_search_by_key(&portal.other_cell_id, |cell| cell.selector).is_ok(),
-                        "navigation cell {:08X}/{:04X} portal {index} targets missing cell {:04X}",
-                        owner, cell.selector, portal.other_cell_id);
-                    CellCollisionPortalTarget::EnvCell(portal.other_cell_id)
-                };
-                Ok(CellCollisionPortal {
-                    plane: aperture.plane,
-                    aperture_vertices: aperture.vertices.clone(),
-                    // Reciprocal clipping is a visibility product, not a contact/traversal input.
-                    reciprocal_visibility_vertices: None,
-                    positive_side: portal.flags & 0x02 == 0,
-                    target,
-                    outdoor_building: claims.get(&(cell.selector, index)).copied(),
+            let portals = cell
+                .portals
+                .iter()
+                .enumerate()
+                .map(|(index, portal)| {
+                    let aperture = room.portals.get(&portal.polygon_id).with_context(|| {
+                        format!(
+                            "navigation cell {:08X}/{:04X} portal {index} has no aperture {}",
+                            owner, cell.selector, portal.polygon_id
+                        )
+                    })?;
+                    let target = if portal.flags & 0x04 != 0 {
+                        CellCollisionPortalTarget::Outdoor
+                    } else {
+                        ensure!(
+                            cells
+                                .binary_search_by_key(&portal.other_cell_id, |cell| cell.selector)
+                                .is_ok(),
+                            "navigation cell {:08X}/{:04X} portal {index} targets missing cell {:04X}",
+                            owner,
+                            cell.selector,
+                            portal.other_cell_id
+                        );
+                        CellCollisionPortalTarget::EnvCell(portal.other_cell_id)
+                    };
+                    Ok(CellCollisionPortal {
+                        plane: aperture.plane,
+                        aperture_vertices: aperture.vertices.clone(),
+                        // Reciprocal clipping is a visibility product, not a contact/traversal input.
+                        reciprocal_visibility_vertices: None,
+                        positive_side: portal.flags & 0x02 == 0,
+                        target,
+                        outdoor_building: claims.get(&(cell.selector, index)).copied(),
+                    })
                 })
-            }).collect::<Result<Vec<_>>>()?;
+                .collect::<Result<Vec<_>>>()?;
             volumes.push(CellVolume {
                 visibility: CellVisibility {
                     visible_cell_selectors: cell.visible_cell_selectors.clone(),
@@ -217,6 +392,24 @@ impl NavigationSceneSource {
                 .entry(source_did)
                 .or_insert(parts),
         ))
+    }
+
+    fn scenery_catalog(&self) -> Result<Option<Arc<NavigationSceneryCatalog>>> {
+        if let Some(cached) = self
+            .scenery_catalog
+            .lock()
+            .expect("navigation scenery catalog lock should not be poisoned")
+            .as_ref()
+        {
+            return Ok(cached.as_ref().map(Arc::clone));
+        }
+        let loaded = self.archive.scenery_catalog()?.map(Arc::new);
+        let mut guard = self
+            .scenery_catalog
+            .lock()
+            .expect("navigation scenery catalog lock should not be poisoned");
+        let entry = guard.get_or_insert(loaded);
+        Ok(entry.as_ref().map(Arc::clone))
     }
 }
 

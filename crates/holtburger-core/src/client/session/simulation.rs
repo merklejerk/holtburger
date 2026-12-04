@@ -73,6 +73,10 @@ pub(in crate::client) enum ClientBodyMotion {
     },
 }
 
+/// Maximum incremental static separation speed (m/s) for idle TUI settling, keeping
+/// per-tick position reports smooth and ACE-friendly.
+const TUI_IDLE_SEPARATION_SPEED_MPS: f32 = 4.0;
+
 /// Local-player contributions admitted once for the current physical interval.
 struct LocalPlayerPhysicalInput {
     /// Selected authored root motion, independent from controller-owned velocity.
@@ -81,6 +85,10 @@ struct LocalPlayerPhysicalInput {
     facing_rotation: Option<Quaternion>,
     /// One-shot resolved grounded release, never replayed on later intervals.
     launch: Option<GroundedLaunch>,
+    /// When true, `LocalPlayer` is owned externally this tick (TUI navigation or static separation).
+    excluded: bool,
+    /// When true, `LocalPlayer` is performing TUI idle gravity coasting without sticky pursuit.
+    navigation_idle_coast: bool,
 }
 
 /// Physical advancement and its immediate client consequences.
@@ -245,16 +253,100 @@ pub(in crate::client) fn tick_with_precise_jump(
         committed_jump = Some(jump.committed);
     }
 
-    let navigation_sticky_target =
-        if movement.movement_policy() == ClientMovementPolicy::Navigation && !local_dead {
-            world.prepare_position_only_sticky_target(local_guid)
+    let is_navigation_policy = movement.movement_policy() == ClientMovementPolicy::Navigation;
+    let navigation_sticky_target = if is_navigation_policy && !local_dead {
+        world.prepare_position_only_sticky_target(local_guid)
+    } else {
+        None
+    };
+    let navigation_drives_translation = is_navigation_policy
+        && !local_dead
+        && (navigation_sticky_target.is_some()
+            || authored_offset.is_some_and(|offset| offset.translation.length() > 0.0));
+    let local_body_id = SpatialBodyId::LocalPlayer(local_guid);
+    let local_has_physical = world
+        .scene
+        .body(local_body_id)
+        .is_some_and(|body| body.physical.is_some());
+
+    // Under TUI's Navigation policy, active translation stays on NavigationProgress (ghosting
+    // through obstacles). When idle with an installed model-free physical body, run one bounded
+    // static separation step first; once clear, hand off to GroundedBodyActuation::coast() gravity.
+    let mut exclude_local_player = false;
+    let mut navigation_idle_coast = false;
+    let mut idle_separation_motion = None;
+    let mut run_navigation_step = is_navigation_policy && !local_dead;
+
+    if is_navigation_policy && !local_dead {
+        if navigation_drives_translation {
+            exclude_local_player = true;
+        } else if let Some(collision) = collision
+            && local_has_physical
+        {
+            movement.reset_navigation_progress();
+            run_navigation_step = false;
+            let pre_sep_placement = world
+                .scene
+                .body(local_body_id)
+                .map(|body| (body.pose, body.spatial_membership()));
+            let max_step = TUI_IDLE_SEPARATION_SPEED_MPS * dt.as_secs_f32();
+            match world.scene.step_incremental_static_separation(
+                local_body_id,
+                &collision.scene,
+                max_step,
+            )? {
+                holtburger_world::IncrementalStaticSeparationOutcome::Clear => {
+                    navigation_idle_coast = true;
+                }
+                holtburger_world::IncrementalStaticSeparationOutcome::Advanced { .. } => {
+                    exclude_local_player = true;
+                    events.extend(apply_standalone_yaw_rotation(
+                        world,
+                        facing_rotation,
+                        authored_offset,
+                    ));
+                    events.push(WorldEvent::RuntimeBodyChanged {
+                        body_id: local_body_id,
+                    });
+                    if let Some((previous_pose, previous_membership)) = pre_sep_placement {
+                        idle_separation_motion = Some(ClientBodyMotion::PoseOnly {
+                            previous_pose,
+                            previous_membership,
+                        });
+                    }
+                }
+                holtburger_world::IncrementalStaticSeparationOutcome::Stalled => {
+                    exclude_local_player = true;
+                    let yaw_events =
+                        apply_standalone_yaw_rotation(world, facing_rotation, authored_offset);
+                    if !yaw_events.is_empty()
+                        && let Some((previous_pose, previous_membership)) = pre_sep_placement
+                    {
+                        idle_separation_motion = Some(ClientBodyMotion::PoseOnly {
+                            previous_pose,
+                            previous_membership,
+                        });
+                    }
+                    events.extend(yaw_events);
+                }
+            }
         } else {
-            None
-        };
+            exclude_local_player = true;
+        }
+    }
+
     if let Some(collision) = collision {
         let prepared_jump = pending_jump
             .as_ref()
             .and_then(|result| result.as_ref().ok());
+        let physical_authored_offset = if navigation_idle_coast {
+            authored_offset.map(|offset| RigidTransform {
+                translation: Vector3::zero(),
+                rotation: offset.rotation,
+            })
+        } else {
+            authored_offset
+        };
         let physical_tick = tick_physical_entities(
             now,
             dt,
@@ -262,14 +354,23 @@ pub(in crate::client) fn tick_with_precise_jump(
             movement,
             collision,
             LocalPlayerPhysicalInput {
-                authored_offset,
+                authored_offset: physical_authored_offset,
                 facing_rotation,
-                launch: prepared_jump.map(|jump| jump.launch),
+                launch: if navigation_idle_coast {
+                    None
+                } else {
+                    prepared_jump.map(|jump| jump.launch)
+                },
+                excluded: exclude_local_player,
+                navigation_idle_coast,
             },
         )?;
         events.extend(physical_tick.events);
         collision_script_cues = physical_tick.collision_script_cues;
         body_motions = physical_tick.body_motions;
+        if let Some(motion) = idle_separation_motion {
+            body_motions.insert(local_guid, motion);
+        }
         let jump_committed = physical_tick.jump_committed;
         if let Some(Ok(jump)) = pending_jump {
             if jump_committed {
@@ -295,10 +396,7 @@ pub(in crate::client) fn tick_with_precise_jump(
     if local_dead {
         movement.reset_navigation_progress();
     }
-    if movement.movement_policy() == ClientMovementPolicy::Navigation
-        && !local_dead
-        && let Some(collision) = collision
-    {
+    if run_navigation_step && let Some(collision) = collision {
         let previous_placement = world
             .scene
             .body_for_guid(local_guid)
@@ -306,6 +404,7 @@ pub(in crate::client) fn tick_with_precise_jump(
         events.extend(movement.advance_navigation(
             world,
             &collision.scene,
+            now,
             LocalNavigationInput {
                 interval: dt,
                 facing_rotation,
@@ -564,6 +663,35 @@ pub(in crate::client) fn build_projection_request(
     Some(ClientProjectionRequest { bodies })
 }
 
+/// Applies yaw-only rotation in place without interrupting active TUI incremental separation.
+fn apply_standalone_yaw_rotation(
+    world: &mut WorldState,
+    facing_rotation: Option<Quaternion>,
+    authored_offset: Option<RigidTransform>,
+) -> Vec<WorldEvent> {
+    let rotation = match (
+        facing_rotation,
+        authored_offset.map(|offset| offset.rotation),
+    ) {
+        (Some(facing), Some(authored)) => Some(facing.multiply(&authored)),
+        (Some(facing), None) => Some(facing),
+        (None, Some(authored)) => Some(authored),
+        (None, None) => None,
+    };
+    let Some(rotation) = rotation else {
+        return Vec::new();
+    };
+    let Some(mut pose) = world.local_player_runtime_pose() else {
+        return Vec::new();
+    };
+    let next_rotation = pose.rotation.multiply(&rotation);
+    if next_rotation == pose.rotation {
+        return Vec::new();
+    }
+    pose.rotation = next_rotation;
+    world.set_local_player_runtime_pose(pose)
+}
+
 /// Advances every prepared authoritative body against one immutable tick-start population.
 /// This is the architectural seam that makes peer response directional without giving the
 /// local player or server-authored remotes a privileged collision path.
@@ -578,7 +706,7 @@ fn tick_physical_entities(
     let local_body_id = SpatialBodyId::LocalPlayer(world.player.guid);
     // Settled bodies are normally absent from the collection schedule. A one-shot launch is fresh
     // integration work, so wake it before the scheduler takes its active-body snapshot.
-    if local.launch.is_some() {
+    if local.launch.is_some() && !local.excluded {
         world.scene.wake_dynamic_body(local_body_id);
     }
     if !world.has_manual_locomotion(world.player.guid) {
@@ -588,10 +716,11 @@ fn tick_physical_entities(
     let projection = BodyProjectionResolver::new(&world.entities, &world.motion_runtimes);
     let entities = &world.entities;
     let motion_runtimes = &world.motion_runtimes;
-    let collection = world.scene.advance_dynamic_entity_collection(
+    let collection = world.scene.advance_dynamic_entity_collection_except(
         collision.scene.as_ref(),
         dt.as_secs_f32(),
         now,
+        local.excluded.then_some(local_body_id),
         |body| {
             let guid = body.id.authoritative_guid().ok_or_else(|| {
                 anyhow::anyhow!(
@@ -658,7 +787,8 @@ fn tick_physical_entities(
                 match sticky_targets.get(&guid) {
                     Some(target)
                         if body.id != local_body_id
-                            || (local.launch.is_none()
+                            || (!local.navigation_idle_coast
+                                && local.launch.is_none()
                                 && !motion_runtimes
                                     .get(guid)
                                     .is_some_and(|runtime| runtime.manual_displacement())) =>

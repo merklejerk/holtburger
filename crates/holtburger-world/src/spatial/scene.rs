@@ -992,7 +992,20 @@ impl SpatialScene {
         now: Instant,
         input_for: impl FnMut(&SpatialBody) -> anyhow::Result<PhysicalBodyInput>,
     ) -> anyhow::Result<DynamicEntityCollectionTick> {
-        self.advance_contact_entity_collection(collision, delta_seconds, now, input_for)
+        self.advance_contact_entity_collection(collision, delta_seconds, now, None, input_for)
+    }
+
+    /// Advances all prepared dynamic bodies except an optional excluded body whose pose is owned
+    /// externally for this tick (for example, TUI navigation or incremental static separation).
+    pub fn advance_dynamic_entity_collection_except(
+        &mut self,
+        collision: &CollisionScene,
+        delta_seconds: f32,
+        now: Instant,
+        excluded: Option<SpatialBodyId>,
+        input_for: impl FnMut(&SpatialBody) -> anyhow::Result<PhysicalBodyInput>,
+    ) -> anyhow::Result<DynamicEntityCollectionTick> {
+        self.advance_contact_entity_collection(collision, delta_seconds, now, excluded, input_for)
     }
 
     /// Forces balanced ends for every directional lifetime involving one retiring body.
@@ -1599,6 +1612,87 @@ impl SpatialScene {
             .update_body_with_revision(candidate, Some(collision.revision()));
         self.peer_support_recheck_needed = true;
         Ok(())
+    }
+
+    /// Applies at most one bounded, static-only separation step to a dynamic body without atomic
+    /// rollback. Settled bodies at a verified placement and collision revision short-circuit in
+    /// O(1) without querying static geometry.
+    pub fn step_incremental_static_separation(
+        &mut self,
+        body_id: SpatialBodyId,
+        collision: &CollisionScene,
+        max_travel: f32,
+    ) -> anyhow::Result<super::IncrementalStaticSeparationOutcome> {
+        let collision_revision = collision.revision();
+        let Some(stored) = self.body_store.bodies.get(&body_id) else {
+            return Ok(super::IncrementalStaticSeparationOutcome::Clear);
+        };
+        let Some(physical) = stored.body.physical.as_ref() else {
+            return Ok(super::IncrementalStaticSeparationOutcome::Clear);
+        };
+        let Some(dynamic) = physical.dynamic.as_ref() else {
+            return Ok(super::IncrementalStaticSeparationOutcome::Clear);
+        };
+        if dynamic.activity == DynamicBodyActivity::Settled
+            && stored.verified_placement == Some((stored.body.pose, collision_revision))
+        {
+            return Ok(super::IncrementalStaticSeparationOutcome::Clear);
+        }
+
+        let mut candidate = stored.body.clone();
+        let seed = candidate
+            .pose
+            .is_indoors()
+            .then_some(candidate.pose.landblock_id);
+        let membership = match resolve_dynamic_body_placement(collision, &candidate, seed) {
+            Ok(membership) => membership,
+            Err(error)
+                if error
+                    .downcast_ref::<super::CollisionQueryError>()
+                    .is_some_and(|err| {
+                        matches!(
+                            err,
+                            super::CollisionQueryError::UnavailableOwner { .. }
+                                | super::CollisionQueryError::UnknownMotionCell { .. }
+                        )
+                    }) =>
+            {
+                return Ok(super::IncrementalStaticSeparationOutcome::Stalled);
+            }
+            Err(error) => return Err(error),
+        };
+        candidate
+            .physical
+            .as_mut()
+            .and_then(|physical| physical.dynamic.as_mut())
+            .context("incremental separation body lost dynamic physics")?
+            .placement = membership;
+
+        let outcome = super::mobile_contact::step_incremental_static_separation(
+            collision, &candidate, max_travel,
+        )?;
+        if let super::IncrementalStaticSeparationOutcome::Advanced {
+            pose,
+            ref membership,
+        } = outcome
+        {
+            candidate.pose = pose;
+            candidate.contact = ContactState::Unknown;
+            let physical = candidate
+                .physical
+                .as_mut()
+                .context("separated body lost physics")?;
+            physical.reset_placement(membership.committed_cell());
+            let dynamic = physical
+                .dynamic
+                .as_mut()
+                .context("separated body lost dynamic physics")?;
+            dynamic.placement = membership.clone();
+            dynamic.activity = DynamicBodyActivity::Active;
+            self.body_store.update_body_with_revision(candidate, None);
+            self.peer_support_recheck_needed = true;
+        }
+        Ok(outcome)
     }
 
     /// Relocates one dynamic body and clears every pose-dependent response/kinematic fact.

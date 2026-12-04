@@ -17,8 +17,10 @@ pub use angular::MOBILE_CONTACT_ANGULAR_CHORDS;
 mod recovery;
 mod stairs;
 mod terrain;
+pub use recovery::IncrementalStaticSeparationOutcome;
 pub(crate) use recovery::{
     RecoveryDestinationCheck, evaluate_recovery_destination, settle_arrival_destination,
+    step_incremental_static_separation,
 };
 
 use anyhow::{Context, Result, ensure};

@@ -22,14 +22,15 @@ mod step;
 pub use step::{
     ContactBodyPath, ContactBodyUpdate, ContactCollectionUpdate, ContactImpactPoint,
     ContactMotionSegment, ContactStepActuation, FrozenContactTargets,
-    MOBILE_CONTACT_ANGULAR_CHORDS, MOBILE_CONTACT_HARD_SLIDE_PASSES,
-    advance_body_contact_collection, advance_body_contacts,
+    IncrementalStaticSeparationOutcome, MOBILE_CONTACT_ANGULAR_CHORDS,
+    MOBILE_CONTACT_HARD_SLIDE_PASSES, advance_body_contact_collection, advance_body_contacts,
 };
 pub(crate) use step::{
     ContactStepScratch, RecoveryDestinationCheck, SceneContactPreparation,
     SceneContactReportOverride, advance_body_contact_collection_prepared,
     advance_body_contact_collection_without_reports, evaluate_recovery_destination,
-    settle_arrival_destination, step_sweep_target, targets::HardTargets,
+    settle_arrival_destination, step_incremental_static_separation, step_sweep_target,
+    targets::HardTargets,
 };
 
 use anyhow::{Result, ensure};

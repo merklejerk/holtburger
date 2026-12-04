@@ -527,6 +527,7 @@ impl SpatialScene {
         collision: &CollisionScene,
         delta_seconds: f32,
         now: Instant,
+        excluded: Option<SpatialBodyId>,
         mut input_for: impl FnMut(&SpatialBody) -> anyhow::Result<PhysicalBodyInput>,
     ) -> anyhow::Result<DynamicEntityCollectionTick> {
         let mut scratch = std::mem::take(&mut self.collection_scratch);
@@ -535,6 +536,7 @@ impl SpatialScene {
             collision,
             delta_seconds,
             now,
+            excluded,
             &mut scratch,
             &mut input_for,
         );
@@ -547,6 +549,7 @@ impl SpatialScene {
         collision: &CollisionScene,
         delta_seconds: f32,
         now: Instant,
+        excluded: Option<SpatialBodyId>,
         scratch: &mut SceneCollectionScratch,
         input_for: &mut impl FnMut(&SpatialBody) -> anyhow::Result<PhysicalBodyInput>,
     ) -> anyhow::Result<DynamicEntityCollectionTick> {
@@ -563,7 +566,7 @@ impl SpatialScene {
         let mut has_stationary_indexed_entity = false;
         let mut any_active_missile = false;
         for (&id, stored) in &self.body_store.bodies {
-            if matches!(id, SpatialBodyId::Ephemeral(_)) {
+            if matches!(id, SpatialBodyId::Ephemeral(_)) || excluded == Some(id) {
                 continue;
             }
             let body = &stored.body;

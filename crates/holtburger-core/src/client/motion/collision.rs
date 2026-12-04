@@ -375,6 +375,13 @@ impl ClientBodyPolicy {
         }
     }
 
+    fn local_source(&self) -> Arc<dyn ClientBodySource> {
+        match self {
+            Self::Physical(source) => Arc::clone(source),
+            Self::Navigation(source) => Arc::clone(source) as Arc<dyn ClientBodySource>,
+        }
+    }
+
     fn remote_target(&self, world: &WorldState, guid: Guid) -> Option<ClientRemoteBodyTarget> {
         match self {
             Self::Physical(source) => {
@@ -562,6 +569,9 @@ impl ClientCollisionCoordinator {
         world: &mut WorldState,
         disabled: bool,
     ) -> bool {
+        if matches!(self.bodies, ClientBodyPolicy::Navigation(_)) {
+            return true;
+        }
         if world.player_entity().is_none() {
             return self.entity_collision_disabled();
         }
@@ -577,9 +587,11 @@ impl ClientCollisionCoordinator {
     }
 
     fn player_collision_filter(&self, player: ClientPlayerIdentity) -> PhysicalCollisionFilter {
+        let exclude_entities = matches!(self.bodies, ClientBodyPolicy::Navigation(_))
+            || self.entity_response_override == Some(player.guid);
         PhysicalCollisionFilter::ALL.with_exclusion(
             holtburger_world::PhysicalCollisionExclusions::ENTITY_RESPONSE,
-            self.entity_response_override == Some(player.guid),
+            exclude_entities,
         )
     }
 
@@ -737,13 +749,8 @@ impl ClientCollisionCoordinator {
             self.entity_response_override = None;
         }
         self.observe_scene_context(target.position);
-        let ClientBodyPolicy::Physical(source) = &self.bodies else {
-            self.retire_local_body_preparation();
-            remove_local_player_physical_body(world, target.player, &mut events);
-            return events;
-        };
-        let source = Arc::clone(source);
-        let Some(body_target) = Self::body_target_from_world(world) else {
+        let source = self.bodies.local_source();
+        let Some(body_target) = self.body_target_from_world(world) else {
             self.retire_local_body_preparation();
             remove_local_player_physical_body(world, target.player, &mut events);
             return events;
@@ -859,7 +866,7 @@ impl ClientCollisionCoordinator {
                         continue;
                     }
                     self.body_worker = None;
-                    let Some(current) = Self::body_target_from_world(world) else {
+                    let Some(current) = self.body_target_from_world(world) else {
                         self.body_target = None;
                         self.body_readiness = ClientBodyReadiness::Waiting;
                         continue;
@@ -1041,11 +1048,13 @@ impl ClientCollisionCoordinator {
         world: &mut WorldState,
     ) -> bool {
         if let Some(player) = self.entity_response_override.take() {
-            world.scene.set_physical_collision_exclusion(
-                SpatialBodyId::LocalPlayer(player),
-                holtburger_world::PhysicalCollisionExclusions::ENTITY_RESPONSE,
-                false,
-            );
+            if matches!(self.bodies, ClientBodyPolicy::Physical(_)) {
+                world.scene.set_physical_collision_exclusion(
+                    SpatialBodyId::LocalPlayer(player),
+                    holtburger_world::PhysicalCollisionExclusions::ENTITY_RESPONSE,
+                    false,
+                );
+            }
             true
         } else {
             false
@@ -1085,14 +1094,50 @@ impl ClientCollisionCoordinator {
         })
     }
 
-    fn body_target_from_world(world: &WorldState) -> Option<ClientBodyTarget> {
+    fn body_target_from_world(&self, world: &WorldState) -> Option<ClientBodyTarget> {
         let scene = Self::scene_target_from_world(world)?;
-        let facts = client_player_body_facts(world).ok()?;
-        Some(ClientBodyTarget {
-            player: scene.player,
-            demand: local_player_physical_demand(facts.physics),
-            facts,
-        })
+        match self.bodies {
+            ClientBodyPolicy::Physical(_) => {
+                let facts = client_player_body_facts(world).ok()?;
+                Some(ClientBodyTarget {
+                    player: scene.player,
+                    demand: local_player_physical_demand(facts.physics),
+                    facts,
+                })
+            }
+            ClientBodyPolicy::Navigation(_) => {
+                let entity = world.player_entity()?;
+                let setup_did = entity
+                    .properties
+                    .get_data_prop(PropertyDataId::Setup)
+                    .map(|did| did.0)?;
+                let physics = entity.physics.effective();
+                // Model-free local settling ignores appearance/WCID/motion-table churn so equipment
+                // changes never trigger spurious body reloads.
+                let facts = ClientEntityBodyFacts {
+                    is_contact_character: is_contact_character(world.player.guid, entity),
+                    guid: entity.guid,
+                    instance_sequence: entity.instance_sequence(),
+                    wcid: 0,
+                    appearance: Default::default(),
+                    physics,
+                    setup_did,
+                    motion_table_did: None,
+                    object_scale: entity.scale.effective(),
+                    placement_frame: 0,
+                    friction: property_f32(&entity.properties, PropertyFloat::Friction),
+                    elasticity: property_f32(&entity.properties, PropertyFloat::Elasticity),
+                };
+                Some(ClientBodyTarget {
+                    player: scene.player,
+                    demand: LocalPhysicalDemand {
+                        target: LocalTargetDemand::Absent,
+                        integration: LocalIntegrationDemand::Eligible,
+                    },
+                    facts,
+                })
+            }
+        }
     }
 
     /// Missing body facts retire only body work; static coverage remains independently useful.

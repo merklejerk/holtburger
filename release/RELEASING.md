@@ -139,8 +139,10 @@ The public client release bundles the companions; it does not add a separate con
 user download. Retail DATs and full HBAs are local generator inputs and must not enter CI or
 public release assets.
 
-HNAV format 5 retains authored cell visibility, runtime navigation facts, and instanced indoor static
-object collision geometry while omitting unused source inspection and restriction metadata. Source builds and
+HNAV format 6 retains authored cell visibility, runtime navigation facts, complete indoor and outdoor
+static collision geometry (room shells, indoor statics, outdoor building shells, explicit outdoor
+statics, and a runtime generated-scenery catalog), 4x4 terrain superblocks, zstd dictionaries, and a
+compressed directory while omitting unused source inspection and restriction metadata. Source builds and
 release inputs must use matching navigation formats; a format change requires regenerating the
 content pair and selecting a fresh approved ZIP through the descriptor above.
 

@@ -31,11 +31,11 @@ mod volume_query;
 pub use mobile_contact::{
     ContactBodyPath, ContactBodyUpdate, ContactCollectionUpdate, ContactImpactPoint,
     ContactMobility, ContactMotionSegment, ContactStepActuation, FrozenContactTargets,
-    GroundedContactState, MOBILE_CONTACT_ANGULAR_CHORDS, MOBILE_CONTACT_CORRECTION_FRACTION,
-    MOBILE_CONTACT_CORRECTION_TRAVEL_RADIUS_RATIO, MOBILE_CONTACT_HARD_SLIDE_PASSES,
-    MOBILE_CONTACT_PASSES, MOBILE_CONTACT_TICK_SECONDS, MOBILE_CONTACT_TOLERANCE_METERS,
-    MOBILE_CONTACT_TOLERANCE_RADIUS_RATIO, MobileContactBody, MobileContactChange,
-    MobileContactResponse, PASSIVE_MOTOR_ACCELERATION, PASSIVE_MOTOR_BRAKING,
+    GroundedContactState, IncrementalStaticSeparationOutcome, MOBILE_CONTACT_ANGULAR_CHORDS,
+    MOBILE_CONTACT_CORRECTION_FRACTION, MOBILE_CONTACT_CORRECTION_TRAVEL_RADIUS_RATIO,
+    MOBILE_CONTACT_HARD_SLIDE_PASSES, MOBILE_CONTACT_PASSES, MOBILE_CONTACT_TICK_SECONDS,
+    MOBILE_CONTACT_TOLERANCE_METERS, MOBILE_CONTACT_TOLERANCE_RADIUS_RATIO, MobileContactBody,
+    MobileContactChange, MobileContactResponse, PASSIVE_MOTOR_ACCELERATION, PASSIVE_MOTOR_BRAKING,
     admit_physical_duration, advance_body_contact_collection, advance_body_contacts,
     resolve_mobile_contact,
 };

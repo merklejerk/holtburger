@@ -122,6 +122,8 @@ mod tests {
                     terrain_samples: vec![0; grid_size * grid_size],
                     cell_diagonals: TerrainCellDiagonals::for_landblock(OWNER),
                     buildings: Vec::new(),
+                    explicit_objects: Vec::new(),
+                    visual_explicit_points: Vec::new(),
                 },
             )
             .unwrap();

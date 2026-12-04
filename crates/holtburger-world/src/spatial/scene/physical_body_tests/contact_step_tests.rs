@@ -4035,6 +4035,9 @@ mod stationary_fall_tests;
 #[path = "arrival_placement_tests.rs"]
 mod arrival_placement_tests;
 
+#[path = "incremental_separation_tests.rs"]
+mod incremental_separation_tests;
+
 #[test]
 fn supported_character_contacts_brake_incoming_motion_and_allow_escape() {
     for (player_speed, mob_speed) in [(0.0, -2.0), (2.0, 0.0), (2.0, -2.0)] {

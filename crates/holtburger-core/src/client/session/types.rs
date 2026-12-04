@@ -944,11 +944,19 @@ pub enum ServerTextCombatOutcomeKind {
 
 /// Host-consumed semantic companion to the unchanged server chat message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ServerTextCombatOutcome {
-    /// Attribution and generation computed once at network receipt.
-    pub context: CombatOutcomeContext,
-    /// Confirmed cosmetic facts, independent of attribution availability.
-    pub kind: ServerTextCombatOutcomeKind,
+pub enum ServerTextCombatOutcome {
+    /// Confirmed outgoing damage or resistance against another target.
+    Outgoing {
+        /// Attribution and generation computed once at network receipt.
+        context: CombatOutcomeContext,
+        /// Confirmed cosmetic facts, independent of attribution availability.
+        kind: ServerTextCombatOutcomeKind,
+    },
+    /// Confirmed incoming spell resisted by the local player.
+    SelfSpellResisted {
+        /// World generation in which core received this outcome.
+        world_generation: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

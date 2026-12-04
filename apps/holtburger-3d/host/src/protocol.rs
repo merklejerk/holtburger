@@ -266,6 +266,8 @@ pub enum HostEvent {
     ClientChatMessage(crate::client_projection::ClientChatMessageWire),
     /// Structured confirmed combat feedback for transient visual effects.
     ClientCombatOutcome(crate::client_projection::ClientCombatOutcomeWire),
+    /// Confirmed incoming spell resisted by the local player for transient shell visuals.
+    ClientSelfSpellResisted(crate::client_projection::ClientSelfSpellResistedWire),
     ClientDynamicEntity(holtburger_core::DynamicEntityEvent),
     /// Server positional effect with source and world generation.
     ClientDynamicSoundCue(holtburger_core::ClientDynamicSoundCue),
@@ -530,6 +532,13 @@ impl ClientEventSink for StdioEventSink {
             crate::client_projection::ClientHostEvent::CombatFeedback { chat, outcome } => {
                 self.send(HostEvent::ClientChatMessage(chat))?;
                 return self.send(HostEvent::ClientCombatOutcome(outcome));
+            }
+            crate::client_projection::ClientHostEvent::SelfSpellResistedFeedback {
+                chat,
+                resist,
+            } => {
+                self.send(HostEvent::ClientChatMessage(chat))?;
+                return self.send(HostEvent::ClientSelfSpellResisted(resist));
             }
             crate::client_projection::ClientHostEvent::HousingManagementFinished(result) => {
                 HostEvent::ClientHousingManagementFinished(result)
@@ -1287,7 +1296,7 @@ mod tests {
                 holtburger_core::ClientViewEvent::ServerMessage {
                     message: message.into(),
                     chat_type: holtburger_protocol::messages::ChatMessageType::Magic.into(),
-                    combat_outcome: Some(ServerTextCombatOutcome {
+                    combat_outcome: Some(ServerTextCombatOutcome::Outgoing {
                         context: CombatOutcomeContext {
                             world_generation: 17,
                             attribution: CombatOutcomeAttribution::Unplaced,
@@ -1334,6 +1343,47 @@ mod tests {
             );
             assert!(receiver.try_recv().is_err());
         }
+
+        let projected = crate::client_projection::project_client_event(
+            holtburger_core::ClientViewEvent::ServerMessage {
+                message: "You resist the spell cast by Drudge".into(),
+                chat_type: holtburger_protocol::messages::ChatMessageType::Magic.into(),
+                combat_outcome: Some(ServerTextCombatOutcome::SelfSpellResisted {
+                    world_generation: 23,
+                }),
+            },
+        )
+        .unwrap();
+        let (sender, receiver) = mpsc::sync_channel(2);
+        StdioEventSink::new(sender)
+            .publish_client_event(projected)
+            .unwrap();
+        let ProtocolFrame::Event {
+            event: HostEvent::ClientChatMessage(chat),
+        } = receiver.recv().unwrap()
+        else {
+            panic!("original chat first");
+        };
+        assert!(matches!(
+            chat,
+            crate::client_projection::ClientChatMessageWire::Server {
+                message,
+                category: crate::client_projection::ClientChatCategoryWire::Known(
+                    crate::client_projection::ClientChatKnownCategoryWire::Magic,
+                ),
+            } if message == "You resist the spell cast by Drudge"
+        ));
+        let ProtocolFrame::Event {
+            event: HostEvent::ClientSelfSpellResisted(resist),
+        } = receiver.recv().unwrap()
+        else {
+            panic!("self spell resist second");
+        };
+        assert_eq!(
+            serde_json::to_value(resist).unwrap(),
+            serde_json::json!({ "worldGeneration": 23 })
+        );
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

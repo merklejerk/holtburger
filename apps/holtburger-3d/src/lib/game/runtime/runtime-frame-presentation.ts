@@ -114,6 +114,15 @@ import type {
 	DynamicEntityPresentationRecord,
 } from "./runtime-spawned-entities";
 import {
+	cameraOrientedShellStartAngle,
+	evaluateEntityShellBandAngle,
+	evaluateEntityShellEnvelope,
+	evaluateEntityShellNearCameraVisibility,
+	validateEntityShellTuning,
+	type EntityShellInput,
+	type EntityShellTuning,
+} from "./entity-shell-presentation";
+import {
 	summonOpacityAt,
 	validateSummonPresentation,
 	type SummonFlickerTuning,
@@ -314,6 +323,34 @@ export class FramePresentationCoordinator {
 		-readonly [Key in keyof SummonLeashInput]: SummonLeashInput[Key];
 	}[] = [];
 	readonly #summonBoundsScratch = AABB3.zero();
+	/** Reusable pose-lookup output; avoids per-frame heap allocations in summon and shell prep. */
+	readonly #resolvedEntityPoseScratch: {
+		nodeId: SceneNodeId;
+		localToLandblock: ResolvedScenePlacement["localToLandblock"] | null;
+		landblockId: ResolvedScenePlacement["landblockId"] | null;
+		posed: AABB3;
+	} = {
+		nodeId: "" as SceneNodeId,
+		localToLandblock: null,
+		landblockId: null,
+		posed: this.#summonBoundsScratch,
+	};
+	/** Active transient body-shell overlays keyed by entity GUID; re-triggering refreshes in place. */
+	readonly #activeEntityShells = new Map<
+		number,
+		{
+			readonly guid: number;
+			readonly startedAtSeconds: number;
+			readonly tuning: EntityShellTuning;
+			/** Rapid re-triggers while already visible skip fade-in so opacity never dips to zero. */
+			readonly skipFadeIn: boolean;
+			startAngleRadians: number | null;
+		}
+	>();
+	readonly #entityShells: EntityShellInput[] = [];
+	readonly #entityShellStorage: {
+		-readonly [Key in keyof EntityShellInput]: EntityShellInput[Key];
+	}[] = [];
 	/** Presentation-only transition input consumed by the renderer's final-frame compositor. */
 	#portalTransition: PortalTransitionPresentationPlan | undefined;
 	/** Installed authored visual or an explicitly selected opaque loading surface. */
@@ -455,6 +492,37 @@ export class FramePresentationCoordinator {
 		for (const level of levels) this.#summonVisuals.set(level.guid, level);
 		this.#summonTuning = tuning;
 		this.#summonLeashes.length = 0;
+	}
+
+	/** Start or refresh a form-fitting transient shell on one entity without stacking. */
+	triggerEntityShell(
+		guid: number,
+		tuning: EntityShellTuning,
+		nowSeconds: number,
+	): void {
+		validateEntityShellTuning(tuning);
+		if (!Number.isFinite(nowSeconds))
+			throw new Error("Entity shell trigger time must be finite.");
+		const existing = this.#activeEntityShells.get(guid);
+		const existingElapsed =
+			existing === undefined ? -1 : nowSeconds - existing.startedAtSeconds;
+		const alreadyActive =
+			existing !== undefined &&
+			existingElapsed >= 0 &&
+			existingElapsed < existing.tuning.durationSeconds;
+		this.#activeEntityShells.set(guid, {
+			guid,
+			startedAtSeconds: nowSeconds,
+			tuning,
+			skipFadeIn: alreadyActive,
+			startAngleRadians: null,
+		});
+	}
+
+	/** Clear transient body-shell effects on world resync or teardown. */
+	clearEntityShells(): void {
+		this.#activeEntityShells.clear();
+		this.#entityShells.length = 0;
 	}
 
 	/** Replace app-owned decoration without copying authoritative name or level facts. */
@@ -852,6 +920,7 @@ export class FramePresentationCoordinator {
 	): RendererFrameFeedback {
 		const anchorLandblockId = this.#camera.placement.landblockId;
 		const summonLeashes = this.#prepareSummons(timeSeconds);
+		const entityShells = this.#prepareEntityShells(timeSeconds);
 		this.#resolveNodeEntityOverlays();
 		return renderer.drawFrame({
 			anchorLandblockId,
@@ -893,6 +962,7 @@ export class FramePresentationCoordinator {
 			worldOverlays: this.#worldOverlays,
 			transformGizmo: this.#transformGizmo,
 			summonLeashes,
+			entityShells,
 		});
 	}
 
@@ -902,6 +972,7 @@ export class FramePresentationCoordinator {
 		this.#entityOverlayFrame = { kind: "ambient" };
 		this.#presentationLights = [];
 		this.#transformGizmo = null;
+		this.clearEntityShells();
 	}
 
 	clearPortalState(): void {
@@ -927,8 +998,8 @@ export class FramePresentationCoordinator {
 			this.#setSummonOpacity(child, opacity);
 	}
 
-	/** Resolve a body-relative point from the same composed pose used by rendering. */
-	#summonEndpoint(guid: number, target: SceneVec3, halfExtents: Vec3): boolean {
+	/** Resolve a visible dynamic entity's composed rigid bounds and placement into scratch state. */
+	#resolveVisibleEntityPose(guid: number): boolean {
 		const desired = this.#context.getDesiredEntity(guid)?.entity;
 		const installed = this.#context.getInstalledPresentation(guid);
 		if (
@@ -946,22 +1017,109 @@ export class FramePresentationCoordinator {
 		const state = this.#context.scene.readResolvedState(installed.nodeId);
 		if (bounds === null || state === undefined) return false;
 		// Pose bounds exclude particle reach. Transform once into a reusable scene-axis box.
-		const posed = transformAffineAABB3(
+		transformAffineAABB3(
 			state.placement.localToLandblock,
 			bounds,
 			this.#summonBoundsScratch,
 		);
-		target.x = (posed.min.x + posed.max.x) / 2;
-		target.y = (posed.min.y + posed.max.y) / 2;
-		target.z = (posed.min.z + posed.max.z) / 2;
+		this.#resolvedEntityPoseScratch.nodeId = installed.nodeId;
+		this.#resolvedEntityPoseScratch.localToLandblock =
+			state.placement.localToLandblock;
+		this.#resolvedEntityPoseScratch.landblockId = state.placement.landblockId;
+		return true;
+	}
+
+	/** Resolve a body-relative point from the same composed pose used by rendering. */
+	#summonEndpoint(guid: number, target: SceneVec3, halfExtents: Vec3): boolean {
+		if (!this.#resolveVisibleEntityPose(guid)) return false;
+		const { posed, landblockId } = this.#resolvedEntityPoseScratch;
+		if (landblockId === null) return false;
+		const origin = createLandblockWorldOrigin(landblockId);
+		target.x = (posed.min.x + posed.max.x) / 2 + origin.x;
+		target.y = (posed.min.y + posed.max.y) / 2 + origin.y;
+		target.z = (posed.min.z + posed.max.z) / 2 + origin.z;
 		halfExtents.x = (posed.max.x - posed.min.x) / 2;
 		halfExtents.y = (posed.max.y - posed.min.y) / 2;
 		halfExtents.z = (posed.max.z - posed.min.z) / 2;
-		const origin = createLandblockWorldOrigin(state.placement.landblockId);
-		target.x += origin.x;
-		target.y += origin.y;
-		target.z += origin.z;
 		return true;
+	}
+
+	/** Resolve the character's vertical root spine (XZ) at posed mid-height (Y). */
+	#resolveEntityShellAxis(guid: number, target: SceneVec3): SceneNodeId | null {
+		if (!this.#resolveVisibleEntityPose(guid)) return null;
+		const { nodeId, localToLandblock, landblockId, posed } =
+			this.#resolvedEntityPoseScratch;
+		if (localToLandblock === null || landblockId === null) return null;
+		// Use the authored root origin in XZ so outstretched arms/limbs do not pull the
+		// vertical rotation axis outside the torso, while Y tracks posed body mid-height.
+		const origin = createLandblockWorldOrigin(landblockId);
+		target.x = localToLandblock.m41 + origin.x;
+		target.y = (posed.min.y + posed.max.y) / 2 + origin.y;
+		target.z = localToLandblock.m43 + origin.z;
+		return nodeId;
+	}
+
+	/** Reuse per-frame shell records without heap allocation; expires finished effects in place. */
+	#prepareEntityShells(timeSeconds: number): readonly EntityShellInput[] {
+		this.#entityShells.length = 0;
+		if (this.#activeEntityShells.size === 0) return this.#entityShells;
+		const cameraPosition = this.#camera.placement.position;
+		for (const [guid, active] of this.#activeEntityShells) {
+			const elapsed = timeSeconds - active.startedAtSeconds;
+			if (elapsed >= active.tuning.durationSeconds) {
+				this.#activeEntityShells.delete(guid);
+				continue;
+			}
+			const progress = Math.max(0, elapsed) / active.tuning.durationSeconds;
+			const lifeEnvelope = evaluateEntityShellEnvelope(
+				progress,
+				active.skipFadeIn ? 0 : active.tuning.fadeInFraction,
+				active.tuning.fadeOutFraction,
+			);
+			if (lifeEnvelope <= 0) continue;
+
+			const index = this.#entityShells.length;
+			let record = this.#entityShellStorage[index];
+			if (record === undefined) {
+				record = {
+					nodeId: "" as SceneNodeId,
+					axisOrigin: sceneVec3(Vec3.zero()),
+					envelope: 0,
+					bandAngleRadians: 0,
+					tuning: active.tuning,
+				};
+				this.#entityShellStorage.push(record);
+			}
+			const nodeId = this.#resolveEntityShellAxis(guid, record.axisOrigin);
+			if (nodeId === null) continue;
+			const nearVisibility = evaluateEntityShellNearCameraVisibility(
+				Math.sqrt(cameraPosition.distanceSquaredTo(record.axisOrigin)),
+				active.tuning.nearCameraHideDistance,
+				active.tuning.nearCameraFullDistance,
+			);
+			const envelope = lifeEnvelope * nearVisibility;
+			if (envelope <= 0) continue;
+
+			if (active.startAngleRadians === null) {
+				active.startAngleRadians = cameraOrientedShellStartAngle(
+					cameraPosition.x,
+					cameraPosition.z,
+					record.axisOrigin.x,
+					record.axisOrigin.z,
+				);
+			}
+			record.nodeId = nodeId;
+			record.envelope = envelope;
+			record.bandAngleRadians = evaluateEntityShellBandAngle(
+				progress,
+				active.startAngleRadians,
+				active.tuning.bandRevolutions,
+				active.tuning.bandEaseOutPower,
+			);
+			record.tuning = active.tuning;
+			this.#entityShells.push(record);
+		}
+		return this.#entityShells;
 	}
 
 	/** Reuse endpoint records across frames; each view converts their canonical positions itself. */

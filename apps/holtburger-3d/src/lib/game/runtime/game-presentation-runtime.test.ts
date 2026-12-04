@@ -69,6 +69,7 @@ import { validateTerrainGenerationValues } from "../terrain/terrain-generation-v
 import { compileTerrainCompositionTable } from "../terrain/composition-table";
 import {
 	CLIENT_COMBAT_EFFECTS_TUNING,
+	CLIENT_SPELL_RESIST_SHELL_TUNING,
 	CLIENT_SUMMON_TUNING,
 } from "../../../client/settings/tuning";
 import type { CombatEffectInstance } from "../systems/combat-effects-system";
@@ -4350,6 +4351,71 @@ describe("GamePresentationRuntime dynamic-entity presentation", () => {
 			expect(leash.timeSeconds).toBe(1.25);
 		},
 	);
+
+	it("prepares, refreshes, hides in first-person, and expires transient entity shells", async () => {
+		const frames: FrameInput[] = [];
+		const runtime = await buildSpawnRuntime({
+			setupVisualSource: {
+				load: async () => heldVisual(),
+			},
+			renderer: testRenderer({
+				drawFrame: (input) => {
+					frames.push(input);
+					return EMPTY_RENDERER_FRAME_FEEDBACK;
+				},
+			}),
+		});
+		setTestCamera(runtime, SPAWN_TEST_CAMERA);
+		await runtime.replaceDynamicEntitySnapshot([spawnedEntity(7, 1)]);
+		const tuning = {
+			...CLIENT_SPELL_RESIST_SHELL_TUNING,
+			durationSeconds: 1.0,
+			fadeInFraction: 0.1,
+			fadeOutFraction: 0.2,
+			nearCameraHideDistance: 1.0,
+			nearCameraFullDistance: 2.0,
+		};
+
+		runtime.triggerEntityShell(7, tuning, 10.0);
+		runtime.render(10.3);
+		const first = frames.at(-1)?.entityShells;
+		expect(first).toHaveLength(1);
+		expect(first?.[0]?.envelope).toBeCloseTo(1, 5);
+		const midAngle = first?.[0]?.bandAngleRadians ?? 0;
+
+		// Rapid re-trigger refreshes the single shell without stacking or dipping back through fade-in.
+		runtime.triggerEntityShell(7, tuning, 10.4);
+		runtime.render(10.45);
+		const refreshed = frames.at(-1)?.entityShells;
+		expect(refreshed).toHaveLength(1);
+		expect(refreshed?.[0]?.envelope).toBeCloseTo(1, 5);
+		expect(refreshed?.[0]?.bandAngleRadians).not.toBeCloseTo(midAngle, 3);
+
+		// Moving the camera inside the entity's near hide distance suppresses the shell.
+		const axis = refreshed?.[0]?.axisOrigin;
+		if (axis === undefined) throw new Error("Missing shell axis origin.");
+		setTestCamera(runtime, {
+			...SPAWN_TEST_CAMERA,
+			placement: {
+				...SPAWN_TEST_CAMERA.placement,
+				position: sceneVec3(axis.clone()),
+			},
+		});
+		runtime.render(10.7);
+		expect(frames.at(-1)?.entityShells).toHaveLength(0);
+
+		// Restoring third-person camera brings it back before expiry, then it expires cleanly.
+		setTestCamera(runtime, SPAWN_TEST_CAMERA);
+		runtime.render(10.8);
+		expect(frames.at(-1)?.entityShells).toHaveLength(1);
+		runtime.render(11.45);
+		expect(frames.at(-1)?.entityShells).toHaveLength(0);
+
+		// A fresh trigger after expiry uses the normal fade-in ramp again.
+		runtime.triggerEntityShell(7, tuning, 12.0);
+		runtime.render(12.05);
+		expect(frames.at(-1)?.entityShells?.[0]?.envelope).toBeCloseTo(0.5, 5);
+	});
 
 	it.each([false, true])(
 		"flickers and restores the summon and nested equipment with leashReady=%s, preserving picking geometry",

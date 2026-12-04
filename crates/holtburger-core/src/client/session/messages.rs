@@ -1089,9 +1089,16 @@ impl ClientRuntime {
                 let now = Instant::now();
                 let combat_outcome =
                     self.interpret_server_combat_text(data.chat_type.into(), &data.message, now);
-                let attribution = combat_outcome
-                    .as_ref()
-                    .map(|outcome| outcome.context.attribution);
+                let attribution = match &combat_outcome {
+                    Some(crate::client::types::ServerTextCombatOutcome::Outgoing {
+                        context,
+                        ..
+                    }) => Some(context.attribution),
+                    Some(crate::client::types::ServerTextCombatOutcome::SelfSpellResisted {
+                        ..
+                    })
+                    | None => None,
+                };
                 let _ = self
                     .client_view_event_tx
                     .send(ClientViewEvent::ServerMessage {

@@ -58,9 +58,11 @@ import {
 } from "../social/party-updates";
 import {
 	decodeClientCombatOutcome,
+	decodeClientSelfSpellResisted,
 	clientChatRequestSchema,
 	type ClientChatRequest,
 	type ClientCombatOutcome,
+	type ClientSelfSpellResisted,
 } from "./host-contract";
 import { ClientContractsState } from "../world/contracts-state";
 import { equipmentSlotLabel, type LoadoutBinding } from "../inventory/loadout";
@@ -470,6 +472,7 @@ type ClientEventName = Extract<
 	| "client-summon-ended"
 	| "client-chat-message"
 	| "client-combat-outcome"
+	| "client-self-spell-resisted"
 	| "client-transient-string"
 	| "client-popup-string"
 	| "client-confirmation-updated"
@@ -712,6 +715,11 @@ export type ClientLifecycleSessionEvent =
 	| {
 			readonly type: "combat-outcome";
 			readonly outcome: ClientCombatOutcome;
+			readonly receivedAtMs: number;
+	  }
+	| {
+			readonly type: "self-spell-resisted";
+			readonly resist: ClientSelfSpellResisted;
 			readonly receivedAtMs: number;
 	  }
 	| {
@@ -2257,6 +2265,23 @@ export class ClientLifecycleSession {
 					this.#emit({
 						type: "combat-outcome",
 						outcome,
+						receivedAtMs,
+					});
+				}),
+			);
+			unlisteners.push(
+				await listen("client-self-spell-resisted", (payload) => {
+					const resist = decodeClientSelfSpellResisted(payload);
+					const receivedAtMs = performance.now();
+					if (
+						this.mirror.isAwaitingSnapshot() ||
+						resist.worldGeneration !== this.#state.worldGeneration
+					) {
+						return;
+					}
+					this.#emit({
+						type: "self-spell-resisted",
+						resist,
 						receivedAtMs,
 					});
 				}),

@@ -1,3 +1,4 @@
+import { CLIENT_SPELL_RESIST_SHELL_TUNING } from "../settings/tuning";
 import barberFixture from "../fixtures/barber-wire.json";
 import {
 	barberSnapshotSchema,
@@ -1687,6 +1688,42 @@ describe("ClientGameplayPresentation", () => {
 		},
 	);
 
+	it("triggers and clears the local player resist shell without emitting floating combat text", async () => {
+		const playerGuid = 0x0101_0001;
+		const state = currentState(playerGuid);
+		const { transport, runtime } = await setupPresentation({ state });
+
+		transport.emit("client-self-spell-resisted", {
+			worldGeneration: state.worldGeneration,
+		});
+		expect(runtime.combatOutcomes).toHaveLength(0);
+		expect(runtime.entityShellTriggers).toHaveLength(1);
+		expect(runtime.entityShellTriggers[0]?.slice(0, 2)).toEqual([
+			playerGuid,
+			CLIENT_SPELL_RESIST_SHELL_TUNING,
+		]);
+
+		// Stale or future world generations are ignored.
+		transport.emit("client-self-spell-resisted", {
+			worldGeneration: state.worldGeneration + 1,
+		});
+		expect(runtime.entityShellTriggers).toHaveLength(1);
+
+		transport.emit("client-presentation-discontinuity", {
+			worldGeneration: state.worldGeneration,
+			kind: "forced-reposition",
+		});
+		expect(runtime.entityShellClearCount).toBe(1);
+
+		transport.emit("client-state-resyncing", null);
+		expect(runtime.entityShellClearCount).toBe(2);
+		// Ignored while awaiting snapshot after resync.
+		transport.emit("client-self-spell-resisted", {
+			worldGeneration: state.worldGeneration,
+		});
+		expect(runtime.entityShellTriggers).toHaveLength(1);
+	});
+
 	it("replaces snapshots, forwards authority batches, and follows residency targets", async () => {
 		const runtime = new FakePresentationRuntime();
 		const owner = fakeOwner(runtime, activeRegion());
@@ -2897,6 +2934,18 @@ class FakePresentationRuntime implements ClientGameplayRuntime {
 	refreshCombatEffectsFontAtlas(): void {}
 	clearCombatEffects(): void {
 		this.combatClearCount++;
+	}
+	readonly entityShellTriggers: Parameters<
+		ClientGameplayRuntime["triggerEntityShell"]
+	>[] = [];
+	entityShellClearCount = 0;
+	triggerEntityShell(
+		...args: Parameters<ClientGameplayRuntime["triggerEntityShell"]>
+	): void {
+		this.entityShellTriggers.push(args);
+	}
+	clearEntityShells(): void {
+		this.entityShellClearCount++;
 	}
 	readonly tickTimes: number[] = [];
 	tick(nowMs: number): void {

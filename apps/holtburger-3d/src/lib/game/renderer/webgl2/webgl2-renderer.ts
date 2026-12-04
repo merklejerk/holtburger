@@ -386,6 +386,7 @@ export class WebGL2Renderer implements Renderer {
 			input.worldOverlays ?? null,
 			input.transformGizmo ?? null,
 			input.summonLeashes ?? [],
+			input.entityShells ?? [],
 			input.selectionTarget,
 			input.entityOverlays,
 			input.viewerEntityIdentity,
@@ -760,6 +761,7 @@ export class WebGL2Renderer implements Renderer {
 		this.#overlayPasses.drawEntityBeacons(view, pipeline);
 		this.#overlayPasses.drawEntityOverlays(view, pipeline);
 		this.#overlayPasses.drawSummonLeashes(view);
+		this.#overlayPasses.drawEntityShells(view);
 		this.#overlayPasses.drawCombatEffects(
 			view,
 			pipeline,
@@ -864,6 +866,7 @@ export class WebGL2Renderer implements Renderer {
 		this.#overlayPasses.drawEntityBeacons(view, null);
 		this.#overlayPasses.drawEntityOverlays(view, null);
 		this.#overlayPasses.drawSummonLeashes(view);
+		this.#overlayPasses.drawEntityShells(view);
 		this.#overlayPasses.drawCombatEffects(view, null, null);
 		this.#overlayPasses.drawWorldIndicator(view, null);
 		this.#overlayPasses.drawTransformGizmo(view);

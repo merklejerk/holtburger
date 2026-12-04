@@ -2,6 +2,7 @@ import type {
 	SummonLeashTuning,
 	SummonFlickerTuning,
 } from "../../lib/game/runtime/summon-presentation";
+import type { EntityShellTuning } from "../../lib/game/runtime/entity-shell-presentation";
 import type { CombatEffectsTuning } from "../../lib/game/systems/combat-effects-system";
 import { SHARED_FRONTEND_TUNING } from "../../lib/frontend-tuning.js";
 import { SHARED_FRAME_SETTINGS } from "../../lib/frontend-frame-settings.js";
@@ -437,3 +438,23 @@ export const CLIENT_SUMMON_TUNING = {
 		dutyCycle: 0.55,
 	} satisfies SummonFlickerTuning,
 } as const;
+
+/** Client-only player shell effect shown when resisting an incoming spell. */
+export const CLIENT_SPELL_RESIST_SHELL_TUNING = {
+	durationSeconds: 0.72,
+	extrusionMeters: 0.026,
+	shellColor: [0.08, 0.48, 1.0],
+	shellBaseOpacity: 0.36,
+	shellRimOpacity: 0.64,
+	fresnelPower: 2.0,
+	bandColor: [1.0, 1.0, 1.0],
+	bandOpacity: 1.0,
+	bandCoreHalfWidthRadians: 0.2,
+	bandTrailWidthRadians: 0.4,
+	bandRevolutions: 1.0,
+	bandEaseOutPower: 1.5,
+	fadeInFraction: 0.08,
+	fadeOutFraction: 0.28,
+	nearCameraHideDistance: 0.75,
+	nearCameraFullDistance: 1.5,
+} as const satisfies EntityShellTuning;

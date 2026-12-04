@@ -1,4 +1,4 @@
-//! Exact outgoing health/resistance grammars from ACE; unknown text stays ordinary chat.
+//! Exact combat text grammars from ACE; unknown text stays ordinary chat.
 
 use crate::client::types::ServerTextCombatOutcomeKind;
 use holtburger_protocol::messages::{ChatMessageType, ChatMessageTypeId};
@@ -23,6 +23,15 @@ pub(in crate::client) struct ParsedCombatText<'a> {
     pub source: TextCombatSource<'a>,
     /// Confirmed damage/critical or resistance facts consumed by typed delivery.
     pub kind: ServerTextCombatOutcomeKind,
+}
+
+/// Structured combat meaning recognized from a single server chat line.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::client) enum RecognizedCombatText<'a> {
+    /// Outgoing damage or resistance directed at another defender.
+    Outgoing(ParsedCombatText<'a>),
+    /// Incoming spell resisted by the local player.
+    SelfSpellResisted,
 }
 
 // ACE Entity/Strings.cs GetAttackVerb singular forms; not arbitrary language matching.
@@ -68,9 +77,7 @@ const ATTACK_VERBS: [&str; 37] = [
 const AUGMENTATION_SUFFIX: &str = " Your critical hit was avoided with their augmentation!";
 
 /// Multiple valid delimiter decompositions are ambiguous even if their amounts agree.
-fn unique<'a>(
-    mut candidates: impl Iterator<Item = ParsedCombatText<'a>>,
-) -> Option<ParsedCombatText<'a>> {
+fn unique<T>(mut candidates: impl Iterator<Item = T>) -> Option<T> {
     let candidate = candidates.next()?;
     candidates.next().is_none().then_some(candidate)
 }
@@ -181,26 +188,34 @@ fn affliction(text: &str) -> Option<ParsedCombatText<'_>> {
 pub(in crate::client) fn recognize(
     chat_type: ChatMessageTypeId,
     text: &str,
-) -> Option<ParsedCombatText<'_>> {
+) -> Option<RecognizedCombatText<'_>> {
     match chat_type.known()? {
         ChatMessageType::Magic => unique(
             [
-                projectile(text),
-                direct_drain(text),
-                periodic(text, " points of periodic nether damage!", false),
-                affliction(text),
+                projectile(text).map(RecognizedCombatText::Outgoing),
+                direct_drain(text).map(RecognizedCombatText::Outgoing),
+                periodic(text, " points of periodic nether damage!", false)
+                    .map(RecognizedCombatText::Outgoing),
+                affliction(text).map(RecognizedCombatText::Outgoing),
                 text.strip_suffix(" resists your spell")
                     .filter(|name| !name.is_empty())
-                    .map(|defender_name| ParsedCombatText {
-                        defender_name,
-                        source: TextCombatSource::Resistance,
-                        kind: ServerTextCombatOutcomeKind::Resisted,
+                    .map(|defender_name| {
+                        RecognizedCombatText::Outgoing(ParsedCombatText {
+                            defender_name,
+                            source: TextCombatSource::Resistance,
+                            kind: ServerTextCombatOutcomeKind::Resisted,
+                        })
                     }),
+                // ACE WorldObject_Magic.cs sends self spell resistance on Magic without punctuation.
+                text.strip_prefix("You resist the spell cast by ")
+                    .filter(|caster_name| !caster_name.is_empty())
+                    .map(|_| RecognizedCombatText::SelfSpellResisted),
             ]
             .into_iter()
             .flatten(),
         ),
-        ChatMessageType::CombatSelf => periodic(text, " points of periodic health damage!", true),
+        ChatMessageType::CombatSelf => periodic(text, " points of periodic health damage!", true)
+            .map(RecognizedCombatText::Outgoing),
         _ => None,
     }
 }
@@ -223,34 +238,37 @@ mod tests {
                     format!("{prefix}You {verb} Drudge, Jr. for 0 points with Acid's Arc VII.");
                 assert_eq!(
                     recognize(ChatMessageType::Magic.into(), &text),
-                    Some(ParsedCombatText {
+                    Some(RecognizedCombatText::Outgoing(ParsedCombatText {
                         defender_name: "Drudge, Jr.",
                         source: TextCombatSource::NamedSpell("Acid's Arc VII"),
                         kind: ServerTextCombatOutcomeKind::Damage {
                             amount: 0,
                             critical_hit: prefix.starts_with("Critical hit!")
                         },
-                    })
+                    }))
                 );
             }
             let text = format!("You {verb} Drudge for 42 points of periodic nether damage!");
             assert_eq!(
-                recognize(ChatMessageType::Magic.into(), &text)
-                    .unwrap()
-                    .kind,
-                ServerTextCombatOutcomeKind::Damage {
-                    amount: 42,
-                    critical_hit: false
-                }
+                recognize(ChatMessageType::Magic.into(), &text),
+                Some(RecognizedCombatText::Outgoing(ParsedCombatText {
+                    defender_name: "Drudge",
+                    source: TextCombatSource::Periodic,
+                    kind: ServerTextCombatOutcomeKind::Damage {
+                        amount: 42,
+                        critical_hit: false
+                    },
+                }))
             );
             let text =
                 format!("With Surge of Affliction you {verb} 42 points of health from Drudge!");
-            assert_eq!(
-                recognize(ChatMessageType::Magic.into(), &text)
-                    .unwrap()
-                    .source,
-                TextCombatSource::Periodic
-            );
+            assert!(matches!(
+                recognize(ChatMessageType::Magic.into(), &text),
+                Some(RecognizedCombatText::Outgoing(ParsedCombatText {
+                    source: TextCombatSource::Periodic,
+                    ..
+                }))
+            ));
         }
     }
 
@@ -291,13 +309,63 @@ mod tests {
                 ServerTextCombatOutcomeKind::Resisted,
             ),
         ] {
-            let parsed = recognize(channel.into(), text).unwrap();
+            let Some(RecognizedCombatText::Outgoing(parsed)) = recognize(channel.into(), text)
+            else {
+                panic!("expected outgoing combat text for {text}");
+            };
             assert_eq!(parsed.defender_name, "Drudge");
             assert_eq!(parsed.source, source);
             assert_eq!(parsed.kind, kind);
             assert!(recognize(ChatMessageType::Speech.into(), text).is_none());
             assert!(recognize(ChatMessageTypeId::Unknown(999), text).is_none());
         }
+    }
+
+    #[test]
+    fn self_spell_resistance_requires_magic_channel_and_non_empty_caster() {
+        assert_eq!(
+            recognize(
+                ChatMessageType::Magic.into(),
+                "You resist the spell cast by Drudge",
+            ),
+            Some(RecognizedCombatText::SelfSpellResisted)
+        );
+        assert!(
+            recognize(
+                ChatMessageType::Speech.into(),
+                "You resist the spell cast by Drudge",
+            )
+            .is_none()
+        );
+        assert!(
+            recognize(
+                ChatMessageType::CombatSelf.into(),
+                "You resist the spell cast by Drudge",
+            )
+            .is_none()
+        );
+        assert!(
+            recognize(
+                ChatMessageTypeId::Unknown(999),
+                "You resist the spell cast by Drudge",
+            )
+            .is_none()
+        );
+        assert!(
+            recognize(
+                ChatMessageType::Magic.into(),
+                "You resist the spell cast by ",
+            )
+            .is_none()
+        );
+        // Reject ambiguous hybrid text that matches both self-resist and outgoing-resist grammars.
+        assert!(
+            recognize(
+                ChatMessageType::Magic.into(),
+                "You resist the spell cast by Drudge resists your spell",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -317,7 +385,7 @@ mod tests {
             "With Harm you drain 1 points of your health.",
             "You gain 1 points of health due to casting Drain Health on Drudge.",
             "Drudge burns you for 1 points with Flame.",
-            "You resist the spell cast by Drudge",
+            "You resist the spell cast by ",
             "You fail to affect Drudge.",
             "Drudge resists your spell.",
             " resists your spell",

@@ -6,7 +6,10 @@ import type {
 } from "../../client/inventory/salvage-state";
 import type { PlayerVisualCapture } from "../../client/character/object-preview-contract";
 import type { DeathLocationResult } from "../../client/combat/death-commands";
-import type { ClientCombatOutcome } from "../../client/session/host-contract";
+import type {
+	ClientCombatOutcome,
+	ClientSelfSpellResisted,
+} from "../../client/session/host-contract";
 import type { CharacterManagementState } from "../../client/session/host-contract";
 import type {
 	ContractsSnapshot,
@@ -356,6 +359,7 @@ const CLIENT_HOST_EVENT_NAMES = [
 	"client-summon-ended",
 	"client-chat-message",
 	"client-combat-outcome",
+	"client-self-spell-resisted",
 	"client-action-feedback",
 	"client-transient-string",
 	"client-popup-string",
@@ -492,6 +496,7 @@ export interface HostEventPayloadMap {
 	"client-progression-feedback": ProgressionFeedback;
 	"client-chat-message": ClientChatMessage;
 	"client-combat-outcome": ClientCombatOutcome;
+	"client-self-spell-resisted": ClientSelfSpellResisted;
 	"client-action-feedback": ClientActionFeedback;
 	"client-transient-string": ClientServerText;
 	"client-popup-string": ClientServerText;

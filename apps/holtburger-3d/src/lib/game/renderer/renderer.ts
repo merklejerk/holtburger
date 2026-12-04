@@ -1,4 +1,5 @@
 import type { SummonLeashInput } from "../runtime/summon-presentation";
+import type { EntityShellInput } from "../runtime/entity-shell-presentation";
 import type { RendererCombatEffectsCapability } from "../systems/combat-effects-system";
 import type { BakedDrawMergeCensus } from "./webgl2/baked-draw-merge-census";
 import type { LandblockOwnerId } from "../game-types";
@@ -217,6 +218,8 @@ export interface FrameInput {
 	readonly transformGizmo?: TransformGizmoVisual | null;
 	/** App-owned relationships prepared from current posed scene endpoints. */
 	readonly summonLeashes?: readonly SummonLeashInput[];
+	/** Transient form-fitting translucent shells over visible dynamic entities. */
+	readonly entityShells?: readonly EntityShellInput[];
 }
 
 /** One coherent selected root and the frontend-owned interaction silhouette shape. */

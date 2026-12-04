@@ -280,17 +280,26 @@ impl ClientRuntime {
         message: &str,
         now: Instant,
     ) -> Option<crate::client::types::ServerTextCombatOutcome> {
-        let parsed = crate::client::server_combat_text::recognize(chat_type, message)?;
-        let attribution =
-            self.combat_attribution
-                .resolve_text(parsed.defender_name, parsed.source, now);
-        Some(crate::client::types::ServerTextCombatOutcome {
-            context: crate::client::types::CombatOutcomeContext {
-                world_generation: self.conn.world_generation,
-                attribution,
-            },
-            kind: parsed.kind,
-        })
+        use crate::client::server_combat_text::RecognizedCombatText;
+        match crate::client::server_combat_text::recognize(chat_type, message)? {
+            RecognizedCombatText::Outgoing(parsed) => {
+                let attribution =
+                    self.combat_attribution
+                        .resolve_text(parsed.defender_name, parsed.source, now);
+                Some(crate::client::types::ServerTextCombatOutcome::Outgoing {
+                    context: crate::client::types::CombatOutcomeContext {
+                        world_generation: self.conn.world_generation,
+                        attribution,
+                    },
+                    kind: parsed.kind,
+                })
+            }
+            RecognizedCombatText::SelfSpellResisted => Some(
+                crate::client::types::ServerTextCombatOutcome::SelfSpellResisted {
+                    world_generation: self.conn.world_generation,
+                },
+            ),
+        }
     }
 
     pub(in crate::client) fn observe_combat_feedback(
@@ -850,11 +859,30 @@ mod tests {
             (ChatMessageType::Magic as u32, "Drudge resists your spell"),
         ] {
             let outcome = receive_text(&mut client, channel, text).await.unwrap();
-            assert_eq!(
-                outcome.context.attribution,
-                CombatOutcomeAttribution::Unplaced
-            );
+            assert!(matches!(
+                outcome,
+                crate::client::types::ServerTextCombatOutcome::Outgoing {
+                    context: crate::client::types::CombatOutcomeContext {
+                        attribution: CombatOutcomeAttribution::Unplaced,
+                        ..
+                    },
+                    ..
+                }
+            ));
         }
+        assert_eq!(
+            receive_text(
+                &mut client,
+                ChatMessageType::Magic as u32,
+                "You resist the spell cast by Drudge",
+            )
+            .await,
+            Some(
+                crate::client::types::ServerTextCombatOutcome::SelfSpellResisted {
+                    world_generation: client.conn.world_generation,
+                }
+            )
+        );
         for (channel, text) in [
             (
                 ChatMessageType::Magic as u32,
@@ -939,14 +967,15 @@ mod tests {
             let outcome = receive_text(&mut client, ChatMessageType::Magic as u32, text)
                 .await
                 .unwrap();
-            assert_eq!(outcome.kind, kind);
             assert_eq!(
-                outcome.context.attribution,
-                CombatOutcomeAttribution::Attributed { target: Guid(2) }
-            );
-            assert_eq!(
-                outcome.context.world_generation,
-                client.conn.world_generation
+                outcome,
+                crate::client::types::ServerTextCombatOutcome::Outgoing {
+                    context: crate::client::types::CombatOutcomeContext {
+                        world_generation: client.conn.world_generation,
+                        attribution: CombatOutcomeAttribution::Attributed { target: Guid(2) },
+                    },
+                    kind,
+                }
             );
         }
         let generation = client.conn.world_generation;
@@ -958,10 +987,15 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(outcome.context.world_generation, generation + 1);
         assert_eq!(
-            outcome.context.attribution,
-            CombatOutcomeAttribution::Unplaced
+            outcome,
+            crate::client::types::ServerTextCombatOutcome::Outgoing {
+                context: crate::client::types::CombatOutcomeContext {
+                    world_generation: generation + 1,
+                    attribution: CombatOutcomeAttribution::Unplaced,
+                },
+                kind: ServerTextCombatOutcomeKind::Resisted,
+            }
         );
     }
 
@@ -1016,10 +1050,15 @@ mod tests {
             let outcome = receive_text(&mut client, ChatMessageType::Magic as u32, text)
                 .await
                 .unwrap();
-            assert_eq!(outcome.kind, kind);
             assert_eq!(
-                outcome.context.attribution,
-                CombatOutcomeAttribution::Attributed { target: Guid(2) }
+                outcome,
+                crate::client::types::ServerTextCombatOutcome::Outgoing {
+                    context: crate::client::types::CombatOutcomeContext {
+                        world_generation: client.conn.world_generation,
+                        attribution: CombatOutcomeAttribution::Attributed { target: Guid(2) },
+                    },
+                    kind,
+                }
             );
         }
     }
@@ -1084,9 +1123,17 @@ mod tests {
                     Instant::now(),
                 )
                 .unwrap();
-            assert_eq!(
-                outcome.context.attribution,
-                CombatOutcomeAttribution::Unplaced,
+            assert!(
+                matches!(
+                    outcome,
+                    crate::client::types::ServerTextCombatOutcome::Outgoing {
+                        context: crate::client::types::CombatOutcomeContext {
+                            attribution: CombatOutcomeAttribution::Unplaced,
+                            ..
+                        },
+                        ..
+                    }
+                ),
                 "{mode}"
             );
         }
@@ -1133,9 +1180,17 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(
-                outcome.context.attribution,
-                CombatOutcomeAttribution::Unplaced,
+            assert!(
+                matches!(
+                    outcome,
+                    crate::client::types::ServerTextCombatOutcome::Outgoing {
+                        context: crate::client::types::CombatOutcomeContext {
+                            attribution: CombatOutcomeAttribution::Unplaced,
+                            ..
+                        },
+                        ..
+                    }
+                ),
                 "{mode}"
             );
         }
@@ -2655,8 +2710,14 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(
-            outcome.context.attribution,
-            crate::client::types::CombatOutcomeAttribution::Attributed { target } if target == monster_guid
+            outcome,
+            crate::client::types::ServerTextCombatOutcome::Outgoing {
+                context: crate::client::types::CombatOutcomeContext {
+                    attribution: crate::client::types::CombatOutcomeAttribution::Attributed { target },
+                    ..
+                },
+                ..
+            } if target == monster_guid
         ));
         while events.try_recv().is_ok() {}
 

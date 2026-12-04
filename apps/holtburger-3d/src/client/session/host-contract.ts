@@ -1453,6 +1453,19 @@ export function decodeClientCombatOutcome(value: unknown): ClientCombatOutcome {
 	return combatOutcomeSchema.parse(value);
 }
 
+/** Confirmed incoming spell resisted by the local player; stamped with core world generation. */
+const selfSpellResistedSchema = z
+	.object({
+		worldGeneration: z.number().int().nonnegative().safe(),
+	})
+	.strict();
+export type ClientSelfSpellResisted = z.infer<typeof selfSpellResistedSchema>;
+export function decodeClientSelfSpellResisted(
+	value: unknown,
+): ClientSelfSpellResisted {
+	return selfSpellResistedSchema.parse(value);
+}
+
 /** Request-scoped local playback outcome, independent of rendered animation activity. */
 export const localMotionFeedbackSchema = z
 	.object({

@@ -40,6 +40,7 @@ import type { MapGeometryStore } from "../map/map-geometry-store";
 import type { AABB3, Vec3 } from "../math/types";
 import type { InstalledTerrain } from "../terrain/terrain-system";
 import type { TerrainSurfaceSample } from "../terrain/terrain-surface";
+import type { EntityShellTuning } from "./entity-shell-presentation";
 import type { LocalSceneModelHandle } from "./local-scene-model";
 import type { EntitySelectionGeometry } from "../selection/entity-selection-intersection";
 import type { EntitySelectionBounds } from "../selection/entity-selection-bounds";
@@ -533,6 +534,18 @@ export class GamePresentationRuntime {
 		},
 	): void {
 		this.#framePresentation.setSummonVisuals(levels, tuning);
+	}
+
+	triggerEntityShell(
+		guid: number,
+		tuning: EntityShellTuning,
+		nowSeconds: number,
+	): void {
+		this.#framePresentation.triggerEntityShell(guid, tuning, nowSeconds);
+	}
+
+	clearEntityShells(): void {
+		this.#framePresentation.clearEntityShells();
 	}
 
 	setDynamicEntityNameplateDecoration(

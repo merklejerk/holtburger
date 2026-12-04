@@ -19,6 +19,8 @@ import type { RenderContribution, RenderWorld } from "../render-world";
 import type { VisibleDynamicPresentation } from "../../systems/components";
 import { WebGL2SummonChainPass } from "../overlays/webgl2-summon-chain-pass";
 import type { SummonLeashInput } from "../../runtime/summon-presentation";
+import { WebGL2EntityShellPass } from "../overlays/webgl2-entity-shell-pass";
+import type { EntityShellInput } from "../../runtime/entity-shell-presentation";
 import { WebGL2CombatEffects } from "../overlays/webgl2-combat-effects";
 import type { RendererCombatEffectsCapability } from "../../systems/combat-effects-system";
 import { WebGL2WorldMarkerPass } from "../overlays/webgl2-world-marker-pass";
@@ -137,6 +139,9 @@ export class SkyParticleOverlayAndSelectionPasses {
 	/** Lazily allocated procedural geometry shared by all summon relationships. */
 	#summonChainPass: WebGL2SummonChainPass | null = null;
 	#frameSummonLeashes: readonly SummonLeashInput[] = [];
+	/** Lazily allocated form-fitting translucent shell pass over visible dynamic entities. */
+	#entityShellPass: WebGL2EntityShellPass | null = null;
+	#frameEntityShells: readonly EntityShellInput[] = [];
 	readonly #combatEffectAdapters = new Set<WebGL2CombatEffects>();
 
 	readonly #worldMarkerPass: WebGL2WorldMarkerPass;
@@ -320,6 +325,7 @@ export class SkyParticleOverlayAndSelectionPasses {
 		worldOverlays: WorldOverlayBatchInput | null,
 		transformGizmo: TransformGizmoVisual | null,
 		summonLeashes: readonly SummonLeashInput[],
+		entityShells: readonly EntityShellInput[],
 		selectionTarget: EntitySelectionTarget | null,
 		entityOverlays: EntityOverlayLookup,
 		viewerEntityIdentity: string | null,
@@ -328,6 +334,7 @@ export class SkyParticleOverlayAndSelectionPasses {
 		this.#frameWorldOverlays = worldOverlays;
 		this.#frameTransformGizmo = transformGizmo;
 		this.#frameSummonLeashes = summonLeashes;
+		this.#frameEntityShells = entityShells;
 		this.#frameSelectionTarget = selectionTarget;
 		this.#frameEntityOverlays = entityOverlays;
 		this.#frameViewerEntityIdentity = viewerEntityIdentity;
@@ -513,6 +520,39 @@ export class SkyParticleOverlayAndSelectionPasses {
 		const anchor = createLandblockWorldOrigin(view.anchorLandblockId);
 		for (const leash of this.#frameSummonLeashes)
 			this.#summonChainPass.draw(leash, anchor, view.clipFromAnchor);
+	}
+
+	/** Draw form-fitting translucent shells over currently visible opaque dynamic entities. */
+	drawEntityShells(view: PreparedView): void {
+		if (this.#frameEntityShells.length === 0 || view.dynamicOpaque.length === 0)
+			return;
+		this.#diagnostics.profiler?.setGpuSystem("transparencyAndEffects");
+		const pass = (this.#entityShellPass ??= new WebGL2EntityShellPass(
+			this.#deviceTargets.gl,
+		));
+		const anchor = createLandblockWorldOrigin(view.anchorLandblockId);
+		for (const shell of this.#frameEntityShells) {
+			const target = view.dynamicOpaque.find(
+				(object) => object.nodeId === shell.nodeId,
+			);
+			if (target === undefined) continue;
+			const landblockOffset = view.landblockOffsets.get(target.landblockId);
+			if (landblockOffset === undefined)
+				throw new Error(
+					`Entity shell landblock ${target.landblockId} has no frame offset.`,
+				);
+			const pose = this.#sceneCompiler.dynamicPosePages.get(target.nodeId);
+			pass.draw(
+				shell,
+				target,
+				landblockOffset,
+				pose,
+				anchor,
+				view.camera.placement.position,
+				view.clipFromAnchor,
+			);
+		}
+		this.#diagnostics.profiler?.setGpuSystem("other");
 	}
 
 	drawCombatEffects(
@@ -1107,6 +1147,8 @@ export class SkyParticleOverlayAndSelectionPasses {
 		this.#skyPass?.destroy();
 		this.#skyPass = null;
 		this.#summonChainPass?.destroy();
+		this.#entityShellPass?.destroy();
+		this.#entityShellPass = null;
 		this.#worldMarkerPass.destroy();
 		this.#worldTrajectoryPass.destroy();
 		this.#desiredTrajectoryPass.destroy();

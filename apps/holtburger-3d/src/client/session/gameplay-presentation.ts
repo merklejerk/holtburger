@@ -3,7 +3,11 @@ import type {
 	SummonLeashTuning,
 	SummonFlickerTuning,
 } from "../../lib/game/runtime/summon-presentation";
-import { CLIENT_SUMMON_TUNING } from "../settings/tuning";
+import {
+	CLIENT_SPELL_RESIST_SHELL_TUNING,
+	CLIENT_SUMMON_TUNING,
+} from "../settings/tuning";
+import type { EntityShellTuning } from "../../lib/game/runtime/entity-shell-presentation";
 import type { ClientSummonLeashColors } from "../combat/summon-leash-appearance";
 import type { RealizedEntitySelectionSource } from "../../lib/game/selection/entity-selection-bounds";
 import type {
@@ -299,6 +303,14 @@ export interface ClientGameplayRuntime
 		nowMs: number,
 	): void;
 	clearCombatEffects(): void;
+	/** Start or refresh a transient glove-fit shell effect on one realized entity. */
+	triggerEntityShell(
+		guid: number,
+		tuning: EntityShellTuning,
+		nowSeconds: number,
+	): void;
+	/** Discard active entity shell visuals on resync or teardown. */
+	clearEntityShells(): void;
 	setCombatEffectsAppearance(appearance: CombatEffectsAppearance): void;
 	refreshCombatEffectsFontAtlas(): void;
 	/** Age transient visuals even when scene readiness holds the ordinary tick. */
@@ -998,6 +1010,7 @@ export class ClientGameplayPresentation {
 			resources.runtime.setEntityOverlayFrame(EMPTY_ENTITY_OVERLAY_FRAME);
 			resources.runtime.clearDynamicEntityCues();
 			resources.runtime.clearCombatEffects();
+			resources.runtime.clearEntityShells();
 			resources.runtime.setSummonVisuals([], CLIENT_SUMMON_TUNING);
 			resources.runtime.setWorldIndicator(null);
 			resources.runtime.setWorldOverlays?.(null);
@@ -1083,6 +1096,20 @@ export class ClientGameplayPresentation {
 					this.#activeResources?.runtime,
 				);
 				return;
+			case "self-spell-resisted":
+				if (
+					!this.#session.mirror.isAwaitingSnapshot() &&
+					event.resist.worldGeneration ===
+						this.#session.state().worldGeneration &&
+					this.#playerGuid !== null
+				) {
+					this.#activeResources?.runtime.triggerEntityShell(
+						this.#playerGuid,
+						CLIENT_SPELL_RESIST_SHELL_TUNING,
+						event.receivedAtMs / 1_000,
+					);
+				}
+				return;
 			case "resyncing":
 				this.#activeResources?.runtime.setSummonVisuals(
 					[],
@@ -1095,6 +1122,7 @@ export class ClientGameplayPresentation {
 				this.#clearAllWorldOverlays();
 				this.#combatOverlays.syncCombatHealthWorld(true);
 				this.#activeResources?.runtime.clearCombatEffects();
+				this.#activeResources?.runtime.clearEntityShells();
 				return;
 			case "barber-updated":
 				this.#observePresentationCompletion(
@@ -1289,6 +1317,7 @@ export class ClientGameplayPresentation {
 		discontinuity: ClientPresentationDiscontinuity,
 	): void {
 		this.#activeResources?.runtime.clearCombatEffects();
+		this.#activeResources?.runtime.clearEntityShells();
 		this.#cameraSelection.resetOnDiscontinuity((error) =>
 			this.#reportError(error),
 		);

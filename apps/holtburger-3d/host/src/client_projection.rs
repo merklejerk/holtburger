@@ -54,6 +54,14 @@ pub struct ClientCombatOutcomeWire {
     pub outcome: ClientCombatOutcomeKindWire,
 }
 
+/// Confirmed incoming spell resisted by the local player; no target attribution applies.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientSelfSpellResistedWire {
+    /// Generation stamped at core receipt, not transport publication.
+    pub world_generation: u64,
+}
+
 /// Reader facts projected from retained world book data; editing metadata stays server-side.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1168,6 +1176,11 @@ pub enum ClientHostEvent {
         chat: ClientChatMessageWire,
         outcome: ClientCombatOutcomeWire,
     },
+    /// Adapter expands one confirmed self-resist into chat and shell feedback in order.
+    SelfSpellResistedFeedback {
+        chat: ClientChatMessageWire,
+        resist: ClientSelfSpellResistedWire,
+    },
     DynamicEntity(DynamicEntityEvent),
     DynamicScriptCue(ClientDynamicScriptCue),
     DynamicSoundCue(ClientDynamicSoundCue),
@@ -1728,10 +1741,16 @@ pub fn project_client_event(event: ClientViewEvent) -> Option<ClientHostEvent> {
             chat_type,
             combat_outcome,
         } => {
-            let visual = combat_outcome.map(|outcome| {
-                (
-                    outcome.context,
-                    match outcome.kind {
+            let chat = ClientChatMessageWire::Server {
+                message,
+                category: chat_type.into(),
+            };
+            match combat_outcome {
+                Some(holtburger_core::client::types::ServerTextCombatOutcome::Outgoing {
+                    context,
+                    kind,
+                }) => {
+                    let outcome = match kind {
                         ServerTextCombatOutcomeKind::Damage {
                             amount,
                             critical_hit,
@@ -1742,16 +1761,19 @@ pub fn project_client_event(event: ClientViewEvent) -> Option<ClientHostEvent> {
                         ServerTextCombatOutcomeKind::Resisted => {
                             ClientCombatOutcomeKindWire::Resisted
                         }
+                    };
+                    Some(project_chat_with_outcome(chat, Some((context, outcome))))
+                }
+                Some(
+                    holtburger_core::client::types::ServerTextCombatOutcome::SelfSpellResisted {
+                        world_generation,
                     },
-                )
-            });
-            Some(project_chat_with_outcome(
-                ClientChatMessageWire::Server {
-                    message,
-                    category: chat_type.into(),
-                },
-                visual,
-            ))
+                ) => Some(ClientHostEvent::SelfSpellResistedFeedback {
+                    chat,
+                    resist: ClientSelfSpellResistedWire { world_generation },
+                }),
+                None => Some(ClientHostEvent::ChatMessage(chat)),
+            }
         }
         ClientViewEvent::ChatError { message } => {
             Some(ClientHostEvent::ChatMessage(ClientChatMessageWire::Error {

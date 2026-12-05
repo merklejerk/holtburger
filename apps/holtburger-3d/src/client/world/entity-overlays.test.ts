@@ -746,4 +746,61 @@ describe("ClientEntityOverlays", () => {
 			healthBar: null,
 		});
 	});
+
+	it("promotes tagged entities to through-wall alert priority with custom tag beacon color and respects precedence", () => {
+		const policy = new ClientEntityOverlays({
+			tuning: TEST_TUNING,
+			initialMode: "minimal",
+		});
+		const taggedMob = dynamicEntity(40, 0, 30, { name: "Diamond Golem" });
+		const alertedAndTagged = dynamicEntity(41, 2, 32, { name: "Boss" });
+		const projectile = dynamicEntity(42, 0, 10, {
+			name: "Arrow",
+			entityClass: "other",
+		});
+		const facts = new Map<number, ClientEntityFacts>([
+			[40, entityFacts(40, { targeting: "creature" })],
+			[41, entityFacts(41, { targeting: "creature" })],
+			[42, entityFacts(42, { targeting: "projectile" })],
+		]);
+		const tagColor = { red: 1, green: 0.77, blue: 0.24, alpha: 0.96 };
+		const frame = policy.composeFrame({
+			nowMs: 1_000,
+			hostNowSeconds: 100,
+			playerGuid: 1,
+			playerPose: pose(0, 0),
+			dynamicEntities: [taggedMob, alertedAndTagged, projectile],
+			resolveDynamicGeneration: () => 1,
+			factsEntities: facts,
+			selectedGuid: null,
+			hoveredGuid: null,
+			activeCombatTargetGuid: null,
+			alertGuids: new Set([41]),
+			entityTags: new Map([
+				[40, { guid: 40, label: "!", generation: 1 }],
+				[41, { guid: 41, label: "Kill 1st", generation: 1 }],
+				[42, { guid: 42, label: "!", generation: 1 }],
+			]),
+			tagBeaconColor: tagColor,
+			categoryVisibility: CATEGORY_VISIBILITY,
+		});
+
+		expect(frame.kind).toBe("resolved");
+		if (frame.kind !== "resolved") throw new Error("Expected resolved frame");
+		expect(frame.entities.get(40)?.presentation).toEqual({
+			occlusion: "overlay",
+			nameplate: "alert",
+			healthBar: null,
+			beacon: { kind: "custom", color: tagColor },
+		});
+		// Explicit tag beacon color overrides local alert beacon while preserving alert overlay priority.
+		expect(frame.entities.get(41)?.presentation).toEqual({
+			occlusion: "overlay",
+			nameplate: "alert",
+			healthBar: null,
+			beacon: { kind: "custom", color: tagColor },
+		});
+		// Projectiles never receive tag overlays.
+		expect(frame.entities.has(42)).toBe(false);
+	});
 });

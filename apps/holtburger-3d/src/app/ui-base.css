@@ -377,6 +377,10 @@
 			color-mix(in srgb, var(--ui-entity-alert-beacon-color) 40%, white) 16%,
 			transparent
 		);
+		/* In-world entity tag crest label and 3D hollow cylinder beacon default to warm amber-gold. */
+		--ui-entity-tag-color: rgba(255, 196, 61, 0.96);
+		--ui-entity-tag-crest-color: var(--ui-entity-tag-color);
+		--ui-entity-tag-beacon-color: var(--ui-entity-tag-color);
 		/* Catalog row and disclosure density; spell icon size changes display only. */
 		--ui-spell-panel-padding: 8px;
 		--ui-catalog-row-padding: 4px 6px;

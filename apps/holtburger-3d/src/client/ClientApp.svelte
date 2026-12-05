@@ -61,6 +61,13 @@
 	import { runClientApiCommand } from "./session/api-command";
 	import { runClientScanCommand } from "./session/scan-command";
 	import { runClientCopyEntityCommand } from "./session/copy-entity-command";
+	import {
+		isSelectedWorldEntityTaggable,
+		runClientTagCommand,
+		tagSelectedEntity,
+		untagSelectedEntity,
+	} from "./session/tag-command";
+	import { ClientEntityTags, type EntityTagColors } from "./world/entity-tags";
 	import { ClientDeathCommands } from "./combat/death-commands";
 	import { runRecallCommand } from "./session/recall-command";
 	import { runClientHelpCommand } from "./session/command-help";
@@ -948,6 +955,7 @@
 	// Cold appearance snapshot seeds replacement presentations; updates never recreate their owners.
 	let combatAppearance: CombatEffectsAppearance | null = null;
 	let summonLeashColors: ClientSummonLeashColors | null = null;
+	let entityTagColors: EntityTagColors | null = null;
 	function observeSummonLeashAppearance(element: HTMLElement) {
 		return observeSummonLeashColors(element, (colors) => {
 			summonLeashColors = colors;
@@ -1134,6 +1142,11 @@
 			presentationRoot?.setFrameSettings(frameSettings);
 		};
 		const observer = observeEntityAlertColors(element, (colors) => {
+			entityTagColors = {
+				crestColor: colors.tagCrestColor,
+				beaconColor: colors.tagBeaconColor,
+			};
+			gameplayPresentation?.setEntityTagColors(entityTagColors);
 			frameSettings = {
 				...frameSettings,
 				nameplates: {
@@ -1315,6 +1328,7 @@
 	});
 	let preciseJumpSession: ClientPreciseJumpSession | null = null;
 	let nearby = $state.raw<ClientNearby | null>(null);
+	let entityTags: ClientEntityTags | null = null;
 	/** Presentation-owned demand, retained across ordinary Nearby window changes. */
 	let nearbySceneMembership: SceneInterestMembership | null = null;
 	/** Cold owner identity is passed to the inspection cell; selection updates keep their own subscription. */
@@ -1974,6 +1988,25 @@
 		};
 	}
 
+	function createTagExecutionContext(
+		currentSession: ClientLifecycleSession,
+		currentTags: ClientEntityTags,
+	) {
+		return {
+			readSelected: readSelectedEntity,
+			inParty: () => chatComposer.inParty,
+			tags: currentTags,
+			sendFellowshipChat: (text: string) =>
+				currentSession.sendChat({
+					kind: "channel",
+					channel: "fellowship",
+					message: text,
+				}),
+			notify: (notice: string) =>
+				toastCenter.publish({ message: notice, tone: "warning" }),
+		};
+	}
+
 	async function executeChatLine(
 		rawMessage: string,
 		options: {
@@ -2115,6 +2148,11 @@
 					if (chatComposer.generation === generation) appendChatLine(notice);
 				},
 			)) ||
+			(entityTags !== null &&
+				(await runClientTagCommand(
+					message,
+					createTagExecutionContext(currentSession, entityTags),
+				))) ||
 			(await deathCommands.run(message)) ||
 			(await runRecallCommand(message, (destination) =>
 				currentSession.recall(destination),
@@ -2587,6 +2625,10 @@
 					presentation.setCombatEffectsAppearance(combatAppearance);
 				if (summonLeashColors !== null)
 					presentation.setSummonLeashColors(summonLeashColors);
+				if (entityTagColors !== null)
+					presentation.setEntityTagColors(entityTagColors);
+				if (entityTags !== null)
+					presentation.setEntityTags(entityTags.snapshot());
 				ownedGameplay = presentation;
 				gameplayPresentation = presentation;
 				// One readiness event closes recovery-before-driver races; draft events do not own the root.
@@ -2912,6 +2954,11 @@
 		nearbyOwner.setSceneMembership(nearbySceneMembership);
 		nearby = nearbyOwner;
 		nearbyOwner.acceptSettings(characterSettingsOwner.state());
+		const entityTagsOwner = new ClientEntityTags(owner);
+		entityTags = entityTagsOwner;
+		const unsubscribeEntityTags = entityTagsOwner.subscribe((tags) => {
+			gameplayPresentation?.setEntityTags(tags);
+		});
 		const inventoryOwner = new ClientInventoryState(owner, icons, (message) =>
 			toastCenter.publish({ message, tone: "warning" }),
 		);
@@ -3159,6 +3206,8 @@
 							() => retireCharacterSettings(),
 							() => navigationWaypoint.acceptCharacter(null),
 							() => nearbyOwner.destroy(),
+							() => unsubscribeEntityTags(),
+							() => entityTagsOwner.destroy(),
 							() => unbindSalvage(),
 							() => locksOwner.destroy(),
 							() => salvageOwner.destroy(),
@@ -3212,6 +3261,7 @@
 						equipmentCantripsOwner = null;
 					spells = null;
 					nearby = null;
+					if (entityTags === entityTagsOwner) entityTags = null;
 					locks = null;
 					salvage = null;
 					barber = null;
@@ -3705,6 +3755,35 @@
 		},
 		onInteractEntity() {
 			itemInteractions?.interactSelected(unrestrictedUse);
+		},
+		readCanTagEntity() {
+			return (
+				entityTags !== null &&
+				isSelectedWorldEntityTaggable(readSelectedEntity())
+			);
+		},
+		readIsEntityTagged(guid) {
+			return entityTags?.has(guid) === true;
+		},
+		onTagSelectedEntity() {
+			const currentSession = session;
+			const currentTags = entityTags;
+			if (currentSession === null || currentTags === null) return;
+			void tagSelectedEntity(
+				createTagExecutionContext(currentSession, currentTags),
+			).catch((error) => {
+				toastCenter.publish({ message: formatError(error), tone: "warning" });
+			});
+		},
+		onUntagSelectedEntity() {
+			const currentSession = session;
+			const currentTags = entityTags;
+			if (currentSession === null || currentTags === null) return;
+			void untagSelectedEntity(
+				createTagExecutionContext(currentSession, currentTags),
+			).catch((error) => {
+				toastCenter.publish({ message: formatError(error), tone: "warning" });
+			});
 		},
 		get inspection() {
 			return inspection;

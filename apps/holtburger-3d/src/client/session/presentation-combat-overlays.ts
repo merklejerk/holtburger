@@ -15,6 +15,7 @@ import {
 	ClientEntityOverlays,
 	isAlertOverlayEntity,
 	resolveActiveCombatEngagement,
+	resolveEntityTagOverlay,
 	resolveFreshCreatureHealth,
 	type NameplateMode,
 } from "../world/entity-overlays";
@@ -52,6 +53,12 @@ import {
 	EMPTY_API_ENTITY_CALLOUTS,
 	type ApiEntityCallout,
 } from "../hud/api-markers";
+import {
+	EMPTY_ENTITY_TAGS,
+	type EntityTag,
+	type EntityTagColors,
+} from "../world/entity-tags";
+import type { NameplateCrest } from "../../lib/game/systems/dynamic-presentation-source";
 import type { ClientGameplayRuntime } from "./gameplay-presentation";
 
 const EMPTY_ALERT_GUIDS: ReadonlySet<number> = new Set();
@@ -109,6 +116,10 @@ export class ClientCombatAndOverlayPresenter {
 	/** Referentially stable map from `ApiWorldMarkersStore` for zero-cost steady-frame checks. */
 	#apiEntityCallouts: ReadonlyMap<number, ApiEntityCallout> =
 		EMPTY_API_ENTITY_CALLOUTS;
+	/** Referentially stable map from `ClientEntityTags` for zero-cost steady-frame checks. */
+	#entityTags: ReadonlyMap<number, EntityTag> = EMPTY_ENTITY_TAGS;
+	/** Null until the theme observer resolves; no duplicate hardcoded tag palette. */
+	#tagColors: EntityTagColors | null = null;
 	readonly #sampleImmediateTargetCandidates:
 		| ((
 				frame: CycleSelectionPresentationFrame,
@@ -174,6 +185,46 @@ export class ClientCombatAndOverlayPresenter {
 			if (!callouts.has(guid)) {
 				this.reconcileEntityNameplate(guid, runtime);
 			}
+		}
+	}
+
+	/** Apply sticky entity tags incrementally; short-circuits when the map reference is unchanged. */
+	setEntityTags(
+		tags: ReadonlyMap<number, EntityTag>,
+		runtime: ClientGameplayRuntime | undefined,
+	): void {
+		if (tags === this.#entityTags) return;
+		const previous = this.#entityTags;
+		this.#entityTags = tags;
+		for (const [guid, next] of tags) {
+			const prev = previous.get(guid);
+			if (prev === undefined || prev.label !== next.label) {
+				this.reconcileEntityNameplate(guid, runtime);
+			}
+		}
+		for (const guid of previous.keys()) {
+			if (!tags.has(guid)) {
+				this.reconcileEntityNameplate(guid, runtime);
+			}
+		}
+	}
+
+	/** Theme changes update tagged nameplate crests and beacons without replacing the runtime. */
+	setEntityTagColors(
+		colors: EntityTagColors,
+		runtime: ClientGameplayRuntime | undefined,
+	): void {
+		const previous = this.#tagColors;
+		if (
+			previous !== null &&
+			rgbaColorsEqual(previous.crestColor, colors.crestColor) &&
+			rgbaColorsEqual(previous.beaconColor, colors.beaconColor)
+		) {
+			return;
+		}
+		this.#tagColors = colors;
+		for (const guid of this.#entityTags.keys()) {
+			this.reconcileEntityNameplate(guid, runtime);
 		}
 	}
 
@@ -480,6 +531,8 @@ export class ClientCombatAndOverlayPresenter {
 			hoveredGuid,
 			activeCombatTargetGuid: engagement?.target ?? null,
 			alertGuids,
+			entityTags: this.#entityTags,
+			tagBeaconColor: this.#tagColors?.beaconColor ?? null,
 			apiCallouts: this.#apiEntityCallouts,
 			categoryVisibility:
 				CLIENT_TUNING.frameSettings.nameplates.categoryVisibility,
@@ -551,6 +604,17 @@ export class ClientCombatAndOverlayPresenter {
 			this.#trackedAlertGuids(),
 			guid,
 		);
+		const tag = resolveEntityTagOverlay(facts, this.#entityTags, guid);
+		const crest: NameplateCrest | undefined =
+			tag !== undefined && this.#tagColors !== null
+				? {
+						kind: "label",
+						text: tag.label,
+						color: this.#tagColors.crestColor,
+					}
+				: isAlert
+					? { kind: "alert" }
+					: undefined;
 		const apiCallout = this.#apiEntityCallouts.get(guid);
 		runtime.setDynamicEntityNameplateDecoration(guid, {
 			indicators: [],
@@ -558,7 +622,7 @@ export class ClientCombatAndOverlayPresenter {
 			...(facts !== undefined && facts.summon !== null
 				? { nameColor: "player" as const }
 				: {}),
-			...(isAlert ? { crest: "alert" as const } : {}),
+			...(crest !== undefined ? { crest } : {}),
 			...(apiCallout?.label !== undefined && apiCallout.label !== null
 				? { badge: { text: apiCallout.label, color: apiCallout.color } }
 				: {}),

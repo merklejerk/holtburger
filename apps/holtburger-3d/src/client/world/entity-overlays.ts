@@ -1,3 +1,4 @@
+import type { NormalizedRgbaColor } from "../../lib/frontend-color";
 import { tryEntityHorizontalForward } from "../../lib/game/math/camera-orientation";
 import type {
 	EntityBeaconPresentation,
@@ -7,6 +8,7 @@ import type {
 	EntityOverlayPriority,
 } from "../../lib/game/renderer/overlays/entity-overlay-policy";
 import type { ApiEntityCallout } from "../hud/api-markers";
+import type { EntityTag } from "./entity-tags";
 import {
 	resolveNameplateCategory,
 	type NameplateCategory,
@@ -182,6 +184,16 @@ export function isAlertOverlayEntity(
 	return facts?.targeting !== "projectile" && alertGuids.has(guid);
 }
 
+/** Shared tag presentation eligibility: sticky tags exclude projectiles. */
+export function resolveEntityTagOverlay(
+	facts: ClientEntityFacts | undefined,
+	entityTags: ReadonlyMap<number, EntityTag> | undefined,
+	guid: number,
+): EntityTag | undefined {
+	if (facts?.targeting === "projectile") return undefined;
+	return entityTags?.get(guid);
+}
+
 /** Inputs supplied by gameplay presentation each ready frame to compose overlays. */
 export interface ClientEntityOverlaysFrameInput {
 	readonly nowMs: number;
@@ -195,6 +207,8 @@ export interface ClientEntityOverlaysFrameInput {
 	readonly hoveredGuid: number | null;
 	readonly activeCombatTargetGuid: number | null;
 	readonly alertGuids: ReadonlySet<number>;
+	readonly entityTags?: ReadonlyMap<number, EntityTag>;
+	readonly tagBeaconColor?: NormalizedRgbaColor | null;
 	readonly apiCallouts?: ReadonlyMap<number, ApiEntityCallout>;
 	readonly categoryVisibility: Readonly<Record<NameplateCategory, boolean>>;
 	readonly sampleImmediateTarget?: () => number | null;
@@ -259,6 +273,8 @@ export class ClientEntityOverlays {
 			const isHovered = guid === input.hoveredGuid;
 			const isCombatTarget = guid === input.activeCombatTargetGuid;
 			const isAlert = isAlertOverlayEntity(facts, input.alertGuids, guid);
+			const isTagged =
+				resolveEntityTagOverlay(facts, input.entityTags, guid) !== undefined;
 			const apiCallout = input.apiCallouts?.get(guid);
 			const hasNameplate = dynamic.display.name.trim().length > 0;
 
@@ -278,7 +294,7 @@ export class ClientEntityOverlays {
 						(isCombatTarget || isSmartImmediate)
 					) {
 						nameplate = "focus";
-					} else if (isAlert || apiCallout !== undefined) {
+					} else if (isAlert || isTagged || apiCallout !== undefined) {
 						nameplate = "alert";
 					} else if (this.#mode === "smart") {
 						if (
@@ -327,12 +343,20 @@ export class ClientEntityOverlays {
 			const beacon: EntityBeaconPresentation | null =
 				apiCallout !== undefined && apiCallout.beacon
 					? { kind: "custom", color: apiCallout.color }
-					: isAlert
-						? { kind: "alert" }
-						: null;
+					: isTagged &&
+						  input.tagBeaconColor !== null &&
+						  input.tagBeaconColor !== undefined
+						? { kind: "custom", color: input.tagBeaconColor }
+						: isAlert
+							? { kind: "alert" }
+							: null;
 			if (nameplate === null && healthBar === null && beacon === null) continue;
 			const occlusion: EntityOverlayOcclusion =
-				isSelected || isHovered || isAlert || (apiCallout?.throughWall ?? false)
+				isSelected ||
+				isHovered ||
+				isAlert ||
+				isTagged ||
+				(apiCallout?.throughWall ?? false)
 					? "overlay"
 					: "scene";
 			this.#entities.set(guid, {

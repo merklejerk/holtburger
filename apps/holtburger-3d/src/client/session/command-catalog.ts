@@ -148,6 +148,23 @@ export const LOCAL_COMMANDS = {
 			"Searches nearby creatures and objects regardless of Nearby panel filters or camera direction. If nothing matches, prints No entity found and keeps your current selection.",
 		],
 	},
+	tag: {
+		...invocation(["tag"], "[text]"),
+		description:
+			"Highlight the selected world entity locally or for your party.",
+		details: [
+			"Uses ! when called without text, or displays your custom label above the entity with a colored beacon. When in a party, sends a fellowship chat tag that other Holtburger clients highlight automatically; when solo, highlights locally without sending chat.",
+			"Tags stay active until the entity despawns or dies, your party ends, or you clear them with /untag or /untag all.",
+		],
+	},
+	untag: {
+		...invocation(["untag"], "[all]"),
+		description:
+			"Remove the tag on the selected entity, or clear all active tags.",
+		details: [
+			"Use /untag with a tagged entity selected to remove its tag, or /untag all to clear every active tag. Broadcasts to fellowship chat when in a party.",
+		],
+	},
 	uiShowcase: {
 		...invocation(["ui-showcase"], ""),
 		description: "Toggle hidden HUD previews without layout controls.",

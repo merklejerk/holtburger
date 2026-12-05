@@ -41,6 +41,7 @@
 	import InviteIcon from "../../assets/icons/hud-invite.svg?component";
 	import OnlineIcon from "../../assets/icons/hud-online.svg?component";
 	import OfflineIcon from "../../assets/icons/hud-offline.svg?component";
+	import TagIcon from "../../assets/icons/hud-tag.svg?component";
 	export type ClientHudIconName =
 		| "emotes"
 		| "buffed"
@@ -97,7 +98,9 @@
 		/** Crown for granting party leadership. */
 		| "leader"
 		/** Cross for removing a member. */
-		| "remove";
+		| "remove"
+		/** Label tag for highlighting a world entity locally or for the party. */
+		| "tag";
 
 	interface Props {
 		readonly name: ClientHudIconName;
@@ -147,6 +150,7 @@
 		unlocked: UnlockedIcon,
 		leader: LeaderIcon,
 		remove: RemoveIcon,
+		tag: TagIcon,
 	} satisfies Record<ClientHudIconName, typeof HelmetIcon>;
 	const Icon = $derived(icons[name]);
 </script>

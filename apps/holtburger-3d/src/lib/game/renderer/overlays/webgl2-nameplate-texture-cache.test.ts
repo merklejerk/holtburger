@@ -82,7 +82,7 @@ describe("WebGL2NameplateTextureCache", () => {
 		const fixture = createFixture();
 		const alerted: NameplateVisual = {
 			...PLATE,
-			content: { ...PLATE.content, crest: "alert" },
+			content: { ...PLATE.content, crest: { kind: "alert" } },
 		};
 		fixture.cache.reconcile([PLATE, alerted], alertAppearance, 1);
 		expect(fixture.cache.acquire(alerted)).not.toBe(
@@ -133,6 +133,107 @@ describe("WebGL2NameplateTextureCache", () => {
 			expect(result.height).toBeGreaterThan(
 				alertAppearance.crestSizePixels + alertAppearance.name.fontSizePixels,
 			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+	it("keeps label crest rasters distinct by text and color and paints floating crest text above the name row", () => {
+		const amber = { red: 1, green: 0.77, blue: 0.24, alpha: 0.96 };
+		const magenta = { red: 1, green: 0.3, blue: 0.8, alpha: 0.96 };
+		const fixture = createFixture();
+		const alertVisual: NameplateVisual = {
+			...PLATE,
+			content: { ...PLATE.content, crest: { kind: "alert" } },
+		};
+		const markVisual: NameplateVisual = {
+			...PLATE,
+			content: {
+				...PLATE.content,
+				crest: { kind: "label", text: "!", color: amber },
+			},
+		};
+		const textVisual: NameplateVisual = {
+			...PLATE,
+			content: {
+				...PLATE.content,
+				crest: { kind: "label", text: "Kill 1st", color: amber },
+			},
+		};
+		const recoloredVisual: NameplateVisual = {
+			...PLATE,
+			content: {
+				...PLATE.content,
+				crest: { kind: "label", text: "Kill 1st", color: magenta },
+			},
+		};
+		fixture.cache.reconcile(
+			[PLATE, alertVisual, markVisual, textVisual, recoloredVisual],
+			APPEARANCE,
+			1,
+		);
+		const bindings = new Set([
+			fixture.cache.acquire(PLATE),
+			fixture.cache.acquire(alertVisual),
+			fixture.cache.acquire(markVisual),
+			fixture.cache.acquire(textVisual),
+			fixture.cache.acquire(recoloredVisual),
+		]);
+		expect(bindings.size).toBe(5);
+		expect(fixture.rasterize).toHaveBeenCalledTimes(5);
+
+		const strokeText = vi.fn();
+		const fillText = vi.fn();
+		const context = {
+			font: "",
+			fillStyle: "",
+			strokeStyle: "",
+			lineWidth: 0,
+			lineJoin: "miter",
+			textAlign: "start",
+			textBaseline: "alphabetic",
+			measureText: (text: string) => ({ width: text.length * 14 }),
+			scale: vi.fn(),
+			strokeText,
+			fillText,
+			fillRect: vi.fn(),
+		};
+		vi.stubGlobal("document", {
+			createElement: () => ({ getContext: () => context }),
+		});
+		try {
+			const rasterizer = new Canvas2DNameplateRasterizer({
+				read: () => {
+					throw new Error("No bottom-row icons expected");
+				},
+			});
+			const markResult = rasterizer.rasterize(markVisual, APPEARANCE, 1);
+			expect(strokeText).toHaveBeenCalledWith(
+				"!",
+				expect.any(Number),
+				expect.any(Number),
+			);
+			expect(fillText.mock.calls[0]?.[0]).toBe("!");
+			expect(fillText.mock.calls[1]?.[0]).toBe(PLATE.content.name);
+			const markCenterY = fillText.mock.calls[0]?.[2] as number;
+			const nameCenterY = fillText.mock.calls[1]?.[2] as number;
+			expect(markCenterY).toBeLessThan(nameCenterY);
+
+			fillText.mockClear();
+			strokeText.mockClear();
+			const wideVisual: NameplateVisual = {
+				...PLATE,
+				content: {
+					...PLATE.content,
+					crest: {
+						kind: "label",
+						text: "Focus This Golem First",
+						color: amber,
+					},
+				},
+			};
+			const wideResult = rasterizer.rasterize(wideVisual, APPEARANCE, 1);
+			expect(wideResult.width).toBeGreaterThan(markResult.width);
+			expect(fillText.mock.calls[0]?.[0]).toBe("Focus This Golem First");
 		} finally {
 			vi.unstubAllGlobals();
 		}

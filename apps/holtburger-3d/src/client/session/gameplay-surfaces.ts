@@ -372,6 +372,14 @@ export interface ClientGameplayWorldSurface {
 	readonly onSelectKnownEntity: (guid: number) => boolean;
 	/** Use the currently selected entity through the session-owned interaction controller. */
 	readonly onInteractEntity: () => void;
+	/** Whether the currently selected entity is a world entity eligible for tagging. */
+	readonly readCanTagEntity: () => boolean;
+	/** Whether the given entity GUID currently carries an active sticky tag. */
+	readonly readIsEntityTagged: (guid: number) => boolean;
+	/** Tag the currently selected world entity with the default `!` label. */
+	readonly onTagSelectedEntity: () => void;
+	/** Remove the active tag from the currently selected entity. */
+	readonly onUntagSelectedEntity: () => void;
 	/** Latest captured examination request, independent of current selection. */
 	readonly inspection: ClientInspectionState;
 	/** Current item reference admission for the retained inspection window. */

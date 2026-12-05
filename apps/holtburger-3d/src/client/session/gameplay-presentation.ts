@@ -20,6 +20,7 @@ import {
 	type EntityOverlayFrame,
 } from "../../lib/game/renderer/overlays/entity-overlay-policy";
 import type { NameplateMode } from "../world/entity-overlays";
+import type { EntityTag, EntityTagColors } from "../world/entity-tags";
 import type { BarberPreview } from "../character/barber-state";
 import type { DynamicPresentationOverride } from "../../lib/game/runtime/dynamic-presentation-override";
 import {
@@ -742,6 +743,19 @@ export class ClientGameplayPresentation {
 	/** Theme changes update existing leashes without replacing the runtime or its GPU resources. */
 	setSummonLeashColors(colors: ClientSummonLeashColors): void {
 		this.#combatOverlays.setSummonLeashColors(
+			colors,
+			this.#activeResources?.runtime,
+		);
+	}
+
+	/** Apply sticky entity tags incrementally to nameplates and beacons. */
+	setEntityTags(tags: ReadonlyMap<number, EntityTag>): void {
+		this.#combatOverlays.setEntityTags(tags, this.#activeResources?.runtime);
+	}
+
+	/** Theme changes update tagged entity crests and beacons without replacing the runtime. */
+	setEntityTagColors(colors: EntityTagColors): void {
+		this.#combatOverlays.setEntityTagColors(
 			colors,
 			this.#activeResources?.runtime,
 		);

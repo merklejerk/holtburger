@@ -1242,6 +1242,12 @@
 								const name = world.readSelectedEntityDisplay().name ?? "";
 								void chatEditor?.mentionEntity(name, guid);
 							}}
+					readCanTag={world.readCanTagEntity}
+					readIsTagged={() =>
+						world.selectedEntityGuid !== null &&
+						world.readIsEntityTagged(world.selectedEntityGuid)}
+					onTag={world.onTagSelectedEntity}
+					onUntag={world.onUntagSelectedEntity}
 					input={settings.input}
 					displayPlatform={shell.platform}
 					selectedGuid={world.selectedEntityGuid}

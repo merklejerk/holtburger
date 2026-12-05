@@ -2231,6 +2231,14 @@
 		onInteractEntity() {
 			itemInteractions.interactSelected(unrestrictedUse);
 		},
+		readCanTagEntity() {
+			return false;
+		},
+		readIsEntityTagged() {
+			return false;
+		},
+		onTagSelectedEntity() {},
+		onUntagSelectedEntity() {},
 		get inspection() {
 			return inspection;
 		},

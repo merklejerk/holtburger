@@ -2294,9 +2294,9 @@ describe("ClientGameplayPresentation", () => {
 			healthBar: null,
 			beacon: { kind: "alert" },
 		});
-		expect(runtime.nameplateDecoration.get(distantItemGuid)?.crest).toBe(
-			"alert",
-		);
+		expect(runtime.nameplateDecoration.get(distantItemGuid)?.crest).toEqual({
+			kind: "alert",
+		});
 
 		// Switching cold mode to Always delegates ambient visibility to the configured category map.
 		transport.emit("client-spell-cast-target-updated", { target: null });
@@ -2316,6 +2316,58 @@ describe("ClientGameplayPresentation", () => {
 			categoryVisibility.other,
 		);
 		expect(runtime.nameplateDecoration.get(distantItemGuid)).toBeUndefined();
+
+		// Tagging an alerted entity replaces the alert star/beacon with the tag crest/color,
+		// and untagging restores the underlying alert presentation cleanly.
+		const tagCrestColor = { red: 1, green: 0.77, blue: 0.24, alpha: 0.96 };
+		const tagBeaconColor = { red: 1, green: 0.72, blue: 0.18, alpha: 0.96 };
+		tracked.add(distantItemGuid);
+		presentation.setEntityTagColors({
+			crestColor: tagCrestColor,
+			beaconColor: tagBeaconColor,
+		});
+		presentation.setEntityTags(
+			new Map([
+				[
+					distantItemGuid,
+					{ guid: distantItemGuid, label: "Kill 1st", generation: 1 },
+				],
+			]),
+		);
+		nowMs += 16;
+		expect(presentation.frame(nowMs).status.kind).toBe("ready");
+		if (runtime.entityOverlayFrame.kind !== "resolved")
+			throw new Error("Expected resolved frame");
+		expect(
+			runtime.entityOverlayFrame.entities.get(distantItemGuid)?.presentation,
+		).toEqual({
+			occlusion: "overlay",
+			nameplate: "alert",
+			healthBar: null,
+			beacon: { kind: "custom", color: tagBeaconColor },
+		});
+		expect(runtime.nameplateDecoration.get(distantItemGuid)?.crest).toEqual({
+			kind: "label",
+			text: "Kill 1st",
+			color: tagCrestColor,
+		});
+
+		presentation.setEntityTags(new Map());
+		nowMs += 16;
+		expect(presentation.frame(nowMs).status.kind).toBe("ready");
+		if (runtime.entityOverlayFrame.kind !== "resolved")
+			throw new Error("Expected resolved frame");
+		expect(
+			runtime.entityOverlayFrame.entities.get(distantItemGuid)?.presentation,
+		).toEqual({
+			occlusion: "overlay",
+			nameplate: "alert",
+			healthBar: null,
+			beacon: { kind: "alert" },
+		});
+		expect(runtime.nameplateDecoration.get(distantItemGuid)?.crest).toEqual({
+			kind: "alert",
+		});
 	});
 
 	it("orbits camera horizontally when world-idle (including combat stance) and smoothly returns on root movement", async () => {

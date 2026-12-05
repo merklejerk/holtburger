@@ -19,19 +19,26 @@ const CHAT_ENTITY_MENTION_PATTERN =
 const SINGLE_CHAT_ENTITY_MENTION_PATTERN =
 	/^\[([^[\]\r\n]+)\]\(0[xX]([0-9a-fA-F]{1,8})\)$/;
 
+/** Parse a standalone `[Label](0xHEX)` mention into its trimmed label and non-zero uint32 GUID. */
+export function parseSingleChatEntityMention(
+	text: string,
+): { readonly guid: number; readonly text: string } | null {
+	const match = SINGLE_CHAT_ENTITY_MENTION_PATTERN.exec(text.trim());
+	if (match === null) return null;
+	const label = match[1]?.trim() ?? "";
+	const hex = match[2];
+	if (label.length === 0 || hex === undefined) return null;
+	const guid = Number.parseInt(hex, 16) >>> 0;
+	return guid === 0 ? null : { guid, text: label };
+}
+
 /**
  * Unwrap a single `[Label](0xHEX)` mention into its trimmed label for commands that expect
  * a plain player or entity name. Non-mentions and invalid mentions pass through trimmed.
  */
 export function unwrapChatEntityMentionName(text: string): string {
 	const trimmed = text.trim();
-	const match = SINGLE_CHAT_ENTITY_MENTION_PATTERN.exec(trimmed);
-	if (match === null) return trimmed;
-	const label = match[1]?.trim() ?? "";
-	const hex = match[2];
-	if (label.length === 0 || hex === undefined) return trimmed;
-	const guid = Number.parseInt(hex, 16) >>> 0;
-	return guid === 0 ? trimmed : label;
+	return parseSingleChatEntityMention(trimmed)?.text ?? trimmed;
 }
 
 /**

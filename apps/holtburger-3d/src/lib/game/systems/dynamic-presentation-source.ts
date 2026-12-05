@@ -30,8 +30,14 @@ interface NameplateIndicator {
 	readonly iconId: NameplateIconId;
 }
 
-/** Prominent app-local badge painted centered above the name row. */
-type NameplateCrest = "alert";
+/** Prominent app-local crest painted centered above the name row. */
+export type NameplateCrest =
+	| { readonly kind: "alert" }
+	| {
+			readonly kind: "label";
+			readonly text: string;
+			readonly color: NormalizedRgbaColor;
+	  };
 
 /** Short tinted text tag rendered above the entity name row (e.g., Live API entity callouts). */
 interface NameplateBadge {
@@ -85,7 +91,7 @@ export function nameplateContentEqual(
 		left.level === right.level &&
 		left.nameColor === right.nameColor &&
 		left.strikeThrough === right.strikeThrough &&
-		left.crest === right.crest &&
+		nameplateCrestEqual(left.crest, right.crest) &&
 		nameplateBadgeEqual(left.badge, right.badge) &&
 		left.indicators.length === right.indicators.length &&
 		left.indicators.every(
@@ -93,6 +99,21 @@ export function nameplateContentEqual(
 				value.kind === right.indicators[index]?.kind &&
 				value.iconId === right.indicators[index]?.iconId,
 		)
+	);
+}
+
+function nameplateCrestEqual(
+	left: NameplateCrest | undefined,
+	right: NameplateCrest | undefined,
+): boolean {
+	if (left === right) return true;
+	if (left === undefined || right === undefined) return false;
+	if (left.kind !== right.kind) return false;
+	if (left.kind === "alert") return true;
+	return (
+		right.kind === "label" &&
+		left.text === right.text &&
+		rgbaColorsEqual(left.color, right.color)
 	);
 }
 

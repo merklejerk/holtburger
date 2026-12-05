@@ -58,6 +58,12 @@
 		};
 		/** Insert a markdown entity mention for the selected entity into the chat composer. */
 		readonly onMention?: () => void;
+		/** World-entity tag eligibility and current tag membership sampled at HUD display cadence. */
+		readonly readCanTag?: () => boolean;
+		readonly readIsTagged?: () => boolean;
+		/** Tag or untag the currently selected world entity through the app owner. */
+		readonly onTag?: () => void;
+		readonly onUntag?: () => void;
 		/** Server confirmation owns the selected-player swear request. */
 		readonly onSwear: () => void;
 		/** Invite the current eligible selection through its party owner. */
@@ -92,6 +98,10 @@
 		readCanSwear,
 		tell,
 		onMention,
+		readCanTag,
+		readIsTagged,
+		onTag,
+		onUntag,
 		onSwear,
 		onInvite,
 		onInteract,
@@ -112,6 +122,8 @@
 	let canCorpsePermission = $state(false);
 	let canSwear = $state(false);
 	let canTell = $state(false);
+	let canTag = $state(false);
+	let isTagged = $state(false);
 	/** Eligible selected-entity command; the source remains mounted for follow-up dialogs. */
 	type SelectedAction = {
 		/** Command name used by the accessible direct button and unbound menu rows. */
@@ -129,6 +141,8 @@
 			| {
 					readonly action:
 						| "tell"
+						| "tag"
+						| "untag"
 						| "mention"
 						| "salvage"
 						| "auto-merge"
@@ -234,6 +248,22 @@
 				disabled: false,
 				activate: onSplit,
 			});
+		if (canTag && isTagged && onUntag !== undefined)
+			available.push({
+				action: "untag",
+				label: "Untag",
+				icon: "tag",
+				disabled: false,
+				activate: onUntag,
+			});
+		else if (canTag && !isTagged && onTag !== undefined)
+			available.push({
+				action: "tag",
+				label: "Tag",
+				icon: "tag",
+				disabled: false,
+				activate: onTag,
+			});
 		if (selectedGuid !== null && onMention !== undefined)
 			available.push({
 				action: "mention",
@@ -274,6 +304,8 @@
 			canCorpsePermission = guid !== null && readCanCorpsePermission();
 			canSwear = guid !== null && readCanSwear();
 			canTell = guid !== null && tell?.available() === true;
+			canTag = guid !== null && readCanTag?.() === true;
+			isTagged = guid !== null && readIsTagged?.() === true;
 		});
 	});
 
@@ -292,6 +324,8 @@
 			canCorpsePermission = selectedGuid !== null && readCanCorpsePermission();
 			canSwear = selectedGuid !== null && readCanSwear();
 			canTell = selectedGuid !== null && tell?.available() === true;
+			canTag = selectedGuid !== null && readCanTag?.() === true;
+			isTagged = selectedGuid !== null && readIsTagged?.() === true;
 		};
 		const interval = window.setInterval(
 			sample,

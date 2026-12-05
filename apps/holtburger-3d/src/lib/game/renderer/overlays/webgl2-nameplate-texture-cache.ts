@@ -11,7 +11,7 @@ import type {
 	NameplateIconRepository,
 } from "./nameplate-icon-repository";
 
-const NAMEPLATE_STYLE_REVISION = 6;
+const NAMEPLATE_STYLE_REVISION = 7;
 const MAX_NAMEPLATE_TEXTURE_BYTES = 16 * 1024 * 1024;
 const NAMEPLATE_ATLAS_HEIGHT = 2048;
 const NAMEPLATE_ATLAS_WIDTH = 2048;
@@ -270,7 +270,18 @@ export class WebGL2NameplateTextureCache {
 			visual.content.name,
 			visual.content.level,
 			visual.content.strikeThrough,
-			visual.content.crest ?? null,
+			visual.content.crest === undefined
+				? null
+				: visual.content.crest.kind === "alert"
+					? ["alert"]
+					: [
+							"label",
+							visual.content.crest.text,
+							visual.content.crest.color.red,
+							visual.content.crest.color.green,
+							visual.content.crest.color.blue,
+							visual.content.crest.color.alpha,
+						],
 			visual.content.badge
 				? [
 						visual.content.badge.text,
@@ -480,15 +491,36 @@ export class Canvas2DNameplateRasterizer implements NameplateRasterizer {
 			content.badge !== undefined
 				? badgePillHeight + appearance.lineGapPixels
 				: 0;
-		const hasAlertCrest = content.crest === "alert";
+		const crest = content.crest;
+		const hasAlertCrest = crest?.kind === "alert";
 		if (hasAlertCrest && appearance.alertCrestColor === null)
 			throw new Error(
 				"Alert nameplate crest requires a resolved theme alert color.",
 			);
-		const crestWidth = hasAlertCrest ? appearance.crestSizePixels : 0;
-		const crestBlockHeight = hasAlertCrest
-			? appearance.crestSizePixels + appearance.crestGapPixels
-			: 0;
+		let crestWidth = 0;
+		let crestBlockHeight = 0;
+		let crestLabelFont = "";
+		let crestLabelFontSize = 0;
+		let crestLabelOutlineWidth = 0;
+		if (hasAlertCrest) {
+			crestWidth = appearance.crestSizePixels;
+			crestBlockHeight = appearance.crestSizePixels + appearance.crestGapPixels;
+		} else if (crest?.kind === "label") {
+			crestLabelFontSize =
+				[...crest.text].length <= 2
+					? appearance.crestSizePixels
+					: Math.round(appearance.crestSizePixels * 0.72);
+			crestLabelOutlineWidth = Math.max(
+				appearance.name.outlineWidthPixels * 1.5,
+				Math.round(crestLabelFontSize * 0.08),
+			);
+			crestLabelFont = `normal 700 ${crestLabelFontSize}px ${appearance.fontFamily}`;
+			context.font = crestLabelFont;
+			crestWidth =
+				context.measureText(crest.text).width + crestLabelOutlineWidth;
+			crestBlockHeight =
+				crestLabelFontSize + crestLabelOutlineWidth + appearance.crestGapPixels;
+		}
 		const iconRowWidth =
 			content.indicators.length * appearance.indicatorSizePixels +
 			Math.max(0, content.indicators.length - 1) *
@@ -524,6 +556,18 @@ export class Canvas2DNameplateRasterizer implements NameplateRasterizer {
 		context.textAlign = "center";
 		context.textBaseline = "middle";
 		context.lineJoin = "round";
+		if (crest?.kind === "label") {
+			const labelCenterY =
+				top + (crestLabelFontSize + crestLabelOutlineWidth) / 2;
+			context.font = crestLabelFont;
+			context.strokeStyle = canvasColor(appearance.outlineColor);
+			context.lineWidth = crestLabelOutlineWidth;
+			if (crestLabelOutlineWidth > 0)
+				context.strokeText(crest.text, cssWidth / 2, labelCenterY);
+			context.fillStyle = canvasColor(crest.color);
+			context.fillText(crest.text, cssWidth / 2, labelCenterY);
+			top += crestBlockHeight;
+		}
 		if (content.badge !== undefined) {
 			const pillCenterY = top + badgePillHeight / 2;
 			const innerWidth = badgePillWidth - badgeBorderWidth;

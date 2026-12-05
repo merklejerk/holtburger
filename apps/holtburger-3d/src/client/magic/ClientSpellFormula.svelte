@@ -71,28 +71,41 @@
 	});
 </script>
 
+{#snippet componentIcon(row: (typeof rows)[number])}
+	<span class="component-icon" title={row.reference.name}>
+		{#if row.key !== null}
+			<UiIcon display={displays.get(row.key)} />
+		{:else}<span>?</span>{/if}
+	</span>
+{/snippet}
+
 <section aria-label="Spell formula">
 	{#if failure !== null}<p>{failure}</p>
 	{:else if !loaded}<p>Loading components…</p>
 	{:else if rows.length > 0}
-		<h3>Components</h3>
-		<ul>
-			{#each rows as row}
-				<li>
-					<span class="component-icon">
-						{#if row.key !== null}
-							<UiIcon display={displays.get(row.key)} />
-						{:else}<span title={row.reference.name}>?</span>{/if}
-					</span>
-					<span
-						>{row.reference
-							.name}{#if row.reference.artwork.kind === "failed"}<small
-								>{row.reference.artwork.detail}</small
-							>{/if}</span
-					>
-				</li>
-			{/each}
-		</ul>
+		<details>
+			<summary>
+				Components
+				<span class="component-preview" aria-hidden="true">
+					{#each rows as row}
+						{@render componentIcon(row)}
+					{/each}
+				</span>
+			</summary>
+			<ul>
+				{#each rows as row}
+					<li>
+						{@render componentIcon(row)}
+						<span
+							>{row.reference
+								.name}{#if row.reference.artwork.kind === "failed"}<small
+									>{row.reference.artwork.detail}</small
+								>{/if}</span
+						>
+					</li>
+				{/each}
+			</ul>
+		</details>
 	{/if}
 </section>
 
@@ -113,10 +126,23 @@
 				color-mix(in srgb, var(--ui-color-border) 30%, transparent);
 			padding-top: 10px;
 		}
-		h3 {
-			font: inherit;
+		summary {
+			cursor: pointer;
 			font-weight: 600;
-			margin: 0 0 6px;
+		}
+		details[open] > summary {
+			margin-bottom: 6px;
+		}
+		.component-preview {
+			display: inline-flex;
+			flex-wrap: wrap;
+			align-items: center;
+			vertical-align: middle;
+			gap: var(--ui-spell-component-row-gap);
+			margin-left: var(--ui-spell-component-label-gap);
+		}
+		details[open] .component-preview {
+			display: none;
 		}
 		li {
 			display: flex;

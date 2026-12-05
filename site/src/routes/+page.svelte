@@ -146,7 +146,8 @@
 				Both the 3D and terminal clients include an opt-in, localhost-only Live
 				API with typed state snapshots, spatial and jump previews, real-time
 				events, and 3D overlays (ground rings, route polylines, entity callouts,
-				synced waypoints, audio cues, and HUD toasts) over REST and WebSocket.
+				a persistent Markdown status panel, synced waypoints, audio cues, and
+				HUD toasts) over REST and WebSocket.
 			</p>
 			<p>
 				It was designed from the start to be agent-friendly: toggle it anytime

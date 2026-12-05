@@ -50,10 +50,12 @@ Open **Entities** to search the weenie catalog by name, class, or WCID, adjust s
 
 ## Lighting, visuals, and screenshots
 
-- **Scene** controls outdoor **Environment** (day, time of day, sky group, and live clock following) and **Streaming** (whether scene interest follows the camera, plus outdoor residency radii for terrain, buildings, objects, generated scenery, and environment cells).
+- **Scene** controls outdoor **Environment** (day, time of day, sky group, live clock following, and **Winter presentation** toggles for **Frost foliage**, **Snow on rocks**, and per-terrain snow remapping when [Winter season](/holtburger/3d/settings/#winter-season-and-background-fps) is active) and **Streaming** (whether scene interest follows the camera, plus outdoor residency radii for terrain, buildings, objects, generated scenery, and environment cells).
 - **Visuals** toggles individual scene layers—including retail-hidden geometry and portal vs. flat interior rendering—alongside per-category nameplates, distance fog, viewer and static outdoor lights, ambient occlusion, entity shadows, and live color grading.
 - **Clean screenshots:** Press `Ctrl+Shift+H` to hide the entire HUD (and `Ctrl+Shift+H` or `Esc` to bring it back). Toggle **Show nameplates** under **Settings → UI** when you want an uncluttered frame.
 - **Diagnostics** provides live frame telemetry and a GPU texture-atlas inspector.
+
+<Media id="winter-season" />
 
 ## Controls
 

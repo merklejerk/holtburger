@@ -17,6 +17,6 @@ Open any screenshot to see it at full size.
 
 ## Clips
 
-Footage is still to come. These are the workflows we plan to show.
+Short demonstrations of key 3D workflows.
 
 <Gallery items={galleryClips} />

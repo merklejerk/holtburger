@@ -66,11 +66,11 @@ Use a safe outdoor area with several nearby creatures or objects, a short practi
 
 ### Selected-entity actions
 
-**First · agent · available · still** — ID: `selected-hud`
+**First · user · available · still** — ID: `selected-hud`
 
-- Setup: A selected player with several available actions.
-- Frame: Crop only the selected-entity HUD and its open menu; keep labels readable.
-- Expected result: Show a tight crop of the selected name, health bar, magnifying glass and open actions menu.
+- Setup: Select another player so the selected-entity HUD actions menu offers Trade, Tell, Invite to party, Tag, and Mention in chat.
+- Frame: Crop only the selected-entity HUD and its open actions menu; keep all labels readable.
+- Expected result: Shows the updated selected-entity HUD actions including Invite to party, Tag, and Mention in chat.
 - Used in: [3d/interactions/#use-the-selected-entity-hud](https://merklejerk.github.io/holtburger/3d/interactions/#use-the-selected-entity-hud)
 
 ### Cast on the run
@@ -136,6 +136,24 @@ Use a safe outdoor area with several nearby creatures or objects, a short practi
 - Expected result: Demonstrates Live API 3D overlays and HUD feedback working together in a live session.
 - Used in: [live-api/](https://merklejerk.github.io/holtburger/live-api/)
 
+### Persistent Live API status panel
+
+**First · user · available · still** — ID: `live-api-status-panel`
+
+- Setup: Send a hud-set-status command over the Live API with a title and short Markdown body containing bold text, bullets, and checked/unchecked task items.
+- Frame: Crop the minimap and the persistent API status HUD panel directly beneath it so the header, checkboxes, and transparent click-through framing are legible.
+- Expected result: Shows how external tools and AI agents display persistent Markdown objectives below the minimap.
+- Used in: [live-api/#in-game-controls-and-safety](https://merklejerk.github.io/holtburger/live-api/#in-game-controls-and-safety)
+
+### Tag a world target
+
+**First · user · available · still** — ID: `entity-tag`
+
+- Setup: Select a nearby creature or object and run /tag Focus (or click Tag in the selected-entity HUD).
+- Frame: Crop the tagged entity in the 3D viewport showing its amber-gold 3D beacon cylinder and bold floating crest label above the nameplate.
+- Expected result: Shows the in-world beacon and floating crest label created by /tag.
+- Used in: [3d/community/#tag-targets-for-yourself-or-your-party](https://merklejerk.github.io/holtburger/3d/community/#tag-targets-for-yourself-or-your-party)
+
 ### Choose an emote
 
 **Later · agent · available · still** — ID: `emotes`
@@ -180,6 +198,15 @@ Use a safe outdoor area with several nearby creatures or objects, a short practi
 - Frame: Crop the curved HUD with accuracy, height and ammunition.
 - Expected result: The reader recognizes the missile variation and ammunition display.
 - Used in: [3d/combat/#your-attack-controls](https://merklejerk.github.io/holtburger/3d/combat/#your-attack-controls)
+
+### Incoming spell-resist visual feedback
+
+**Later · user · available · still** — ID: `spell-resist-shell`
+
+- Setup: Resist an incoming enemy spell in third-person view so the form-fitting translucent blue shell and rotating white vertical band wrap around the character.
+- Frame: Tight crop around the local character while the blue spell-resist shell and bright vertical band are clearly visible.
+- Expected result: Shows the immediate visual feedback for resisting an incoming spell.
+- Used in: [3d/combat/#read-health-and-damage-in-the-world](https://merklejerk.github.io/holtburger/3d/combat/#read-health-and-damage-in-the-world)
 
 ## Equipment, inventory and spells
 
@@ -243,9 +270,9 @@ Use a character with two gear choices, stackable supplies, an Ust, two expendabl
 
 **First · user · available · still** — ID: `spell-list`
 
-- Setup: Open the Spells tab with filters and one spell expanded.
-- Frame: Crop the full panel, keeping filters, details and Cast buttons visible.
-- Expected result: Show spell discovery and direct casting from the list.
+- Setup: Open the Character window on the Spells tab (with Progression | Info | Spells tabs), filters expanded, and one spell expanded.
+- Frame: Crop the full Character panel, keeping the tab strip, filters, spell details, and Cast buttons visible.
+- Expected result: Show spell discovery and direct casting from the list with the current tab layout.
 - Used in: [3d/spells/#browse-your-spellbook](https://merklejerk.github.io/holtburger/3d/spells/#browse-your-spellbook)
 
 ### Your spell shortcuts
@@ -279,9 +306,9 @@ Use a character with two gear choices, stackable supplies, an Ust, two expendabl
 
 **First · user · available · still** — ID: `character-title`
 
-- Setup: Open the earned-title selector in Character → Progression.
-- Frame: Crop the character header and expanded title list.
-- Expected result: Show how to choose an earned character title.
+- Setup: Open the earned-title selector in Character → Progression (showing the Progression | Info | Spells tabs).
+- Frame: Crop the character window tab strip, header, and expanded title list.
+- Expected result: Show how to choose an earned character title with the current tab layout.
 - Used in: [3d/character/#choose-a-title](https://merklejerk.github.io/holtburger/3d/character/#choose-a-title)
 
 ### Helmet and cloak visibility
@@ -396,6 +423,15 @@ Group location-dependent work together: a party member for trade/party, an owned
 - Expected result: Crop the World map with its visibility controls, a useful destination and pan/zoom context.
 - Used in: [3d/maps-travel/#read-the-world-map](https://merklejerk.github.io/holtburger/3d/maps-travel/#read-the-world-map)
 
+### Dungeon map and breadcrumbs
+
+**First · user · available · still** — ID: `minimap-dungeon`
+
+- Setup: A dungeon minimap after walking a winding route in a dungeon-only context where outdoor coordinates are hidden.
+- Frame: Crop the minimap with passages, breadcrumb trail, and time/weather beneath the rim (no outdoor coordinates).
+- Expected result: The reader can distinguish the passage layout, recent route, and dungeon location readout.
+- Used in: [3d/maps-travel/#navigate-with-the-minimap](https://merklejerk.github.io/holtburger/3d/maps-travel/#navigate-with-the-minimap)
+
 ### Recall destinations
 
 **First · user · available · still** — ID: `recall-menu`
@@ -504,15 +540,6 @@ Group location-dependent work together: a party member for trade/party, an owned
 - Expected result: The choices and explicit Apply action are clear; applying is optional.
 - Used in: [3d/appearance/#barbershop](https://merklejerk.github.io/holtburger/3d/appearance/#barbershop)
 
-### Dungeon map and breadcrumbs
-
-**Later · user · available · still** — ID: `minimap-dungeon`
-
-- Setup: A dungeon minimap after walking a winding route.
-- Frame: Crop the minimap with passages and breadcrumb trail visible.
-- Expected result: The reader can distinguish the passage layout and their recent route.
-- Used in: [3d/maps-travel/#navigate-with-the-minimap](https://merklejerk.github.io/holtburger/3d/maps-travel/#navigate-with-the-minimap)
-
 ### Follow the waypoint
 
 **Later · agent · available · still** — ID: `waypoint-minimap`
@@ -537,12 +564,39 @@ Use sample server/account names. Hide passwords and personal paths. Choose a com
 
 ### Choose your world
 
-**First · agent · available · still** — ID: `launcher`
+**First · user · available · still** — ID: `launcher`
 
-- Setup: A sample server/profile with account filled and password hidden.
-- Frame: Frame server/profile choices, account and Play; omit private machine details.
-- Expected result: Readers can identify each step used by the connection guide.
+- Setup: Launcher open to the Client tab with a sample server/profile selected, account filled, and password hidden.
+- Frame: Frame the Client and Explorer mode tabs, server/profile choices, account, and Play button; omit private machine details.
+- Expected result: Readers recognize the current two-tab launcher and each step used by the connection guide.
 - Used in: [startup/launcher/](https://merklejerk.github.io/holtburger/startup/launcher/)
+
+### Improve a stat
+
+**First · user · available · still** — ID: `character-progression`
+
+- Setup: Open the Character window on Progression (showing the Progression | Info | Spells tabs) with a stat expanded to display improvement buttons and skill contributions.
+- Frame: Tight crop of the Character window keeping the Progression | Info | Spells tab strip, expanded stat breakdown, and XP footer readable.
+- Expected result: Shows the current Progression tab layout and stat improvement controls.
+- Used in: [3d/character/#improve-a-stat-or-train-a-skill](https://merklejerk.github.io/holtburger/3d/character/#improve-a-stat-or-train-a-skill)
+
+### Character info and defenses
+
+**First · user · available · still** — ID: `character-info`
+
+- Setup: Open the Character window to the unified Info tab on a character with populated defenses, masteries, augmentations, and details.
+- Frame: Tight crop of the Character Info tab showing Innate Defenses, Endurance, Masteries, Luminance Augmentations, Augmentations, and Character Details.
+- Expected result: Shows the unified Info tab that replaced the old Defenses tab.
+- Used in: [3d/character/#character-info-and-defenses](https://merklejerk.github.io/holtburger/3d/character/#character-info-and-defenses)
+
+### Graphics troubleshooting
+
+**First · user · available · still** — ID: `hardware-info`
+
+- Setup: Launcher App settings open to the Diagnostics tab with machine details safe to show.
+- Frame: Crop the tabbed App settings dialog on Diagnostics, showing current graphics details and Copy hardware info.
+- Expected result: The Diagnostics tab and troubleshooting copy button are easy to locate.
+- Used in: [3d/help/#report-a-rendering-problem](https://merklejerk.github.io/holtburger/3d/help/#report-a-rendering-problem)
 
 ### Find a command as you type
 
@@ -616,15 +670,6 @@ Use sample server/account names. Hide passwords and personal paths. Choose a com
 - Expected result: The reader can locate the application’s folder selection control and see a selected DAT folder.
 - Used in: [startup/game-data/#need-the-dats](https://merklejerk.github.io/holtburger/startup/game-data/#need-the-dats)
 
-### Improve a stat
-
-**Later · agent · available · still** — ID: `character-progression`
-
-- Setup: A character sheet with a trainable skill and an affordable improvement quote; do not buy unintentionally.
-- Frame: Use a tight component crop; retain relevant controls and enough context to follow the task. Show the skill and cost, with a second still for the Train confirmation.
-- Expected result: Immediate improvement cost and separately confirmed training are distinguishable.
-- Used in: [3d/character/#improve-a-stat-or-train-a-skill](https://merklejerk.github.io/holtburger/3d/character/#improve-a-stat-or-train-a-skill)
-
 ### Activate chat history
 
 **Later · agent · available · still** — ID: `chat`
@@ -651,15 +696,6 @@ Use sample server/account names. Hide passwords and personal paths. Choose a com
 - Frame: Capture the creation page and preview, omitting unrelated application chrome.
 - Expected result: The reader recognizes the race choices and character preview.
 - Used in: [startup/characters/#create-a-character](https://merklejerk.github.io/holtburger/startup/characters/#create-a-character)
-
-### Graphics troubleshooting
-
-**Later · agent · available · still** — ID: `hardware-info`
-
-- Setup: Launcher App settings open to graphics; machine details safe to show.
-- Frame: Crop the relevant controls and Copy hardware info, without dumping the full report into the image.
-- Expected result: The troubleshooting action is easy to locate.
-- Used in: [3d/help/#report-a-rendering-problem](https://merklejerk.github.io/holtburger/3d/help/#report-a-rendering-problem)
 
 ### Set a server’s DAT folder
 
@@ -741,3 +777,12 @@ Launch Explorer from the launcher's Explorer tab using retail DATs and the bundl
 - Frame: Tight crop around the posed entity and its colored translate arrows and rotation rings.
 - Expected result: Shows the 6-DOF transform gizmo clearly over a posed scene.
 - Used in: [3d/explorer/#spawn-pose-and-possess](https://merklejerk.github.io/holtburger/3d/explorer/#spawn-pose-and-possess)
+
+### Winter seasonal presentation
+
+**First · user · available · still** — ID: `winter-season`
+
+- Setup: Enable Winter season (On) in Graphics settings and visit a recognizable outdoor grassland area (such as Holtburg) with trees, rocks, and active snowfall.
+- Frame: Wide viewport shot showing snow-mapped terrain, frosted foliage and rock caps, falling snow particles, and the snowy minimap (optionally with Explorer's Winter presentation controls open).
+- Expected result: Demonstrates optional winter seasonal visuals across terrain, scenery, weather, and minimap.
+- Used in: [3d/explorer/#lighting-visuals-and-screenshots](https://merklejerk.github.io/holtburger/3d/explorer/#lighting-visuals-and-screenshots)

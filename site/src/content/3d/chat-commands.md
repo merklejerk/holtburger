@@ -22,7 +22,7 @@ Use templates in live chat or [chat macros](/holtburger/3d/action-bars/#chat-mac
 | `%m`     | Your own character                      |
 | `%%`     | A literal `%` character                 |
 
-Templates expand to clickable `[Name](0xHEX)` entity tags in chat messages. Name-taking commands (`/tell`, `/permit`, `/unpermit`, `/consent remove`) automatically unwrap entity tags to the plain name.
+Templates expand to clickable `[Name](0xHEX)` entity tags in chat messages. Name-taking commands (`/tell`, `/invite`, `/kick`, `/permit`, `/unpermit`, `/consent remove`) automatically unwrap entity tags to the plain name.
 
 ## Tell and reply
 
@@ -65,11 +65,31 @@ Type `*wave*` to perform a named social emote. Typing `*` offers completions; Ta
 
 Local speech can include gestures, such as `Hello *wave*`. Explicit tells, channel messages and `/emote` bodies keep their text literal. The [emote wheel](/holtburger/3d/chat/#use-an-emote) is another way to choose gestures.
 
+## Party
+
+| Command            | Alias       | Action                                                                                                  |
+| ------------------ | ----------- | ------------------------------------------------------------------------------------------------------- |
+| `/invite [PLAYER]` | —           | Invite a player by name or your selected player; opens **Create Party** first if you are not in a party |
+| `/kick [PLAYER]`   | `/uninvite` | Dismiss a party member by name or your selected member after confirmation (leader only)                 |
+| `/disband`         | —           | Disband your party for every member after confirmation (leader only)                                    |
+
+`/invite` looks up names across nearby players, online friends, and online allegiance members. `/kick` matches any member on your current party roster, even out of visual range. Both accept inline entity mentions and `%s`.
+
 ## Select by name
 
 Use `/scan NAME` to select a nearby creature or object by name, such as `/scan diamond golem`. Abbreviations work too. If several names match equally well, the nearest wins.
 
 If nothing matches, chat shows **No entity found** and keeps your current selection. See [Finding creatures & objects](/holtburger/3d/nearby/) for the Nearby panel and name alerts.
+
+## Entity tagging
+
+| Command       | Action                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------ |
+| `/tag [TEXT]` | Highlight the selected world entity with a colored 3D beacon and floating label (`!` if omitted) |
+| `/untag`      | Remove the tag from the selected entity                                                          |
+| `/untag all`  | Clear every active tag                                                                           |
+
+When you are solo, tags stay local without sending chat. When you are in a party, `/tag` and `/untag` post clickable fellowship directives (`[Tag]`, `[Tag: text]`, `[Untag]`, `[Untag all]`) so other Holtburger clients highlight or clear the same targets automatically. Tags clear when the entity dies or despawns, or when you leave the party.
 
 ## Waypoint and recalls
 

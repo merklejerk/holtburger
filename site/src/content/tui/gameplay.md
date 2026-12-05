@@ -17,7 +17,7 @@ In **Nearby**, select an entity and read the footer actions. Use the offered int
 
 `/scoot 3` moves approximately three metres forward. `/combat` toggles combat mode. Rest with `/kneel`, `/sit`, `/lie`, or `/stand`.
 
-Movement is simplified: the terminal client does not locally simulate jumping, falling, gravity or stairs. Keep that in mind when following someone or supervising a script through difficult terrain.
+Movement is simplified: active steering phases through obstacles and local jumping is unsupported, though idle poses settle onto static terrain and indoor geometry under gravity. Keep that in mind when following someone or supervising a script through difficult terrain.
 
 </IllustratedProse>
 
@@ -35,7 +35,7 @@ Choose **Move**, then select a destination pack and press **Enter**. To give the
 
 In **Spells**, filter the list, select a spell and press **C** to cast on yourself. To cast on something else, first select it in **Nearby** and choose **Target**, then return to **Spells** and use **Cast on target**. **Escape** cancels targeting.
 
-**Character** contains character stats and improvement actions. Read the displayed cost before spending experience or training a skill.
+**Character** shows your character header (name, title, and luminance capacity), attributes, vitals, skills and improvement actions, plus unified character info sections (Innate Defenses, Endurance, Masteries, Luminance Augmentations, Augmentations, and Character Details). Read the displayed cost before spending experience or training a skill.
 
 ## Buy and sell
 

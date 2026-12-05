@@ -80,6 +80,13 @@ await runCli(
 					import.meta.url
 				)
 			);
+			files.set(
+				'live-api/live-api.d.ts',
+				new URL(
+					'../../crates/holtburger-live-api/live-api.d.ts',
+					import.meta.url
+				)
+			);
 			const examples = new URL('../examples/', import.meta.url);
 			for (const file of (await readdir(examples)).filter((name) =>
 				name.endsWith('.js')

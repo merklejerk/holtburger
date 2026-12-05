@@ -21,7 +21,7 @@ For looting, the [controls reference](/holtburger/3d/controls/#select-and-intera
 
 The selected-entity HUD keeps the name, health bar and relevant actions together. The magnifying glass opens [inspection](/holtburger/3d/inspecting/).
 
-Open **Selected entity actions** beside the name for actions suited to your selection. A player can offer Tell, Trade or Invite to party; an item can offer Split stack or Salvage.
+Open **Selected entity actions** beside the name for actions suited to your selection. A player can offer Tell, Trade or Invite to party; an item can offer Split stack or Salvage; world entities offer [Tag / Untag](/holtburger/3d/community/#tag-targets-for-yourself-or-your-party); and any selection offers **Mention in chat** to insert a clickable link into the composer.
 
 <Media id="selected-hud" detail />
 

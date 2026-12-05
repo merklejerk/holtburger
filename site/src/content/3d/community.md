@@ -13,9 +13,9 @@ import Media from '#lib/components/Media.svelte';
 
 ## Form a party
 
-Open **Social → Party** and choose **Create Party**. Review the party's name, XP/luminance arrangement, recruitment settings and roster.
+Open **Social → Party** and choose **Create Party** to set up a party first, or invite a player directly while solo. Choosing **Invite to party** in the selected-target actions—or running `/invite [player]` in chat—opens **Create Party** automatically when you are not in a party and dispatches the invitation as soon as the party is created.
 
-Select a player and choose **Invite to party** in the selected-target actions. Leaders can manage recruitment, let members invite, dismiss members, or transfer leadership. Members can leave; the leader also has a disband action.
+Once in a party, review its name, XP/luminance arrangement, recruitment settings and roster in **Social → Party**. Leaders can manage recruitment, let members invite, dismiss members (`/kick [player]` or `/uninvite [player]`), transfer leadership, or disband the party (`/disband`). Members can leave at any time.
 
 The party HUD keeps teammates’ health, stamina and mana visible while you play. Click a member to select them for a targeted action or spell.
 
@@ -26,6 +26,18 @@ The party HUD keeps teammates’ health, stamina and mana visible while you play
 
 <Media id="party" />
 </div>
+
+## Tag targets for yourself or your party
+
+Highlight a world creature or object with a colored 3D beacon and floating label above its nameplate—useful for calling focus targets, marking levers, or keeping track of an objective in a crowded room.
+
+- Select a world entity and choose **Tag** in the [selected-entity HUD](/holtburger/3d/interactions/#use-the-selected-entity-hud), or run `/tag [text]` in chat. Without custom text, the tag shows **`!`**.
+- Remove a single tag with **Untag** or `/untag`, or clear every active tag with `/untag all`.
+- When you are solo, tags stay local without sending chat. When you are in a party, tags broadcast through fellowship chat with clickable entity links so other Holtburger clients highlight and clear the same targets automatically.
+
+Tags clear automatically when the target dies or despawns, or when you leave the party. See [entity tagging commands](/holtburger/3d/chat-commands/#entity-tagging) for full syntax.
+
+<Media id="entity-tag" detail />
 
 ## Friends
 

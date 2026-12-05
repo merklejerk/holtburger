@@ -328,7 +328,7 @@ export function renderLiveApiReference(spec, agentGuide, { mode }) {
 
 	const openApiLink =
 		mode === 'site'
-			? '[Download `openapi.json`](/holtburger/assets/live-api/openapi.json)'
+			? '[Download `openapi.json`](/holtburger/assets/live-api/openapi.json) · [Download `live-api.d.ts`](/holtburger/assets/live-api/live-api.d.ts)'
 			: '[`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts)';
 	const overviewLink =
 		mode === 'site'

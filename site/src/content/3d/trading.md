@@ -17,7 +17,7 @@ Interact with the vendor to open its shop. Drag stock into the trade queue to bu
 
 Equipment in vendor stock is appraised automatically to show [cantrip-tier borders](/holtburger/3d/inventory/#recognize-cantrip-tiers). Inspect the item for its spells and requirements before deciding.
 
-Check quantities, available stock, and the projected currency balances. Remove unwanted entries or use **Clear** to start over. Press **Trade** when the queue and totals are right.
+Check quantities and the projected currency balances. Remove unwanted entries or use **Clear** to start over. Press **Trade** when the queue and totals are right.
 
 Wait for the result before preparing another trade. If the price, stock, range or inventory changes, review the updated feedback and adjust your queue.
 

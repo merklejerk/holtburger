@@ -15,16 +15,16 @@ Unhandled commands are sent as local speech with a leading `/` converted to `@`.
 
 ## Messages and allegiance
 
-| Command                | Aliases          | Action                               |
-| ---------------------- | ---------------- | ------------------------------------ |
-| `/tell PLAYER MESSAGE` | `/t`             | Send a private message               |
-| `/reply MESSAGE`       | `/r`             | Reply to your last incoming tell     |
-| `/g MESSAGE`           | `/guild`         | Allegiance chat                      |
-| `/p MESSAGE`           | `/party MESSAGE` | Party chat                           |
-| `/swear PLAYER`        | —                | Swear allegiance to the named player |
-| `/unswear`             | —                | Break from your current patron       |
+| Command                 | Aliases          | Action                                                                                    |
+| ----------------------- | ---------------- | ----------------------------------------------------------------------------------------- |
+| `/tell PLAYER, MESSAGE` | `/t`             | Send a private message; a comma ends multi-word names (space works for single-word names) |
+| `/reply MESSAGE`        | `/r`             | Reply to your last incoming tell                                                          |
+| `/g MESSAGE`            | `/guild`         | Allegiance chat                                                                           |
+| `/p MESSAGE`            | `/party MESSAGE` | Party chat                                                                                |
+| `/swear PLAYER`         | —                | Swear allegiance to the named player                                                      |
+| `/unswear`              | —                | Break from your current patron                                                            |
 
-The TUI's `/tell` takes a single word as the recipient name, followed by the message. The 3D client's comma-separated tell syntax is different.
+Use a comma after multi-word recipient names (for example, `/tell Best Friend, meet at the lifestone`); single-word names also work without a comma (`/t Bestie ready`).
 
 Unprefixed input sends ordinary speech; a leading colon sends a text emote.
 
@@ -109,6 +109,7 @@ Example: `/fillcomps list scarab`, then `/fillcomps set Iron Scarab 200` (or `/f
 | `/option SETTING on` / `/option SETTING off`                        | Change one option                                                                                                                                    |
 | `/api [status\|on [PORT]\|off\|pause\|resume\|prompt\|say MESSAGE]` | Toggle or inspect the localhost [Live API](/holtburger/live-api/), pause/resume automation, print the agent prompt, or message connected API clients |
 | `/bot MESSAGE`                                                      | Shorthand alias for `/api say MESSAGE` (local only; never sent to the game server)                                                                   |
+| `/loc`                                                              | Print your character’s current cell, position, and orientation in the same format as the 3D client                                                   |
 | `/version`                                                          | Show build version and revision                                                                                                                      |
 | `/clear`                                                            | Clear chat and the current input line                                                                                                                |
 | `/quit`, `/exit`                                                    | Exit the client                                                                                                                                      |

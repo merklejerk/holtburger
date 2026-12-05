@@ -65,7 +65,7 @@ Use `/assets retry` to retry failed loading after a temporary problem. If you re
 
 ## Report a rendering problem
 
-Open **App settings → Current graphics → Copy hardware info** in the launcher. The report includes the running Electron/Chromium versions, GPU details, and startup/saved graphics settings. Include it with the settings you changed and a screenshot or short recording showing the problem.
+Open **App settings → Diagnostics → Copy hardware info** in the launcher. The report includes the running Electron/Chromium versions, GPU details, and startup/saved graphics settings. Include it with the settings you changed and a screenshot or short recording showing the problem.
 
 <Media id="hardware-info" />
 

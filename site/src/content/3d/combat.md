@@ -68,9 +68,13 @@ A separate combat reticle marks the target you are actively attacking or casting
 
 Health bars appear above damaged nearby creatures when recent health information is available, whether or not a nameplate is shown, so you can follow several enemies’ remaining health without selecting each one in turn.
 
-Floating damage numbers show hit amounts, with an emphasized **CRITICAL** label for critical hits. **MISS** and **RESIST** indicators show when an attack is evaded or a spell is resisted, so you can read the outcome without watching chat.
+Floating damage numbers show hit amounts, with an emphasized **CRITICAL** label for critical hits. **MISS** and **RESIST** indicators show when an attack is evaded or a spell is resisted, so you can read the outcome without watching chat. When you resist an incoming spell, a translucent blue shell with a rotating white band briefly wraps your character—visible even if self resist notices are suppressed in chat.
 
+<div class="media-group">
 <Media id="combat-health-bars" detail />
+
+<Media id="spell-resist-shell" detail />
+</div>
 
 ## Recognize summons
 

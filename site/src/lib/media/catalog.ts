@@ -188,11 +188,11 @@ export const media = {
 		title: 'Selected-entity actions',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/selected-hud-v1.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/selected-hud-v2.webp'
 		},
-		alt: 'Selected player HUD with character details and social and trade actions.',
-		width: 351,
-		height: 246
+		alt: 'Selected player HUD for +Holtmage with the actions menu open, offering Trade, Tell, Swear allegiance, Invite to party, Add friend, Ignore account, Grant and Revoke corpse access, Tag, and Mention in chat.',
+		width: 397,
+		height: 364
 	},
 	'chat-completion': {
 		kind: 'video',
@@ -397,11 +397,11 @@ export const media = {
 		title: 'Find a spell or cast from the list',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/spell-list-v1.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/spell-list-v2.webp'
 		},
-		alt: 'Spells tab with search and filters expanded, a Shock Wave spell’s details and Cast buttons beside the spell list.',
-		width: 364,
-		height: 728
+		alt: 'Character window on the Spells tab (alongside Progression and Info) with the Creature filter active, Adja’s Blessing expanded to show stats and components, and a Cast button.',
+		width: 458,
+		height: 813
 	},
 
 	spells: {
@@ -442,11 +442,11 @@ export const media = {
 		title: 'Choose your world',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/launcher-v2.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/launcher-v3.webp'
 		},
-		alt: 'Launcher with a selected server and profile, account field, masked password and Play button.',
-		width: 1024,
-		height: 640
+		alt: 'Launcher showing the Client and Explorer tabs, a selected server and account profile, masked password, and the Play button.',
+		width: 922,
+		height: 718
 	},
 	'content-picker': {
 		kind: 'image',
@@ -540,11 +540,11 @@ export const media = {
 		title: 'Choose your title',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/character-title-v1.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/character-title-v2.webp'
 		},
-		alt: 'Character progression panel with the earned-title dropdown expanded.',
-		width: 456,
-		height: 312
+		alt: 'Character window with Progression, Info, and Spells tabs and the earned-title dropdown expanded in the Progression header.',
+		width: 444,
+		height: 725
 	},
 
 	'character-progression': {
@@ -552,11 +552,23 @@ export const media = {
 		title: 'Improve a stat',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/character-progression-v2.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/character-progression-v3.webp'
 		},
-		alt: 'Progression tab with Focus expanded, showing improvement buttons, XP cost, skill contributions, starting value and spell bonus.',
-		width: 366,
-		height: 736
+		alt: 'Character window on the Progression tab with Dual Wield expanded, showing improvement buttons, XP cost, skill formula, starting value, and available XP.',
+		width: 444,
+		height: 725
+	},
+
+	'character-info': {
+		kind: 'image',
+		title: 'Character info and defenses',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/character-info-v1.webp'
+		},
+		alt: 'Character window on the Info tab showing Innate Defenses, Endurance ratings, Masteries, Augmentations, and Character Details.',
+		width: 440,
+		height: 827
 	},
 	'recall-menu': {
 		kind: 'image',
@@ -836,11 +848,11 @@ export const media = {
 		title: 'Graphics troubleshooting',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/hardware-info-v1.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/hardware-info-v2.webp'
 		},
-		alt: 'Graphics settings showing current graphics information and Copy hardware info.',
-		width: 418,
-		height: 421
+		alt: 'Launcher App settings open to the Diagnostics tab showing current graphics status, Copy hardware info, and Copy last failure report.',
+		width: 524,
+		height: 337
 	},
 	'inventory-split': {
 		kind: 'image',
@@ -902,11 +914,11 @@ export const media = {
 		title: 'Dungeon map and breadcrumbs',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/minimap-dungeon-v1.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/minimap-dungeon-v2.webp'
 		},
-		alt: 'Dungeon minimap showing rooms, passages, radar markers and a breadcrumb trail, with a lever identified by its tooltip.',
-		width: 244,
-		height: 254
+		alt: 'Dungeon minimap showing rooms, elevation-shaded passages, and radar markers, with only time and weather beneath the rim and no outdoor coordinates.',
+		width: 295,
+		height: 290
 	},
 	'waypoint-minimap': {
 		kind: 'image',
@@ -1037,6 +1049,50 @@ export const media = {
 		alt: 'The 3D client with the Live API active, showing entity-anchored 3D beacons and nameplate badges on a Banderling Guard and Banderling Raider, a cyan 3D route polyline with spinning ground rings, a synced Camp Ridge waypoint under the minimap, and local chat lines with clickable entity and coordinate links.',
 		width: 1484,
 		height: 981
+	},
+	'live-api-status-panel': {
+		kind: 'image',
+		title: 'Persistent Live API status panel',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/live-api-status-panel-v1.webp'
+		},
+		alt: 'Persistent Live API status HUD panel beneath the minimap showing an Agent · Dungeon Run heading, bold and italic text, completed and pending task checkboxes, and a status bullet.',
+		width: 325,
+		height: 468
+	},
+	'entity-tag': {
+		kind: 'image',
+		title: 'Tag a world target',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/entity-tag-v1.webp'
+		},
+		alt: 'An Assailer highlighted with /tag, showing an amber-gold 3D beacon cylinder and a bold exclamation mark crest above its nameplate.',
+		width: 325,
+		height: 539
+	},
+	'winter-season': {
+		kind: 'image',
+		title: 'Winter seasonal presentation',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/winter-season-v1.webp'
+		},
+		alt: 'Snow-covered hillside overlooking a town in Dereth with Winter season active, showing snow-mapped terrain and minimap, frosted ferns, a snow-capped boulder, and falling snow.',
+		width: 1920,
+		height: 1200
+	},
+	'spell-resist-shell': {
+		kind: 'image',
+		title: 'Incoming spell-resist visual feedback',
+		source: {
+			kind: 'remote',
+			url: 'https://merklejerk.github.io/holtburger-media/3d/spell-resist-shell-v1.webp'
+		},
+		alt: 'Local character wrapped in a translucent blue form-fitting shell with a bright white band after resisting an incoming spell.',
+		width: 267,
+		height: 369
 	}
 } satisfies Record<string, MediaAsset>;
 

@@ -1,6 +1,6 @@
 ---
 title: 'Character & progression'
-description: 'Review your stats, spend experience, and inspect your defenses.'
+description: 'Review your stats, spend experience, and inspect character details and defenses.'
 section: '3D client'
 ---
 
@@ -27,9 +27,17 @@ To train a skill, choose **Train**, review the cost, and confirm. Check the skil
 
 <Media id="character-progression" detail />
 
-## Understand defenses
+## Character info and defenses
 
-Open **Defenses** to inspect your character’s innate armor and damage resistances, including active [spell effects](/holtburger/3d/spells/). Protection from worn armor is separate.
+Open the **Info** tab (`Progression | Info | Spells`) for a complete character summary alongside your defenses:
+
+- **Innate Defenses:** Innate armor, all eight damage resistances (including active [spell effects](/holtburger/3d/spells/)), and vitae penalty. Protection from worn armor is separate.
+- **Endurance:** Natural resistance and natural regeneration tiers.
+- **Masteries:** Active melee, ranged, and summoning masteries.
+- **Luminance Augmentations & Augmentations:** Earned luminance and standard augmentation counts.
+- **Character Details & Innate Attributes:** Creation date, character age, deaths, enlightenment, chess rank, fishing skill, and starting attributes.
+
+<Media id="character-info" detail />
 
 ## Choose a title
 

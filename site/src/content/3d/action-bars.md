@@ -32,7 +32,7 @@ You can keep several bars visible together—for example, supplies beside your c
 
 Drag a usable item from inventory onto an action cell, or right-click an empty cell to choose **Create chat macro…** or **Create loadout…**. You can also save an [equipment loadout](/holtburger/3d/equipment-loadouts/) by dragging it from the loadout builder.
 
-Click a filled cell to activate it. Right-click a filled cell to edit its chat macro or loadout in place, or choose **Clear** to remove the binding.
+Click a filled cell to activate it. Right-click a filled cell to edit its chat macro or loadout in place, **Examine** or **Drop** a bound item you currently carry (dropping keeps the cell binding intact), or choose **Clear** to remove the binding.
 
 ## Chat macros
 

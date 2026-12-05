@@ -914,11 +914,11 @@ export const media = {
 		title: 'Dungeon map and breadcrumbs',
 		source: {
 			kind: 'remote',
-			url: 'https://merklejerk.github.io/holtburger-media/3d/minimap-dungeon-v2.webp'
+			url: 'https://merklejerk.github.io/holtburger-media/3d/minimap-dungeon-v3.webp'
 		},
-		alt: 'Dungeon minimap showing rooms, elevation-shaded passages, and radar markers, with only time and weather beneath the rim and no outdoor coordinates.',
-		width: 295,
-		height: 290
+		alt: 'Dungeon minimap showing rooms, elevation-shaded passages, radar markers, and a breadcrumb trail behind the player arrow, with only time and weather beneath the rim and no outdoor coordinates.',
+		width: 281,
+		height: 295
 	},
 	'waypoint-minimap': {
 		kind: 'image',

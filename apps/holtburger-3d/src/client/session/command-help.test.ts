@@ -44,6 +44,9 @@ describe("h3d command help", () => {
 			expect.arrayContaining([
 				"/help [command]",
 				"/version",
+				"/invite [player]",
+				"/kick [player]",
+				"/disband",
 				"/corpse",
 				"/corpses",
 				"/permit <player>",
@@ -90,6 +93,7 @@ describe("h3d command help", () => {
 		["ts", "tellselected"],
 		["r", "reply"],
 		["rt", "retell"],
+		["uninvite", "kick"],
 	])("resolves help for %s", (alias, canonical) => {
 		expect(clientCommandHelp(alias)).toEqual(clientCommandHelp(canonical));
 	});

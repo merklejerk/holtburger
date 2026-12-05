@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { onMount, untrack } from "svelte";
 	import UiDialog from "../../app/ui/UiDialog.svelte";
-	import type { PartyPreferences } from "./party-state";
+	import type { PartyPreferences, QueuedPartyInvite } from "./party-state";
 	interface Props {
 		/** Retained character preferences seed this draft once, without live checkbox replacement. */
 		readonly preferences: PartyPreferences;
 		/** Suggested name is captured once for this editable draft. */
 		readonly initialName: string;
+		/** Optional recipient queued to receive an invitation once party creation settles. */
+		readonly queuedInvite?: QueuedPartyInvite | null;
 		/** Submit the name and settings together to the session owner. */
 		readonly onSubmit: (
 			name: string,
@@ -15,7 +17,13 @@
 		/** Cancel the local draft without changing character preferences. */
 		readonly onCancel: () => void;
 	}
-	const { preferences, initialName, onSubmit, onCancel }: Props = $props();
+	const {
+		preferences,
+		initialName,
+		queuedInvite = null,
+		onSubmit,
+		onCancel,
+	}: Props = $props();
 	let name = $state(untrack(() => initialName));
 	let shareXp = $state(untrack(() => preferences.shareXp));
 	let shareLoot = $state(untrack(() => preferences.shareLoot));
@@ -37,6 +45,15 @@
 			if (name.trim().length > 0) onSubmit(name.trim(), { shareXp, shareLoot });
 		}}
 	>
+		{#if queuedInvite !== null}
+			<p>
+				{#if queuedInvite.name !== null}
+					Create a party to invite <strong>{queuedInvite.name}</strong>.
+				{:else}
+					Create a party to send your invitation.
+				{/if}
+			</p>
+		{/if}
 		<label class="name-field"
 			>Party name <input
 				class="ui-input"
@@ -61,7 +78,8 @@
 			<button
 				class="ui-button"
 				type="submit"
-				disabled={name.trim().length === 0}>Create Party</button
+				disabled={name.trim().length === 0}
+				>{queuedInvite !== null ? "Create & Invite" : "Create Party"}</button
 			>
 		</div>
 	</form>

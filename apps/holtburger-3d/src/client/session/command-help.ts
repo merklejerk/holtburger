@@ -6,6 +6,7 @@ import { parseRecallCommand } from "./recall-command";
 import {
 	CLIENT_COMMANDS,
 	HELP_COMMAND,
+	PARTY_COMMANDS,
 	DEATH_COMMANDS,
 	RECALL_COMMANDS,
 	LOCAL_COMMANDS,
@@ -59,6 +60,8 @@ export function clientCommandHelp(
 				commandRow(SOUL_EMOTE_HELP),
 				...Object.values(CHAT_COMMANDS).map(commandRow),
 				...CHANNEL_COMMANDS.map(commandRow),
+				heading("Party"),
+				...Object.values(PARTY_COMMANDS).map(commandRow),
 				heading("Death and corpses"),
 				...Object.values(DEATH_COMMANDS).map(commandRow),
 				heading("Recalls"),

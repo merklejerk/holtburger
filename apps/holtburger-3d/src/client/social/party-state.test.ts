@@ -85,14 +85,19 @@ function fixture() {
 			for (const listener of listeners)
 				listener({ type: "party-updated", party: next });
 		},
-		setPreferences: (next: PartyPreferences) => {
-			const preferences = buildCharacterPreferences(next);
+		setPreferences: (next: PartyPreferences | null) => {
+			const preferences =
+				next === null ? null : buildCharacterPreferences(next);
 			state = { ...state, characterPreferences: preferences };
-			for (const listener of listeners)
-				listener({
-					type: "character-preferences",
-					preferences,
-				});
+			if (preferences !== null) {
+				for (const listener of listeners)
+					listener({
+						type: "character-preferences",
+						preferences,
+					});
+			} else {
+				for (const listener of listeners) listener({ type: "resyncing" });
+			}
 		},
 		lifecycle: (next: NonNullable<typeof state.lifecycle>) => {
 			state = { ...state, lifecycle: next };
@@ -420,6 +425,150 @@ describe("party presentation ownership", () => {
 		f.lifecycle({ kind: "in-world" });
 		expect(f.owner.read().pending).toBe(true);
 		expect(f.updates.mock.calls).toEqual([["management", true]]);
+		f.owner.destroy();
+	});
+
+	function createdParty(overrides: Partial<PartySnapshot> = {}): PartySnapshot {
+		return {
+			name: "Quest Crew",
+			leader: 1,
+			shareXp: true,
+			evenShare: false,
+			open: false,
+			locked: false,
+			capabilities: {
+				isLeader: true,
+				canRecruit: true,
+				canChangeOpenness: true,
+			},
+			members: [
+				{
+					guid: 1,
+					name: "Test Character",
+					level: 10,
+					canManage: false,
+					vitals: [10, 10, 10, 20, 20, 20],
+				},
+			],
+			...overrides,
+		};
+	}
+
+	it("permits inviting another player when solo and queues the invite across party creation", async () => {
+		const f = fixture();
+		f.setParty(null);
+		expect(f.owner.canInvite(1)).toBe(false);
+		expect(f.owner.canInvite(3)).toBe(true);
+
+		f.owner.invite(3, "Bestie");
+		expect(f.submit).not.toHaveBeenCalled();
+		expect(f.owner.read().createPrompt).toEqual({
+			player: 1,
+			queuedInvite: { guid: 3, name: "Bestie" },
+		});
+		// Opening the creation dialog disables duplicate invitations until submitted or cancelled.
+		expect(f.owner.canInvite(3)).toBe(false);
+
+		f.owner.create("Quest Crew", { shareXp: true, shareLoot: true });
+		await vi.waitFor(() => expect(f.submit).toHaveBeenCalledTimes(2));
+		expect(f.submit.mock.calls.map(([action]) => action)).toEqual([
+			{ kind: "shareLoot", enabled: true },
+			{ kind: "create", name: "Quest Crew" },
+		]);
+		expect(f.owner.read().createPrompt).toBeNull();
+		expect(f.owner.read().pending).toBe(true);
+		expect(f.notice).not.toHaveBeenCalled();
+
+		f.setParty(createdParty());
+		await vi.waitFor(() => expect(f.submit).toHaveBeenCalledTimes(3));
+		expect(f.submit.mock.calls[2]?.[0]).toEqual({ kind: "invite", target: 3 });
+		expect(f.notice).toHaveBeenCalledExactlyOnceWith("Party invitation sent.");
+		expect(f.owner.read().pending).toBe(false);
+		f.owner.destroy();
+	});
+
+	it("discards a queued invite when creation is cancelled, times out, or fails", async () => {
+		vi.useFakeTimers();
+		const f = fixture();
+		f.setParty(null);
+		f.owner.invite(3, "Bestie");
+		f.owner.cancelCreate();
+		expect(f.owner.read().createPrompt).toBeNull();
+		expect(f.owner.canInvite(3)).toBe(true);
+
+		f.owner.invite(3, "Bestie");
+		f.owner.create("Quest Crew", { shareXp: true, shareLoot: false });
+		await Promise.resolve();
+		expect(f.submit).toHaveBeenCalledExactlyOnceWith({
+			kind: "create",
+			name: "Quest Crew",
+		});
+		vi.advanceTimersByTime(PARTY_UPDATE_WAIT_MS);
+		expect(f.owner.read().pending).toBe(false);
+		expect(f.failure).toHaveBeenCalledOnce();
+
+		// A later party update after timeout must not fire the retired queued invite.
+		f.setParty(createdParty());
+		await Promise.resolve();
+		expect(f.submit).toHaveBeenCalledTimes(1);
+		f.owner.destroy();
+	});
+
+	it("retires an open create prompt on portal travel or joining another party and blocks solo invite without preferences", () => {
+		const f = fixture();
+		f.setParty(null);
+		f.owner.invite(3, "Bestie");
+		expect(f.owner.read().createPrompt).not.toBeNull();
+		f.lifecycle({
+			kind: "portal-space",
+			worldGeneration: 2,
+			cause: "teleport",
+		});
+		expect(f.owner.read().createPrompt).toBeNull();
+
+		f.lifecycle({ kind: "in-world" });
+		f.owner.invite(3, "Bestie");
+		expect(f.owner.read().createPrompt).not.toBeNull();
+		f.setParty(
+			createdParty({
+				name: "Other Party",
+				leader: 2,
+				capabilities: {
+					isLeader: false,
+					canRecruit: false,
+					canChangeOpenness: false,
+				},
+			}),
+		);
+		expect(f.owner.read().createPrompt).toBeNull();
+		expect(f.submit).not.toHaveBeenCalled();
+
+		f.setParty(null);
+		f.setPreferences(null);
+		expect(f.owner.canInvite(3)).toBe(false);
+		f.owner.destroy();
+	});
+
+	it("does not fire a queued invite if a closed party arrives before creation settles", async () => {
+		const f = fixture();
+		f.setParty(null);
+		f.owner.invite(3, "Bestie");
+		f.owner.create("Quest Crew", { shareXp: true, shareLoot: false });
+		await Promise.resolve();
+		f.setParty(
+			createdParty({
+				name: "Someone Else's Party",
+				leader: 2,
+				capabilities: {
+					isLeader: false,
+					canRecruit: false,
+					canChangeOpenness: false,
+				},
+			}),
+		);
+		await Promise.resolve();
+		expect(f.submit).toHaveBeenCalledTimes(1);
+		expect(f.failure).toHaveBeenCalledWith("Cannot invite to this party.");
 		f.owner.destroy();
 	});
 });

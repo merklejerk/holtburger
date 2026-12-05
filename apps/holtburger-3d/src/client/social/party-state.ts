@@ -80,6 +80,18 @@ type PartySession = Pick<
 		"playerGuid" | "playerName" | "lifecycle" | "characterPreferences"
 	>;
 };
+/** Queued recipient identity captured when initiating an invite before a party exists. */
+export interface QueuedPartyInvite {
+	readonly guid: number;
+	readonly name: string | null;
+}
+
+/** Cold creation-dialog draft owned by the session party controller. */
+export interface PartyCreatePrompt {
+	readonly player: number;
+	readonly queuedInvite: QueuedPartyInvite | null;
+}
+
 /** Cold management view excluding frame-hot vital payloads. */
 export interface PartyView {
 	readonly party: {
@@ -100,6 +112,7 @@ export interface PartyView {
 	readonly preferences: PartyPreferences | null;
 	readonly player: number | null;
 	readonly suggestedName: string;
+	readonly createPrompt: PartyCreatePrompt | null;
 	readonly enabled: boolean;
 	readonly pending: boolean;
 }
@@ -108,6 +121,8 @@ interface PendingAction {
 	readonly action: PartyAction;
 	readonly player: number;
 	readonly timer: ReturnType<typeof setTimeout>;
+	/** Optional invite dispatched once authoritative party creation settles. */
+	readonly queuedInvite: QueuedPartyInvite | null;
 }
 /** Session-owned UI policy; core and world retain the authoritative roster. */
 export class ClientPartyState implements LocalDialogSource {
@@ -124,6 +139,7 @@ export class ClientPartyState implements LocalDialogSource {
 		player: number;
 		roster: string;
 	} | null = null;
+	#createPrompt: PartyCreatePrompt | null = null;
 	#view: PartyView;
 	#visible = false;
 	#disposed = false;
@@ -154,6 +170,16 @@ export class ClientPartyState implements LocalDialogSource {
 	}
 	read(): PartyView {
 		return this.#view;
+	}
+	#canMutate(): boolean {
+		const state = this.#session.state();
+		return (
+			!this.#disposed &&
+			state.playerGuid !== null &&
+			state.lifecycle?.kind === "in-world" &&
+			this.#pending === null &&
+			this.#review === null
+		);
 	}
 	#buildView(): PartyView {
 		const state = this.#session.state();
@@ -188,12 +214,8 @@ export class ClientPartyState implements LocalDialogSource {
 			/** Identity-derived suggestion belongs to the creation UI, not the server roster. */
 			suggestedName:
 				state.playerName === null ? "New Party" : `${state.playerName}'s Party`,
-			enabled:
-				!this.#disposed &&
-				state.playerGuid !== null &&
-				state.lifecycle?.kind === "in-world" &&
-				this.#pending === null &&
-				this.#review === null,
+			createPrompt: this.#createPrompt,
+			enabled: this.#canMutate() && this.#createPrompt === null,
 			pending: this.#pending !== null,
 		};
 	}
@@ -208,10 +230,13 @@ export class ClientPartyState implements LocalDialogSource {
 	}
 	#receive(event: ClientLifecycleSessionEvent): void {
 		const hadReview = this.#review !== null;
-		if (event.type === "current-state" || event.type === "resyncing")
+		if (event.type === "current-state" || event.type === "resyncing") {
 			this.#review = null;
+			this.#createPrompt = null;
+		}
 		if (event.type === "lifecycle" && event.lifecycle.kind !== "in-world") {
 			this.#review = null;
+			this.#createPrompt = null;
 			if (event.lifecycle.kind !== "portal-space") this.#clearPending();
 		}
 		if (
@@ -231,6 +256,7 @@ export class ClientPartyState implements LocalDialogSource {
 		const party = this.#session.partySnapshot();
 		const preferences = state.characterPreferences?.party ?? null;
 		const pending = this.#pending;
+		let followUpInvite: QueuedPartyInvite | null = null;
 		if (pending !== null) {
 			const action = pending.action;
 			const observed =
@@ -252,7 +278,16 @@ export class ClientPartyState implements LocalDialogSource {
 											: action.kind === "ignoreRequests"
 												? preferences?.ignoreRequests === action.enabled
 												: false;
-			if (state.playerGuid !== pending.player || observed) this.#clearPending();
+			if (state.playerGuid !== pending.player || observed) {
+				if (
+					observed &&
+					action.kind === "create" &&
+					state.playerGuid === pending.player
+				) {
+					followUpInvite = pending.queuedInvite;
+				}
+				this.#clearPending();
+			}
 		}
 		const hadReview = this.#review !== null;
 		if (
@@ -262,9 +297,36 @@ export class ClientPartyState implements LocalDialogSource {
 				this.#review.roster !== this.#roster())
 		)
 			this.#review = null;
+		if (
+			this.#createPrompt !== null &&
+			(!this.#canMutate() ||
+				this.#createPrompt.player !== state.playerGuid ||
+				party !== null ||
+				preferences === null)
+		)
+			this.#createPrompt = null;
 		this.#syncView(
 			reviewClearedByLifecycle || (hadReview && this.#review === null),
 		);
+		if (followUpInvite !== null) {
+			if (state.lifecycle?.kind !== "in-world") {
+				this.#failure(
+					"Party created, but the queued invitation could not be sent while traveling.",
+				);
+			} else if (
+				party !== null &&
+				!party.members.some((member) => member.guid === followUpInvite.guid)
+			) {
+				if (
+					followUpInvite.guid !== state.playerGuid &&
+					party.capabilities.canRecruit
+				) {
+					void this.#submit({ kind: "invite", target: followUpInvite.guid });
+				} else {
+					this.#failure("Cannot invite to this party.");
+				}
+			}
+		}
 	}
 	#clearPending(): void {
 		if (this.#pending === null) return;
@@ -292,13 +354,16 @@ export class ClientPartyState implements LocalDialogSource {
 			review.player === state.playerGuid &&
 			review.roster === this.#roster();
 		this.#clearReview();
-		if (valid && accepted) void this.#submit(review.action, null, []);
+		if (valid && accepted) void this.#submit(review.action);
 	}
 	request(action: PartyAction): void {
 		action = partyActionSchema.parse(action);
+		if (action.kind === "invite") {
+			this.invite(action.target);
+			return;
+		}
 		const view = this.#view;
 		if (!view.enabled || view.player === null) return;
-		if (action.kind === "invite" && !this.canInvite(action.target)) return;
 		if (
 			action.kind === "openness" &&
 			!view.party?.capabilities.canChangeOpenness
@@ -327,18 +392,59 @@ export class ClientPartyState implements LocalDialogSource {
 			};
 			this.#syncView(true);
 		} else if (action.kind === "leave") this.leave(null);
-		else void this.#submit(action, null, []);
+		else void this.#submit(action);
 	}
-	/** Shared recruitment permission plus frontend availability and target identity. */
+	/** Shared recruitment permission when in a party, or solo creation eligibility with target identity. */
 	canInvite(target: number): boolean {
 		const view = this.#view;
+		if (!view.enabled || target === view.player) return false;
+		if (view.party === null) return view.preferences !== null;
 		return (
-			view.enabled &&
-			view.party !== null &&
-			target !== view.player &&
 			view.party.capabilities.canRecruit &&
 			!view.party.members.some((member) => member.guid === target)
 		);
+	}
+	/** Open the shared creation dialog, optionally queueing an invite once creation settles. */
+	beginCreate(queuedInvite: QueuedPartyInvite | null = null): void {
+		const view = this.#view;
+		if (
+			!view.enabled ||
+			view.player === null ||
+			view.party !== null ||
+			view.preferences === null
+		)
+			return;
+		let validatedInvite: QueuedPartyInvite | null = null;
+		if (queuedInvite !== null) {
+			const parsed = guid.safeParse(queuedInvite.guid);
+			if (!parsed.success || parsed.data === view.player) return;
+			const trimmedName = queuedInvite.name?.trim() ?? "";
+			validatedInvite = {
+				guid: parsed.data,
+				name: trimmedName.length > 0 ? trimmedName : null,
+			};
+		}
+		this.#createPrompt = {
+			player: view.player,
+			queuedInvite: validatedInvite,
+		};
+		this.#syncView(true);
+	}
+	/** Dismiss the creation dialog and discard any queued invitation. */
+	cancelCreate(): void {
+		if (this.#createPrompt === null) return;
+		this.#createPrompt = null;
+		this.#syncView(true);
+	}
+	/** Invite directly when in a party, or launch Create Party with the invite queued when solo. */
+	invite(target: number, name: string | null = null): void {
+		const targetGuid = guid.parse(target);
+		if (!this.canInvite(targetGuid)) return;
+		if (this.#view.party === null) {
+			this.beginCreate({ guid: targetGuid, name });
+			return;
+		}
+		void this.#submit({ kind: "invite", target: targetGuid });
 	}
 	/** Leave directly, requiring a current roster member for a multi-member leader handoff. */
 	leave(successor: number | null): void {
@@ -353,7 +459,10 @@ export class ClientPartyState implements LocalDialogSource {
 				!view.party.members.some((member) => member.guid === successor))
 		)
 			return;
-		void this.#submit({ kind: "leave" }, needsHandoff ? successor : null, []);
+		void this.#submit(
+			{ kind: "leave" },
+			{ successor: needsHandoff ? successor : null },
+		);
 	}
 
 	/** Queue changed creation preferences before create; server samples loot from character options.
@@ -363,28 +472,44 @@ export class ClientPartyState implements LocalDialogSource {
 		name: string,
 		settings: Pick<PartyPreferences, "shareXp" | "shareLoot">,
 	): void {
-		const view = this.#view;
-		if (!view.enabled || view.party !== null || view.preferences === null)
+		const state = this.#session.state();
+		const preferences = state.characterPreferences?.party ?? null;
+		if (
+			!this.#canMutate() ||
+			this.#session.partySnapshot() !== null ||
+			preferences === null
+		)
 			return;
 		const action = partyActionSchema.parse({ kind: "create", name });
+		const queuedInvite =
+			this.#createPrompt !== null &&
+			this.#createPrompt.player === state.playerGuid
+				? this.#createPrompt.queuedInvite
+				: null;
+		this.#createPrompt = null;
 		const preparation: PartyAction[] = [];
-		if (settings.shareXp !== view.preferences.shareXp)
+		if (settings.shareXp !== preferences.shareXp)
 			preparation.push({ kind: "shareXp", enabled: settings.shareXp });
-		if (settings.shareLoot !== view.preferences.shareLoot)
+		if (settings.shareLoot !== preferences.shareLoot)
 			preparation.push({ kind: "shareLoot", enabled: settings.shareLoot });
-		void this.#submit(action, null, preparation);
+		void this.#submit(action, { preparation, queuedInvite });
 	}
 	async #submit(
 		action: PartyAction,
-		successor: number | null,
-		preparation: readonly PartyAction[],
+		options: {
+			readonly successor?: number | null;
+			readonly preparation?: readonly PartyAction[];
+			readonly queuedInvite?: QueuedPartyInvite | null;
+		} = {},
 	): Promise<void> {
+		const { successor = null, preparation = [], queuedInvite = null } = options;
 		const player = this.#session.state().playerGuid;
 		if (player === null || this.#disposed) return;
 		this.#clearPending();
 		const pending: PendingAction = {
 			action,
 			player,
+			queuedInvite,
 			timer: setTimeout(() => {
 				if (this.#disposed || this.#pending !== pending) return;
 				this.#clearPending();
@@ -446,6 +571,7 @@ export class ClientPartyState implements LocalDialogSource {
 		this.#disposed = true;
 		this.#clearPending();
 		this.#review = null;
+		this.#createPrompt = null;
 		this.#syncView(true);
 		this.#unsubscribe();
 		this.#listeners.clear();

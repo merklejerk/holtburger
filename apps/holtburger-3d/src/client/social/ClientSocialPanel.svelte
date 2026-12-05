@@ -9,7 +9,6 @@
 	import ClientHudIcon from "../hud/ClientHudIcon.svelte";
 	import UiTabs from "../../app/ui/UiTabs.svelte";
 	import UiTabPanel from "../../app/ui/UiTabPanel.svelte";
-	import ClientPartyCreateDialog from "./ClientPartyCreateDialog.svelte";
 	import ClientPartyLeaveDialog from "./ClientPartyLeaveDialog.svelte";
 	import { type ClientPartyState, type PartyView } from "./party-state";
 	interface Props {
@@ -33,8 +32,6 @@
 	}: Props = $props();
 	// The initial read seeds cold markup; only the mounted display timer publishes later facts.
 	let view = $state(untrack(() => owner.read()));
-	/** The draft belongs to its opening character and retires on lifecycle or party change. */
-	let creationPlayer = $state<number | null>(null);
 	let selected = $state("party");
 	const tabs = [
 		{
@@ -88,11 +85,6 @@
 	function applyPartyView(next: PartyView): void {
 		view = next;
 		if (
-			creationPlayer !== null &&
-			(next.player !== creationPlayer || !next.enabled || next.party !== null)
-		)
-			creationPlayer = null;
-		if (
 			handoff !== null &&
 			(!next.enabled ||
 				next.player !== handoff.player ||
@@ -109,7 +101,6 @@
 	});
 	$effect(() => {
 		if (!visible || selected !== "party") {
-			creationPlayer = null;
 			handoff = null;
 		}
 	});
@@ -139,7 +130,7 @@
 						class="ui-button"
 						type="button"
 						disabled={!view.enabled || view.preferences === null}
-						onclick={() => (creationPlayer = view.player)}>Create Party</button
+						onclick={() => owner.beginCreate()}>Create Party</button
 					>
 				</div>
 			{:else}
@@ -323,24 +314,6 @@
 		</div>
 	</UiTabPanel>
 </div>
-{#if visible && creationPlayer !== null && view.preferences !== null}
-	<ClientPartyCreateDialog
-		preferences={view.preferences}
-		initialName={view.suggestedName}
-		onCancel={() => (creationPlayer = null)}
-		onSubmit={(name, settings) => {
-			const current = owner.read();
-			if (
-				current.enabled &&
-				current.player === creationPlayer &&
-				current.party === null
-			)
-				owner.create(name, settings);
-			creationPlayer = null;
-		}}
-	/>
-{/if}
-
 {#if visible && handoff !== null}
 	<ClientPartyLeaveDialog
 		{candidates}

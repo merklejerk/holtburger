@@ -164,6 +164,12 @@ export class ClientFriendsState {
 			)
 		);
 	}
+	/** Retained online friends independent of panel search/presence filters. */
+	onlineMembers(): readonly { readonly guid: number; readonly name: string }[] {
+		return (this.#snapshot?.members ?? [])
+			.filter((entry) => entry.online)
+			.map(({ guid, name }) => ({ guid, name }));
+	}
 	/** Queue acceptance retains pending presentation until matching current-state evidence. */
 	async request(
 		intent: FriendsAction,

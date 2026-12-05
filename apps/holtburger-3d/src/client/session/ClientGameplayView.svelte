@@ -69,6 +69,11 @@
 	import ClientActionBars from "../hud/ClientActionBars.svelte";
 	import { provideHudGeometry as provideClientHudGeometry } from "../../app/hud/hud-geometry-context";
 	import ClientSocialPanel from "../social/ClientSocialPanel.svelte";
+	import ClientPartyCreateDialog from "../social/ClientPartyCreateDialog.svelte";
+	import type {
+		PartyCreatePrompt,
+		PartyPreferences,
+	} from "../social/party-state";
 	import ClientNearbyPanel from "../world/ClientNearbyPanel.svelte";
 	import ClientInventoryPanel from "../inventory/ClientInventoryPanel.svelte";
 	import {
@@ -565,12 +570,43 @@
 			character.characterGuid,
 		);
 	}
-	function inviteTarget(): number | null {
+	function inviteTarget() {
 		const target = selectedPlayer();
 		return target !== null && social.party?.canInvite(target.guid)
-			? target.guid
+			? target
 			: null;
 	}
+	type PartyCreateDialogState = {
+		readonly prompt: PartyCreatePrompt;
+		readonly preferences: PartyPreferences;
+		readonly suggestedName: string;
+	};
+	let partyCreate = $state<PartyCreateDialogState | null>(null);
+	$effect(() => {
+		const owner = social.party;
+		let current: PartyCreateDialogState | null = null;
+		const sync = (): void => {
+			const view = owner?.read() ?? null;
+			const next =
+				view !== null && view.createPrompt !== null && view.preferences !== null
+					? {
+							prompt: view.createPrompt,
+							preferences: view.preferences,
+							suggestedName: view.suggestedName,
+						}
+					: null;
+			if (
+				next?.prompt === current?.prompt &&
+				next?.preferences === current?.preferences &&
+				next?.suggestedName === current?.suggestedName
+			)
+				return;
+			current = next;
+			partyCreate = next;
+		};
+		sync();
+		return owner?.subscribe(sync);
+	});
 	function swearTarget(): number | null {
 		const target = selectedPlayer();
 		return target !== null && social.allegiance?.canSwear(target.guid)
@@ -1281,8 +1317,7 @@
 					readCanInvite={() => inviteTarget() !== null}
 					onInvite={() => {
 						const target = inviteTarget();
-						if (target !== null)
-							social.party?.request({ kind: "invite", target });
+						if (target !== null) social.party?.invite(target.guid, target.name);
 					}}
 					readSelectedDisplay={() => {
 						const display = world.readSelectedEntityDisplay();
@@ -1582,6 +1617,19 @@
 			{/key}
 		{/if}
 
+		{#if social.party !== null && partyCreate !== null}
+			{#key partyCreate.prompt}
+				<ClientPartyCreateDialog
+					preferences={partyCreate.preferences}
+					initialName={partyCreate.suggestedName}
+					queuedInvite={partyCreate.prompt.queuedInvite}
+					onCancel={() => social.party?.cancelCreate()}
+					onSubmit={(name, settings) => {
+						social.party?.create(name, settings);
+					}}
+				/>
+			{/key}
+		{/if}
 		{#if social.contracts !== null}
 			{#key social.contracts}
 				<ClientHudWindow

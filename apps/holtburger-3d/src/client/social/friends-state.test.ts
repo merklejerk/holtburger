@@ -58,6 +58,7 @@ describe("Friends presentation owner", () => {
 		expect(owner.canAdd(42, "Self")).toBe(false);
 		expect(owner.canAdd(3, " ")).toBe(false);
 		expect(owner.canAdd(3, "Cara")).toBe(true);
+		expect(owner.onlineMembers()).toEqual([{ guid: 2, name: "Ben" }]);
 		owner.setContext(42, false);
 		expect(owner.canAdd(3, "Cara")).toBe(false);
 		owner.destroy();

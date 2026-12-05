@@ -80,6 +80,7 @@
 	} from "./combat/summon-leash-appearance";
 	import type { CombatEffectsAppearance } from "../lib/game/systems/combat-effects-system";
 	import { ClientPartyState } from "./social/party-state";
+	import { runClientPartyCommand } from "./social/party-commands";
 	import { ClientHousingManagementState } from "./housing/housing-management-state";
 	import {
 		emptyHousing,
@@ -2153,6 +2154,17 @@
 					message,
 					createTagExecutionContext(currentSession, entityTags),
 				))) ||
+			(party !== null &&
+				runClientPartyCommand(message, {
+					inWorld: currentSession.state().lifecycle?.kind === "in-world",
+					playerName: currentSession.state().playerName,
+					party,
+					readSelected: readSelectedEntity,
+					readEntities: () => currentSession.entities.read(),
+					readOnlineFriends: () => currentSession.friends.onlineMembers(),
+					readAllegianceProfile: () =>
+						currentSession.allegiance.read().snapshot?.profile ?? null,
+				})) ||
 			(await deathCommands.run(message)) ||
 			(await runRecallCommand(message, (destination) =>
 				currentSession.recall(destination),

@@ -28,6 +28,33 @@ function invocation(
 	};
 }
 
+export const PARTY_COMMANDS = {
+	invite: {
+		...invocation(["invite"], "[player]"),
+		description:
+			"Invite a player by name or your selected player to your party.",
+		details: [
+			"Uses your selected player when no name is given. Example: /invite Best Friend.",
+			"If you are not in a party, opens Create Party and sends the invitation once the party is created.",
+			"Name lookup checks nearby players, online friends, and online allegiance members. Entity mentions and %s are also accepted.",
+		],
+	},
+	kick: {
+		...invocation(["kick", "uninvite"], "[player]"),
+		description:
+			"Dismiss a party member by name or your selected party member.",
+		details: [
+			"Requires party leadership and asks for confirmation. Uses your selected party member when no name is given. Example: /kick Best Friend.",
+			"Matches any member on your current party roster, even out of visual range.",
+		],
+	},
+	disband: {
+		...invocation(["disband"], ""),
+		description: "Disband your party for every member after confirmation.",
+		details: ["Requires party leadership."],
+	},
+} satisfies Record<string, ClientCommandDefinition>;
+
 export const DEATH_COMMANDS = {
 	corpse: {
 		...invocation(["corpse"], ""),
@@ -338,6 +365,7 @@ export const CLIENT_COMMANDS: readonly ClientCommandDefinition[] = [
 	HELP_COMMAND,
 	...Object.values(CHAT_COMMANDS),
 	...CHANNEL_COMMANDS,
+	...Object.values(PARTY_COMMANDS),
 	...Object.values(DEATH_COMMANDS),
 	...Object.values(RECALL_COMMANDS),
 	...Object.values(LOCAL_COMMANDS),

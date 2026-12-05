@@ -14,6 +14,7 @@ import {
 import {
   openReleasePullRequest,
   proposeRelease,
+  RELEASE_ANALYSIS_MODEL,
   releaseAnalysisConfig,
 } from "./preparation.ts";
 import { createSourceFixture } from "./test-fixtures.ts";
@@ -29,7 +30,7 @@ import {
 const recommendation = {
   bump: "patch",
   rationale: "Fixes only",
-  notes: "## Changes\n\nCorrected movement.",
+  releaseNotes: "## Changes\n\nCorrected movement.",
 };
 /** No published betas or PRs exist in this synthetic API. */
 const emptyApi: GitHub = (args) =>
@@ -98,7 +99,7 @@ test("Copilot output crosses a strict data boundary with immutable source inspec
     "not JSON",
     { ...recommendation, bump: "major" },
     { ...recommendation, version: "1.0.0" },
-    { ...recommendation, notes: " " },
+    { ...recommendation, releaseNotes: " " },
   ])
     await assert.rejects(proposeRelease(root, emptyApi, async () => response));
   await assert.rejects(
@@ -116,6 +117,7 @@ test("release analysis exposes only source inspection and denies other permissio
     sourceDistribution(root, "release").commit,
     null,
   );
+  assert.equal(config.model, RELEASE_ANALYSIS_MODEL);
   assert.deepEqual(config.availableTools, [
     "custom:read_source",
     "custom:read_diff",
@@ -322,7 +324,7 @@ test("preparation writes synchronized versions and opens a publication-authorizi
     assert.equal(checkVersions(root), version);
     assert.equal(
       readFileSync(join(root, "release/RELEASE_NOTES.md"), "utf8"),
-      `${recommendation.notes}\n`,
+      `${recommendation.releaseNotes}\n`,
     );
     assert.equal(git(root, "status", "--porcelain"), "");
   }
@@ -336,14 +338,20 @@ test("release PR scope admits only exact version fields and nonempty new notes",
     () => validateReleaseChanges(root, base, false),
     /exactly suite versions/,
   );
-  writeFileSync(join(root, "release/RELEASE_NOTES.md"), recommendation.notes);
+  writeFileSync(
+    join(root, "release/RELEASE_NOTES.md"),
+    recommendation.releaseNotes,
+  );
   assert.equal(validateReleaseChanges(root, base, false), "0.3.0");
   writeFileSync(join(root, "release/RELEASE_NOTES.md"), " ");
   assert.throws(
     () => validateReleaseChanges(root, base, false),
     /cannot be empty/,
   );
-  writeFileSync(join(root, "release/RELEASE_NOTES.md"), recommendation.notes);
+  writeFileSync(
+    join(root, "release/RELEASE_NOTES.md"),
+    recommendation.releaseNotes,
+  );
   const path = join(root, "apps/holtburger-3d/package.json");
   const app = appManifest.parse(readJson(path));
   writeFileSync(
@@ -363,7 +371,10 @@ test("reviewed squash, rebase or merge commits publish only the admitted PR payl
     const branch = `${RELEASE_PR_PREFIX}${base}`;
     git(root, "switch", "-c", branch);
     bumpVersion("0.2.1", root);
-    writeFileSync(join(root, "release/RELEASE_NOTES.md"), recommendation.notes);
+    writeFileSync(
+      join(root, "release/RELEASE_NOTES.md"),
+      recommendation.releaseNotes,
+    );
     git(root, "add", ".");
     git(root, "commit", "-m", "Prepare release");
     git(root, "switch", "main");

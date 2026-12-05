@@ -27,11 +27,28 @@ import {
 import { latestPublishedRelease } from "./publication.ts";
 import { bumpVersion, nextReleaseVersion, releaseBump } from "./version.ts";
 
-/** AI chooses a permitted increment and prose, never a version or executable command. */
+/** Pinned Copilot model with native structured-output support for release analysis. */
+export const RELEASE_ANALYSIS_MODEL = "gpt-6-luna";
+
+/**
+ * AI chooses a permitted increment and prose, never a version or executable command.
+ * Keys are ordered alphabetically (bump, rationale, releaseNotes) so grammar-sorted
+ * structured-output decoders match the prompt and natural reasoning order.
+ */
 const recommendationSchema = z.strictObject({
-  bump: releaseBump,
-  rationale: z.string().trim().min(1),
-  notes: z.string().trim().min(1),
+  bump: releaseBump.describe(
+    "Semver increment for this release: patch for fixes/maintenance, minor for substantial features or breaking changes.",
+  ),
+  rationale: z
+    .string()
+    .trim()
+    .min(1)
+    .describe("Brief explanation of why this increment fits the changes."),
+  releaseNotes: z
+    .string()
+    .trim()
+    .min(1)
+    .describe("Complete user-facing Markdown release notes for this release."),
 });
 /** Identity is revalidated when an artifact crosses from analysis into the writer job. */
 const identitySchema = z
@@ -108,6 +125,7 @@ export function releaseAnalysisConfig(
   baseline: string | null,
 ): SessionConfig {
   return {
+    model: RELEASE_ANALYSIS_MODEL,
     workingDirectory: root,
     skipCustomInstructions: true,
     enableConfigDiscovery: false,
@@ -170,6 +188,9 @@ async function recommendRelease(
     session.on("assistant.message", (event) => {
       response = event.data.content;
     });
+    console.log(
+      `Copilot release recommendation model: ${RELEASE_ANALYSIS_MODEL}`,
+    );
     recommendation = await session.sendAndWait(
       { prompt },
       recommendationSchema,
@@ -239,7 +260,7 @@ export async function proposeRelease(
     tree: git(root, "ls-tree", "-r", "--name-only", source.commit),
   };
   const prompt = `Prepare Holtburger's next beta release. Return ONLY a JSON object with exactly:
-{"bump":"patch" or "minor","rationale":"why this increment","notes":"complete Markdown release notes"}.
+{"bump":"patch" or "minor","rationale":"why this increment","releaseNotes":"complete Markdown release notes"}.
 Choose patch for fixes/maintenance, minor for substantial features or breaking changes. Major changes are forbidden.
 Write professional, concise user-facing prose for the 3D and terminal clients. Replace the prior release highlights
 with at most six short, one-sentence bullets covering the most significant user-visible changes. Group related
@@ -318,7 +339,7 @@ export function openReleasePullRequest(
   bumpVersion(version, root);
   writeFileSync(
     join(root, RELEASE_NOTES),
-    `${proposal.recommendation.notes}\n`,
+    `${proposal.recommendation.releaseNotes}\n`,
   );
   validateReleaseChanges(root, proposal.source.commit, false);
   command("git", ["config", "user.name", "github-actions[bot]"], root);

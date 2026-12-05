@@ -1,21 +1,15 @@
-Holtburger beta includes the 3D client and the terminal client (CLI).
-
 ## In this beta
 
-- **3D client:** Added an optional winter look with snowy terrain and scenery plus falling snow, enabled from the graphics settings.
-- **3D client:** The sky now dips at the horizon and blends smoothly into the distance.
-- **3D client:** Resisting a spell now shows a shell effect that fits your character.
-- **Terminal client:** Added a `/loc` command that prints your current cell, position and orientation in chat.
-- **Terminal client:** `/tell` accepts multi-word player names using a comma, for example `/tell Some Player, hello`.
-- **Both clients:** Outdoor navigation and collision are more accurate, and characters no longer get stuck in nearby geometry as easily.
+- **3D client:** Invite players from selected-entity actions or with `/invite`, which opens party creation first when needed; leaders can dismiss members with `/kick` or `/uninvite` and disband with `/disband`.
+- **3D client:** Tag selected world entities with a beacon and label; tags stay local when solo and sync through fellowship chat in parties, with `/untag` and `/untag all` to clear them.
 
 ## Known issues
 
-- Servers that resolve only to IPv6 addresses cannot be connected to, because the game connection supports IPv4 only. Use an IPv4 address or hostname.
-- Windows and macOS may warn when opening the app because it is not signed by a verified publisher. The installation guides below explain how to open it.
-- Window sizing may not exactly match the requested size on some window managers, which can clamp it.
-- The runtime console keeps only the most recent messages, and its history is cleared when the client restarts.
+- Servers reachable only over IPv6 cannot be connected to; use an address or hostname that resolves to IPv4.
+- Windows and macOS may warn that Holtburger is unsigned; follow the platform quickstart to open it.
+- Some window managers may clamp the requested window size; adjust the window to a size they allow.
+- The 3D runtime console retains only recent messages and clears its history when the client restarts; capture anything you need before restarting.
 
 ## Updating
 
-Quit Holtburger before installing an update. Beta and nightly builds share the same installation, so installing either replaces the other. Terminal client users should let the client download its updated navigation content when prompted; no other action is required for this release.
+Quit Holtburger before updating, then install the downloaded release using your platform quickstart. Beta and nightly builds share an installation, so installing either replaces the other.

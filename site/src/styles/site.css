@@ -676,9 +676,20 @@ figcaption {
 	border-bottom: 1px solid var(--line);
 	padding: 0.65rem 0.75rem;
 	vertical-align: top;
+	overflow-wrap: break-word;
 }
 .prose td:first-child {
 	font-weight: 500;
+}
+@media (min-width: 761px) {
+	/* Keep short label columns readable beside long prose descriptions in two-column tables. */
+	.prose
+		table:has(> thead > tr > th:nth-child(2):last-child)
+		> tbody
+		> tr
+		> td:first-child:not(:has(code)) {
+		white-space: nowrap;
+	}
 }
 .guide-reference .prose {
 	font-size: 0.95rem;

@@ -163,6 +163,27 @@ describe("pure immediate acquisition", () => {
 		).toBeUndefined();
 	});
 
+	it("falls back to the nearest traversable candidate for holds without changing immediate preview", () => {
+		const distantPool = [
+			candidate(2, 1, {
+				immediate: null,
+				band: 0,
+				filters: { "smart-combat": "immediate-only" },
+			}),
+			candidate(3, 1.5, {
+				immediate: null,
+				band: 0,
+				filters: { "smart-combat": "immediate-fallback" },
+			}),
+			candidate(4, 6, { immediate: null, band: 1, alignment: 1 }),
+			candidate(5, 4, { immediate: null, band: 1, alignment: 0.3 }),
+		];
+		const ranked = rankCycleCandidates(distantPool, "smart-combat");
+		expect(ranked.immediate).toBeUndefined();
+		expect(ranked.nearest?.guid).toBe(5);
+		expect(ranked.matching.map(({ guid }) => guid)).toEqual([4, 5]);
+	});
+
 	it("repeated passive previews cannot change subsequent traversal", () => {
 		const previewed = controller(pool);
 		const untouched = controller(pool);

@@ -10,7 +10,7 @@ import {
  * Input-owned traversal history over app-local target acquisition.
  *
  * Geometry, semantic admission, ordering, and immediate resolution live in
- * `client-target-acquisition`; this controller retains only the cursor and last-consumed
+ * `target-acquisition`; this controller retains only the cursor and last-consumed
  * Smart Tab winner, whose lifetimes follow input acquisitions rather than presentation.
  */
 export class ClientCycleSelectionController {
@@ -75,18 +75,18 @@ export class ClientCycleSelectionController {
 		}
 	}
 
-	/** Hold reacquires the nearest target allowed by the filter and seeds subsequent traversal. */
+	/** Hold reacquires the immediate target, or the nearest traversable target when none is immediate, and seeds subsequent traversal. */
 	selectImmediate(filter: CycleFilter): void {
 		if (this.#destroyed) return;
 		const intent = this.#selection.beginAcquisition("external");
 		const sampled = this.#candidates(filter);
 		if (sampled === null) return;
-		const { immediate } = sampled;
+		const { immediate, nearest } = sampled;
 		if (filter === "smart-combat")
 			this.#lastConsumedSmartImmediate = immediate?.guid ?? null;
-		if (immediate === undefined) return;
-		this.#cursor = immediate.guid;
-		this.#selection.commitAcquisition(intent, immediate.guid);
+		if (nearest === undefined) return;
+		this.#cursor = nearest.guid;
+		this.#selection.commitAcquisition(intent, nearest.guid);
 	}
 
 	destroy(): void {

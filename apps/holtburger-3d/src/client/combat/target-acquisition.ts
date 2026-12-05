@@ -435,10 +435,28 @@ export function resolveImmediateCandidate(
 	return winner;
 }
 
-/** One filter's immediate winner and complete ranked traversal ring. */
+/** Nearest candidate by volume distance, breaking ties with broad traversal order. */
+function nearestCandidate(
+	candidates: readonly CycleCandidate[],
+): CycleCandidate | undefined {
+	let winner: CycleCandidate | undefined;
+	for (const candidate of candidates) {
+		if (
+			winner === undefined ||
+			(candidate.distanceSquared - winner.distanceSquared ||
+				preferredFirst(candidate, winner)) < 0
+		)
+			winner = candidate;
+	}
+	return winner;
+}
+
+/** One filter's immediate winner, hold acquisition target, and complete ranked traversal ring. */
 export interface RankedCycleCandidates {
 	/** Nearest candidate; Smart Tab requires the cone and innermost distance band. */
 	readonly immediate: CycleCandidate | undefined;
+	/** Hold acquisition target: immediate winner when present, otherwise nearest traversable candidate. */
+	readonly nearest: CycleCandidate | undefined;
 	/** Immediate winner first, followed by the remaining traversable candidates in ranked order. */
 	readonly matching: readonly CycleCandidate[];
 }
@@ -464,5 +482,9 @@ export function rankCycleCandidates(
 		})
 		.sort(preferredFirst);
 	if (immediate !== undefined) matching.unshift(immediate);
-	return { immediate, matching };
+	return {
+		immediate,
+		nearest: immediate ?? nearestCandidate(matching),
+		matching,
+	};
 }

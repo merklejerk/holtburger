@@ -149,7 +149,7 @@ describe("immediate target traversal", () => {
 				candidate(3, distance * 2),
 			]);
 			f.cycle.selectImmediate("smart-combat");
-			expect(f.selection.selectedGuid()).toBeNull();
+			expect(f.selection.selectedGuid()).toBe(3);
 			f.cycle.cycle("smart-combat", 1);
 			expect(f.selection.selectedGuid()).toBe(3);
 			f.cycle.cycle("smart-combat", -1);
@@ -169,7 +169,7 @@ describe("immediate target traversal", () => {
 			f.set([farther, nearby]);
 			f.cycle.cycle("smart-combat", 1);
 			expect(f.selection.selectedGuid()).toBe(nearby.guid);
-			// A hold has no immediate to acquire and must retain the current selection.
+			// A hold falls back to the nearest traversable target and seeds traversal from it.
 			f.cycle.selectImmediate("smart-combat");
 			expect(f.selection.selectedGuid()).toBe(nearby.guid);
 			f.cycle.cycle("smart-combat", 1);
@@ -259,8 +259,6 @@ describe("immediate target traversal", () => {
 			const f = fixture();
 			f.set([candidate(2, 6, 0.5), candidate(3, 8, 0.4)]);
 			f.selection.select(9);
-			f.cycle.selectImmediate("smart-combat");
-			expect(f.selection.selectedGuid()).toBe(9);
 			f.cycle.cycle("smart-combat", direction);
 			expect(f.selection.selectedGuid()).toBe(direction === 1 ? 2 : 3);
 			f.cycle.cycle("smart-combat", direction);
@@ -270,14 +268,33 @@ describe("immediate target traversal", () => {
 			expect(f.selection.selectedGuid()).toBe(4);
 		},
 	);
+	it("hold falls back to the nearest traversable target when no Smart immediate exists", () => {
+		const f = fixture();
+		// Both targets sit in band 1; candidate 2 is closer even though candidate 3 is better aligned.
+		f.set([
+			candidate(3, POLICY.initialDistanceBandMeters * 2.4, 1),
+			candidate(2, POLICY.initialDistanceBandMeters * 1.4, 0.4),
+		]);
+		f.selection.select(9);
+		f.cycle.selectImmediate("smart-combat");
+		expect(f.selection.selectedGuid()).toBe(2);
+		f.cycle.cycle("smart-combat", 1);
+		expect(f.selection.selectedGuid()).toBe(3);
+	});
 	it("excludes immediate-only candidates outside the cone from holds and traversal", () => {
 		const f = fixture();
+		f.set([
+			{ ...candidate(2, 1, 0), filters: { "smart-combat": "immediate-only" } },
+		]);
+		f.selection.select(9);
+		f.cycle.selectImmediate("smart-combat");
+		expect(f.selection.selectedGuid()).toBe(9);
 		f.set([
 			{ ...candidate(2, 1, 0), filters: { "smart-combat": "immediate-only" } },
 			candidate(3, 8, 0.5),
 		]);
 		f.cycle.selectImmediate("smart-combat");
-		expect(f.selection.selectedGuid()).toBeNull();
+		expect(f.selection.selectedGuid()).toBe(3);
 		f.cycle.cycle("smart-combat", 1);
 		expect(f.selection.selectedGuid()).toBe(3);
 	});
@@ -803,7 +820,7 @@ describe("realized volume candidate sampling", () => {
 			fcycle.set(candidates);
 			expect(candidates?.find((c) => c.guid === 2)?.smartImmediate).toBeNull();
 			fcycle.cycle.selectImmediate("smart-combat");
-			expect(fcycle.selection.selectedGuid()).toBeNull();
+			expect(fcycle.selection.selectedGuid()).toBe(3);
 			fcycle.cycle.cycle("smart-combat", 1);
 			expect(fcycle.selection.selectedGuid()).toBe(3);
 			fcycle.cycle.cycle("smart-combat", -1);

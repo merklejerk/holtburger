@@ -82,6 +82,26 @@ describe("current client settings values", () => {
 		).toBe(false);
 	});
 
+	it("loads older UI profiles with minimap north-up disabled and preserves explicit choices", () => {
+		const ui = createDefaultClientUserSettings(viewport, 0, "windows").ui;
+		const { minimapNorthUp, ...older } = ui;
+		expect(minimapNorthUp).toBe(false);
+		expect(clientUiSettingsSchema.parse(older)).toEqual({
+			...older,
+			minimapNorthUp,
+		});
+		for (const enabled of [true, false]) {
+			expect(
+				clientUiSettingsSchema.parse({ ...older, minimapNorthUp: enabled })
+					.minimapNorthUp,
+			).toBe(enabled);
+		}
+		expect(
+			clientUiSettingsSchema.safeParse({ ...older, minimapNorthUp: "true" })
+				.success,
+		).toBe(false);
+	});
+
 	it("enables help for older UI profiles and preserves explicit choices", () => {
 		const { showHelpLabels, ...older } = createDefaultClientUserSettings(
 			viewport,
@@ -111,6 +131,7 @@ describe("current client settings values", () => {
 		expect(clientUiSettingsSchema.parse({ fonts })).toEqual({
 			themeId: CLIENT_DEFAULT_THEME_ID,
 			showFps: false,
+			minimapNorthUp: false,
 			showHelpLabels: true,
 			useUnlockHelper: true,
 			fonts,
@@ -128,6 +149,7 @@ describe("current client settings values", () => {
 		expect(clientUiSettingsSchema.parse(older)).toEqual({
 			themeId: CLIENT_DEFAULT_THEME_ID,
 			showFps: false,
+			minimapNorthUp: false,
 			showHelpLabels: true,
 			useUnlockHelper: true,
 			...older,
@@ -143,6 +165,7 @@ describe("current client settings values", () => {
 			expect(clientUiSettingsSchema.parse({ ...older, textScale })).toEqual({
 				themeId: CLIENT_DEFAULT_THEME_ID,
 				showFps: false,
+				minimapNorthUp: false,
 				showHelpLabels: true,
 				useUnlockHelper: true,
 				...older,

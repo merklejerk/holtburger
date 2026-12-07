@@ -10,6 +10,7 @@ import {
 } from "./map-blip-category";
 import {
 	mapHeadingFromSceneTransform,
+	mapUpHeadingRadians,
 	type ProjectedMapView,
 	projectMapWorldPoint,
 } from "./map-view";
@@ -54,7 +55,7 @@ export interface MapBlip {
 		| {
 				/** Selects the directional marker and its frontend-authored color. */
 				readonly category: "controlled";
-				/** Facing relative to the map anchor, clockwise from screen-up. */
+				/** Facing relative to map screen-up, clockwise in radians. */
 				readonly headingRadians: number;
 		  }
 		| {
@@ -199,7 +200,7 @@ export function selectMapBlips(
 						category: "controlled",
 						headingRadians:
 							mapHeadingFromSceneTransform(placement.localTransform) -
-							view.anchor.headingRadians,
+							mapUpHeadingRadians(view),
 					}
 				: alert
 					? { category: "alert" }

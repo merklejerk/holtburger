@@ -567,6 +567,17 @@
 						<label class="ui-checkbox"
 							><input
 								type="checkbox"
+								checked={ui.minimapNorthUp}
+								onchange={(event) =>
+									onUiChange({
+										...ui,
+										minimapNorthUp: event.currentTarget.checked,
+									})}
+							/> Lock minimap north-up</label
+						>
+						<label class="ui-checkbox"
+							><input
+								type="checkbox"
 								checked={showNameplates}
 								onchange={(event) =>
 									onShowNameplatesChange(event.currentTarget.checked)}

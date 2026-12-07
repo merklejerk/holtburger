@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ResizeEdges } from "../ui/resize-edges";
 
 import type { MapTerrainSource } from "../../lib/game/map/map-renderer";
+import type { MapOrientation } from "../../lib/game/map/map-view";
 import { scenePointFromPrintedCoordinates } from "../../lib/game/map/map-coordinates";
 import type { MinimapFrame, MinimapGpuDrawState, MinimapState } from "./frame";
 import {
@@ -117,6 +118,26 @@ describe("minimap GPU draw state", () => {
 		expect(sameMinimapGpuDrawState(before, after)).toBe(true);
 	});
 
+	it("does not invalidate GPU terrain when turning in north-up mode, but invalidates on orientation toggle", () => {
+		const source = mapSource();
+		const northUp = minimapState({ orientation: "north-up" });
+		const facingNorth = gpuDrawState(
+			frame({ source, headingRadians: 0 }),
+			northUp,
+		);
+		const facingEast = gpuDrawState(
+			frame({ source, headingRadians: Math.PI / 2 }),
+			northUp,
+		);
+		expect(sameMinimapGpuDrawState(facingNorth, facingEast)).toBe(true);
+
+		const headingUpEast = gpuDrawState(
+			frame({ source, headingRadians: Math.PI / 2 }),
+			minimapState({ orientation: "heading-up" }),
+		);
+		expect(sameMinimapGpuDrawState(facingEast, headingUpEast)).toBe(false);
+	});
+
 	it("remembers indoor and outdoor zoom independently", () => {
 		const state = minimapState({
 			indoorViewDiameter: 48,
@@ -199,10 +220,12 @@ function minimapState(
 		readonly size?: number;
 		readonly indoorViewDiameter?: number;
 		readonly outdoorViewDiameter?: number;
+		readonly orientation?: MapOrientation;
 	} = {},
 ): MinimapState {
 	return {
 		left: 10,
+		orientation: overrides.orientation ?? "heading-up",
 		size: overrides.size ?? 220,
 		top: 20,
 		viewDiameters: {
@@ -238,6 +261,7 @@ function gpuDrawStateAtCenter(
 			: {
 					anchor,
 					center,
+					orientation: minimapStateValue.orientation,
 					viewDiameter: minimapViewDiameter(minimapStateValue, anchor),
 				},
 	);

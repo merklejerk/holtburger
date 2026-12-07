@@ -502,6 +502,7 @@ describe("ClientSettingsStore", () => {
 			).toEqual({
 				themeId: CLIENT_DEFAULT_THEME_ID,
 				showFps: false,
+				minimapNorthUp: false,
 				showHelpLabels: true,
 				useUnlockHelper: true,
 				fonts,
@@ -513,6 +514,7 @@ describe("ClientSettingsStore", () => {
 			const ui = {
 				themeId: "Midnight 雪",
 				showFps: true,
+				minimapNorthUp: true,
 				showHelpLabels: false,
 				useUnlockHelper: false,
 				fonts,

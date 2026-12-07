@@ -274,6 +274,10 @@ export const clientUiSettingsSchema = z
 	.object({
 		/** Show the FPS HUD; older profiles keep it hidden until explicitly enabled. */
 		showFps: z.boolean().default(CLIENT_UI_SETTINGS_DEFAULTS.showFps),
+		/** Lock the minimap with geographic north at the top instead of rotating with the subject. */
+		minimapNorthUp: z
+			.boolean()
+			.default(CLIENT_UI_SETTINGS_DEFAULTS.minimapNorthUp),
 		/** Reveal combat control labels on hover; older profiles receive help by default. */
 		showHelpLabels: z
 			.boolean()

@@ -11,6 +11,7 @@ import {
 	computeMapWorldToClip,
 	mapCenterAfterCanvasDrag,
 	mapHeadingFromSceneTransform,
+	mapUpHeadingRadians,
 	projectMapWorldPoint,
 } from "./map-view";
 
@@ -24,6 +25,7 @@ function view(overrides: Partial<MapViewParameters> = {}): MapViewParameters {
 			worldZ: -200,
 		},
 		center: { worldX: 100, worldZ: -200 },
+		orientation: "heading-up",
 		viewDiameter: OUTDOOR_LANDBLOCK_WORLD_SIZE,
 		...overrides,
 	};
@@ -109,6 +111,30 @@ describe("computeMapWorldToClip", () => {
 		expect(matrix.m11).toBeLessThan(0);
 	});
 
+	it("keeps north up regardless of anchor heading when north-up", () => {
+		const parameters = view({
+			anchor: {
+				headingRadians: Math.PI / 2,
+				residency: null,
+				worldX: 0,
+				worldY: 0,
+				worldZ: 0,
+			},
+			center: { worldX: 0, worldZ: 0 },
+			orientation: "north-up",
+		});
+		expect(mapUpHeadingRadians(parameters)).toBe(0);
+		const matrix = computeMapWorldToClip(parameters, 256, 256);
+		const radius = OUTDOOR_LANDBLOCK_WORLD_SIZE / 2;
+
+		const north = projectMapWorldPoint(matrix, parameters, 0, -radius);
+		expect(north[0]).toBeCloseTo(0);
+		expect(north[1]).toBeCloseTo(1);
+		const east = projectMapWorldPoint(matrix, parameters, radius, 0);
+		expect(east[0]).toBeCloseTo(1);
+		expect(east[1]).toBeCloseTo(0);
+	});
+
 	it("rejects a canvas with no extent to project onto", () => {
 		expect(() => computeMapWorldToClip(view(), 0, 256)).toThrow(
 			/positive extent/,
@@ -140,6 +166,22 @@ describe("mapCenterAfterCanvasDrag", () => {
 		expect(center.worldX).toBeCloseTo(50);
 		expect(center.worldZ).toBeCloseTo(-200);
 		expect(parameters.anchor.worldX).toBe(100);
+	});
+
+	it("ignores subject heading while panning in north-up mode", () => {
+		const parameters = view({
+			anchor: {
+				...view().anchor,
+				headingRadians: Math.PI / 2,
+			},
+			orientation: "north-up",
+			viewDiameter: 200,
+		});
+
+		// With north locked up, dragging upward always moves the viewed centre south (+Z).
+		const center = mapCenterAfterCanvasDrag(parameters, 200, 200, 0, -50);
+		expect(center.worldX).toBeCloseTo(100);
+		expect(center.worldZ).toBeCloseTo(-150);
 	});
 
 	it("rejects non-finite pointer displacement", () => {

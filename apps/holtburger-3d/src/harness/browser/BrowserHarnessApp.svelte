@@ -4820,6 +4820,7 @@
 					const drew = mapRenderer.render({
 						anchor,
 						center: { worldX: anchor.worldX, worldZ: anchor.worldZ },
+						orientation: "heading-up",
 						viewDiameter,
 					});
 					return {

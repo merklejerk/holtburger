@@ -81,6 +81,7 @@
 		clampMapViewDiameter,
 		mapCenterAfterCanvasDrag,
 		mapEnvironment,
+		mapUpHeadingRadians,
 		projectMapView,
 		projectMapWorldPoint,
 		type ProjectedMapView,
@@ -167,7 +168,7 @@
 	interface ProjectedMinimapSubject {
 		/** Subject origin in the current map's clip space. */
 		readonly point: readonly [number, number];
-		/** Camera bearing relative to the subject-up map. */
+		/** Camera bearing relative to the map's screen-up direction. */
 		readonly cameraBearingRadians: number;
 	}
 
@@ -271,7 +272,10 @@
 		// Geographic visibility belongs to the viewed map, including its current pan and zoom.
 		const showMarker = point !== null && Math.hypot(point[0], point[1]) <= 1;
 		const showPointer =
-			point !== null && !showMarker && display?.kind === "guiding";
+			overlay !== null &&
+			point !== null &&
+			!showMarker &&
+			display?.kind === "guiding";
 		waypointMarker.style.display = showMarker ? "" : "none";
 		waypointPointer.style.display = showPointer ? "" : "none";
 		if (showMarker) {
@@ -281,10 +285,12 @@
 				`translate(${point[0] * DISC_RADIUS} ${-point[1] * DISC_RADIUS})`,
 			);
 		} else if (showPointer) {
+			const pointerBearingRadians =
+				display.bearingRadians - mapUpHeadingRadians(overlay.view);
 			setAttributeIfChanged(
 				waypointPointer,
 				"transform",
-				`rotate(${(display.relativeBearingRadians * 180) / Math.PI})`,
+				`rotate(${(pointerBearingRadians * 180) / Math.PI})`,
 			);
 		}
 	}
@@ -327,6 +333,7 @@
 		readonly anchorY: number | null;
 		readonly anchorZ: number | null;
 		readonly anchorHeading: number | null;
+		readonly mapUpHeading: number | null;
 		readonly landblockId: string | null;
 		readonly envCellId: string | null;
 		readonly centerX: number | null;
@@ -434,6 +441,7 @@
 		return {
 			anchor,
 			center: minimapPanCenter(minimapPanState, frame.subject),
+			orientation: viewState.orientation,
 			viewDiameter: clampMapViewDiameter(
 				minimapViewDiameter(viewState, anchor),
 			),
@@ -463,6 +471,8 @@
 			anchorY: anchor?.worldY ?? null,
 			anchorZ: anchor?.worldZ ?? null,
 			anchorHeading: anchor?.headingRadians ?? null,
+			mapUpHeading:
+				parameters === null ? null : mapUpHeadingRadians(parameters),
 			landblockId: anchor?.residency?.landblockId ?? null,
 			envCellId: anchor?.residency?.envCellId ?? null,
 			centerX: parameters?.center.worldX ?? null,
@@ -494,6 +504,7 @@
 			left.anchorY === right.anchorY &&
 			left.anchorZ === right.anchorZ &&
 			left.anchorHeading === right.anchorHeading &&
+			left.mapUpHeading === right.mapUpHeading &&
 			left.landblockId === right.landblockId &&
 			left.envCellId === right.envCellId &&
 			left.centerX === right.centerX &&
@@ -534,7 +545,7 @@
 							subject.anchor.worldZ,
 						),
 						cameraBearingRadians:
-							frame.cameraHeadingRadians - subject.anchor.headingRadians,
+							frame.cameraHeadingRadians - mapUpHeadingRadians(overlay.view),
 					};
 		drawChrome(frame, overlay, projectedSubject);
 		if (!redrawCanvas) return;
@@ -862,7 +873,7 @@
 	/**
 	 * Update compass chrome from the same snapshot as the canvases, outside Svelte reactivity.
 	 *
-	 * The map always faces the subject up, so north turns opposite its bearing.
+	 * North turns opposite whichever bearing currently points up the map (zero when north-up).
 	 */
 	function drawChrome(
 		frame: MinimapFrame,
@@ -870,11 +881,13 @@
 		projectedSubject: ProjectedMinimapSubject | null,
 	): void {
 		drawWaypoint(frame, overlay);
-		const anchor = frame.subject?.anchor ?? null;
 		const subjectX = (projectedSubject?.point[0] ?? 0) * DISC_RADIUS;
 		const subjectY = -(projectedSubject?.point[1] ?? 0) * DISC_RADIUS;
 		if (northGroup || northOrnamentElement) {
-			const rotation = anchor ? (-anchor.headingRadians * 180) / Math.PI : 0;
+			const rotation =
+				overlay !== null
+					? (-mapUpHeadingRadians(overlay.view) * 180) / Math.PI
+					: 0;
 			if (northGroup) {
 				setAttributeIfChanged(northGroup, "transform", `rotate(${rotation})`);
 			}

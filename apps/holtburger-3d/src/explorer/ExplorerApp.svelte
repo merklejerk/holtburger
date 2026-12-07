@@ -34,6 +34,7 @@
 		HudToastCenter,
 		type HudToast,
 	} from "../app/hud/toast-center";
+	import type { MinimapState } from "../app/minimap/frame";
 	import Minimap from "../app/minimap/Minimap.svelte";
 	import { createPresentationFrameLoop } from "../app/performance/presentation-frame-loop";
 	import DisplayConfirmation from "../app/settings/DisplayConfirmation.svelte";
@@ -885,11 +886,12 @@
 			EXPLORER_HUD_MINIMUMS.minimap.width,
 		),
 	);
-	const minimapViewState = $derived({
+	const minimapViewState = $derived<MinimapState>({
 		left: minimapRect.left,
 		top: minimapRect.top,
 		size: minimapRect.width,
 		viewDiameters: userSettings.explorerWorld.minimapViewDiameters,
+		orientation: userSettings.ui.minimapNorthUp ? "north-up" : "heading-up",
 	});
 
 	function selectExplorerEntity(

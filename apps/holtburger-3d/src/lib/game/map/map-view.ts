@@ -20,13 +20,13 @@ export interface MapAnchor {
 	/** World height, which the terrain contours and interior depth rule measure against. */
 	readonly worldY: number;
 	/**
-	 * Bearing the anchor faces, clockwise from north in radians, which the map always puts up.
+	 * Bearing the anchor faces, clockwise from north in radians.
 	 *
-	 * Whatever the anchor *is*, its own forward points up: the free camera's look direction when
-	 * nothing is possessed, and the possessed character's own facing when something is. The boom
-	 * camera does not enter into it while possessed — it orbits a character that is the subject of
-	 * the map, and orienting by the orbit would turn the map every time the operator looked around
-	 * a character that had not moved.
+	 * Whatever the anchor *is*, this is its own forward direction: the free camera's look direction
+	 * when nothing is possessed, and the possessed character's own facing when something is. The
+	 * boom camera does not enter into it while possessed — it orbits a character that is the
+	 * subject of the map, and orienting by the orbit would turn the map every time the operator
+	 * looked around a character that had not moved.
 	 */
 	readonly headingRadians: number;
 	/**
@@ -53,12 +53,17 @@ export interface MapCenter {
 	readonly worldZ: number;
 }
 
+/** Orientation policy governing which compass bearing points up the map. */
+export type MapOrientation = "heading-up" | "north-up";
+
 /** Everything that decides what the map draws this frame, beyond the geometry itself. */
 export interface MapViewParameters {
-	/** Subject context controlling orientation, elevation treatment, and interior selection. */
+	/** Subject context controlling facing, elevation treatment, and interior selection. */
 	readonly anchor: MapAnchor;
 	/** Viewed position, separate from the subject while the user pans the map. */
 	readonly center: MapCenter;
+	/** Whether screen-up follows the anchor's facing or remains fixed to geographic north. */
+	readonly orientation: MapOrientation;
 	/**
 	 * World-metre diameter across the map's visible circle.
 	 *
@@ -66,6 +71,11 @@ export interface MapViewParameters {
 	 * much world is shown.
 	 */
 	readonly viewDiameter: number;
+}
+
+/** Compass bearing placed at screen-up for one map view, clockwise from north in radians. */
+export function mapUpHeadingRadians(view: MapViewParameters): number {
+	return view.orientation === "north-up" ? 0 : view.anchor.headingRadians;
 }
 
 /** Clamp a requested zoom into the tunable bounds. */
@@ -109,8 +119,9 @@ export interface ProjectedMapView {
  * the shader holds no orientation policy. The visible circle spans `viewDiameter` across the
  * *smaller* canvas axis, so a wide panel reveals more world sideways rather than silently zooming.
  *
- * North is world -Z and screens are +Y up, hence the flip; the world then rotates by the anchor's
- * bearing so its facing direction points up the screen.
+ * North is world -Z and screens are +Y up, hence the flip; in heading-up mode the world then
+ * rotates by the anchor's bearing so its facing direction points up the screen, while north-up
+ * locks that rotation to zero.
  */
 export function computeMapWorldToClip(
 	view: MapViewParameters,
@@ -124,11 +135,9 @@ export function computeMapWorldToClip(
 	const minorAxis = Math.min(canvasWidth, canvasHeight);
 	const scaleX = minorAxis / (radius * canvasWidth);
 	const scaleY = minorAxis / (radius * canvasHeight);
-	const cos = Math.cos(view.anchor.headingRadians);
-	const sin = Math.sin(view.anchor.headingRadians);
-	// Screen-right is the anchor's right and screen-up is its forward, always: the viewer faces up
-	// the map and the compass ring turns instead, which is how retail's radar read and how anyone
-	// holding a paper map turns it. North therefore moves; the ring is what says where it went.
+	const upHeadingRadians = mapUpHeadingRadians(view);
+	const cos = Math.cos(upHeadingRadians);
+	const sin = Math.sin(upHeadingRadians);
 	return {
 		m00: scaleX * cos,
 		m01: scaleX * sin,

@@ -69,6 +69,7 @@ function view(): MapViewParameters {
 			worldX: OUTDOOR_LANDBLOCK_WORLD_SIZE,
 			worldZ: -OUTDOOR_LANDBLOCK_WORLD_SIZE,
 		},
+		orientation: "heading-up",
 		viewDiameter: OUTDOOR_LANDBLOCK_WORLD_SIZE,
 	};
 }
@@ -232,6 +233,25 @@ describe("selectMapBlips", () => {
 		expect(appearance?.category).toBe("controlled");
 		if (appearance?.category === "controlled") {
 			expect(appearance.headingRadians).toBeCloseTo(0);
+		}
+	});
+
+	it("rotates the controlled arrow to its true compass heading when north-up", () => {
+		const controlled = entity({ behavior: "ShowNever", hidden: true });
+		// Forward is negated column 3: facing east means local Z points west (-X).
+		controlled.placement.localTransform.m31 = -1;
+		controlled.placement.localTransform.m33 = 0;
+
+		const northUpView: MapViewParameters = {
+			...view(),
+			anchor: { ...view().anchor, headingRadians: Math.PI / 2 },
+			orientation: "north-up",
+		};
+		const selected = blips([controlled], northUpView, 1);
+		const appearance = selected[0]?.appearance;
+		expect(appearance?.category).toBe("controlled");
+		if (appearance?.category === "controlled") {
+			expect(appearance.headingRadians).toBeCloseTo(Math.PI / 2);
 		}
 	});
 

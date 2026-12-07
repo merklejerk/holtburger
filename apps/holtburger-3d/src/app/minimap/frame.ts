@@ -6,7 +6,9 @@ import type { MapWaypointDisplay } from "../../lib/game/map/map-waypoint";
 import type { MapTerrainSource } from "../../lib/game/map/map-renderer";
 import {
 	type MapAnchor,
+	type MapOrientation,
 	mapEnvironment,
+	mapUpHeadingRadians,
 	type MapViewParameters,
 } from "../../lib/game/map/map-view";
 
@@ -53,9 +55,10 @@ export interface MinimapGeometry {
 	readonly size: number;
 }
 
-/** Geometry and zoom choices coexist in the view but have separate persistence operations. */
+/** Geometry, zoom, and orientation choices coexist in the view with separate persistence owners. */
 export interface MinimapState extends MinimapGeometry {
 	readonly viewDiameters: MinimapViewDiameters;
+	readonly orientation: MapOrientation;
 }
 
 /** Client-shell limits for the disc; viewport height already reserves the footer's height. */
@@ -160,8 +163,8 @@ export interface MinimapGpuDrawState {
 
 /** Exact map-view facts whose changes invalidate the WebGL terrain and surface picture. */
 interface MinimapGpuViewState {
-	/** Subject bearing that rotates the map. */
-	readonly anchorHeadingRadians: number;
+	/** Compass bearing placed at screen-up; zero in north-up mode avoids redraws while turning. */
+	readonly upHeadingRadians: number;
 	/** Subject height driving terrain contours and interior floor treatment. */
 	readonly anchorHeight: number;
 	/** Subject residency selecting outdoor terrain or one interior component. */
@@ -187,7 +190,7 @@ export function captureMinimapGpuDrawState(
 			view === null
 				? null
 				: {
-						anchorHeadingRadians: view.anchor.headingRadians,
+						upHeadingRadians: mapUpHeadingRadians(view),
 						anchorHeight: view.anchor.worldY,
 						anchorResidency: view.anchor.residency,
 						center: view.center,
@@ -229,7 +232,7 @@ function sameGpuView(
 		left.center.worldZ === right.center.worldZ &&
 		left.viewDiameter === right.viewDiameter &&
 		left.anchorHeight === right.anchorHeight &&
-		left.anchorHeadingRadians === right.anchorHeadingRadians &&
+		left.upHeadingRadians === right.upHeadingRadians &&
 		left.anchorResidency?.landblockId === right.anchorResidency?.landblockId &&
 		left.anchorResidency?.envCellId === right.anchorResidency?.envCellId
 	);

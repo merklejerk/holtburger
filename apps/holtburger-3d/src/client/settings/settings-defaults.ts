@@ -114,6 +114,7 @@ export const CLIENT_AUDIO_DEFAULTS = SHARED_AUDIO_DEFAULTS;
 /** First-run and reset UI preferences; schema upgrades draw per-field defaults from here. */
 export const CLIENT_UI_SETTINGS_DEFAULTS = {
 	showFps: false,
+	minimapNorthUp: false,
 	showHelpLabels: true,
 	useUnlockHelper: true,
 	textScale: CLIENT_TEXT_SCALE.initial,

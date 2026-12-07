@@ -526,6 +526,17 @@
 									onUiChange({ ...ui, showFps: event.currentTarget.checked })}
 							/> Show FPS</label
 						>
+						<label class="ui-checkbox"
+							><input
+								type="checkbox"
+								checked={ui.minimapNorthUp}
+								onchange={(event) =>
+									onUiChange({
+										...ui,
+										minimapNorthUp: event.currentTarget.checked,
+									})}
+							/> Lock minimap north-up</label
+						>
 					</div>
 				</details>
 				<details class="ui-disclosure ui-disclosure-section" open>

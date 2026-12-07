@@ -554,6 +554,7 @@
 		top: resolvedMapPlacement.top,
 		size: resolvedMapPlacement.width,
 		viewDiameters: settings.minimapViewDiameters,
+		orientation: settings.ui.minimapNorthUp ? "north-up" : "heading-up",
 	});
 	let viewportMouse: ClientViewportMouseController | null = null;
 	let pointerX = 0;

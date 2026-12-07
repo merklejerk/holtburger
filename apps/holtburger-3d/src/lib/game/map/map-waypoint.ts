@@ -7,7 +7,7 @@ import {
 	parsePrintedMapCoordinates,
 	formatWorldMapCoordinates,
 } from "./map-coordinates";
-import type { MapAnchor } from "./map-view";
+import type { MapCenter } from "./map-view";
 
 /** One local surface destination; elevation and pathfinding are deliberately absent. */
 export interface MapWaypointTarget {
@@ -36,19 +36,19 @@ export type MapWaypointDisplay = {
 			readonly kind: "guiding";
 			/** Unrounded horizontal distance for display. */
 			readonly distanceMeters: number;
-			/** Clockwise compass rotation relative to the player's facing, independent of camera/pan. */
-			readonly relativeBearingRadians: number;
+			/** True compass bearing from the anchor to the target, clockwise from north in radians. */
+			readonly bearingRadians: number;
 	  }
 );
 
-/** Pure geometry for an eligible surface-map player; proximity uses unrounded horizontal meters. */
+/** Pure horizontal geometry for an eligible surface-map origin; proximity uses unrounded meters. */
 export function mapWaypointGuidance(
 	target: MapWaypointTarget,
-	anchor: MapAnchor,
+	origin: MapCenter,
 	nearRadiusMeters: number,
 ): MapWaypointDisplay {
-	const east = target.position.x - anchor.worldX;
-	const south = target.position.z - anchor.worldZ;
+	const east = target.position.x - origin.worldX;
+	const south = target.position.z - origin.worldZ;
 	const distanceMeters = Math.hypot(east, south);
 	if (distanceMeters <= nearRadiusMeters)
 		return { kind: "near", target, distanceMeters };
@@ -56,7 +56,7 @@ export function mapWaypointGuidance(
 		kind: "guiding",
 		target,
 		distanceMeters,
-		relativeBearingRadians: Math.atan2(east, -south) - anchor.headingRadians,
+		bearingRadians: Math.atan2(east, -south),
 	};
 }
 

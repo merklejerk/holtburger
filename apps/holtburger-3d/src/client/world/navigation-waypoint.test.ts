@@ -67,16 +67,16 @@ describe("waypoint geometry", () => {
 		expect(display).toMatchObject({
 			kind: "guiding",
 			distanceMeters: 100,
-			relativeBearingRadians: bearing,
+			bearingRadians: bearing,
 		});
 	});
-	it("subtracts player heading and ignores elevation", () => {
+	it("reports true compass bearing independent of player heading and elevation", () => {
 		const player = subject(300, -400, Math.PI / 2);
 		expect(
 			mapWaypointGuidance(target, player.anchor, NEAR_RADIUS),
 		).toMatchObject({
 			distanceMeters: 500,
-			relativeBearingRadians: Math.atan2(300, 400) - Math.PI / 2,
+			bearingRadians: Math.atan2(300, 400),
 		});
 	});
 	it("uses unrounded inclusive proximity and suppresses zero-distance direction", () => {

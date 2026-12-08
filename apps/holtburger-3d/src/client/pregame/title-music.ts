@@ -6,7 +6,7 @@ const tracks = import.meta.glob<string>("../../assets/audio/title-music.opus", {
 	query: "?url",
 	import: "default",
 });
-export const titleMusicUrl = tracks["../assets/audio/title-music.opus"];
+export const titleMusicUrl: string | undefined = Object.values(tracks)[0];
 
 /** Browser media operations used by title music, independent of the world audio device. */
 type MusicAudio = Pick<

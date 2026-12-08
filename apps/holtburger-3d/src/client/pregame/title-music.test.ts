@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { ClientTitleMusic } from "./title-music";
+import { ClientTitleMusic, titleMusicUrl } from "./title-music";
 import { CLIENT_AUDIO_DEFAULTS } from "../settings/settings-defaults";
 
 class TestAudio extends EventTarget {
@@ -24,6 +25,21 @@ function fixture() {
 }
 
 describe("optional title music", () => {
+	it("resolves titleMusicUrl if and only if the optional track asset exists on disk", () => {
+		const assetsDir = new URL("../../assets/", import.meta.url);
+		expect(existsSync(assetsDir)).toBe(true);
+		const trackExists = existsSync(
+			new URL("audio/title-music.opus", assetsDir),
+		);
+		if (trackExists) {
+			expect(titleMusicUrl).toEqual(
+				expect.stringContaining("title-music.opus"),
+			);
+		} else {
+			expect(titleMusicUrl).toBeUndefined();
+		}
+	});
+
 	it("keeps title volume independent of in-game master while honoring global mute", () => {
 		const { audio, music } = fixture();
 		for (const masterVolume of [0, 0.4, 1]) {

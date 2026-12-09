@@ -171,9 +171,7 @@ pub(crate) fn handle_message(
                 let targets_player = !is_local
                     && state.player.guid != Guid::NULL
                     && (sticky_target == Some(state.player.guid)
-                        || snapshot
-                            .directive
-                            .and_then(|d| d.target_guid())
+                        || snapshot.directive.and_then(|d| d.target_guid())
                             == Some(state.player.guid));
                 if targets_player
                     && (is_hostile_attack

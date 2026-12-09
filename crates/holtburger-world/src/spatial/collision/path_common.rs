@@ -270,7 +270,11 @@ mod tests {
         // Tight cluster near the start, wide spacing across the rest, so removing the shortest
         // interior span keeps the start cluster thinned without losing mandatory pairs or ends.
         for i in 0..(MAX_PATH_WAYPOINTS + 2) {
-            let x = if i < 6 { i as f32 * 0.1 } else { i as f32 * 5.0 };
+            let x = if i < 6 {
+                i as f32 * 0.1
+            } else {
+                i as f32 * 5.0
+            };
             waypoints.push(WorldPosition {
                 landblock_id: Guid(0x5050_0100),
                 coords: Vector3::new(x, 0.0, 0.0),

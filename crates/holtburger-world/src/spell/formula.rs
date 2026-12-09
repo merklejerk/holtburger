@@ -202,9 +202,7 @@ pub enum SpellComponentAvailability {
     /// Inventory rosters or component-to-WCID mappings are still incomplete.
     Pending,
     /// Every required component was verified against owned stock (`missing` is empty when ready).
-    Evaluated {
-        missing: Vec<MissingSpellComponent>,
-    },
+    Evaluated { missing: Vec<MissingSpellComponent> },
 }
 
 impl SpellComponentAvailability {

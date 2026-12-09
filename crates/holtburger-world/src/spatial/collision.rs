@@ -3648,9 +3648,12 @@ pub(super) fn portal_centroid(volume: &CellVolume, portal: &CellCollisionPortal)
     if portal.aperture_vertices.is_empty() {
         return volume.placement.origin;
     }
-    let sum = portal.aperture_vertices.iter().fold(Vector3::zero(), |acc, &v| {
-        acc + volume.placement.origin + volume.placement.orientation.rotate_vector(v)
-    });
+    let sum = portal
+        .aperture_vertices
+        .iter()
+        .fold(Vector3::zero(), |acc, &v| {
+            acc + volume.placement.origin + volume.placement.orientation.rotate_vector(v)
+        });
     sum * (1.0 / (portal.aperture_vertices.len() as f32))
 }
 

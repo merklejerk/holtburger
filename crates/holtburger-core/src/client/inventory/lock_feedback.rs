@@ -588,11 +588,7 @@ mod tests {
             "Sylsfear Door".into(),
             WorldPosition::default(),
         ));
-        let mut housing_storage = Entity::new(
-            storage,
-            "Storage".into(),
-            WorldPosition::default(),
-        );
+        let mut housing_storage = Entity::new(storage, "Storage".into(), WorldPosition::default());
         housing_storage.wcid = Some(RETAIL_HOUSING_STORAGE_WCID);
         client.world.add_entity(housing_storage);
 

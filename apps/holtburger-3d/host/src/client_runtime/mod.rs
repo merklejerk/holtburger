@@ -200,10 +200,8 @@ impl ClientHostRuntime {
             spells: Arc::new(SpellCatalog::from(bootstrap.spell_table.as_ref().clone())),
             skills: Arc::clone(&bootstrap.skill_table),
             spell_components,
-            terrain: Some(
-                Arc::clone(&self.content.service)
-                    as Arc<dyn holtburger_content::StaticTerrainSource>,
-            ),
+            terrain: Some(Arc::clone(&self.content.service)
+                as Arc<dyn holtburger_content::StaticTerrainSource>),
         };
         let live_api_engine = LiveApiEngine::start(
             handle.clone(),

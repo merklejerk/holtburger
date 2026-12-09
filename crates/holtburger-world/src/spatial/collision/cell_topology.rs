@@ -195,8 +195,8 @@ fn probe_scene_floor_z(
     start_z: f32,
 ) -> Option<FloorProbeSample> {
     let anchor = landblock_key(cell_id);
-    let previous_cell = ((cell_id.0 & 0xffff) >= 0x0100 && (cell_id.0 & 0xffff) != 0xffff)
-        .then_some(cell_id);
+    let previous_cell =
+        ((cell_id.0 & 0xffff) >= 0x0100 && (cell_id.0 & 0xffff) != 0xffff).then_some(cell_id);
     let req = StaticSurfaceRayRequest {
         anchor,
         start: Vector3::new(x, y, start_z),
@@ -276,10 +276,8 @@ where
                         .other_cell_id
                         .and_then(|id| origins.get(&id))
                         .copied();
-                    let other_cell_min_z = portal
-                        .other_cell_id
-                        .and_then(|id| min_zs.get(&id))
-                        .copied();
+                    let other_cell_min_z =
+                        portal.other_cell_id.and_then(|id| min_zs.get(&id)).copied();
                     classify_cell_portal(
                         portal,
                         from_cell_id,
@@ -423,18 +421,17 @@ where
             .map(|sample| (portal.center.x, portal.center.y, sample.z));
         // If the centroid sits over an open pit or deep down the slope below the upper lip,
         // also scan the perimeter so `floor_center` lands on the actual ramp/stair lip.
-        let edge_ramp = if center_ramp
-            .is_none_or(|(_, _, rz)| min_z - rz > RETAIL_GROUNDED_STEP_UP_M)
-        {
-            find_horizontal_portal_edge_ramp(
-                &portal.vertices,
-                portal.center,
-                probe_floor,
-                &probe_ramp_at,
-            )
-        } else {
-            None
-        };
+        let edge_ramp =
+            if center_ramp.is_none_or(|(_, _, rz)| min_z - rz > RETAIL_GROUNDED_STEP_UP_M) {
+                find_horizontal_portal_edge_ramp(
+                    &portal.vertices,
+                    portal.center,
+                    probe_floor,
+                    &probe_ramp_at,
+                )
+            } else {
+                None
+            };
         let best_ramp = match (center_ramp, edge_ramp) {
             (Some(c), Some(e)) => Some(if e.2 > c.2 { e } else { c }),
             (Some(c), None) => Some(c),
@@ -453,14 +450,10 @@ where
             // the lower cell.
             const HORIZONTAL_OPENING_CLEARANCE: f32 = 0.35;
             let target_cell = portal.other_cell_id.unwrap_or(from_cell_id);
-            let cover_probe = probe_floor(
-                from_cell_id,
-                portal.center.x,
-                portal.center.y,
-                min_z + 0.5,
-            );
-            let sealed_by_deck = cover_probe
-                .is_some_and(|sample| sample.z >= min_z - HORIZONTAL_OPENING_CLEARANCE);
+            let cover_probe =
+                probe_floor(from_cell_id, portal.center.x, portal.center.y, min_z + 0.5);
+            let sealed_by_deck =
+                cover_probe.is_some_and(|sample| sample.z >= min_z - HORIZONTAL_OPENING_CLEARANCE);
             if sealed_by_deck {
                 (PortalTraversalKind::None, None)
             } else {
@@ -664,9 +657,7 @@ where
         return sill_fallback();
     };
 
-    let low_start_z = (ctx.min_z + 1.0)
-        .min(ctx.max_z - 0.1)
-        .max(ctx.min_z + 0.25);
+    let low_start_z = (ctx.min_z + 1.0).min(ctx.max_z - 0.1).max(ctx.min_z + 0.25);
     let mut probe_heights = Vec::with_capacity(3);
     if ctx.max_z - ctx.min_z > TALL_PORTAL_SPLIT_THRESHOLD {
         // Tall split-level portals (e.g. a bridge deck spanning a deep pit) must be probed
@@ -680,10 +671,7 @@ where
             probe_heights.push(ref_start);
         }
         let high_start = (ctx.max_z - 0.15).max(low_start_z);
-        if probe_heights
-            .iter()
-            .all(|&z| (z - high_start).abs() > 0.25)
-        {
+        if probe_heights.iter().all(|&z| (z - high_start).abs() > 0.25) {
             probe_heights.push(high_start);
         }
     }
@@ -765,12 +753,7 @@ where
                 other_cell_id,
                 Some(ctx.from_cell_min_z),
             );
-            far = filter_fallthrough(
-                far,
-                other_cell_id,
-                ctx.from_cell_id,
-                ctx.other_cell_min_z,
-            );
+            far = filter_fallthrough(far, other_cell_id, ctx.from_cell_id, ctx.other_cell_min_z);
 
             match (near, far) {
                 (Some(near_sample), Some(far_sample)) => {
@@ -806,8 +789,8 @@ where
                                 m.z >= near_sample.z - 0.25 && m.z <= far_sample.z + 0.25
                             });
                             if continuous_mid {
-                                let crossing_z = mid
-                                    .map_or(0.5 * (near_sample.z + far_sample.z), |m| m.z);
+                                let crossing_z =
+                                    mid.map_or(0.5 * (near_sample.z + far_sample.z), |m| m.z);
                                 return (
                                     PortalTraversalKind::Walk,
                                     None,
@@ -860,8 +843,7 @@ where
     if let Some((drop, point)) = fallback_drop {
         let is_default_center = (point.x - ctx.portal.center.x).abs() <= 1e-3
             && (point.y - ctx.portal.center.y).abs() <= 1e-3
-            && (point.z - PORTAL_FLOOR_CENTER_LIFT - ctx.min_z).abs()
-                <= RETAIL_GROUNDED_STEP_UP_M;
+            && (point.z - PORTAL_FLOOR_CENTER_LIFT - ctx.min_z).abs() <= RETAIL_GROUNDED_STEP_UP_M;
         let override_point = (!is_default_center).then_some(point);
         return (PortalTraversalKind::Drop, Some(drop), override_point);
     }
@@ -1033,10 +1015,16 @@ mod tests {
             None,
         );
         assert!(!projected_drop[0].portals[0].walkable);
-        assert_eq!(projected_drop[0].portals[0].traversal, PortalTraversalKind::Drop);
+        assert_eq!(
+            projected_drop[0].portals[0].traversal,
+            PortalTraversalKind::Drop
+        );
         assert!((projected_drop[0].portals[0].drop_height.unwrap_or(0.0) - 6.0).abs() < 1e-4);
         assert!(!projected_drop[1].portals[0].walkable);
-        assert_eq!(projected_drop[1].portals[0].traversal, PortalTraversalKind::None);
+        assert_eq!(
+            projected_drop[1].portals[0].traversal,
+            PortalTraversalKind::None
+        );
     }
 
     #[test]
@@ -1426,12 +1414,16 @@ mod tests {
         let to_bridge = &projected[0].portals[0];
         assert!(to_bridge.walkable);
         assert_eq!(to_bridge.traversal, PortalTraversalKind::Walk);
-        assert!(to_bridge.floor_center.x >= 21.0 && (to_bridge.floor_center.z - (-35.85)).abs() < 0.05);
+        assert!(
+            to_bridge.floor_center.x >= 21.0 && (to_bridge.floor_center.z - (-35.85)).abs() < 0.05
+        );
 
         let ramp_lip = &projected[2].portals[0];
         assert!(ramp_lip.walkable);
         assert_eq!(ramp_lip.traversal, PortalTraversalKind::Walk);
-        assert!(ramp_lip.floor_center.x <= 16.5 && (ramp_lip.floor_center.z - (-23.7)).abs() < 0.05);
+        assert!(
+            ramp_lip.floor_center.x <= 16.5 && (ramp_lip.floor_center.z - (-23.7)).abs() < 0.05
+        );
     }
 
     #[test]
@@ -1505,7 +1497,11 @@ mod tests {
         let open_drop = &projected[1].portals[0];
         assert!(!open_drop.walkable);
         assert_eq!(open_drop.traversal, PortalTraversalKind::Drop);
-        assert!(open_drop.drop_height.is_some_and(|drop| (drop - 6.0).abs() < 0.05));
+        assert!(
+            open_drop
+                .drop_height
+                .is_some_and(|drop| (drop - 6.0).abs() < 0.05)
+        );
     }
 
     #[test]

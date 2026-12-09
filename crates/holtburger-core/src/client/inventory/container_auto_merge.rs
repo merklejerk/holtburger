@@ -422,22 +422,21 @@ impl ClientRuntime {
         policy: AutoMergePolicy,
     ) -> anyhow::Result<()> {
         let status = self.combat_engagement.status();
-        let admitted = if self.conn.state != ClientState::InWorld
-            || self.portal.activation.is_some()
-        {
-            Err("Auto-merge requires an active world".into())
-        } else if let Some(blocker) = self.pending_inventory_blocker_message() {
-            Err(blocker)
-        } else if self.world.trade.is_some() || !self.character.trade_additions.is_empty() {
-            Err("Finish trading before auto-merging".into())
-        } else if status.state != ClientCombatControlState::Idle
-            || status.desired.is_some()
-            || self.combat_engagement.has_sent_sequence()
-        {
-            Err("Stop attacking before auto-merging".into())
-        } else {
-            ContainerAutoMerge::new(&self.world, container, policy, Instant::now())
-        };
+        let admitted =
+            if self.conn.state != ClientState::InWorld || self.portal.activation.is_some() {
+                Err("Auto-merge requires an active world".into())
+            } else if let Some(blocker) = self.pending_inventory_blocker_message() {
+                Err(blocker)
+            } else if self.world.trade.is_some() || !self.character.trade_additions.is_empty() {
+                Err("Finish trading before auto-merging".into())
+            } else if status.state != ClientCombatControlState::Idle
+                || status.desired.is_some()
+                || self.combat_engagement.has_sent_sequence()
+            {
+                Err("Stop attacking before auto-merging".into())
+            } else {
+                ContainerAutoMerge::new(&self.world, container, policy, Instant::now())
+            };
         match admitted {
             Ok(operation) => {
                 self.portal.inventory_operation = Some(InventoryOperation::AutoMerge(operation));

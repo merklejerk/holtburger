@@ -2814,9 +2814,11 @@ mod tests {
                 max_duration_ms: None,
             },
         );
-        assert!(client.arm_busy_operation(crate::client::PendingOperation::SpellCast {
-            target: Some(target),
-        }));
+        assert!(
+            client.arm_busy_operation(crate::client::PendingOperation::SpellCast {
+                target: Some(target),
+            })
+        );
 
         let turn = MovementEventData {
             guid,

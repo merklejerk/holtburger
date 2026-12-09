@@ -443,9 +443,7 @@ impl EntityMotionSnapshot {
             if snapshot
                 .forward_command
                 .and_then(MotionCommand::from_interpreted)
-                .is_some_and(|command| {
-                    command.is_action() || command == MotionCommand::NO_GESTURE
-                })
+                .is_some_and(|command| command.is_action() || command == MotionCommand::NO_GESTURE)
             {
                 snapshot.forward_command = None;
                 snapshot.forward_speed = None;
@@ -568,7 +566,8 @@ mod tests {
         by_underlay.set_did_prop(PropertyDataId::IconUnderlay, super::RARE_ICON_UNDERLAY_DID);
         assert!(by_underlay.is_rare());
 
-        let mut by_rare_id = Entity::new(Guid(3), "Appraised Rare".into(), WorldPosition::default());
+        let mut by_rare_id =
+            Entity::new(Guid(3), "Appraised Rare".into(), WorldPosition::default());
         by_rare_id.set_int_prop(PropertyInt::RareId, 42);
         assert!(by_rare_id.is_rare());
     }
@@ -1839,9 +1838,7 @@ impl Entity {
                 .creature_profile
                 .as_ref()
                 .is_some_and(|profile| profile.health == 0)
-            || self
-                .health
-                .is_some_and(|health| health.fraction <= 0.0)
+            || self.health.is_some_and(|health| health.fraction <= 0.0)
     }
 
     /// Whether server-authored item properties mark this entity as a rare drop.
@@ -1851,7 +1848,9 @@ impl Entity {
     /// consumables/appraised items.
     pub fn is_rare(&self) -> bool {
         self.get_data_prop(PropertyDataId::IconUnderlay) == Some(RARE_ICON_UNDERLAY_DID)
-            || self.get_int_prop(PropertyInt::RareId).is_some_and(|id| id > 0)
+            || self
+                .get_int_prop(PropertyInt::RareId)
+                .is_some_and(|id| id > 0)
     }
 
     pub fn set_container_id(&mut self, val: Option<Guid>) {

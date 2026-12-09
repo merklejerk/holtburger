@@ -265,7 +265,13 @@ pub fn diagnose_forward_obstruction(
                 rotation: Quaternion::identity(),
             }
             .global_coords();
-            probe_entity_aabb_ahead(player_global, forward, max_probe_dist, global_min, global_max)
+            probe_entity_aabb_ahead(
+                player_global,
+                forward,
+                max_probe_dist,
+                global_min,
+                global_max,
+            )
         } else {
             let delta = entity.position.global_coords() - player_global;
             let forward_dist = delta.x * forward.x + delta.y * forward.y;
@@ -377,8 +383,8 @@ pub fn diagnose_forward_obstruction(
         previous_cell,
         filter: PhysicalCollisionFilter::ALL,
     };
-    if let Ok(query) =
-        scene.cast_static_surface_ray_with_policy(ground_ray, CollisionQueryPolicy::AllowUncoveredQuery)
+    if let Ok(query) = scene
+        .cast_static_surface_ray_with_policy(ground_ray, CollisionQueryPolicy::AllowUncoveredQuery)
     {
         if let Some(hit) = query.value {
             if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {

@@ -171,10 +171,12 @@ impl WorldState {
             .get(guid)
             .and_then(|rt| rt.sticky_target())
             == Some(player_guid)
-            || entity.wire_sticky_target.is_some_and(|(target, observed_at)| {
-                target == player_guid
-                    && now.saturating_duration_since(observed_at) <= RECENT_PLAYER_ATTACKER_TTL
-            })
+            || entity
+                .wire_sticky_target
+                .is_some_and(|(target, observed_at)| {
+                    target == player_guid
+                        && now.saturating_duration_since(observed_at) <= RECENT_PLAYER_ATTACKER_TTL
+                })
     }
 
     /// Records `guid` as observed locked (e.g. after receiving `OpenFailDueToLock`).
@@ -245,7 +247,9 @@ impl WorldState {
         if trimmed.is_empty() || self.player.guid.is_null() {
             return;
         }
-        let player_pos = self.local_player_runtime_pose().or_else(|| self.player_position());
+        let player_pos = self
+            .local_player_runtime_pose()
+            .or_else(|| self.player_position());
         let candidates: Vec<(Guid, f32, bool)> = self
             .iter_living_visible_hostiles()
             .filter(|entity| entity.name().eq_ignore_ascii_case(trimmed))
@@ -253,7 +257,13 @@ impl WorldState {
                 let dist = player_pos
                     .map(|p| p.distance_to(&entity.position))
                     .unwrap_or(f32::MAX);
-                (dist <= 45.0).then(|| (entity.guid, dist, self.entity_is_targeting_player(entity.guid)))
+                (dist <= 45.0).then(|| {
+                    (
+                        entity.guid,
+                        dist,
+                        self.entity_is_targeting_player(entity.guid),
+                    )
+                })
             })
             .collect();
         if candidates.is_empty() {
@@ -289,7 +299,9 @@ impl WorldState {
         if self.player.guid.is_null() {
             return Vec::new();
         }
-        let player_pos = self.local_player_runtime_pose().or_else(|| self.player_position());
+        let player_pos = self
+            .local_player_runtime_pose()
+            .or_else(|| self.player_position());
         let mut threats: Vec<(Guid, f32)> = self
             .iter_living_visible_hostiles()
             .filter_map(|entity| {

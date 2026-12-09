@@ -103,9 +103,9 @@ pub use setup_dimensions::{SetupDimensionCatalog, SetupDimensions};
 pub use setup_parts::resolve_setup_parts;
 pub use soul_emote::{SoulEmoteCatalog, SoulEmotePose, SoulEmoteResolution, SoulEmoteToken};
 pub use terrain_collision::{
-    StaticTerrainSource, TERRAIN_CELL_METERS, TERRAIN_WATER_COLLISION_DEPTH,
-    TerrainCollisionCell, TerrainCollisionGrid, TerrainCollisionSurface,
-    TerrainCollisionSurfaceKind, TerrainCollisionTriangle, TerrainSurfaceSample,
+    StaticTerrainSource, TERRAIN_CELL_METERS, TERRAIN_WATER_COLLISION_DEPTH, TerrainCollisionCell,
+    TerrainCollisionGrid, TerrainCollisionSurface, TerrainCollisionSurfaceKind,
+    TerrainCollisionTriangle, TerrainSurfaceSample,
 };
 pub use terrain_topology::{TERRAIN_GRID_CELLS, TerrainCellDiagonals};
 pub use texture_pixels::{ResolvedSurfaceTexturePixels, TexturePixelFormat};

@@ -105,16 +105,18 @@ impl LiveApiEngine {
                     .and_then(|entity| entity.wcid);
                 let expect_open = use_entity_guid.is_some_and(|guid| {
                     world.world_container().root() != Some(guid)
-                        && world.client_entity_facts(guid).ok().flatten().is_some_and(
-                            |facts| {
+                        && world
+                            .client_entity_facts(guid)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|facts| {
                                 matches!(facts.location, EntityStorageLocation::None)
                                     && (facts.corpse.is_some()
                                         || matches!(
                                             facts.storage,
                                             StorageCoverage::Container { .. }
                                         ))
-                            },
-                        )
+                            })
                 });
                 let expect_vendor = vendor_candidate_guid.filter(|&guid| {
                     let by_class = world.get_visible_entity(guid).is_some_and(|entity| {
@@ -172,9 +174,8 @@ impl LiveApiEngine {
         } else {
             DEFAULT_WAIT_TIMEOUT_MS
         };
-        let timeout = Duration::from_millis(u64::from(
-            wait.effective_timeout_ms(default_timeout_ms),
-        ));
+        let timeout =
+            Duration::from_millis(u64::from(wait.effective_timeout_ms(default_timeout_ms)));
         let deadline = tokio::time::Instant::now() + timeout;
         let rx = live_rx.as_mut().expect("subscribed before send");
         let mut trace = SettlementTrace::default();
@@ -352,9 +353,8 @@ impl LiveApiEngine {
                     continue;
                 }
                 Err(_) if is_recall && tokio::time::Instant::now() < deadline => {
-                    if let Some(outcome) = self
-                        .poll_recall_lifecycle(before_world_generation)
-                        .await?
+                    if let Some(outcome) =
+                        self.poll_recall_lifecycle(before_world_generation).await?
                     {
                         return Ok(settled_response(
                             correlation_id,
@@ -822,21 +822,37 @@ fn pending_carried_entity_guids(world: &holtburger_world::WorldState) -> HashSet
 
 pub(super) enum SettlementMatcher {
     Busy(BusyOperationKind),
-    UseEntity { guid: Guid },
-    ItemUse { target_vendor: Option<Guid> },
-    Appraisal { guid: Guid, facts_only: bool },
+    UseEntity {
+        guid: Guid,
+    },
+    ItemUse {
+        target_vendor: Option<Guid>,
+    },
+    Appraisal {
+        guid: Guid,
+        facts_only: bool,
+    },
     Navigation,
     Jump,
     VendorTrade,
-    CombatMode { expected: &'static str },
-    Inventory { item: Guid, is_split: bool },
-    EquipmentSet { bindings: Vec<EquipmentBindingSpec> },
+    CombatMode {
+        expected: &'static str,
+    },
+    Inventory {
+        item: Guid,
+        is_split: bool,
+    },
+    EquipmentSet {
+        bindings: Vec<EquipmentBindingSpec>,
+    },
     AutoMerge,
     SelectCharacter,
     Logout,
     /// Two-stage recall settlement: waits for `PortalSpace` then `InWorld` arrival (or an early
     /// `ErrorNotice` / lifecycle abort).
-    Recall { entered_portal_space: bool },
+    Recall {
+        entered_portal_space: bool,
+    },
 }
 
 pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatcher> {
@@ -945,10 +961,9 @@ fn match_settlement(
         }
     }
     match (matcher, &envelope.event) {
-        (
-            SettlementMatcher::ItemUse { .. },
-            ApiEvent::ItemUseFinished { sequence, outcome },
-        ) if correlation_id == Some(u64::from(*sequence)) => {
+        (SettlementMatcher::ItemUse { .. }, ApiEvent::ItemUseFinished { sequence, outcome })
+            if correlation_id == Some(u64::from(*sequence)) =>
+        {
             Some(CommandOutcome::ItemUse(ItemUseOutcome {
                 sequence: *sequence,
                 completion: outcome.clone(),
@@ -1188,8 +1203,20 @@ mod tests {
 
         place(&mut world, pack, player, InventoryEntryKind::Container, 0);
         place(&mut world, hydrated, player, InventoryEntryKind::Item, 0);
-        place(&mut world, pending_main, player, InventoryEntryKind::Item, 1);
-        place(&mut world, pending_nested, pack, InventoryEntryKind::Item, 0);
+        place(
+            &mut world,
+            pending_main,
+            player,
+            InventoryEntryKind::Item,
+            1,
+        );
+        place(
+            &mut world,
+            pending_nested,
+            pack,
+            InventoryEntryKind::Item,
+            0,
+        );
 
         let pending = pending_carried_entity_guids(&world);
         assert!(pending.contains(&pending_main));

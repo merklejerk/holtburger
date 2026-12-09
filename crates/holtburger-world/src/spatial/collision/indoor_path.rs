@@ -332,12 +332,12 @@ impl<'a> Solver<'a> {
         };
         if let Some(refs) = self.scene.static_index.interior_colliders.get(&cell_id) {
             for &reference in refs {
-                if let Some(collider) = self
-                    .scene
-                    .landblocks
-                    .get(&reference.owner)
-                    .and_then(|lb| lb.asset.static_geometry.colliders.get(reference.collider_index))
-                {
+                if let Some(collider) = self.scene.landblocks.get(&reference.owner).and_then(|lb| {
+                    lb.asset
+                        .static_geometry
+                        .colliders
+                        .get(reference.collider_index)
+                }) {
                     expand(anchor_to_landblock(
                         collider.bounds.minimum(),
                         reference.owner,
@@ -477,11 +477,7 @@ impl<'a> Solver<'a> {
             ray_cells.extend_from_slice(&meta.below_portal_neighbors);
             (meta.volume, meta.min_b, meta.max_b, ray_cells)
         };
-        if x < min_b.x - 0.25
-            || x > max_b.x + 0.25
-            || y < min_b.y - 0.25
-            || y > max_b.y + 0.25
-        {
+        if x < min_b.x - 0.25 || x > max_b.x + 0.25 || y < min_b.y - 0.25 || y > max_b.y + 0.25 {
             return Vec::new();
         }
 
@@ -620,7 +616,11 @@ impl<'a> Solver<'a> {
                             continue;
                         }
                         let dxy = (node.x - pos.coords.x).hypot(node.y - pos.coords.y);
-                        let cell_bias = if cell_id == pos.landblock_id { 0.0 } else { 0.15 };
+                        let cell_bias = if cell_id == pos.landblock_id {
+                            0.0
+                        } else {
+                            0.15
+                        };
                         let score = dxy + dz * 1.5 + cell_bias;
                         let target_slot = if self
                             .blocking_door_on_segment(pos.coords, node.pos())
@@ -656,7 +656,8 @@ impl<'a> Solver<'a> {
         let mid_x = 0.5 * (from_xy.0 + to_xy.0);
         let mid_y = 0.5 * (from_xy.1 + to_xy.1);
         let mut cells = Vec::with_capacity(6);
-        if self.cell_allowed(from_cell) && self.cell_aabb_overlaps_xy(from_cell, to_xy.0, to_xy.1, 0.3)
+        if self.cell_allowed(from_cell)
+            && self.cell_aabb_overlaps_xy(from_cell, to_xy.0, to_xy.1, 0.3)
         {
             cells.push(from_cell);
         }
@@ -742,8 +743,7 @@ impl<'a> Solver<'a> {
             return Some(true);
         }
 
-        if a.key.cell_id == b.key.cell_id
-            && horiz <= 2.0 * chest_radius.min(self.clearance_radius)
+        if a.key.cell_id == b.key.cell_id && horiz <= 2.0 * chest_radius.min(self.clearance_radius)
         {
             let mid_x = 0.5 * (a.x + b.x);
             let mid_y = 0.5 * (a.y + b.y);
@@ -1019,7 +1019,9 @@ impl<'a> Solver<'a> {
                     continue;
                 }
                 state.g_scores.insert(next.key, tentative_g);
-                state.came_from.insert(next.key, (cur.key, (is_drop, door_hit)));
+                state
+                    .came_from
+                    .insert(next.key, (cur.key, (is_drop, door_hit)));
                 state.nodes_by_key.insert(next.key, next);
                 state.open.push(OpenEntry {
                     f_cost: tentative_g + heuristic(next) * 1.2,
@@ -1071,7 +1073,10 @@ impl<'a> Solver<'a> {
             if is_drop {
                 return false;
             }
-            if self.blocking_door_on_segment(prev.pos(), next.pos()).is_some() {
+            if self
+                .blocking_door_on_segment(prev.pos(), next.pos())
+                .is_some()
+            {
                 return false;
             }
             prev = next;
@@ -1086,7 +1091,8 @@ impl<'a> Solver<'a> {
         sy: f32,
     ) -> Option<FloorNode> {
         let horiz = (sx - prev.x).hypot(sy - prev.y);
-        let cand_cells = self.transition_candidate_cells(prev.key.cell_id, (prev.x, prev.y), (sx, sy));
+        let cand_cells =
+            self.transition_candidate_cells(prev.key.cell_id, (prev.x, prev.y), (sx, sy));
         let mut best: Option<(f32, FloorNode)> = None;
         for cell_id in cand_cells {
             let samples = self.sample_cell_point(cell_id, 0, 0, sx, sy);
@@ -1100,7 +1106,12 @@ impl<'a> Solver<'a> {
                 if dz > max_up || -dz > RETAIL_GROUNDED_STEP_DOWN_M {
                     continue;
                 }
-                let score = dz.abs() + if cell_id == prev.key.cell_id { 0.0 } else { 0.05 };
+                let score = dz.abs()
+                    + if cell_id == prev.key.cell_id {
+                        0.0
+                    } else {
+                        0.05
+                    };
                 if best.is_none_or(|(best_score, _)| score < best_score) {
                     best = Some((score, s));
                 }
@@ -1183,8 +1194,10 @@ impl<'a> Solver<'a> {
                 .is_some_and(|&lip| lip + 1 == pulled_nodes.len().saturating_sub(1));
             let can_replace_last = pulled_nodes.len() < 2
                 || (!last_is_drop_landing
-                    && self
-                        .is_direct_walkable_segment(pulled_nodes[pulled_nodes.len() - 2], goal_node));
+                    && self.is_direct_walkable_segment(
+                        pulled_nodes[pulled_nodes.len() - 2],
+                        goal_node,
+                    ));
             if can_replace_last {
                 if let Some(last_mut) = pulled_nodes.last_mut() {
                     *last_mut = goal_node;
@@ -1338,13 +1351,9 @@ impl CollisionScene {
             |s| s.crossed_door,
             |s| (s.node.x, s.node.y),
         ) {
-            DoorApproachPrefix::Clear => Some(solver.finalize_result(
-                request.from,
-                Some(request.to),
-                &steps,
-                true,
-                None,
-            )),
+            DoorApproachPrefix::Clear => {
+                Some(solver.finalize_result(request.from, Some(request.to), &steps, true, None))
+            }
             DoorApproachPrefix::BlockedAlreadyClose(door_guid) => Some(failed_indoor_result(
                 IndoorPathFailureReason::BlockedByDoor,
                 Some(door_guid),
@@ -1520,7 +1529,10 @@ mod tests {
             })
             .expect("resident dungeon landblock");
 
-        assert!(res.reachable, "path around central pillar should succeed: {res:?}");
+        assert!(
+            res.reachable,
+            "path around central pillar should succeed: {res:?}"
+        );
         assert!(res.blocked_by_door.is_none());
         assert!(res.drop_waypoint_indices.is_empty());
         assert_eq!(res.visited_cell_ids, vec![lower]);
@@ -1706,7 +1718,10 @@ mod tests {
                 blocking_doors: &[],
             })
             .unwrap();
-        assert!(with_drop.reachable, "6m drop should succeed when max_drop_height=8m: {with_drop:?}");
+        assert!(
+            with_drop.reachable,
+            "6m drop should succeed when max_drop_height=8m: {with_drop:?}"
+        );
         assert_eq!(with_drop.drop_waypoint_indices.len(), 1);
         let lip_idx = with_drop.drop_waypoint_indices[0];
         let lip = with_drop.waypoints[lip_idx];
@@ -1808,7 +1823,11 @@ mod tests {
             "upper dome cell over lower-cell platform deck should be walkable: {res:?}"
         );
         assert_eq!(res.visited_cell_ids, vec![upper_dome]);
-        assert!(res.waypoints.iter().all(|wp| (wp.coords.z - 6.0).abs() < 0.2));
+        assert!(
+            res.waypoints
+                .iter()
+                .all(|wp| (wp.coords.z - 6.0).abs() < 0.2)
+        );
     }
 
     #[test]
@@ -2100,7 +2119,10 @@ mod tests {
                 blocking_doors: &[],
             })
             .unwrap();
-        assert!(grounded_only.reachable, "east ramp must be walkable grounded-only: {grounded_only:?}");
+        assert!(
+            grounded_only.reachable,
+            "east ramp must be walkable grounded-only: {grounded_only:?}"
+        );
 
         // With `max_drop_height = 4.0`, the soft 20m drop penalty must still choose the ramp.
         let res = scene
@@ -2115,7 +2137,10 @@ mod tests {
                 blocking_doors: &[],
             })
             .unwrap();
-        assert!(res.reachable, "path via walkable ramp should succeed: {res:?}");
+        assert!(
+            res.reachable,
+            "path via walkable ramp should succeed: {res:?}"
+        );
         assert!(
             res.drop_waypoint_indices.is_empty(),
             "soft drop penalty must prefer nearby walkable descent over 3m balcony drop: {res:?}"

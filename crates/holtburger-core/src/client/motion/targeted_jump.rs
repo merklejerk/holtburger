@@ -542,9 +542,7 @@ pub fn solve_targeted_jump(
     // For downward drops (e.g. indoor 6m pit drops targeting a lower doorway), accept the closest
     // safe walkable touchdown at the target floor elevation within 1.5m horizontally whenever a
     // waist-height static sweep from touchdown to target is unobstructed.
-    if !out_of_range_ballistic
-        && let Some(miss) = state.best_downward_drop.take()
-    {
+    if !out_of_range_ballistic && let Some(miss) = state.best_downward_drop.take() {
         return Ok(TargetedJumpSolution {
             reachable: true,
             power: Some(miss.extent),
@@ -1119,8 +1117,8 @@ impl TargetedJumpTracker {
             None => landed_in_target_frame.distance(&jump.target.point),
         };
         let exact_match = distance <= tolerance;
-        let committed_cell =
-            WorldPosition::is_indoor_cell_id(body.pose.landblock_id).then_some(body.pose.landblock_id);
+        let committed_cell = WorldPosition::is_indoor_cell_id(body.pose.landblock_id)
+            .then_some(body.pose.landblock_id);
         let target_in_body_frame =
             point_between_anchors(jump.target.point, jump.target.anchor, body_anchor);
         let drop_match = !exact_match

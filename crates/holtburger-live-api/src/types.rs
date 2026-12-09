@@ -2292,9 +2292,9 @@ pub enum ApiEventTopic {
 impl ApiEventTopic {
     pub fn parse_name(name: &str) -> Option<Self> {
         let normalized = name.trim().replace('.', "_");
-        Self::deserialize(serde::de::value::StrDeserializer::<
-            serde::de::value::Error,
-        >::new(&normalized))
+        Self::deserialize(
+            serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&normalized),
+        )
         .ok()
     }
 }

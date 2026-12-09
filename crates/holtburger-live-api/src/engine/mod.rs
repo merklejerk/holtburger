@@ -290,12 +290,7 @@ pub(super) fn timed_out_response(
     }
 }
 
-pub(super) fn validate_finite_range(
-    value: f32,
-    min: f32,
-    max: f32,
-    label: &str,
-) -> ApiResult<f32> {
+pub(super) fn validate_finite_range(value: f32, min: f32, max: f32, label: &str) -> ApiResult<f32> {
     if !value.is_finite() || !(min..=max).contains(&value) {
         return Err(ApiError::invalid(format!(
             "{label} must be finite and in [{min}, {max}]"

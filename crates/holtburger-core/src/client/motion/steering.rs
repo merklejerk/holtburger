@@ -913,8 +913,12 @@ impl LocalSteeringRuntime {
                         }
                     }
 
-                    if self.update_stuck_progress(now, current_pose, distance, step.travel.is_some())
-                    {
+                    if self.update_stuck_progress(
+                        now,
+                        current_pose,
+                        distance,
+                        step.travel.is_some(),
+                    ) {
                         self.travel = None;
                         return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);
                     }

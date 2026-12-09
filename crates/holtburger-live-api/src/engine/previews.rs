@@ -452,8 +452,11 @@ impl LiveApiEngine {
                 .await?
             }
             ApiPreviewRequest::OutdoorCoords { coords, position } => {
-                let mut target_pos =
-                    parse_outdoor_coords_or_position(coords.as_deref(), position, "outdoor-coords")?;
+                let mut target_pos = parse_outdoor_coords_or_position(
+                    coords.as_deref(),
+                    position,
+                    "outdoor-coords",
+                )?;
                 let sample_terrain = position.is_none();
                 self.read_runtime(move |ctx| -> ApiResult<ApiPreviewResponse> {
                     let mut terrain_resident = false;
@@ -626,9 +629,9 @@ impl LiveApiEngine {
                         "outdoor-path `from` must be a finite outdoor WorldPosition (use `kind: \"indoor-path\"` indoors)",
                     ));
                 }
-                let from_pos = from_pos
-                    .normalize_outdoor_landblock_frame()
-                    .map_err(|_| ApiError::invalid("outdoor-path `from` is outside Dereth bounds"))?;
+                let from_pos = from_pos.normalize_outdoor_landblock_frame().map_err(|_| {
+                    ApiError::invalid("outdoor-path `from` is outside Dereth bounds")
+                })?;
                 let from_global = from_pos.global_coords();
                 let to_global = to.global_coords();
                 let planar_dist = (to_global.x - from_global.x).hypot(to_global.y - from_global.y);

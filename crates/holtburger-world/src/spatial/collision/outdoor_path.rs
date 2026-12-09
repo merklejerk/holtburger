@@ -327,7 +327,11 @@ impl<'a> MacroTerrainGraph<'a> {
         }
     }
 
-    fn landblock_summary(&mut self, cx: i32, cy: i32) -> Option<(&MacroLandblockTriangles, usize, usize)> {
+    fn landblock_summary(
+        &mut self,
+        cx: i32,
+        cy: i32,
+    ) -> Option<(&MacroLandblockTriangles, usize, usize)> {
         if !(0..MAX_MACRO_CELL_COORD).contains(&cx) || !(0..MAX_MACRO_CELL_COORD).contains(&cy) {
             return None;
         }
@@ -616,13 +620,15 @@ impl<'a> NearSolver<'a> {
         // slope underneath while still intersecting every tree trunk, boulder, fence, and wall.
         let waist_lift = (clearance_radius / min_slope_normal_z.max(0.55)) + 0.15;
         let chest_lift = waist_lift + 0.65;
-        let soft_clearance_radius =
-            (clearance_radius + SOFT_OBSTACLE_CLEARANCE_EXTRA_M).min(MAX_SOFT_OBSTACLE_CLEARANCE_RADIUS_M);
+        let soft_clearance_radius = (clearance_radius + SOFT_OBSTACLE_CLEARANCE_EXTRA_M)
+            .min(MAX_SOFT_OBSTACLE_CLEARANCE_RADIUS_M);
 
         let avoid_circles = req
             .avoid_zones
             .iter()
-            .filter(|z| z.radius.is_finite() && z.radius > 0.0 && !z.position.landblock_id.is_null())
+            .filter(|z| {
+                z.radius.is_finite() && z.radius > 0.0 && !z.position.landblock_id.is_null()
+            })
             .map(|z| {
                 let local = z.position.global_coords() - anchor_origin_global;
                 AvoidCircleLocal {
@@ -894,7 +900,10 @@ impl<'a> NearSolver<'a> {
                 let Some(node) = self.sample_ground_cell(base_gx + dx, base_gy + dy) else {
                     continue;
                 };
-                if self.blocking_door_on_segment(from_local, node.pos()).is_some() {
+                if self
+                    .blocking_door_on_segment(from_local, node.pos())
+                    .is_some()
+                {
                     continue;
                 }
                 let vx = node.x - from_local.x;
@@ -973,9 +982,7 @@ impl<'a> NearSolver<'a> {
                     let d = (node.x - local.x).hypot(node.y - local.y);
                     // Avoid snapping an endpoint standing flush in front of a closed door onto
                     // a grid vertex inside or across that door's blocking volume.
-                    let target_slot = if self
-                        .blocking_door_on_segment(local, node.pos())
-                        .is_none()
+                    let target_slot = if self.blocking_door_on_segment(local, node.pos()).is_none()
                     {
                         &mut best_clear
                     } else {
@@ -1234,7 +1241,8 @@ impl<'a> NearSolver<'a> {
             } else {
                 0.0
             };
-            let tentative_g = cur_g + step_len + door_cost + water_cost + obstacle_cost + cliff_cost;
+            let tentative_g =
+                cur_g + step_len + door_cost + water_cost + obstacle_cost + cliff_cost;
             let already_closed = state.closed.contains(&next.key);
             let worse_than_best = state
                 .g_scores
@@ -1428,7 +1436,8 @@ impl<'a> NearSolver<'a> {
         // Prefer a carrot at least `RESIDENT_INSET_MARGIN_M` inside the resident perimeter so
         // near-field A* has maneuvering room around trees/rocks near the edge.
         let mut inset_idx = exit_idx;
-        while inset_idx > 1 && !self.is_resident_interior(macro_local[inset_idx], RESIDENT_INSET_MARGIN_M)
+        while inset_idx > 1
+            && !self.is_resident_interior(macro_local[inset_idx], RESIDENT_INSET_MARGIN_M)
         {
             inset_idx -= 1;
         }
@@ -1465,7 +1474,11 @@ impl<'a> NearSolver<'a> {
 
     /// Greedy fallback when `macro_terrain` is unavailable and `to` lies outside the resident
     /// window: ray-march from `from` toward `to` to pick the farthest valid resident point.
-    fn pick_greedy_resident_carrot(&mut self, from_local: Vector3, to_local: Vector3) -> Option<OutdoorNode> {
+    fn pick_greedy_resident_carrot(
+        &mut self,
+        from_local: Vector3,
+        to_local: Vector3,
+    ) -> Option<OutdoorNode> {
         let dir_x = to_local.x - from_local.x;
         let dir_y = to_local.y - from_local.y;
         let len = dir_x.hypot(dir_y);
@@ -1488,7 +1501,11 @@ impl<'a> NearSolver<'a> {
             }
         }
         while far_d >= 6.0 {
-            let p = Vector3::new(from_local.x + ux * far_d, from_local.y + uy * far_d, from_local.z);
+            let p = Vector3::new(
+                from_local.x + ux * far_d,
+                from_local.y + uy * far_d,
+                from_local.z,
+            );
             if let Some(node) = self.snap_endpoint(p, false) {
                 return Some(node);
             }
@@ -1776,7 +1793,8 @@ impl CollisionScene {
         };
 
         // Already standing at the destination.
-        if !escaped_steep_start && planar_dist <= 0.5 && solver.is_resident_interior(to_local, 0.0) {
+        if !escaped_steep_start && planar_dist <= 0.5 && solver.is_resident_interior(to_local, 0.0)
+        {
             return Some(OutdoorPathResult {
                 reachable: true,
                 reached_goal: true,
@@ -1890,7 +1908,10 @@ mod tests {
         let asset = LandblockCollisionAsset {
             landblock_id: owner.0,
             terrain: flat_terrain_surface(owner.0, 0.0),
-            static_geometry: LandblockColliders::new(vec![tree_trunk(51.0, 50.0, 0.5, 6.0)], vec![]),
+            static_geometry: LandblockColliders::new(
+                vec![tree_trunk(51.0, 50.0, 0.5, 6.0)],
+                vec![],
+            ),
         };
         let mut scene = CollisionScene::new();
         scene.insert(asset).unwrap();
@@ -1908,7 +1929,10 @@ mod tests {
             })
             .unwrap();
 
-        assert!(res.reachable && res.reached_goal, "expected reachable path around trunk: {res:?}");
+        assert!(
+            res.reachable && res.reached_goal,
+            "expected reachable path around trunk: {res:?}"
+        );
         assert!(
             res.waypoints.len() >= 2,
             "path must detour around tree trunk instead of drawing a straight chord through it: {res:?}"
@@ -1963,7 +1987,10 @@ mod tests {
             })
             .unwrap();
         assert!(detour.reachable && detour.reached_goal);
-        assert!(detour.waypoints.len() >= 2, "must bend around avoid zone: {detour:?}");
+        assert!(
+            detour.waypoints.len() >= 2,
+            "must bend around avoid zone: {detour:?}"
+        );
 
         // Starting right inside the hazard zone and heading away must still succeed.
         let escape = scene
@@ -2063,8 +2090,14 @@ mod tests {
             })
             .unwrap();
 
-        assert!(res.reachable, "macro receding-horizon path should be reachable: {res:?}");
-        assert!(!res.reached_goal, "goal is outside resident window -> reached_goal must be false");
+        assert!(
+            res.reachable,
+            "macro receding-horizon path should be reachable: {res:?}"
+        );
+        assert!(
+            !res.reached_goal,
+            "goal is outside resident window -> reached_goal must be false"
+        );
         assert!(res.macro_remaining_distance.is_some_and(|d| d > 150.0));
         // The frontier carrot must head EAST toward the narrow col=6 pass (x > 110m), NOT
         // straight south at x=48m over the sheer 100m cliff!
@@ -2157,7 +2190,9 @@ mod tests {
             })
             .unwrap();
         assert!(
-            !blocked.reachable && !blocked.reached_goal && blocked.blocked_by_door == Some(gate_guid),
+            !blocked.reachable
+                && !blocked.reached_goal
+                && blocked.blocked_by_door == Some(gate_guid),
             "walled keep closed gate must report blocked_by_door: {blocked:?}"
         );
         let last = blocked
@@ -2339,7 +2374,10 @@ mod tests {
                 macro_terrain: None,
             })
             .unwrap();
-        assert!(res.reachable && res.reached_goal, "escape path should succeed: {res:?}");
+        assert!(
+            res.reachable && res.reached_goal,
+            "escape path should succeed: {res:?}"
+        );
         let wp0 = res.waypoints[0];
         let wp0_t = scene
             .sample_outdoor_terrain_point(owner, wp0.coords)
@@ -2514,7 +2552,10 @@ mod tests {
             })
             .unwrap();
 
-        assert!(res.reachable && res.reached_goal, "expected route around trench: {res:?}");
+        assert!(
+            res.reachable && res.reached_goal,
+            "expected route around trench: {res:?}"
+        );
         // Every emitted chord crossing y = 96m must do so via the walkable eastern crossing
         // (x > 130m), never string-pulling straight across the trench at x = 48m.
         let max_x = res

@@ -56,14 +56,9 @@ fn move_to_arrives_and_detects_stuck_under_physical_and_navigation_support() {
         DirectedMotionSupport::Physical(MotionContact::RequiresSupport(ContactState::Grounded)),
         DirectedMotionSupport::PositionOnly,
     ] {
-        let mut runtime = LocalSteeringRuntime::start(
-            1,
-            ControlSource::Automation,
-            req.clone(),
-            now,
-            &world,
-        )
-        .unwrap();
+        let mut runtime =
+            LocalSteeringRuntime::start(1, ControlSource::Automation, req.clone(), now, &world)
+                .unwrap();
         let step = runtime.advance(now, &world, MotionOrder::default(), support);
         assert!(matches!(step, LocalSteeringTick::Active { .. }));
 
@@ -80,14 +75,9 @@ fn move_to_arrives_and_detects_stuck_under_physical_and_navigation_support() {
         );
 
         // Fresh runtime that moves within arrival_distance reports Arrived.
-        let mut arriving = LocalSteeringRuntime::start(
-            2,
-            ControlSource::Automation,
-            req.clone(),
-            now,
-            &world,
-        )
-        .unwrap();
+        let mut arriving =
+            LocalSteeringRuntime::start(2, ControlSource::Automation, req.clone(), now, &world)
+                .unwrap();
         let _ = world.set_local_player_runtime_pose(WorldPosition {
             landblock_id: Guid(0x0101_0001),
             coords: Vector3::new(9.5, 0.0, 0.0),
@@ -272,9 +262,8 @@ fn outdoor_move_to_uses_horizontal_distance_for_range_progress_and_arrival() {
         max_duration_ms: None,
     };
     let now = Instant::now();
-    let mut runtime =
-        LocalSteeringRuntime::start(11, ControlSource::Automation, req, now, &world)
-            .expect("300m horizontal outdoor goal should pass 384m cap despite 241.5m z delta");
+    let mut runtime = LocalSteeringRuntime::start(11, ControlSource::Automation, req, now, &world)
+        .expect("300m horizontal outdoor goal should pass 384m cap despite 241.5m z delta");
     let active = runtime.advance(
         now,
         &world,

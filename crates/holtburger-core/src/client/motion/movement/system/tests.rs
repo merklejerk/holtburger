@@ -2460,13 +2460,11 @@ async fn local_steering_keeps_translating_and_suppresses_sticky_turn_during_spel
         ],
         [],
     ));
-    world
-        .player_entity_mut()
-        .unwrap()
-        .network_motion = EntityNetworkMotion::Initialized(EntityMotionSnapshot {
-        current_style: Some(MotionStance::Magic),
-        ..Default::default()
-    });
+    world.player_entity_mut().unwrap().network_motion =
+        EntityNetworkMotion::Initialized(EntityMotionSnapshot {
+            current_style: Some(MotionStance::Magic),
+            ..Default::default()
+        });
 
     let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
     let mut session = Session::new_test();

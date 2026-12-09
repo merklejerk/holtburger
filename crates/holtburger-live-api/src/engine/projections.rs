@@ -223,7 +223,10 @@ pub(super) fn extract_entity_properties(entity: &Entity) -> EntityPropertiesView
     }
 }
 
-pub(super) fn spell_view(id: u32, info: &holtburger_world::spell::SpellInfo) -> SpellDefinitionView {
+pub(super) fn spell_view(
+    id: u32,
+    info: &holtburger_world::spell::SpellInfo,
+) -> SpellDefinitionView {
     let duration = match &info.extras {
         SpellExtrasInfo::Enchantment { duration, .. } => Some(*duration),
         _ => None,

@@ -51,10 +51,7 @@ impl SetupContentSource for PreparedNavigationSource {
 }
 
 impl crate::StaticTerrainSource for PreparedNavigationSource {
-    fn load_terrain_surface(
-        &self,
-        owner: u32,
-    ) -> Result<Option<crate::TerrainCollisionSurface>> {
+    fn load_terrain_surface(&self, owner: u32) -> Result<Option<crate::TerrainCollisionSurface>> {
         self.scenes.load_terrain_surface(owner)
     }
 }

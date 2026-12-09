@@ -3889,7 +3889,12 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             "corridorCellIds": [0x0116_ffffu32]
         }),
     ] {
-        let resp = http.post(&preview_url).json(&bad_indoor).send().await.unwrap();
+        let resp = http
+            .post(&preview_url)
+            .json(&bad_indoor)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(
             resp.status(),
             StatusCode::BAD_REQUEST,
@@ -4033,10 +4038,18 @@ async fn entities_and_combat_expose_active_aggro_without_including_idle_hostiles
     let idle_golem = Guid(0x8800_0002);
     let fixture = spawn_synthetic_client_with(|client| {
         let player = client.world_mut().player.guid;
-        client.seed_synthetic_player(player, "DefenderBot", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
+        client.seed_synthetic_player(
+            player,
+            "DefenderBot",
+            world_pos(0x0101_0001, 10.0, 10.0, 0.0),
+        );
         let world = client.world_mut();
         for (guid, x) in [(active_golem, 13.0), (idle_golem, 28.0)] {
-            let mut mob = Entity::new(guid, "Magma Golem".into(), world_pos(0x0101_0001, x, 10.0, 0.0));
+            let mut mob = Entity::new(
+                guid,
+                "Magma Golem".into(),
+                world_pos(0x0101_0001, x, 10.0, 0.0),
+            );
             mob.flags = ObjectDescriptionFlag::ATTACKABLE;
             mob.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
             world.add_entity(mob);
@@ -4229,9 +4242,19 @@ async fn entities_world_only_filters_carried_wielded_and_missiles_before_limit()
         let mut sword = Entity::new(wielded_sword, "Tachi".into(), WorldPosition::default());
         sword.set_int_prop(PropertyInt::ItemType, ItemType::MELEE_WEAPON.bits() as i32);
         world.add_entity(sword);
-        set_entity_iid_prop(world, 1, wielded_sword, PropertyInstanceId::Wielder, monster_near);
+        set_entity_iid_prop(
+            world,
+            1,
+            wielded_sword,
+            PropertyInstanceId::Wielder,
+            monster_near,
+        );
 
-        world.add_entity(Entity::new(carried_gem, "Pyreal".into(), WorldPosition::default()));
+        world.add_entity(Entity::new(
+            carried_gem,
+            "Pyreal".into(),
+            WorldPosition::default(),
+        ));
         set_entity_iid_prop(world, 2, carried_gem, PropertyInstanceId::Container, player);
 
         let mut bolt = Entity::new(
@@ -4240,7 +4263,9 @@ async fn entities_world_only_filters_carried_wielded_and_missiles_before_limit()
             world_pos(0x0101_0001, 11.0, 10.0, 1.0),
         );
         bolt.physics
-            .reconcile(resolve_effective_entity_physics_state(PhysicsState::MISSILE));
+            .reconcile(resolve_effective_entity_physics_state(
+                PhysicsState::MISSILE,
+            ));
         world.add_entity(bolt);
     });
 
@@ -4313,23 +4338,69 @@ async fn entity_summary_and_inventory_surface_is_rare() {
         let mut gem = Entity::new(carried_rare, "Rare Gem".into(), WorldPosition::default());
         gem.set_int_prop(PropertyInt::RareId, 17);
         world.add_entity(gem);
-        set_entity_iid_prop(world, 1, carried_rare, PropertyInstanceId::Container, player);
+        set_entity_iid_prop(
+            world,
+            1,
+            carried_rare,
+            PropertyInstanceId::Container,
+            player,
+        );
 
-        world.add_entity(Entity::new(carried_plain, "Pyreal".into(), WorldPosition::default()));
-        set_entity_iid_prop(world, 2, carried_plain, PropertyInstanceId::Container, player);
+        world.add_entity(Entity::new(
+            carried_plain,
+            "Pyreal".into(),
+            WorldPosition::default(),
+        ));
+        set_entity_iid_prop(
+            world,
+            2,
+            carried_plain,
+            PropertyInstanceId::Container,
+            player,
+        );
     });
 
     let engine = engine_default(&fixture.handle);
 
     let entities = engine.entities(EntityFilter::default()).await.unwrap();
-    assert!(entities.iter().find(|e| e.guid == ground_rare).unwrap().is_rare);
-    assert!(entities.iter().find(|e| e.guid == carried_rare).unwrap().is_rare);
-    assert!(!entities.iter().find(|e| e.guid == carried_plain).unwrap().is_rare);
+    assert!(
+        entities
+            .iter()
+            .find(|e| e.guid == ground_rare)
+            .unwrap()
+            .is_rare
+    );
+    assert!(
+        entities
+            .iter()
+            .find(|e| e.guid == carried_rare)
+            .unwrap()
+            .is_rare
+    );
+    assert!(
+        !entities
+            .iter()
+            .find(|e| e.guid == carried_plain)
+            .unwrap()
+            .is_rare
+    );
 
     let inventory = engine.inventory().await.unwrap();
     let items: Vec<_> = inventory.containers.iter().flat_map(|c| &c.items).collect();
-    assert!(items.iter().find(|i| i.guid == carried_rare).unwrap().is_rare);
-    assert!(!items.iter().find(|i| i.guid == carried_plain).unwrap().is_rare);
+    assert!(
+        items
+            .iter()
+            .find(|i| i.guid == carried_rare)
+            .unwrap()
+            .is_rare
+    );
+    assert!(
+        !items
+            .iter()
+            .find(|i| i.guid == carried_plain)
+            .unwrap()
+            .is_rare
+    );
 }
 
 #[tokio::test]
@@ -4356,8 +4427,16 @@ async fn hud_bars_enriches_names_and_slots_and_rejects_without_hud_hook() {
         client.seed_synthetic_player(player, "Mage", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
         let world = client.world_mut();
         world.spell_catalog = Arc::clone(&spells);
-        world.add_entity(Entity::new(wand_guid, "Fire Wand".into(), WorldPosition::default()));
-        world.add_entity(Entity::new(stone_guid, "Major Mana Stone".into(), WorldPosition::default()));
+        world.add_entity(Entity::new(
+            wand_guid,
+            "Fire Wand".into(),
+            WorldPosition::default(),
+        ));
+        world.add_entity(Entity::new(
+            stone_guid,
+            "Major Mana Stone".into(),
+            WorldPosition::default(),
+        ));
     });
 
     // Without h3d.hud hook (TUI), `hud_bars()` fails cleanly with UnsupportedCapability.
@@ -4482,7 +4561,11 @@ async fn apply_equipment_set_validates_fast_paths_already_equipped_and_settles()
         client.seed_synthetic_player(player, "Equipper", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
         let world = client.world_mut();
 
-        world.add_entity(Entity::new(wand_guid, "Fire Wand".into(), WorldPosition::default()));
+        world.add_entity(Entity::new(
+            wand_guid,
+            "Fire Wand".into(),
+            WorldPosition::default(),
+        ));
         set_entity_iid_prop(world, 1, wand_guid, PropertyInstanceId::Wielder, player);
         set_entity_int_prop_msg(
             world,
@@ -4502,7 +4585,12 @@ async fn apply_equipment_set_validates_fast_paths_already_equipped_and_settles()
     // 1. Empty bindings and zero equipMask fail validation immediately.
     assert_eq!(
         engine
-            .execute(ApiCommand::ApplyEquipmentSet { bindings: Vec::new() }, settled)
+            .execute(
+                ApiCommand::ApplyEquipmentSet {
+                    bindings: Vec::new()
+                },
+                settled
+            )
             .await
             .unwrap_err()
             .code,

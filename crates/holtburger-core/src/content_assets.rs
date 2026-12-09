@@ -187,7 +187,6 @@ impl holtburger_content::StaticTerrainSource for ContentAssetService {
 }
 
 impl ContentAssetService {
-
     /// Loads the complete shallow foundation for one landblock.
     pub fn load_landblock(&self, raw_landblock_id: u32) -> Result<Option<Arc<LandblockAsset>>> {
         let landblock_id = holtburger_content::normalize_landblock_id(raw_landblock_id);

@@ -593,7 +593,10 @@ mod tests {
         let completions = client.movement.take_navigation_completions();
         assert_eq!(completions.len(), 1);
         assert_eq!(completions[0].event.correlation_id, nav_id);
-        assert_eq!(completions[0].event.outcome, LocalNavigationOutcome::Cancelled);
+        assert_eq!(
+            completions[0].event.outcome,
+            LocalNavigationOutcome::Cancelled
+        );
 
         // Subsequent automation command is rejected cleanly.
         let (rej_tx, rej_rx) = oneshot::channel();

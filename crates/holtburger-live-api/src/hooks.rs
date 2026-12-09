@@ -408,7 +408,8 @@ pub fn parse_outdoor_coords_or_position(
 pub fn resolve_waypoint_input(input: &HudWaypointInput) -> ApiResult<HudWaypointView> {
     let custom_label =
         sanitize_single_line_label(input.label.as_deref(), MAX_WAYPOINT_LABEL_CHARS, "label")?;
-    let pos = parse_outdoor_coords_or_position(input.coords.as_deref(), input.position, "waypoint")?;
+    let pos =
+        parse_outdoor_coords_or_position(input.coords.as_deref(), input.position, "waypoint")?;
     HudWaypointView::from_outdoor_position(pos, custom_label).ok_or_else(|| {
         ApiError::invalid(
             "waypoints require an outdoor position within Dereth bounds (indoor cells are unsupported)",

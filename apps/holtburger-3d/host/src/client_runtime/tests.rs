@@ -176,9 +176,7 @@ fn recall_command_decodes_the_frontend_destination_identity() {
             destination: holtburger_core::client::recall::RecallDestination::AllegianceHometown
         }
     ));
-    assert!(
-        <ClientHostCommand as strum::VariantNames>::VARIANTS.contains(&"recall_client")
-    );
+    assert!(<ClientHostCommand as strum::VariantNames>::VARIANTS.contains(&"recall_client"));
     assert!(
         serde_json::from_value::<ClientHostCommand>(serde_json::json!({
             "command": "recall_client", "destination": "somewhere"

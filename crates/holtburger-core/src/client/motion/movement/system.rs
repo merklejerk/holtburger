@@ -462,11 +462,13 @@ impl MovementSystem {
         for queued in std::mem::take(&mut self.queued_control_commands) {
             if let QueuedControlCommand::StartLocalSteering { correlation_id, .. } = queued {
                 self.navigation_completions
-                    .push(PendingNavigationCompletion::plain(LocalNavigationFinished {
-                        correlation_id,
-                        outcome,
-                        stuck_detail: None,
-                    }));
+                    .push(PendingNavigationCompletion::plain(
+                        LocalNavigationFinished {
+                            correlation_id,
+                            outcome,
+                            stuck_detail: None,
+                        },
+                    ));
             } else {
                 kept.push(queued);
             }
@@ -554,8 +556,7 @@ impl MovementSystem {
                     manual_automation = false;
                 }
                 QueuedControlCommand::Drive { origin, intent } => match intent {
-                    PlayerDriveIntent::ManualHeld(_)
-                    | PlayerDriveIntent::ManualPulse { .. } => {
+                    PlayerDriveIntent::ManualHeld(_) | PlayerDriveIntent::ManualPulse { .. } => {
                         manual_active = true;
                         manual_automation = *origin == ControlSource::Automation;
                         steering_active = false;
@@ -1079,13 +1080,14 @@ impl MovementSystem {
                             world.motion_runtimes.clear_locomotion(world.player.guid);
                         }
                         Err(_) => {
-                            self.navigation_completions.push(PendingNavigationCompletion::plain(
-                                LocalNavigationFinished {
-                                    correlation_id,
-                                    outcome: LocalNavigationOutcome::TargetLost,
-                                    stuck_detail: None,
-                                },
-                            ));
+                            self.navigation_completions
+                                .push(PendingNavigationCompletion::plain(
+                                    LocalNavigationFinished {
+                                        correlation_id,
+                                        outcome: LocalNavigationOutcome::TargetLost,
+                                        stuck_detail: None,
+                                    },
+                                ));
                         }
                     }
                 }

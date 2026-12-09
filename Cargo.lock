@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-3d-host"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-cli"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-common"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "binrw",
  "bitflags 2.11.0",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-content"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "binrw",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-core"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1823,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-dat"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "binrw",
  "bitflags 2.11.0",
@@ -1841,11 +1841,11 @@ dependencies = [
 
 [[package]]
 name = "holtburger-debug-harness"
-version = "0.23.1"
+version = "0.24.0"
 
 [[package]]
 name = "holtburger-live-api"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "aide",
  "anyhow",
@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-protocol"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "binrw",
@@ -1891,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-scripting"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-session"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-tools"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "binrw",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-weenie-catalog"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.18",
@@ -1961,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "holtburger-world"
-version = "0.23.1"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "async-trait",

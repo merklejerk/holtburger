@@ -13,7 +13,8 @@ use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_dat::file_type::MotionTable;
 use holtburger_protocol::messages::game_message::{GameMessage, RawMotionFlags, RawMotionState};
 use holtburger_protocol::messages::movement::{
-    HoldKey, MotionStance, MovementEventData, MovementInvalid, MovementType, MovementTypeData,
+    HoldKey, InterpretedMotionState, MotionStance, MovementEventData, MovementInvalid,
+    MovementStateFlags, MovementType, MovementTypeData,
 };
 use holtburger_session::Session;
 use holtburger_world::WorldState;
@@ -2423,4 +2424,262 @@ async fn resting_packets_publish_forward_state_and_survive_replacing_a_stopped_p
         );
         assert!(packet.raw_motion_state.commands.is_empty());
     }
+}
+
+#[tokio::test]
+async fn local_steering_keeps_translating_and_suppresses_sticky_turn_during_spell_gesture() {
+    const RELEASE: u32 = 0x4000_002b; // MagicBlast
+    let mut world = WorldState::synthetic();
+    let guid = Guid(0x0102_0304);
+    let target_guid = Guid(0x0203_0405);
+    let pose = WorldPosition {
+        landblock_id: Guid(0x1000_0001),
+        coords: Vector3::new(10.0, 10.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    seed_local_player(&mut world, guid, pose);
+    world.add_entity(Entity::new(
+        target_guid,
+        "Mob".to_string(),
+        WorldPosition {
+            landblock_id: Guid(0x1000_0001),
+            coords: Vector3::new(25.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        },
+    ));
+    seed_authored_manual_motion_world(&mut world, guid);
+    world.set_motion_sequences(explicit_motion_catalog(
+        FIXTURE_MOTION_TABLE_ID,
+        MotionStance::Magic as u32,
+        [
+            FixtureCycle::moving(
+                MotionCommand::RUN_FORWARD.raw(),
+                Vector3::new(0.0, 4.0, 0.0),
+            ),
+            FixtureCycle::moving(RELEASE, Vector3::zero()),
+        ],
+        [],
+    ));
+    world
+        .player_entity_mut()
+        .unwrap()
+        .network_motion = EntityNetworkMotion::Initialized(EntityMotionSnapshot {
+        current_style: Some(MotionStance::Magic),
+        ..Default::default()
+    });
+
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let mut session = Session::new_test();
+    let now = Instant::now();
+    movement.enqueue_start_local_steering(
+        77,
+        ControlSource::Automation,
+        crate::client::steering::LocalSteeringRequest {
+            goal: crate::client::steering::LocalSteeringGoal::MoveTo {
+                destination: WorldPosition {
+                    landblock_id: Guid(0x1000_0001),
+                    coords: Vector3::new(10.0, 30.0, 0.0),
+                    rotation: Quaternion::identity(),
+                },
+                arrival_distance: 1.0,
+                gait: crate::client::movement_types::Gait::Run,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 2_000,
+            max_duration_ms: Some(10_000),
+        },
+    );
+    movement.tick(now, &mut world, &mut session).await.unwrap();
+    let initial_tick = movement
+        .advance_local_authored_motion(&mut world, Duration::from_millis(100))
+        .unwrap()
+        .unwrap();
+    assert!(initial_tick.offset.translation.y > 0.0);
+    assert!(world.has_manual_locomotion(guid));
+
+    // Deliver a targeted spell release gesture carrying `sticky_object` toward the mob to the east.
+    let spell_gesture = MovementEventData {
+        guid,
+        object_instance_sequence: 0,
+        movement_sequence: 1,
+        server_control_sequence: 1,
+        is_autonomous: false,
+        movement_type: MovementType::Invalid,
+        motion_flags: 0,
+        current_style: MotionStance::Magic.interpreted(),
+        data: MovementTypeData::Invalid(MovementInvalid {
+            state: InterpretedMotionState {
+                flags: MovementStateFlags::CURRENT_STYLE | MovementStateFlags::FORWARD_COMMAND,
+                current_style: Some(MotionStance::Magic.interpreted()),
+                forward_command: Some(InterpretedMotionCommand(RELEASE as u16)),
+                ..Default::default()
+            },
+            sticky_object: Some(target_guid),
+        }),
+    };
+    world.handle_message(&GameMessage::UpdateMotion(Box::new(spell_gesture.clone())));
+    assert_eq!(
+        crate::client::simulation::handle_server_controlled_movement(
+            &spell_gesture,
+            &mut movement,
+            &mut world,
+        ),
+        crate::client::simulation::ServerMotionAdmission::PreservesLocalMovement,
+    );
+    assert!(movement.has_local_steering());
+
+    movement
+        .tick(now + Duration::from_millis(100), &mut world, &mut session)
+        .await
+        .unwrap();
+    let during_cast = movement
+        .advance_local_authored_motion(&mut world, Duration::from_millis(100))
+        .unwrap()
+        .unwrap();
+    assert!(
+        during_cast.offset.translation.y > 0.0,
+        "local steering must keep translating forward during concurrent spell release gesture: {:?}",
+        during_cast.offset
+    );
+    assert!(
+        world
+            .motion_runtimes
+            .get(guid)
+            .is_some_and(|runtime| runtime.manual_displacement()),
+        "local steering must retain manual_displacement so sticky_object does not hijack heading"
+    );
+    assert!(
+        world.prepare_position_only_sticky_target(guid).is_none(),
+        "sticky_object turning must remain suspended while local steering is displacing"
+    );
+}
+
+#[tokio::test]
+async fn cancel_local_steering_and_queued_marks_stop_and_publication_required() {
+    let guid = Guid(0x5000_9811);
+    let mut world = WorldState::synthetic();
+    world.seed_local_player_entity(
+        guid,
+        "Hero",
+        WorldPosition {
+            landblock_id: Guid(0x1000_0001),
+            coords: Vector3::new(10.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        },
+    );
+    let mut session = Session::new_test();
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let now = Instant::now();
+
+    movement.enqueue_start_local_steering(
+        42,
+        ControlSource::Automation,
+        crate::client::steering::LocalSteeringRequest {
+            goal: crate::client::steering::LocalSteeringGoal::MoveTo {
+                destination: WorldPosition {
+                    landblock_id: Guid(0x1000_0001),
+                    coords: Vector3::new(10.0, 30.0, 0.0),
+                    rotation: Quaternion::identity(),
+                },
+                arrival_distance: 1.0,
+                gait: crate::client::movement_types::Gait::Run,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 2_000,
+            max_duration_ms: Some(10_000),
+        },
+    );
+    movement.tick(now, &mut world, &mut session).await.unwrap();
+    assert!(movement.has_local_steering());
+
+    movement.cancel_local_steering_and_queued(
+        crate::client::steering::LocalNavigationOutcome::InterruptedByServer,
+    );
+    assert!(!movement.has_local_steering());
+    assert!(movement.pending_manual_playback_stop);
+    assert!(movement.movement_publication_required);
+}
+
+#[tokio::test]
+async fn admit_server_gesture_draining_release_manual_preserves_stop_publication() {
+    let guid = Guid(0x5000_9812);
+    let mut world = WorldState::synthetic();
+    world.seed_local_player_entity(
+        guid,
+        "Hero",
+        WorldPosition {
+            landblock_id: Guid(0x1000_0001),
+            coords: Vector3::new(10.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        },
+    );
+    let mut session = Session::new_test();
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let now = Instant::now();
+
+    movement.enqueue_drive_intent(
+        PlayerDriveIntent::ManualHeld(CharacterDrive {
+            longitudinal: Some(crate::client::movement_types::LongitudinalMotion::Forward),
+            ..CharacterDrive::default()
+        }),
+        now,
+    );
+    movement.tick(now, &mut world, &mut session).await.unwrap();
+    assert!(movement.has_active_manual_drive());
+    assert!(!movement.movement_publication_required);
+
+    movement.enqueue_drive_intent(PlayerDriveIntent::ReleaseManual, now);
+    movement.admit_server_gesture(now + Duration::from_millis(10), &mut world);
+    assert!(!movement.has_active_manual_drive());
+    assert!(movement.pending_manual_playback_stop);
+    assert!(
+        movement.movement_publication_required,
+        "draining ReleaseManual inside admit_server_gesture must preserve stop publication"
+    );
+}
+
+#[test]
+fn has_local_movement_or_pending_excludes_server_directed_and_tracks_queued_manual() {
+    let mut movement = MovementSystem::with_policy(ClientMovementPolicy::Navigation);
+    let now = Instant::now();
+    assert!(!movement.has_local_movement_or_pending());
+
+    let state = holtburger_world::motion::begin_local_move_to_position(
+        WorldPosition {
+            landblock_id: Guid(0x1000_0001),
+            coords: Vector3::zero(),
+            rotation: Quaternion::identity(),
+        },
+        WorldPosition {
+            landblock_id: Guid(0x1000_0001),
+            coords: Vector3::new(0.0, 20.0, 0.0),
+            rotation: Quaternion::identity(),
+        },
+        1.0,
+        100.0,
+        true,
+        None,
+        None,
+    )
+    .expect("expected valid server-directed move state");
+    movement.active_movement = Some(ActiveMovement::ServerDirected {
+        state,
+        travel: None,
+    });
+    assert!(
+        !movement.has_local_movement_or_pending(),
+        "ServerDirected motion must not suppress stationary local target turns"
+    );
+
+    movement.enqueue_drive_intent(
+        PlayerDriveIntent::ManualHeld(CharacterDrive {
+            longitudinal: Some(crate::client::movement_types::LongitudinalMotion::Forward),
+            ..CharacterDrive::default()
+        }),
+        now,
+    );
+    assert!(movement.has_local_movement_or_pending());
+
+    movement.enqueue_drive_intent(PlayerDriveIntent::ReleaseManual, now);
+    assert!(!movement.has_local_movement_or_pending());
 }

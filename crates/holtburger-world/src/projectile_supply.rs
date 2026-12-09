@@ -10,6 +10,7 @@ use crate::{WorldState, context::WorldContext, state::storage::RosterCoverage};
 
 /// Reusable missile supply, independent of combat controls and HUD formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ProjectileSupply {
     /// Equipment or consumption facts are incomplete; never present this as zero.

@@ -29,7 +29,7 @@ export type AffectedStat = {
 } | {
 	kind: "damageVariance";
 } | {
-	key: unknown[];
+	key: [number, number];
 	kind: "other";
 };
 
@@ -131,7 +131,7 @@ export type ApiCommand = {
 	spellId: number;
 } | {
 	kind: "set-rest-posture";
-	posture: RestPostureSpec;
+	posture: RestPosture;
 } | {
 	kind: "cancel-rest-posture";
 } | {
@@ -451,10 +451,48 @@ export type ApiPreviewRequest = {
 	kind: "raycast";
 	rays: RaycastSpec[];
 } | {
+	/** Sweep start position (defaults to the local player's position). */
 	from?: WorldPosition | null;
+	/** Optional vertical offset in meters added to both `from.coords.z` and `to.coords.z` (must be finite and in `[-5.0, 10.0]`). Overrides the default `+0.5m` lift on an omitted `from` so both endpoints share the exact same lift above feet elevation. */
+	heightOffset?: number | null;
 	kind: "sphere-sweep";
 	/** Sphere radius in meters (default `0.35`; must be finite and in `(0.01, 5.0]`). */
 	radius?: number | null;
+	/** Sweep target position. */
+	to: WorldPosition;
+} | {
+	/** Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver. */
+	avoidPositions?: OutdoorAvoidZoneSpec[] | null;
+	/** Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and walls (default `0.55`; finite in `[0.25, 1.5]`). */
+	clearanceRadius?: number | null;
+	/** Start outdoor position (defaults to the local player's position). Must be outdoor. */
+	from?: WorldPosition | null;
+	/** When `true` (default), treats currently visible/retained solid closed dynamic outdoor doors/gates in `WorldState` as obstacles (routing around them when open detours exist, or returning `blockedByDoor` + ~1.5m approach prefix for walled keeps/fortresses). */
+	includeDynamicDoors?: boolean;
+	kind: "outdoor-path";
+	/** Minimum upward terrain/deck normal Z considered walkable (default retail `0.66417414`; finite in `(0.0, 1.0]`). Use a stricter margin such as `0.72` to stay clear of cliff rims. */
+	minSlopeNormalZ?: number | null;
+	/** Planar A* lattice spacing in meters inside the resident window (default `2.0`; finite in `[1.0, 4.0]`). Every step and chord runs 3D sphere sweeps regardless of spacing. */
+	spacing?: number | null;
+	/** Target outdoor position anywhere on Dereth within `8192m`. Must be outdoor. */
+	to: WorldPosition;
+} | {
+	/** Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing. */
+	avoidCellIds?: Guid[] | null;
+	/** Horizontal capsule clearance radius in meters from walls, pillars, and balustrades (default `0.45`; finite in `[0.25, 1.0]`). */
+	clearanceRadius?: number | null;
+	/** Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search. Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped. When omitted, expands lazily across the resident dungeon landblock. */
+	corridorCellIds?: Guid[] | null;
+	/** Start indoor position (defaults to the local player's position). Must be indoor. */
+	from?: WorldPosition | null;
+	/** When `true` (default), treats currently visible/retained solid closed dynamic door entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on approach). */
+	includeDynamicDoors?: boolean;
+	kind: "indoor-path";
+	/** Maximum downward step/drop height in meters admitted per step (default `1.5`, retail grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled across open air and emit explicit lip -> landing waypoint pairs. */
+	maxDropHeight?: number | null;
+	/** Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`). */
+	spacing?: number | null;
+	/** Target indoor position in the same dungeon landblock. Must be indoor. */
 	to: WorldPosition;
 } | {
 	/** Printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"` or `"12.5S 8.2W"`). */
@@ -490,6 +528,10 @@ export type ApiPreviewResponse = {
 } & RaycastPreview | {
 	kind: "sphere-sweep";
 } & SphereSweepPreview | {
+	kind: "outdoor-path";
+} & OutdoorPathPreview | {
+	kind: "indoor-path";
+} & IndoorPathPreview | {
 	kind: "outdoor-coords";
 } & OutdoorCoordsPreview | {
 	kind: "jump-to";
@@ -540,9 +582,15 @@ export type ApiQuery = {
 } | {
 	kind: "waypoint";
 } | {
+	kind: "hud-status";
+} | {
+	kind: "hud-bars";
+} | {
 	kind: "world-cells";
 	landblock?: Guid | null;
 } | {
+	/** Restrict results to spells for which the active character currently carries all effective formula components (accounting for foci, infused augmentations, and prismatic tapers). */
+	hasComponents?: boolean;
 	/** Restrict results to these spell IDs. */
 	ids?: number[] | null;
 	/** Include the active character's effective formula. */
@@ -650,13 +698,15 @@ export interface CellPortalView {
 	floorCenter: Vector3;
 	/** Vertical height span (`maxZ - minZ`) of the portal aperture in meters. */
 	height: number;
+	/** Unit horizontal XY vector `(nx, ny, 0.0)` pointing from the outdoor threshold *into* this indoor EnvCell when `isOutdoor == true` (allowing callers to step `1.5-3.0m` inside along `floorCenter + inwardNormal * d` even for thin entrance frames). Omitted for indoor-to-indoor portals and purely vertical roof shafts. */
+	inwardNormal?: Vector3 | null;
 	/** True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`). */
 	isOutdoor: boolean;
 	/** Minimum Z elevation among the portal aperture vertices (sill elevation). */
 	minZ: number;
 	/** Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`. */
 	otherCellId?: Guid | null;
-	/** Derived traversal classification (`"walk"`, `"drop"`, or `"none"`) combining aperture dimensions with floor-continuity probing in the resident collision scene. */
+	/** Derived traversal classification (`"walk"`, `"drop"`, `"ledge"`, or `"none"`) combining aperture dimensions with floor-continuity probing in the resident collision scene. */
 	traversal: PortalTraversalKind;
 	/** Ordered doorway polygon corners in landblock-local coordinates. */
 	vertices: Vector3[];
@@ -766,6 +816,9 @@ export interface CharacterSkillView {
 
 /** Effective spell formula bound to the character used to evaluate it. */
 export type CharacterSpellFormulaView = {
+	/** Character GUID to carry into component target edits, when a character is available. */
+	character?: Guid | null;
+} & ({
 	kind: "pending";
 } | {
 	/** Ordered effective formula slots as component IDs, including trailing zeros. */
@@ -776,7 +829,7 @@ export type CharacterSpellFormulaView = {
 } | {
 	detail: string;
 	kind: "failed";
-};
+});
 
 /** One character vital pool (`CharacterSheetView.vitals`). */
 export interface CharacterVitalView {
@@ -917,6 +970,8 @@ export type CombatModeSpec = "peace" | "melee" | "missile" | "magic";
 export interface CombatView {
 	combatMode: string;
 	profile?: AttackProfileSpec | null;
+	/** Living, world-placed hostile entities currently targeting the local player or observed attacking/damaging the player within the last 15 seconds, sorted closest first. */
+	recentAttackers?: Guid[];
 	state: ClientCombatControlState;
 	target?: Guid | null;
 }
@@ -942,7 +997,9 @@ export type CommandOutcome = {
 	kind: "combat-mode";
 } & CombatModeOutcome | {
 	kind: "inventory";
-} & InventoryOutcome;
+} & InventoryOutcome | {
+	kind: "equipment-set";
+} & EquipmentSetOutcome;
 
 /** Request envelope for `POST /v1/command`. */
 export interface CommandRequest {
@@ -971,7 +1028,7 @@ export interface ComponentShortfall {
 /** Target edits for a character's spell component buyer. */
 export type ComponentTargetChanges = {
 	kind: "edit";
-	quantities: unknown[][];
+	quantities: [number, number][];
 } | {
 	kind: "clear";
 };
@@ -981,7 +1038,7 @@ export interface ComponentTargets {
 	character: Guid;
 	maxTarget: number;
 	/** Item template and restock quantity pairs. */
-	targets: unknown[][];
+	targets: [number, number][];
 }
 
 export type ConfirmationType = "Undefined" | "SwearAllegiance" | "AlterSkill" | "AlterAttribute" | "Fellowship" | "CraftInteraction" | "Augmentation" | "YesNo";
@@ -1172,15 +1229,18 @@ export interface EntityFactsView {
 	corpseOpen: boolean;
 	isCorpse: boolean;
 	isHostile: boolean;
+	/** Lock state when known from appraisal (`PropertyBool::Locked`) or a failed-open lock sound; `null` before appraisal or an open attempt. */
 	isLocked?: boolean | null;
 	/** Open state on doors and containers. On world-placed doors this is derived from live `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses `PropertyBool::Open` when present. */
 	isOpen?: boolean | null;
 	itemCapacity?: number | null;
-	lockTool?: LockToolView | null;
+	/** Lockpicking resistance (`PropertyInt::ResistLockpick`) when the entity is known to be locked (`isLocked == true`) and appraised; omitted otherwise. */
+	lockDifficulty?: number | null;
+	lockTool?: LockToolFacts | null;
 	ownedByPlayer: boolean;
 	packCapacity?: number | null;
 	summonOwner?: Guid | null;
-	useCapability: ItemUseCapabilityView;
+	useCapability: ItemUseCapability;
 	worldContainerContent: boolean;
 }
 
@@ -1200,6 +1260,8 @@ export interface EntityFilter {
 	name?: string | null;
 	/** Exact Weenie Class ID (WCID) filter. */
 	wcid?: number | null;
+	/** When `true`, restricts results to independent world-placed non-projectile entities (`container == null && wielder == null`, excluding carried/wielded gear, parent-attached child objects such as monster-held weapons, and in-flight spell/missile projectiles) before applying `limit`. */
+	worldOnly?: boolean;
 }
 
 export interface EntityGuidPath {
@@ -1232,6 +1294,10 @@ export interface EntitySummary {
 	healthFraction?: number | null;
 	isDead: boolean;
 	isHostile: boolean;
+	/** True when server-authored item properties mark this entity as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). */
+	isRare: boolean;
+	/** True when this living entity's active motion (`stickyTarget` or `MoveToObject` / `TurnToObject` directive) is currently targeting the local player. */
+	isTargetingSelf: boolean;
 	isVendor: boolean;
 	name: string;
 	/** Last server-authoritative entity position (`Entity::position`). */
@@ -1248,6 +1314,17 @@ export interface EquipmentBindingSpec {
 	equipMask: number;
 	/** Item GUID to equip, or `null` to unequip/leave the slot empty. */
 	item?: Guid | null;
+}
+
+/** Settlement outcome of `apply-equipment-set`. */
+export interface EquipmentSetOutcome {
+	error?: string | null;
+	/** Number of requested bindings satisfied in live equipment state when settled. */
+	satisfied: number;
+	/** `"applied"`, `"already-equipped"`, or `"rejected"`. */
+	settledBy: string;
+	/** Total number of requested bindings. */
+	total: number;
 }
 
 export interface EquipmentView {
@@ -1342,6 +1419,9 @@ export interface FormulaAttributeInputView {
 	modifiers: ModifierContributionView[];
 }
 
+/** Primary category of obstruction found ahead of a grounded actor along a heading. */
+export type ForwardObstructionKind = "steep-slope" | "closed-door" | "entity" | "water" | "static-obstacle" | "edge-drop" | "unknown";
+
 /** One character entry on the friends list (`SocialView.friends`). */
 export interface FriendView {
 	guid: Guid;
@@ -1369,8 +1449,62 @@ export interface GroupCooldown {
 
 export type Guid = number;
 
+/** One configured h3d action bar containing its occupied cells in slot order. */
+export interface HudActionBar {
+	cells: HudActionBarCell[];
+	/** Stable 1-based bar identity from h3d. */
+	id: number;
+	/** Zero-based display order index (`0` = primary bar 1). */
+	index: number;
+}
+
+/** One occupied cell inside an h3d action bar. */
+export interface HudActionBarCell {
+	content: HudActionBarCellContent;
+	/** Zero-based slot index within the bar (`0..=9`; `0` is key `1`, `9` is key `0`). */
+	slot: number;
+}
+
+/** Discriminated content of one occupied h3d action-bar cell. */
+export type HudActionBarCellContent = {
+	itemGuid: Guid;
+	kind: "item";
+	mode: HudItemActionMode;
+	/** Resolved live entity name when currently present in `WorldState`. */
+	name?: string | null;
+} | {
+	bindings: HudLoadoutBinding[];
+	kind: "loadout";
+	name: string;
+} | {
+	kind: "chat-macro";
+	lines: string[];
+	name: string;
+};
+
 /** Semantic non-diegetic UI attention chime identifier for `hud-play-cue`. */
 export type HudAudioCue = "info" | "success" | "warn" | "error" | "alert";
+
+/** Combined read-only snapshot of h3d's configured action bars and spell bar (`GET /v1/hud/bars`). */
+export interface HudBarsView {
+	actionBars: HudActionBar[];
+	spellBar: HudSpellBar;
+}
+
+/** Activation mode of an inventory-backed action-bar item shortcut. */
+export type HudItemActionMode = "equipment" | "direct" | "targeted";
+
+/** One slot row inside a saved action-bar equipment loadout. Uses the same `item` and `equipMask` field names as `EquipmentBindingSpec` so callers can pass `bindings` directly to `apply-equipment-set`. */
+export interface HudLoadoutBinding {
+	/** Raw AC `EquipMask` bitflags for this equipment row. */
+	equipMask: number;
+	/** Exact item GUID to equip in this slot, or `null` to explicitly clear/unequip the slot. */
+	item?: Guid | null;
+	/** Captured item label when `item` is present, or `null` for an unequip row. */
+	name?: string | null;
+	/** Decoded kebab-case `EquipMask` slot names (e.g. `["melee-weapon"]`, `["chest-armor"]`). */
+	slots?: string[];
+}
 
 /** World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes. */
 export type HudMarkerGeometry = {
@@ -1403,6 +1537,30 @@ export interface HudMarkerSpec {
 	namespace?: string | null;
 	/** Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`). */
 	ttlMs?: number;
+}
+
+/** Read-only snapshot of h3d's configured spell bar. */
+export interface HudSpellBar {
+	/** Active zero-based spell-bar tab index (`0..=9`). */
+	selectedTab: number;
+	/** Tabs containing at least one bound spell, in ascending tab order. */
+	tabs: HudSpellBarTab[];
+}
+
+/** One occupied spell slot inside an h3d spell-bar tab. */
+export interface HudSpellBarSlot {
+	/** Resolved spell name from the spell catalog when loaded. */
+	name?: string | null;
+	/** Zero-based slot index within the tab (`0..=9` are keyboard-bound; `>= 10` overflow). */
+	slot: number;
+	spellId: number;
+}
+
+/** One spell-bar tab containing its occupied spell slots in slot order. */
+export interface HudSpellBarTab {
+	slots: HudSpellBarSlot[];
+	/** Zero-based tab index (`0..=9`). */
+	tab: number;
 }
 
 /** Persistent text-only status panel displayed in h3d's HUD (`hud-set-status`, `GET /v1/hud/status`). */
@@ -1446,6 +1604,27 @@ export interface HudWaypointView {
 	position: WorldPosition;
 }
 
+/** Structured diagnostic reason returned when [`IndoorPathResult::reachable`] is `false`. */
+export type IndoorPathFailureReason = "start-off-mesh" | "goal-off-mesh" | "blocked-by-door" | "node-budget-exceeded" | "goal-unreachable";
+
+/** Result of `ApiPreviewRequest::IndoorPath`. */
+export interface IndoorPathPreview {
+	/** Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/ retained solid closed door. */
+	blockedByDoor?: Guid | null;
+	/** Present when `waypoints` includes one or more drop edges (`> 1.5m`), listing 0-based indices of each pre-drop lip waypoint (whose immediate successor is the post-drop landing). */
+	dropWaypointIndices?: number[];
+	/** Present when `reachable` is `false`, identifying why no route was returned. */
+	failureReason?: IndoorPathFailureReason | null;
+	/** `true` when a complete collision-free route from `from` to `to` exists without hitting a currently visible/retained solid closed door. */
+	reachable: boolean;
+	/** Total 3D polyline length of `waypoints` from `from` in meters. */
+	totalDistance: number;
+	/** Distinct indoor EnvCell GUIDs traversed by `waypoints` in travel order. */
+	visitedCellIds: Guid[];
+	/** Ordered, string-pulled `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the walkable prefix stopping ~1.5m in front of that door (empty if already within ~1.5m). */
+	waypoints: WorldPosition[];
+}
+
 /** Subject classification of a flattened `ObjectInspectionView`. */
 export type InspectionSubjectKind = "item" | "creature";
 
@@ -1465,10 +1644,12 @@ export interface InventoryItemView {
 	/** Direct containing inventory/pack GUID. */
 	container: Guid;
 	guid: Guid;
+	/** True when server-authored item properties mark this item as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). */
+	isRare: boolean;
 	maxStackSize?: number | null;
 	name: string;
 	stackCount?: number | null;
-	useCapability: ItemUseCapabilityView;
+	useCapability: ItemUseCapability;
 	wcid?: number | null;
 }
 
@@ -1526,12 +1707,12 @@ export interface InventoryView {
 	/** Carried containers plus the currently open world container (`openWorldContainer`), if any. */
 	containers: ContainerView[];
 	openWorldContainer?: Guid | null;
-	projectileSupply: ProjectileSupplyView;
+	projectileSupply: ProjectileSupply;
 	pyreals?: number | null;
 }
 
-/** Public interaction capability derived from an entity's `ItemUseable` flags. */
-export type ItemUseCapabilityView = "unavailable" | "unsupported" | "direct" | "salvage-tool" | "targeted";
+/** Authored use shape, independent of the current target and character busy state. */
+export type ItemUseCapability = "unavailable" | "unsupported" | "direct" | "salvage-tool" | "targeted";
 
 /** Terminal `UseDone` status for a guarded `use-item` command. Note: in Asheron's Call, crafting recipe mismatches and failed skill rolls complete with `weenieError: null` and communicate their result via crafting chat messages and item spawns. */
 export type ItemUseCompletionView = {
@@ -1630,19 +1811,38 @@ export type LifecyclePhaseView = {
 export interface LocalNavigationFinished {
 	correlationId: number;
 	outcome: LocalNavigationOutcome;
+	/** Cold-path obstruction diagnosis populated when `outcome` is `stuck` and a collision scene is available; omitted for all other outcomes. */
+	stuckDetail?: LocalNavigationStuckDetail | null;
 }
 
 /** Terminal outcome emitted once when a local steering operation ends. */
 export type LocalNavigationOutcome = "arrived" | "stuck" | "target-lost" | "timed-out" | "cancelled" | "superseded" | "interrupted-by-user" | "interrupted-by-server" | "teleported";
 
+/** Cold-path obstruction diagnosis attached to `LocalNavigationFinished` on `Stuck`. */
+export interface LocalNavigationStuckDetail {
+	/** Solid entity obstructing forward travel (e.g. closed door or blocking creature), when applicable. */
+	blockingEntity?: Guid | null;
+	/** Outward surface normal of the obstructing geometry or slope, when available. */
+	normal?: Vector3 | null;
+	/** Primary obstruction category along the player's attempted heading. */
+	reason: ForwardObstructionKind;
+}
+
 /** High-level local steering goal executed through `MovementSystem`. */
 export type LocalSteeringGoal = {
 	arrivalDistance?: number;
-	/** Target world position. Indoors, set `landblockId` to the target room's `cellId` from `GET /v1/world/cells`. Outdoors, steering follows streaming terrain even if `coords.z` is `0.0` (e.g. from `outdoor-coords` when `terrainResident` is `false`). */
+	/** Target world position. Indoors, set `landblockId` to the target room's `cellId` from `GET /v1/world/cells`. Outdoors, steering follows streaming terrain even if `coords.z` is `0.0` (e.g. from `outdoor-coords` when `terrainResident` is `false`), and range, stuck-progress, and arrival distance are measured horizontally in XY. */
 	destination: WorldPosition;
 	finalHeading?: number | null;
 	gait?: Gait;
 	kind: "move-to";
+} | {
+	arrivalDistance?: number;
+	finalHeading?: number | null;
+	gait?: Gait;
+	kind: "follow-path";
+	waypointRadius?: number;
+	waypoints: WorldPosition[];
 } | {
 	arrivalDistance?: number | null;
 	gait?: Gait;
@@ -1666,14 +1866,18 @@ export interface LocalSteeringStatus {
 	correlationId: number;
 	goal: LocalSteeringGoal;
 	origin: ControlSource;
-	/** Current distance to the goal when measurable. */
+	/** Current distance to the active waypoint/goal when measurable. */
 	remainingDistance?: number | null;
 	/** True when `Follow` is currently settled within range and awaiting target movement. */
 	settled: boolean;
+	/** Total waypoint count when `goal` is `follow-path`; omitted otherwise. */
+	waypointCount?: number | null;
+	/** Zero-based active waypoint index when `goal` is `follow-path`; omitted otherwise. */
+	waypointIndex?: number | null;
 }
 
-/** Lock-tool classification on keys and lockpicks. */
-export type LockToolView = {
+/** Public tool classification and authored template knowledge for targeted lock interactions. */
+export type LockToolFacts = {
 	kind: "key";
 } | {
 	bonus?: number | null;
@@ -1714,6 +1918,20 @@ export type MeleeMastery = {
 	kind: "unknown";
 };
 
+/** One missing spell component deficit reported inside `SpellCastReadinessView`. */
+export interface MissingSpellComponentView {
+	/** Units currently carried or equipped. */
+	available: number;
+	/** Formula component ID from the effective spell formula. */
+	componentId: number;
+	/** Component name from the static catalog, when available. */
+	name?: string | null;
+	/** Units required for a single cast. */
+	required: number;
+	/** Item template WCID required in carried or equipped inventory. */
+	wcid: number;
+}
+
 /** Aggregate enchantment multipliers and additive modifiers applied to a stat. */
 export interface ModifierBreakdownView {
 	additive: number;
@@ -1747,6 +1965,14 @@ export interface ObjectInspectionView {
 	name: string;
 }
 
+/** One circular outdoor hazard/avoidance zone accepted by `POST /v1/preview` (`kind: "outdoor-path"`). */
+export interface OutdoorAvoidZoneSpec {
+	/** Center outdoor position of the avoidance circle. */
+	position: WorldPosition;
+	/** Horizontal exclusion radius in meters (default `4.0`; finite in `[0.5, 128.0]`). */
+	radius?: number | null;
+}
+
 /** Result of `ApiPreviewRequest::OutdoorCoords`. */
 export interface OutdoorCoordsPreview {
 	/** Equivalent AC outdoor map coordinates (`lat`, `lon`, `alt`, and printed `label`). */
@@ -1769,16 +1995,34 @@ export interface OutdoorCoordsView {
 	lon: number;
 }
 
-/** How a grounded actor can traverse an indoor cell portal. */
-export type PortalTraversalKind = "walk" | "drop" | "none";
+/** Result of `ApiPreviewRequest::OutdoorPath`. */
+export interface OutdoorPathPreview {
+	/** Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/ retained solid closed outdoor door or fortress gate. */
+	blockedByDoor?: Guid | null;
+	/** Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when `reachedGoal` is `false` and macro terrain routing ran. */
+	macroRemainingDistance?: number | null;
+	/** `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists. */
+	reachable: boolean;
+	/** `true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier. */
+	reachedGoal: boolean;
+	/** Total 3D polyline length of `waypoints` from `from` in meters. */
+	totalDistance: number;
+	/** Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. */
+	waypoints: WorldPosition[];
+}
 
-/** Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`). */
-export type ProjectileSupplyView = {
+/** How a grounded actor can traverse an indoor cell portal. */
+export type PortalTraversalKind = "walk" | "drop" | "ledge" | "none";
+
+/** Reusable missile supply, independent of combat controls and HUD formatting. */
+export type ProjectileSupply = {
+	/** Core may appraise this source to establish its consumption policy. */
 	appraisal?: Guid | null;
 	kind: "pending";
 } | {
 	kind: "not-applicable";
 } | {
+	/** Quantity of the equipped ammunition or thrown weapon, excluding reserves. */
 	count: number;
 	kind: "finite";
 } | {
@@ -1878,7 +2122,8 @@ export interface ResolvedEnchantments {
 	instances: ResolvedEnchantment[];
 }
 
-export type RestPostureSpec = "standing" | "crouching" | "sitting" | "lying";
+/** Gameplay resting postures, distinct from similarly named social animations. */
+export type RestPosture = "standing" | "crouching" | "sitting" | "lying";
 
 /** Result of `ApiPreviewRequest::Salvage`. */
 export type SalvagePreview = {
@@ -2042,16 +2287,20 @@ export type SpellCastAim = {
 export interface SpellCastReadinessView {
 	/** Whether a casting implement (`EquipMask::CASTER`) is currently equipped. */
 	hasCasterEquipped: boolean;
+	/** Whether carried/equipped inventory satisfies every component in the effective formula (accounting for foci, infused-school augmentations, and prismatic tapers; `null` while formula, component catalog, or inventory rosters are pending). */
+	hasComponents?: boolean | null;
 	/** Whether the character is currently in `"magic"` combat mode. */
 	inMagicMode: boolean;
 	/** Whether the character knows this spell (`null` before spellbook login state arrives). */
 	known?: boolean | null;
+	/** Missing component deficits when `hasComponents` is `false`; omitted when all required components are present or readiness is pending. */
+	missingComponents?: MissingSpellComponentView[] | null;
 	/** Whether current mana is at least the spell's `baseMana` (`null` if spell metadata is absent). */
 	sufficientMana?: boolean | null;
 }
 
-/** Ordinary-cast targeting route for a spellbook spell. */
-export type SpellCastingRouteView = "self-target" | "untargeted" | "selected-target";
+/** Recipient source for an ordinary spellbook cast, independent of UI selection. */
+export type SpellCastingRoute = "self-target" | "untargeted" | "selected-target";
 
 /** Retail spell component categories used for the component buyer's category filter. */
 export type SpellComponentCategory = "scarab" | "herb" | "powder" | "potion" | "talisman" | "taper" | "pea";
@@ -2080,7 +2329,7 @@ export interface SpellDefinitionView {
 	baseRangeMod: number;
 	bitfield: number;
 	/** Decoded targeting route (`self-target`, `untargeted`, or `selected-target`). */
-	castingRoute: SpellCastingRouteView;
+	castingRoute: SpellCastingRoute;
 	category: number;
 	/** Authored formula component IDs, independent of the current character. */
 	components: number[];
@@ -2157,6 +2406,8 @@ export interface SpellbookView {
 }
 
 export interface SpellsQuery {
+	/** Restrict results to spells for which the character currently carries all effective components. */
+	hasComponents?: boolean;
 	/** Comma-separated decimal spell IDs. */
 	ids?: string | null;
 	/** Include the active character's effective ingredients. */
@@ -2482,10 +2733,10 @@ export interface VitalBreakdownView {
 
 export type VitalType = "Health" | "Stamina" | "Mana";
 
-/** Optional waiting behavior for `POST /v1/command` and WS `command` frames. Commands with async runtime/server settlement under `until = "settled"` are `select-character`, `logout`, `set-combat-mode`, `inventory`, `auto-merge-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon admission (`outcome: null`). */
+/** Optional waiting behavior for `POST /v1/command` and WS `command` frames. Commands with async runtime/server settlement under `until = "settled"` are `select-character`, `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/ `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon admission (`outcome: null`). */
 export interface WaitPolicy {
-	/** Timeout in milliseconds when `until = "settled"` (default `10_000`, capped at `30_000`). */
-	timeoutMs?: number;
+	/** Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes ~16-19s) and `10_000` for all other commands. */
+	timeoutMs?: number | null;
 	until?: WaitUntil;
 }
 

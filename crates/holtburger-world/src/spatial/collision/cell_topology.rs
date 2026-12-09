@@ -1,0 +1,1710 @@
+//! Indoor cell portal traversal classification over a resident [`CollisionScene`].
+//!
+//! Combines authored portal aperture geometry with downward floor-continuity probing to classify
+//! each indoor doorway or floor/ceiling opening as walkable, a drop-off, a pit-to-ledge landing,
+//! or non-traversable.
+
+use std::collections::HashMap;
+
+use holtburger_common::{Guid, Vector3};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    CellPortalTopology, CellTopology, CollisionQueryPolicy, CollisionScene,
+    PhysicalCollisionFilter, StaticSurfaceRayRequest, landblock_key,
+};
+use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M};
+
+/// Minimum portal aperture height (meters) to classify as a vertical doorway.
+const WALKABLE_PORTAL_MIN_HEIGHT: f32 = 1.8;
+/// Maximum portal aperture height (meters) to classify as a horizontal floor/ceiling opening.
+const HORIZONTAL_PORTAL_MAX_HEIGHT: f32 = 0.05;
+/// Maximum Z offset (meters) above the owning cell origin for a horizontal floor opening.
+const HORIZONTAL_FLOOR_MAX_OFFSET: f32 = 0.5;
+/// Minimum horizontal aperture span (meters) to classify as a traversable doorway or drop opening.
+const WALKABLE_PORTAL_MIN_WIDTH: f32 = 0.8;
+/// Horizontal offset (meters) on either side of a vertical portal for floor-continuity probing.
+const PORTAL_FLOOR_PROBE_OFFSET: f32 = 0.4;
+/// Shorter probe offsets (meters) used when `PORTAL_FLOOR_PROBE_OFFSET` misses or overshoots a
+/// thin doorway vestibule (for example, a 0.4m-deep archway cell).
+const THIN_PORTAL_FLOOR_PROBE_OFFSETS: [f32; 2] = [0.15, 0.05];
+/// Maximum downward probe distance (meters) when measuring floor elevation across a portal.
+const MAX_PORTAL_DROP_PROBE_DISTANCE: f32 = 32.0;
+/// Minimum upward normal Z component required for a probed surface to count as a floor/ramp.
+const MIN_FLOOR_PROBE_NORMAL_Z: f32 = 0.1;
+/// Minimum upward normal Z component for a walkable retail ramp/staircase surface (~53 deg).
+const MIN_WALKABLE_RAMP_NORMAL_Z: f32 = 0.6;
+/// Upper bound on normal Z to distinguish an angled ramp/staircase from a flat horizontal floor.
+const MAX_SLOPED_RAMP_NORMAL_Z: f32 = 0.985;
+/// Maximum uphill Z rise across the `2 * PORTAL_FLOOR_PROBE_OFFSET` span on a continuous walkable
+/// staircase/ramp (e.g. a 45 deg staircase rises ~0.8m across 0.8m plus tread step margin).
+const MAX_STAIR_PORTAL_RISE: f32 = 1.35;
+/// Maximum depth below a horizontal or angled stairwell portal's `min_z` where a continuous
+/// walkable staircase surface still bridges the two cells.
+const STAIR_PORTAL_HEADROOM_DEPTH: f32 = 2.5;
+/// Horizontal inset (meters) from a horizontal portal's perimeter edges when probing for
+/// wall-hugging staircases/ramps around open pit apertures.
+const HORIZONTAL_PORTAL_EDGE_PROBE_INSET: f32 = 0.85;
+/// Vertical lift above portal `min_z` for doorway `floor_center` waypoints.
+const PORTAL_FLOOR_CENTER_LIFT: f32 = 0.15;
+/// Horizontal width threshold (meters) above which vertical portals probe a 5-point strip across
+/// their aperture to locate narrow bridges or off-center ramps.
+const WIDE_PORTAL_STRIP_THRESHOLD: f32 = 3.0;
+/// Vertical height threshold (meters) above which vertical portals also probe from near `max_z`
+/// to locate elevated bridge decks spanning deeper pits.
+const TALL_PORTAL_SPLIT_THRESHOLD: f32 = 3.0;
+
+/// How a grounded actor can traverse an indoor cell portal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum PortalTraversalKind {
+    /// Continuous floor within step-up/step-down tolerance; `steer (move-to)` can walk across.
+    Walk,
+    /// Open aperture with a vertical drop deeper than step-down height; retail edge protection
+    /// blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.
+    Drop,
+    /// Full doorway-sized open aperture leading from a pit/chasm onto a higher walkable far ledge
+    /// (cannot be walked up from the pit floor, but identifies jumpable indoor chasm landings when
+    /// paired with a `"drop"` edge on the opposite side).
+    Ledge,
+    /// Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).
+    None,
+}
+
+/// One indoor cell portal annotated with derived aperture dimensions and traversal classification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassifiedCellPortal {
+    /// Target indoor EnvCell GUID in the same landblock, or `None` when `is_outdoor` is `true`.
+    pub other_cell_id: Option<Guid>,
+    /// True when this doorway exits to the outdoor landblock surface.
+    pub is_outdoor: bool,
+    /// Geometric centroid of the portal aperture polygon in landblock-local coordinates.
+    pub center: Vector3,
+    /// Walkable threshold point projected onto the doorway sill or resolved bridge/ramp surface.
+    pub floor_center: Vector3,
+    /// Minimum Z elevation among the portal aperture vertices (sill elevation).
+    pub min_z: f32,
+    /// Vertical height span (`max_z - min_z`) of the portal aperture in meters.
+    pub height: f32,
+    /// Maximum horizontal width span of the portal aperture in meters.
+    pub width: f32,
+    /// True strictly when `traversal == PortalTraversalKind::Walk`.
+    pub walkable: bool,
+    /// Derived traversal classification combining aperture dimensions with floor probing.
+    pub traversal: PortalTraversalKind,
+    /// Downward vertical drop distance in meters when `traversal == PortalTraversalKind::Drop`.
+    pub drop_height: Option<f32>,
+    /// Unit horizontal XY vector pointing from the outdoor threshold into this indoor cell when
+    /// `is_outdoor` is `true` and the portal is not purely vertical.
+    pub inward_normal: Option<Vector3>,
+    /// Ordered doorway polygon corners in landblock-local coordinates.
+    pub vertices: Vec<Vector3>,
+}
+
+/// One indoor EnvCell's origin, visibility links, and classified doorway portals.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassifiedCellTopology {
+    /// Full indoor EnvCell GUID.
+    pub cell_id: Guid,
+    /// Cell placement origin in landblock-local coordinates.
+    pub origin: Vector3,
+    /// Whether this indoor cell is flagged as visible from outdoors.
+    pub seen_outside: bool,
+    /// Directed potentially visible indoor cells in the same landblock.
+    pub visible_cells: Vec<Guid>,
+    /// Doorway portals annotated with traversal classification and threshold centers.
+    pub portals: Vec<ClassifiedCellPortal>,
+}
+
+/// Sampled floor elevation, surface slope, and resident cell returned by a static downward probe.
+#[derive(Debug, Clone, Copy)]
+struct FloorProbeSample {
+    z: f32,
+    normal_z: f32,
+    cell_id: Option<Guid>,
+}
+
+fn is_walkable_sloped_ramp(sample: FloorProbeSample) -> bool {
+    sample.normal_z >= MIN_WALKABLE_RAMP_NORMAL_Z && sample.normal_z < MAX_SLOPED_RAMP_NORMAL_Z
+}
+
+/// Computes the 2D unit outward normal and endpoints of a vertical portal's widest horizontal span,
+/// oriented by the portal's authoritative `outward_normal` when horizontal, falling back to
+/// `other_origin - from_origin` (or `center - from_origin` when cells share an origin).
+fn portal_span_and_normal_2d(
+    vertices: &[Vector3],
+    outward_normal: Vector3,
+    from_origin: Vector3,
+    other_origin: Option<Vector3>,
+    center: Vector3,
+) -> Option<(f32, f32, Vector3, Vector3, f32)> {
+    let mut best_a = Vector3::default();
+    let mut best_b = Vector3::default();
+    let mut best_dx = 0.0_f32;
+    let mut best_dy = 0.0_f32;
+    let mut best_len_sq = 0.0_f32;
+    for (i, a) in vertices.iter().enumerate() {
+        for b in &vertices[i + 1..] {
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            let len_sq = dx * dx + dy * dy;
+            if len_sq > best_len_sq {
+                best_len_sq = len_sq;
+                best_a = *a;
+                best_b = *b;
+                best_dx = dx;
+                best_dy = dy;
+            }
+        }
+    }
+    let len = best_len_sq.sqrt();
+    if len <= 1e-4 {
+        return None;
+    }
+    let mut nx = -best_dy / len;
+    let mut ny = best_dx / len;
+    let ref_vec = if outward_normal.x.hypot(outward_normal.y) > 1e-4 {
+        (outward_normal.x, outward_normal.y)
+    } else {
+        match other_origin {
+            Some(other) => {
+                let ox = other.x - from_origin.x;
+                let oy = other.y - from_origin.y;
+                if ox * ox + oy * oy > 1e-4 {
+                    (ox, oy)
+                } else {
+                    (center.x - from_origin.x, center.y - from_origin.y)
+                }
+            }
+            None => (center.x - from_origin.x, center.y - from_origin.y),
+        }
+    };
+    if ref_vec.0 * nx + ref_vec.1 * ny < 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+    Some((nx, ny, best_a, best_b, len))
+}
+
+fn probe_scene_floor_z(
+    scene: &CollisionScene,
+    cell_id: Guid,
+    x: f32,
+    y: f32,
+    start_z: f32,
+) -> Option<FloorProbeSample> {
+    let anchor = landblock_key(cell_id);
+    let previous_cell = ((cell_id.0 & 0xffff) >= 0x0100 && (cell_id.0 & 0xffff) != 0xffff)
+        .then_some(cell_id);
+    let req = StaticSurfaceRayRequest {
+        anchor,
+        start: Vector3::new(x, y, start_z),
+        direction: Vector3::new(0.0, 0.0, -1.0),
+        maximum_distance: MAX_PORTAL_DROP_PROBE_DISTANCE,
+        previous_cell,
+        filter: PhysicalCollisionFilter::ALL,
+    };
+    let hit = scene
+        .cast_static_surface_ray_with_policy(req, CollisionQueryPolicy::AllowUncoveredQuery)
+        .ok()?
+        .value?;
+    if hit.normal.z < MIN_FLOOR_PROBE_NORMAL_Z {
+        return None;
+    }
+    Some(FloorProbeSample {
+        z: hit.point.z,
+        normal_z: hit.normal.z,
+        cell_id: hit.placement.committed_cell(),
+    })
+}
+
+impl CollisionScene {
+    /// Projects resident indoor cell connectivity for one landblock with derived doorway
+    /// walkability, drop-off classification, and floor-projected threshold centers.
+    pub fn classified_cell_topology(&self, landblock: Guid) -> Option<Vec<ClassifiedCellTopology>> {
+        let cells = self.resident_cell_topology(landblock)?;
+        Some(classify_cell_topology(cells, Some(self)))
+    }
+}
+
+/// Classifies raw resident cell topology into doorway walkability, drop-off classification, and
+/// floor-projected threshold centers using optional downward floor probes against `scene`.
+pub fn classify_cell_topology(
+    cells: Vec<CellTopology>,
+    scene: Option<&CollisionScene>,
+) -> Vec<ClassifiedCellTopology> {
+    classify_cell_topology_with_probe(cells, |cell_id, x, y, start_z| {
+        scene.and_then(|s| probe_scene_floor_z(s, cell_id, x, y, start_z))
+    })
+}
+
+fn classify_cell_topology_with_probe<F>(
+    cells: Vec<CellTopology>,
+    mut probe_floor: F,
+) -> Vec<ClassifiedCellTopology>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    let origins: HashMap<Guid, Vector3> = cells.iter().map(|c| (c.cell_id, c.origin)).collect();
+    // Conservative lower Z bound per cell (min of origin Z and all portal vertex Zs) used to
+    // detect floor probes that fell out the bottom of a floorless upper-air ceiling cell into a
+    // third lower cell below it.
+    let min_zs: HashMap<Guid, f32> = cells
+        .iter()
+        .map(|c| {
+            let mut z = c.origin.z;
+            for p in &c.portals {
+                for v in &p.vertices {
+                    z = z.min(v.z);
+                }
+            }
+            (c.cell_id, z)
+        })
+        .collect();
+    cells
+        .into_iter()
+        .map(|cell| {
+            let from_cell_id = cell.cell_id;
+            let from_origin = cell.origin;
+            let from_cell_min_z = min_zs.get(&from_cell_id).copied().unwrap_or(from_origin.z);
+            let portals = cell
+                .portals
+                .into_iter()
+                .map(|portal| {
+                    let other_origin = portal
+                        .other_cell_id
+                        .and_then(|id| origins.get(&id))
+                        .copied();
+                    let other_cell_min_z = portal
+                        .other_cell_id
+                        .and_then(|id| min_zs.get(&id))
+                        .copied();
+                    classify_cell_portal(
+                        portal,
+                        from_cell_id,
+                        from_origin,
+                        from_cell_min_z,
+                        other_origin,
+                        other_cell_min_z,
+                        &mut probe_floor,
+                    )
+                })
+                .collect();
+            ClassifiedCellTopology {
+                cell_id: cell.cell_id,
+                origin: cell.origin,
+                seen_outside: cell.seen_outside,
+                visible_cells: cell.visible_cells,
+                portals,
+            }
+        })
+        .collect()
+}
+
+fn outdoor_inward_xy_normal(portal: &CellPortalTopology) -> Option<Vector3> {
+    if !portal.is_outdoor {
+        return None;
+    }
+    let inward = portal.outward_normal * -1.0;
+    let xy_len = inward.x.hypot(inward.y);
+    if !xy_len.is_finite() || xy_len <= 1e-4 {
+        return None;
+    }
+    Some(Vector3::new(inward.x / xy_len, inward.y / xy_len, 0.0))
+}
+
+fn classify_cell_portal<F>(
+    portal: CellPortalTopology,
+    from_cell_id: Guid,
+    from_origin: Vector3,
+    from_cell_min_z: f32,
+    other_origin: Option<Vector3>,
+    other_cell_min_z: Option<f32>,
+    probe_floor: &mut F,
+) -> ClassifiedCellPortal
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    let inward_normal = outdoor_inward_xy_normal(&portal);
+    if portal.vertices.is_empty() {
+        return ClassifiedCellPortal {
+            other_cell_id: portal.other_cell_id,
+            is_outdoor: portal.is_outdoor,
+            center: portal.center,
+            floor_center: portal.center,
+            min_z: portal.center.z,
+            height: 0.0,
+            width: 0.0,
+            walkable: false,
+            traversal: PortalTraversalKind::None,
+            drop_height: None,
+            inward_normal,
+            vertices: portal.vertices,
+        };
+    }
+
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    for v in &portal.vertices {
+        min_z = min_z.min(v.z);
+        max_z = max_z.max(v.z);
+    }
+    let height = (max_z - min_z).max(0.0);
+
+    let mut width = 0.0_f32;
+    for (i, a) in portal.vertices.iter().enumerate() {
+        for b in &portal.vertices[i + 1..] {
+            width = width.max((a.x - b.x).hypot(a.y - b.y));
+        }
+    }
+
+    let from_origin_z = from_origin.z;
+    let other_origin_z = other_origin.map(|o| o.z);
+    let ref_floor_z = other_origin_z.map_or(from_origin_z, |z| from_origin_z.max(z));
+    let wide_enough = width >= WALKABLE_PORTAL_MIN_WIDTH;
+    let vertical_tall = height >= WALKABLE_PORTAL_MIN_HEIGHT && wide_enough;
+    let vertical_aperture = vertical_tall && min_z <= ref_floor_z + RETAIL_GROUNDED_STEP_UP_M;
+    let horizontal_floor_opening = height <= HORIZONTAL_PORTAL_MAX_HEIGHT
+        && wide_enough
+        && min_z <= from_origin_z + HORIZONTAL_FLOOR_MAX_OFFSET
+        && other_origin_z.is_some_and(|oz| oz < from_origin_z);
+
+    let mut floor_center = Vector3::new(
+        portal.center.x,
+        portal.center.y,
+        min_z + PORTAL_FLOOR_CENTER_LIFT,
+    );
+    let (traversal, drop_height) = if vertical_tall {
+        let (kind, drop, resolved_floor) = classify_vertical_portal_traversal(
+            &VerticalPortalContext {
+                portal: &portal,
+                from_cell_id,
+                from_origin,
+                from_cell_min_z,
+                other_origin,
+                other_cell_min_z,
+                min_z,
+                max_z,
+                passes_origin_sill: vertical_aperture,
+            },
+            probe_floor,
+        );
+        if let Some(point) = resolved_floor {
+            floor_center = point;
+        }
+        (kind, drop)
+    } else if wide_enough {
+        // Horizontal or angled stairwell portals (including shared-origin outdoor bunkers,
+        // mid-staircase diagonal cuts, ramp-plus-hole openings, and pit ceilings with
+        // wall-hugging staircases) are walkable in both directions whenever a continuous
+        // walkable ramp/stair surface passes through the aperture.
+        let ramp_in_aperture = |sample: FloorProbeSample| {
+            is_walkable_sloped_ramp(sample)
+                && sample.z >= min_z - STAIR_PORTAL_HEADROOM_DEPTH
+                && sample.z <= max_z + RETAIL_GROUNDED_STEP_UP_M
+        };
+        let probe_ramp_at = |probe_floor: &mut F, x: f32, y: f32| -> Option<FloorProbeSample> {
+            let start_z = max_z + 1.5;
+            let primary = probe_floor(from_cell_id, x, y, start_z).filter(|&s| ramp_in_aperture(s));
+            let secondary = portal
+                .other_cell_id
+                .and_then(|cell| probe_floor(cell, x, y, start_z))
+                .filter(|&s| ramp_in_aperture(s));
+            match (primary, secondary) {
+                (Some(a), Some(b)) => Some(if a.z >= b.z { a } else { b }),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        };
+
+        let center_ramp = probe_ramp_at(probe_floor, portal.center.x, portal.center.y)
+            .map(|sample| (portal.center.x, portal.center.y, sample.z));
+        // If the centroid sits over an open pit or deep down the slope below the upper lip,
+        // also scan the perimeter so `floor_center` lands on the actual ramp/stair lip.
+        let edge_ramp = if center_ramp
+            .is_none_or(|(_, _, rz)| min_z - rz > RETAIL_GROUNDED_STEP_UP_M)
+        {
+            find_horizontal_portal_edge_ramp(
+                &portal.vertices,
+                portal.center,
+                probe_floor,
+                &probe_ramp_at,
+            )
+        } else {
+            None
+        };
+        let best_ramp = match (center_ramp, edge_ramp) {
+            (Some(c), Some(e)) => Some(if e.2 > c.2 { e } else { c }),
+            (Some(c), None) => Some(c),
+            (None, Some(e)) => Some(e),
+            (None, None) => None,
+        };
+
+        if let Some((rx, ry, rz)) = best_ramp {
+            floor_center = Vector3::new(rx, ry, rz + PORTAL_FLOOR_CENTER_LIFT);
+            (PortalTraversalKind::Walk, None)
+        } else if horizontal_floor_opening {
+            // A flat floor or wooden bridge deck covering the horizontal aperture at `min_z`
+            // seals the opening — players cannot walk or drop through solid floorboards into the
+            // pit cell underneath. Only classify as `Drop` (or short sunken `Walk`) when the
+            // downward probe passes cleanly below `min_z - HORIZONTAL_OPENING_CLEARANCE` into
+            // the lower cell.
+            const HORIZONTAL_OPENING_CLEARANCE: f32 = 0.35;
+            let target_cell = portal.other_cell_id.unwrap_or(from_cell_id);
+            let cover_probe = probe_floor(
+                from_cell_id,
+                portal.center.x,
+                portal.center.y,
+                min_z + 0.5,
+            );
+            let sealed_by_deck = cover_probe
+                .is_some_and(|sample| sample.z >= min_z - HORIZONTAL_OPENING_CLEARANCE);
+            if sealed_by_deck {
+                (PortalTraversalKind::None, None)
+            } else {
+                let far_probe = probe_floor(
+                    target_cell,
+                    portal.center.x,
+                    portal.center.y,
+                    min_z - HORIZONTAL_OPENING_CLEARANCE,
+                );
+                let far_z = far_probe
+                    .map(|sample| sample.z)
+                    .or_else(|| {
+                        cover_probe
+                            .filter(|sample| sample.z < min_z - HORIZONTAL_OPENING_CLEARANCE)
+                            .map(|sample| sample.z)
+                    })
+                    .or(other_origin_z)
+                    .unwrap_or(min_z);
+                let drop = (min_z - far_z).max(0.0);
+                if drop > RETAIL_GROUNDED_STEP_DOWN_M {
+                    (PortalTraversalKind::Drop, Some(drop))
+                } else if drop > HORIZONTAL_OPENING_CLEARANCE {
+                    (PortalTraversalKind::Walk, None)
+                } else {
+                    (PortalTraversalKind::None, None)
+                }
+            }
+        } else {
+            (PortalTraversalKind::None, None)
+        }
+    } else {
+        (PortalTraversalKind::None, None)
+    };
+
+    let walkable = traversal == PortalTraversalKind::Walk;
+
+    ClassifiedCellPortal {
+        other_cell_id: portal.other_cell_id,
+        is_outdoor: portal.is_outdoor,
+        center: portal.center,
+        floor_center,
+        min_z,
+        height,
+        width,
+        walkable,
+        traversal,
+        drop_height,
+        inward_normal,
+        vertices: portal.vertices,
+    }
+}
+
+struct VerticalPortalContext<'a> {
+    portal: &'a CellPortalTopology,
+    from_cell_id: Guid,
+    from_origin: Vector3,
+    from_cell_min_z: f32,
+    other_origin: Option<Vector3>,
+    other_cell_min_z: Option<f32>,
+    min_z: f32,
+    max_z: f32,
+    passes_origin_sill: bool,
+}
+
+fn probe_either_cell<F>(
+    probe_floor: &mut F,
+    primary_cell: Guid,
+    fallback_cell: Option<Guid>,
+    x: f32,
+    y: f32,
+    start_z: f32,
+) -> Option<FloorProbeSample>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    probe_floor(primary_cell, x, y, start_z)
+        .or_else(|| fallback_cell.and_then(|cell| probe_floor(cell, x, y, start_z)))
+}
+
+/// Probes the floor on one side of a vertical portal, falling back to shorter offsets when the
+/// standard offset overshoots a thin doorway vestibule or hits an adjacent wall seam.
+fn probe_vertical_portal_side<F>(
+    probe_floor: &mut F,
+    expected_cell: Guid,
+    portal_xy: (f32, f32),
+    dir_xy: (f32, f32),
+    start_z: f32,
+) -> Option<FloorProbeSample>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    let primary = probe_floor(
+        expected_cell,
+        portal_xy.0 + dir_xy.0 * PORTAL_FLOOR_PROBE_OFFSET,
+        portal_xy.1 + dir_xy.1 * PORTAL_FLOOR_PROBE_OFFSET,
+        start_z,
+    );
+    if primary.is_some_and(|sample| sample.cell_id.is_none_or(|id| id == expected_cell)) {
+        return primary;
+    }
+    for offset in THIN_PORTAL_FLOOR_PROBE_OFFSETS {
+        let sample = probe_floor(
+            expected_cell,
+            portal_xy.0 + dir_xy.0 * offset,
+            portal_xy.1 + dir_xy.1 * offset,
+            start_z,
+        );
+        if sample.is_some_and(|s| s.cell_id.is_none_or(|id| id == expected_cell)) {
+            return sample;
+        }
+    }
+    primary
+}
+
+/// Probes inset perimeter points along each edge of a horizontal portal aperture to detect
+/// wall-hugging staircases/ramps around open pits, returning the highest valid ramp `(x, y, z)`.
+fn find_horizontal_portal_edge_ramp<F, P>(
+    vertices: &[Vector3],
+    center: Vector3,
+    probe_floor: &mut F,
+    probe_ramp_at: &P,
+) -> Option<(f32, f32, f32)>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+    P: Fn(&mut F, f32, f32) -> Option<FloorProbeSample>,
+{
+    if vertices.len() < 3 {
+        return None;
+    }
+    const MAX_PERIMETER_PROBES: usize = 24;
+    let mut best: Option<(f32, f32, f32)> = None;
+    let mut probed = 0usize;
+    let n = vertices.len();
+    for i in 0..n {
+        let a = vertices[i];
+        let b = vertices[(i + 1) % n];
+        let edge_dx = b.x - a.x;
+        let edge_dy = b.y - a.y;
+        let edge_len = edge_dx.hypot(edge_dy);
+        if edge_len < WALKABLE_PORTAL_MIN_WIDTH * 0.5 {
+            continue;
+        }
+        // Unit inward normal perpendicular to this edge, oriented toward `center`.
+        let mid_x = 0.5 * (a.x + b.x);
+        let mid_y = 0.5 * (a.y + b.y);
+        let mut in_x = -edge_dy / edge_len;
+        let mut in_y = edge_dx / edge_len;
+        let to_center_dot = (center.x - mid_x) * in_x + (center.y - mid_y) * in_y;
+        if to_center_dot < 0.0 {
+            in_x = -in_x;
+            in_y = -in_y;
+        }
+        let inward_depth = to_center_dot.abs();
+        if inward_depth <= 1e-3 {
+            continue;
+        }
+        let inset = HORIZONTAL_PORTAL_EDGE_PROBE_INSET.min(inward_depth * 0.35);
+        for t in [0.1_f32, 0.3, 0.5, 0.7, 0.9] {
+            if probed >= MAX_PERIMETER_PROBES {
+                return best;
+            }
+            let ex = a.x + edge_dx * t;
+            let ey = a.y + edge_dy * t;
+            let px = ex + in_x * inset;
+            let py = ey + in_y * inset;
+            probed += 1;
+            if let Some(sample) = probe_ramp_at(probe_floor, px, py)
+                && best.is_none_or(|(_, _, best_z)| sample.z > best_z)
+            {
+                best = Some((px, py, sample.z));
+            }
+        }
+    }
+    best
+}
+
+fn classify_vertical_portal_traversal<F>(
+    ctx: &VerticalPortalContext<'_>,
+    probe_floor: &mut F,
+) -> (PortalTraversalKind, Option<f32>, Option<Vector3>)
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    let sill_fallback = || {
+        if ctx.passes_origin_sill {
+            (PortalTraversalKind::Walk, None, None)
+        } else {
+            (PortalTraversalKind::None, None, None)
+        }
+    };
+    let Some(other_cell_id) = ctx.portal.other_cell_id else {
+        return sill_fallback();
+    };
+    let Some((nx, ny, span_a, span_b, span_len)) = portal_span_and_normal_2d(
+        &ctx.portal.vertices,
+        ctx.portal.outward_normal,
+        ctx.from_origin,
+        ctx.other_origin,
+        ctx.portal.center,
+    ) else {
+        return sill_fallback();
+    };
+
+    let low_start_z = (ctx.min_z + 1.0)
+        .min(ctx.max_z - 0.1)
+        .max(ctx.min_z + 0.25);
+    let mut probe_heights = Vec::with_capacity(3);
+    if ctx.max_z - ctx.min_z > TALL_PORTAL_SPLIT_THRESHOLD {
+        // Tall split-level portals (e.g. a bridge deck spanning a deep pit) must be probed
+        // from near the top of the aperture first so downward probes hit the elevated deck
+        // instead of starting underneath it in the pit.
+        let ref_floor_z = ctx
+            .other_origin
+            .map_or(ctx.from_origin.z, |o| ctx.from_origin.z.max(o.z));
+        if ref_floor_z > ctx.min_z + 1.0 {
+            let ref_start = (ref_floor_z + 1.0).min(ctx.max_z + 1.5);
+            probe_heights.push(ref_start);
+        }
+        let high_start = (ctx.max_z - 0.15).max(low_start_z);
+        if probe_heights
+            .iter()
+            .all(|&z| (z - high_start).abs() > 0.25)
+        {
+            probe_heights.push(high_start);
+        }
+    }
+    if probe_heights
+        .iter()
+        .all(|&z| (z - low_start_z).abs() > 0.25)
+    {
+        probe_heights.push(low_start_z);
+    }
+
+    // Center-first symmetric strip along the portal's horizontal span so ties naturally favor
+    // the centerline of a bridge or doorway while still discovering narrow off-center decks.
+    let strip_points: Vec<(f32, f32)> = if span_len > WIDE_PORTAL_STRIP_THRESHOLD {
+        [0.5_f32, 0.325, 0.675, 0.15, 0.85]
+            .into_iter()
+            .map(|t| {
+                (
+                    span_a.x + (span_b.x - span_a.x) * t,
+                    span_a.y + (span_b.y - span_a.y) * t,
+                )
+            })
+            .collect()
+    } else {
+        vec![(ctx.portal.center.x, ctx.portal.center.y)]
+    };
+
+    let mut fallback_drop: Option<(f32, Vector3)> = None;
+    let mut fallback_ledge: Option<Vector3> = None;
+    let mut saw_any_probe = false;
+
+    // A downward floor probe that falls out the open bottom of a floorless upper-air ceiling cell
+    // into a third lower cell below its volume is not a walkable floor of that upper-air cell.
+    let filter_fallthrough = |sample: Option<FloorProbeSample>,
+                              expected_cell: Guid,
+                              opposite_cell: Guid,
+                              cell_min_z: Option<f32>|
+     -> Option<FloorProbeSample> {
+        let s = sample?;
+        if let Some(hit_cell) = s.cell_id
+            && hit_cell != expected_cell
+            && hit_cell != opposite_cell
+            && cell_min_z.is_some_and(|min_z| s.z < min_z - 0.5)
+        {
+            return None;
+        }
+        Some(s)
+    };
+
+    for &probe_start_z in &probe_heights {
+        for &(px, py) in &strip_points {
+            let mut near = probe_vertical_portal_side(
+                probe_floor,
+                ctx.from_cell_id,
+                (px, py),
+                (-nx, -ny),
+                probe_start_z,
+            );
+            let mut far = probe_vertical_portal_side(
+                probe_floor,
+                other_cell_id,
+                (px, py),
+                (nx, ny),
+                probe_start_z,
+            );
+            if near.is_some() || far.is_some() {
+                saw_any_probe = true;
+            }
+
+            // When subdivided cells share an origin, verify side orientation against reported cells.
+            if near.and_then(|s| s.cell_id) == Some(other_cell_id)
+                && far.and_then(|s| s.cell_id) == Some(ctx.from_cell_id)
+            {
+                std::mem::swap(&mut near, &mut far);
+            }
+
+            near = filter_fallthrough(
+                near,
+                ctx.from_cell_id,
+                other_cell_id,
+                Some(ctx.from_cell_min_z),
+            );
+            far = filter_fallthrough(
+                far,
+                other_cell_id,
+                ctx.from_cell_id,
+                ctx.other_cell_min_z,
+            );
+
+            match (near, far) {
+                (Some(near_sample), Some(far_sample)) => {
+                    // Reject elevated windows whose sill sits well above the floor on both sides.
+                    if ctx.min_z > near_sample.z + RETAIL_GROUNDED_STEP_UP_M
+                        && ctx.min_z > far_sample.z + RETAIL_GROUNDED_STEP_UP_M
+                    {
+                        continue;
+                    }
+
+                    let drop = near_sample.z - far_sample.z;
+                    if drop > RETAIL_GROUNDED_STEP_DOWN_M {
+                        if fallback_drop.is_none_or(|(d, _)| drop < d) {
+                            fallback_drop = Some((
+                                drop,
+                                Vector3::new(px, py, near_sample.z + PORTAL_FLOOR_CENTER_LIFT),
+                            ));
+                        }
+                    } else if -drop > RETAIL_GROUNDED_STEP_UP_M {
+                        let rise = -drop;
+                        let sloped = is_walkable_sloped_ramp(near_sample)
+                            || is_walkable_sloped_ramp(far_sample);
+                        if sloped && rise <= MAX_STAIR_PORTAL_RISE {
+                            let mid = probe_either_cell(
+                                probe_floor,
+                                ctx.from_cell_id,
+                                Some(other_cell_id),
+                                px,
+                                py,
+                                probe_start_z,
+                            );
+                            let continuous_mid = mid.is_some_and(|m| {
+                                m.z >= near_sample.z - 0.25 && m.z <= far_sample.z + 0.25
+                            });
+                            if continuous_mid {
+                                let crossing_z = mid
+                                    .map_or(0.5 * (near_sample.z + far_sample.z), |m| m.z);
+                                return (
+                                    PortalTraversalKind::Walk,
+                                    None,
+                                    Some(Vector3::new(
+                                        px,
+                                        py,
+                                        crossing_z + PORTAL_FLOOR_CENTER_LIFT,
+                                    )),
+                                );
+                            }
+                        }
+                        // Full-height opening from a deeper pit onto a walkable far ledge.
+                        if ctx.min_z <= far_sample.z + RETAIL_GROUNDED_STEP_UP_M
+                            && fallback_ledge.is_none()
+                        {
+                            fallback_ledge = Some(Vector3::new(
+                                px,
+                                py,
+                                far_sample.z + PORTAL_FLOOR_CENTER_LIFT,
+                            ));
+                        }
+                    } else {
+                        let crossing_z = near_sample.z.max(far_sample.z);
+                        let is_default_center = (px - ctx.portal.center.x).abs() <= 1e-3
+                            && (py - ctx.portal.center.y).abs() <= 1e-3
+                            && (crossing_z - ctx.min_z).abs() <= RETAIL_GROUNDED_STEP_UP_M;
+                        let override_point = (!is_default_center).then_some(Vector3::new(
+                            px,
+                            py,
+                            crossing_z + PORTAL_FLOOR_CENTER_LIFT,
+                        ));
+                        return (PortalTraversalKind::Walk, None, override_point);
+                    }
+                }
+                (None, Some(far_sample))
+                    if ctx.min_z <= far_sample.z + RETAIL_GROUNDED_STEP_UP_M
+                        && fallback_ledge.is_none() =>
+                {
+                    fallback_ledge = Some(Vector3::new(
+                        px,
+                        py,
+                        far_sample.z + PORTAL_FLOOR_CENTER_LIFT,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Some((drop, point)) = fallback_drop {
+        let is_default_center = (point.x - ctx.portal.center.x).abs() <= 1e-3
+            && (point.y - ctx.portal.center.y).abs() <= 1e-3
+            && (point.z - PORTAL_FLOOR_CENTER_LIFT - ctx.min_z).abs()
+                <= RETAIL_GROUNDED_STEP_UP_M;
+        let override_point = (!is_default_center).then_some(point);
+        return (PortalTraversalKind::Drop, Some(drop), override_point);
+    }
+    if let Some(ledge_point) = fallback_ledge {
+        return (PortalTraversalKind::Ledge, None, Some(ledge_point));
+    }
+    if !saw_any_probe {
+        return sill_fallback();
+    }
+    (PortalTraversalKind::None, None, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_cell_topology_distinguishes_walkable_doorways_from_windows_ceilings_and_transoms() {
+        let room_a = Guid(0x02EF_0393);
+        let room_b = Guid(0x02EF_0394);
+        let window_room = Guid(0x02EF_0395);
+        let ceiling_room = Guid(0x02EF_03C0);
+        let transom_room = Guid(0x02EF_03A5);
+
+        let quad = |x0: f32, x1: f32, z0: f32, z1: f32| {
+            vec![
+                Vector3::new(x0, 10.0, z0),
+                Vector3::new(x1, 10.0, z0),
+                Vector3::new(x1, 10.0, z1),
+                Vector3::new(x0, 10.0, z1),
+            ]
+        };
+
+        let raw = vec![
+            CellTopology {
+                cell_id: room_a,
+                origin: Vector3::new(0.0, 0.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![room_b, window_room, ceiling_room, transom_room],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(room_b),
+                        is_outdoor: false,
+                        center: Vector3::new(1.2, 10.0, 13.5),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: quad(0.0, 2.4, 12.0, 15.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(window_room),
+                        is_outdoor: false,
+                        center: Vector3::new(5.0, 10.0, 14.0),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: quad(4.1, 5.9, 13.0, 15.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(ceiling_room),
+                        is_outdoor: false,
+                        center: Vector3::new(0.0, 0.0, 18.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: vec![
+                            Vector3::new(-2.0, -2.0, 18.0),
+                            Vector3::new(2.0, -2.0, 18.0),
+                            Vector3::new(2.0, 2.0, 18.0),
+                            Vector3::new(-2.0, 2.0, 18.0),
+                        ],
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(transom_room),
+                        is_outdoor: false,
+                        center: Vector3::new(1.2, 10.0, 17.8),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: quad(0.0, 2.4, 17.6, 18.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(1.2, 0.0, 13.5),
+                        outward_normal: Vector3::new(0.0, -0.98, 0.2),
+                        vertices: quad(0.0, 2.4, 12.0, 15.0),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: room_b,
+                origin: Vector3::new(0.0, 20.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![room_a],
+                portals: vec![],
+            },
+            CellTopology {
+                cell_id: window_room,
+                origin: Vector3::new(5.0, 20.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![room_a],
+                portals: vec![],
+            },
+        ];
+
+        let projected = classify_cell_topology(raw, None);
+        let portals = &projected[0].portals;
+        assert!(portals[0].walkable);
+        assert_eq!(portals[0].traversal, PortalTraversalKind::Walk);
+        assert_eq!(portals[0].drop_height, None);
+        assert!((portals[0].floor_center.z - (12.0 + PORTAL_FLOOR_CENTER_LIFT)).abs() < 1e-4);
+        assert!((portals[0].height - 3.0).abs() < 1e-4);
+        assert!((portals[0].width - 2.4).abs() < 1e-4);
+
+        assert!(!portals[1].walkable);
+        assert_eq!(portals[1].traversal, PortalTraversalKind::None);
+        assert!(!portals[2].walkable);
+        assert_eq!(portals[2].traversal, PortalTraversalKind::None);
+        assert!(!portals[3].walkable);
+        assert_eq!(portals[3].traversal, PortalTraversalKind::None);
+        assert!(portals[4].walkable);
+        assert_eq!(portals[4].traversal, PortalTraversalKind::Walk);
+        assert!(portals[4].other_cell_id.is_none());
+
+        assert!(projected[0].portals[0].inward_normal.is_none());
+        let outdoor_inward = projected[0].portals[4]
+            .inward_normal
+            .expect("outdoor portal should expose unit XY inward_normal");
+        assert!(
+            (outdoor_inward.x - 0.0).abs() < 1e-4
+                && (outdoor_inward.y - 1.0).abs() < 1e-4
+                && outdoor_inward.z == 0.0,
+            "expected unit +Y inward_normal, got {outdoor_inward:?}"
+        );
+
+        let floor_drop_room = Guid(0x02ef_0117);
+        let projected_drop = classify_cell_topology(
+            vec![
+                CellTopology {
+                    cell_id: room_a,
+                    origin: Vector3::new(110.0, -80.0, -18.0),
+                    seen_outside: false,
+                    visible_cells: vec![floor_drop_room],
+                    portals: vec![CellPortalTopology {
+                        other_cell_id: Some(floor_drop_room),
+                        is_outdoor: false,
+                        center: Vector3::new(110.0, -80.0, -18.0),
+                        outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                        vertices: vec![
+                            Vector3::new(115.0, -85.0, -18.0),
+                            Vector3::new(115.0, -75.0, -18.0),
+                            Vector3::new(105.0, -75.0, -18.0),
+                            Vector3::new(105.0, -85.0, -18.0),
+                        ],
+                    }],
+                },
+                CellTopology {
+                    cell_id: floor_drop_room,
+                    origin: Vector3::new(110.0, -80.0, -24.0),
+                    seen_outside: false,
+                    visible_cells: vec![room_a],
+                    portals: vec![CellPortalTopology {
+                        other_cell_id: Some(room_a),
+                        is_outdoor: false,
+                        center: Vector3::new(110.0, -80.0, -18.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: vec![
+                            Vector3::new(115.0, -85.0, -18.0),
+                            Vector3::new(115.0, -75.0, -18.0),
+                            Vector3::new(105.0, -75.0, -18.0),
+                            Vector3::new(105.0, -85.0, -18.0),
+                        ],
+                    }],
+                },
+            ],
+            None,
+        );
+        assert!(!projected_drop[0].portals[0].walkable);
+        assert_eq!(projected_drop[0].portals[0].traversal, PortalTraversalKind::Drop);
+        assert!((projected_drop[0].portals[0].drop_height.unwrap_or(0.0) - 6.0).abs() < 1e-4);
+        assert!(!projected_drop[1].portals[0].walkable);
+        assert_eq!(projected_drop[1].portals[0].traversal, PortalTraversalKind::None);
+    }
+
+    #[test]
+    fn classify_cell_topology_classifies_vertical_pit_drops_and_ramps_using_floor_probes() {
+        let south_ledge = Guid(0x02ef_0128);
+        let air_pit = Guid(0x02ef_0127);
+        let ramp_cell = Guid(0x02ef_0121);
+        let lower_hall = Guid(0x02ef_0115);
+
+        let pit_portal_verts = vec![
+            Vector3::new(105.0, -85.0, -18.0),
+            Vector3::new(115.0, -85.0, -18.0),
+            Vector3::new(115.0, -85.0, -12.0),
+            Vector3::new(105.0, -85.0, -12.0),
+        ];
+        let ramp_portal_verts = vec![
+            Vector3::new(98.0, -95.0, -24.0),
+            Vector3::new(102.0, -95.0, -24.0),
+            Vector3::new(102.0, -95.0, -21.0),
+            Vector3::new(98.0, -95.0, -21.0),
+        ];
+
+        let raw = vec![
+            CellTopology {
+                cell_id: south_ledge,
+                origin: Vector3::new(110.0, -90.0, -18.0),
+                seen_outside: false,
+                visible_cells: vec![air_pit],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(air_pit),
+                    is_outdoor: false,
+                    center: Vector3::new(110.0, -85.0, -15.0),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: pit_portal_verts.clone(),
+                }],
+            },
+            CellTopology {
+                cell_id: air_pit,
+                origin: Vector3::new(110.0, -80.0, -18.0),
+                seen_outside: false,
+                visible_cells: vec![south_ledge],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(south_ledge),
+                    is_outdoor: false,
+                    center: Vector3::new(110.0, -85.0, -15.0),
+                    outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                    vertices: pit_portal_verts,
+                }],
+            },
+            CellTopology {
+                cell_id: ramp_cell,
+                origin: Vector3::new(100.0, -100.0, -18.0),
+                seen_outside: false,
+                visible_cells: vec![lower_hall],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(lower_hall),
+                    is_outdoor: false,
+                    center: Vector3::new(100.0, -95.0, -22.5),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: ramp_portal_verts,
+                }],
+            },
+            CellTopology {
+                cell_id: lower_hall,
+                origin: Vector3::new(100.0, -90.0, -24.0),
+                seen_outside: false,
+                visible_cells: vec![ramp_cell],
+                portals: vec![],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, _x, y, _start_z| {
+            let z = if cell_id == south_ledge || (y < -85.0 && y > -94.0) {
+                -18.0
+            } else if cell_id == air_pit {
+                -24.0
+            } else if cell_id == ramp_cell {
+                -23.75
+            } else {
+                -24.0
+            };
+            Some(FloorProbeSample {
+                z,
+                normal_z: 1.0,
+                cell_id: Some(cell_id),
+            })
+        });
+
+        let ledge_to_pit = &projected[0].portals[0];
+        assert!(!ledge_to_pit.walkable);
+        assert_eq!(ledge_to_pit.traversal, PortalTraversalKind::Drop);
+        assert!((ledge_to_pit.drop_height.unwrap_or(0.0) - 6.0).abs() < 1e-4);
+
+        let pit_to_ledge = &projected[1].portals[0];
+        assert!(!pit_to_ledge.walkable);
+        assert_eq!(pit_to_ledge.traversal, PortalTraversalKind::Ledge);
+        assert_eq!(pit_to_ledge.drop_height, None);
+
+        let ramp_to_hall = &projected[2].portals[0];
+        assert!(ramp_to_hall.walkable);
+        assert_eq!(ramp_to_hall.traversal, PortalTraversalKind::Walk);
+        assert_eq!(ramp_to_hall.drop_height, None);
+    }
+
+    #[test]
+    fn classify_cell_topology_classifies_shared_origin_ascending_staircase_portals_as_walkable() {
+        let bottom = Guid(0xc721_0100);
+        let mid_low = Guid(0xc721_0102);
+        let mid_high = Guid(0xc721_0101);
+        let top = Guid(0xc721_0103);
+        let shared_origin = Vector3::new(12.0, 36.0, 216.0);
+
+        let vertical_stair_verts = vec![
+            Vector3::new(8.9, 31.5, 210.8),
+            Vector3::new(10.9, 31.5, 210.8),
+            Vector3::new(10.9, 31.5, 215.2),
+            Vector3::new(8.9, 31.5, 215.2),
+        ];
+        let angled_stair_verts = vec![
+            Vector3::new(9.0, 35.0, 215.2),
+            Vector3::new(14.5, 35.0, 215.2),
+            Vector3::new(14.5, 35.0, 215.8),
+            Vector3::new(9.0, 35.0, 215.8),
+        ];
+        let horizontal_stair_verts = vec![
+            Vector3::new(9.0, 35.0, 216.0),
+            Vector3::new(14.5, 35.0, 216.0),
+            Vector3::new(14.5, 36.0, 216.0),
+            Vector3::new(9.0, 36.0, 216.0),
+        ];
+
+        let raw = vec![
+            CellTopology {
+                cell_id: bottom,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![mid_low],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(mid_low),
+                    is_outdoor: false,
+                    center: Vector3::new(9.9, 31.5, 213.0),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: vertical_stair_verts.clone(),
+                }],
+            },
+            CellTopology {
+                cell_id: mid_low,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![bottom, mid_high],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(bottom),
+                        is_outdoor: false,
+                        center: Vector3::new(9.9, 31.5, 213.0),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: vertical_stair_verts,
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(mid_high),
+                        is_outdoor: false,
+                        center: Vector3::new(11.65, 35.06, 215.5),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: angled_stair_verts.clone(),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: mid_high,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![mid_low, top],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(mid_low),
+                        is_outdoor: false,
+                        center: Vector3::new(11.65, 35.06, 215.5),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: angled_stair_verts,
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(top),
+                        is_outdoor: false,
+                        center: Vector3::new(11.65, 35.5, 216.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: horizontal_stair_verts.clone(),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: top,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![mid_high],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(mid_high),
+                    is_outdoor: false,
+                    center: Vector3::new(11.65, 35.5, 216.0),
+                    outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                    vertices: horizontal_stair_verts,
+                }],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, _x, y, _start_z| {
+            let z = if y < 31.3 {
+                210.43
+            } else if y < 31.7 {
+                210.92
+            } else if y < 33.0 {
+                211.40
+            } else {
+                214.15
+            };
+            Some(FloorProbeSample {
+                z,
+                normal_z: 0.781,
+                cell_id: Some(cell_id),
+            })
+        });
+
+        assert_eq!(projected[0].portals[0].traversal, PortalTraversalKind::Walk);
+        assert!(projected[0].portals[0].walkable);
+        assert_eq!(projected[1].portals[0].traversal, PortalTraversalKind::Walk);
+        assert_eq!(projected[1].portals[1].traversal, PortalTraversalKind::Walk);
+        assert!(
+            (projected[1].portals[1].floor_center.z - (214.15 + PORTAL_FLOOR_CENTER_LIFT)).abs()
+                < 1e-3
+        );
+        assert_eq!(projected[2].portals[0].traversal, PortalTraversalKind::Walk);
+        assert_eq!(projected[2].portals[1].traversal, PortalTraversalKind::Walk);
+        assert_eq!(projected[3].portals[0].traversal, PortalTraversalKind::Walk);
+    }
+
+    #[test]
+    fn classify_cell_topology_detects_edge_hugging_staircase_on_horizontal_pit_portal() {
+        let lower_pit = Guid(0x019a_0111);
+        let upper_ring = Guid(0x019a_0129);
+        let aperture = vec![
+            Vector3::new(155.0, -95.0, -78.0),
+            Vector3::new(165.0, -95.0, -78.0),
+            Vector3::new(165.0, -85.0, -78.0),
+            Vector3::new(155.0, -85.0, -78.0),
+        ];
+        let raw = vec![
+            CellTopology {
+                cell_id: lower_pit,
+                origin: Vector3::new(160.0, -90.0, -84.0),
+                seen_outside: false,
+                visible_cells: vec![upper_ring],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(upper_ring),
+                    is_outdoor: false,
+                    center: Vector3::new(160.0, -90.0, -78.0),
+                    outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                    vertices: aperture.clone(),
+                }],
+            },
+            CellTopology {
+                cell_id: upper_ring,
+                origin: Vector3::new(160.0, -90.0, -78.0),
+                seen_outside: false,
+                visible_cells: vec![lower_pit],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(lower_pit),
+                    is_outdoor: false,
+                    center: Vector3::new(160.0, -90.0, -78.0),
+                    outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                    vertices: aperture,
+                }],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, x, y, _start_z| {
+            if x >= 163.5 && (-94.5..=-87.5).contains(&y) {
+                let t = ((-87.5 - y) / 7.0).clamp(0.0, 1.0);
+                Some(FloorProbeSample {
+                    z: -84.0 + 5.0 * t,
+                    normal_z: 0.80,
+                    cell_id: Some(cell_id),
+                })
+            } else {
+                Some(FloorProbeSample {
+                    z: -84.0,
+                    normal_z: 1.0,
+                    cell_id: Some(lower_pit),
+                })
+            }
+        });
+
+        let up_portal = &projected[0].portals[0];
+        assert!(up_portal.walkable);
+        assert_eq!(up_portal.traversal, PortalTraversalKind::Walk);
+        assert!(up_portal.floor_center.x > 163.5);
+        assert!(up_portal.floor_center.z > -80.5);
+
+        let down_portal = &projected[1].portals[0];
+        assert!(down_portal.walkable);
+        assert_eq!(down_portal.traversal, PortalTraversalKind::Walk);
+        assert!(down_portal.floor_center.x > 163.5);
+    }
+
+    #[test]
+    fn classify_cell_topology_detects_bridge_over_pit_and_ramp_plus_hole_lip() {
+        let hall = Guid(0x0116_02d1);
+        let bridge_pit = Guid(0x0116_02dd);
+        let bridge_portal = vec![
+            Vector3::new(17.0, 0.0, -42.0),
+            Vector3::new(23.0, 0.0, -42.0),
+            Vector3::new(23.0, 0.0, -36.0),
+            Vector3::new(17.0, 0.0, -36.0),
+        ];
+        let lower_ramp = Guid(0x0116_0326);
+        let upper_floor = Guid(0x0116_0327);
+        let hole_aperture = vec![
+            Vector3::new(15.0, -112.0, -23.9),
+            Vector3::new(21.0, -112.0, -23.9),
+            Vector3::new(21.0, -106.0, -23.9),
+            Vector3::new(15.0, -106.0, -23.9),
+        ];
+
+        let raw = vec![
+            CellTopology {
+                cell_id: hall,
+                origin: Vector3::new(20.0, -5.0, -36.0),
+                seen_outside: false,
+                visible_cells: vec![bridge_pit],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(bridge_pit),
+                    is_outdoor: false,
+                    center: Vector3::new(20.0, 0.0, -39.0),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: bridge_portal,
+                }],
+            },
+            CellTopology {
+                cell_id: bridge_pit,
+                origin: Vector3::new(20.0, 5.0, -42.0),
+                seen_outside: false,
+                visible_cells: vec![hall],
+                portals: Vec::new(),
+            },
+            CellTopology {
+                cell_id: lower_ramp,
+                origin: Vector3::new(18.0, -109.0, -28.0),
+                seen_outside: false,
+                visible_cells: vec![upper_floor],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(upper_floor),
+                    is_outdoor: false,
+                    center: Vector3::new(18.0, -109.0, -23.9),
+                    outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                    vertices: hole_aperture,
+                }],
+            },
+            CellTopology {
+                cell_id: upper_floor,
+                origin: Vector3::new(18.0, -109.0, -23.9),
+                seen_outside: false,
+                visible_cells: vec![lower_ramp],
+                portals: Vec::new(),
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, x, _y, start_z| {
+            if cell_id == hall || cell_id == bridge_pit {
+                let z = if cell_id == hall || (x >= 21.0 && start_z >= -36.0) {
+                    -36.0
+                } else {
+                    -42.0
+                };
+                Some(FloorProbeSample {
+                    z,
+                    normal_z: 1.0,
+                    cell_id: Some(cell_id),
+                })
+            } else {
+                let z = if x <= 16.5 { -23.85 } else { -25.5 };
+                Some(FloorProbeSample {
+                    z,
+                    normal_z: 0.78,
+                    cell_id: Some(cell_id),
+                })
+            }
+        });
+
+        let to_bridge = &projected[0].portals[0];
+        assert!(to_bridge.walkable);
+        assert_eq!(to_bridge.traversal, PortalTraversalKind::Walk);
+        assert!(to_bridge.floor_center.x >= 21.0 && (to_bridge.floor_center.z - (-35.85)).abs() < 0.05);
+
+        let ramp_lip = &projected[2].portals[0];
+        assert!(ramp_lip.walkable);
+        assert_eq!(ramp_lip.traversal, PortalTraversalKind::Walk);
+        assert!(ramp_lip.floor_center.x <= 16.5 && (ramp_lip.floor_center.z - (-23.7)).abs() < 0.05);
+    }
+
+    #[test]
+    fn classify_cell_topology_rejects_horizontal_bridge_deck_covering_pit_below() {
+        let bridge_cell = Guid(0x0116_0107);
+        let pit_cell = Guid(0x0116_00a7);
+        let open_ledge_cell = Guid(0x0116_0108);
+        let horizontal_aperture = vec![
+            Vector3::new(66.0, -14.0, -60.0),
+            Vector3::new(74.0, -14.0, -60.0),
+            Vector3::new(74.0, -6.0, -60.0),
+            Vector3::new(66.0, -6.0, -60.0),
+        ];
+
+        let raw = vec![
+            CellTopology {
+                cell_id: bridge_cell,
+                origin: Vector3::new(70.0, -10.0, -60.0),
+                seen_outside: false,
+                visible_cells: vec![pit_cell],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(pit_cell),
+                    is_outdoor: false,
+                    center: Vector3::new(70.0, -10.0, -60.0),
+                    outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                    vertices: horizontal_aperture.clone(),
+                }],
+            },
+            CellTopology {
+                cell_id: open_ledge_cell,
+                origin: Vector3::new(70.0, -10.0, -60.0),
+                seen_outside: false,
+                visible_cells: vec![pit_cell],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(pit_cell),
+                    is_outdoor: false,
+                    center: Vector3::new(70.0, -10.0, -60.0),
+                    outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                    vertices: horizontal_aperture,
+                }],
+            },
+            CellTopology {
+                cell_id: pit_cell,
+                origin: Vector3::new(70.0, -10.0, -66.0),
+                seen_outside: false,
+                visible_cells: vec![bridge_cell, open_ledge_cell],
+                portals: Vec::new(),
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, _x, _y, start_z| {
+            if cell_id == bridge_cell && start_z >= -60.0 {
+                Some(FloorProbeSample {
+                    z: -60.0,
+                    normal_z: 1.0,
+                    cell_id: Some(bridge_cell),
+                })
+            } else {
+                Some(FloorProbeSample {
+                    z: -66.0,
+                    normal_z: 1.0,
+                    cell_id: Some(pit_cell),
+                })
+            }
+        });
+
+        let sealed_bridge = &projected[0].portals[0];
+        assert!(!sealed_bridge.walkable);
+        assert_eq!(sealed_bridge.traversal, PortalTraversalKind::None);
+
+        let open_drop = &projected[1].portals[0];
+        assert!(!open_drop.walkable);
+        assert_eq!(open_drop.traversal, PortalTraversalKind::Drop);
+        assert!(open_drop.drop_height.is_some_and(|drop| (drop - 6.0).abs() < 0.05));
+    }
+
+    #[test]
+    fn classify_cell_topology_classifies_thin_shared_origin_vestibule_as_bidirectional_walk() {
+        let vestibule = Guid(0x0116_01E1);
+        let north_room = Guid(0x0116_01E2);
+        let south_room = Guid(0x0116_01E3);
+        let shared_origin = Vector3::new(70.0, -50.0, -66.0);
+
+        let arch_at_y = |y: f32| {
+            vec![
+                Vector3::new(67.8, y, -66.0),
+                Vector3::new(68.0, y, -63.0),
+                Vector3::new(70.0, y, -62.0),
+                Vector3::new(72.0, y, -63.0),
+                Vector3::new(72.2, y, -66.0),
+            ]
+        };
+        let north_verts = arch_at_y(-49.8);
+        let south_verts = arch_at_y(-50.2);
+
+        let raw = vec![
+            CellTopology {
+                cell_id: vestibule,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![north_room, south_room],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(north_room),
+                        is_outdoor: false,
+                        center: Vector3::new(70.0, -49.8, -64.0),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: north_verts.clone(),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(south_room),
+                        is_outdoor: false,
+                        center: Vector3::new(70.0, -50.2, -64.0),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: south_verts.clone(),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: north_room,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![vestibule],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(vestibule),
+                    is_outdoor: false,
+                    center: Vector3::new(70.0, -49.8, -64.0),
+                    outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                    vertices: north_verts,
+                }],
+            },
+            CellTopology {
+                cell_id: south_room,
+                origin: shared_origin,
+                seen_outside: false,
+                visible_cells: vec![vestibule],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(vestibule),
+                    is_outdoor: false,
+                    center: Vector3::new(70.0, -50.2, -64.0),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: south_verts,
+                }],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, _x, y, _start_z| {
+            let in_cell = if cell_id == vestibule {
+                y > -50.19 && y < -49.81
+            } else if cell_id == north_room {
+                y > -49.81
+            } else {
+                y < -50.19
+            };
+            in_cell.then_some(FloorProbeSample {
+                z: -66.0,
+                normal_z: 1.0,
+                cell_id: Some(cell_id),
+            })
+        });
+
+        for cell in &projected {
+            for portal in &cell.portals {
+                assert!(portal.walkable && portal.traversal == PortalTraversalKind::Walk);
+            }
+        }
+    }
+
+    #[test]
+    fn classify_cell_topology_rejects_upper_air_ceiling_cell_fallthrough() {
+        let stairs = Guid(0x01f5_0125);
+        let upper_air = Guid(0x01f5_019a);
+        let arch = Guid(0x01f5_0124);
+        let throne = Guid(0x01f5_0101);
+
+        let raw = vec![
+            CellTopology {
+                cell_id: stairs,
+                origin: Vector3::new(180.0, -20.0, -36.0),
+                seen_outside: false,
+                visible_cells: vec![throne, upper_air],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(upper_air),
+                    is_outdoor: false,
+                    center: Vector3::new(180.0, -15.0, -36.0),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: vec![
+                        Vector3::new(175.0, -15.0, -42.0),
+                        Vector3::new(185.0, -15.0, -42.0),
+                        Vector3::new(185.0, -15.0, -30.0),
+                        Vector3::new(175.0, -15.0, -30.0),
+                    ],
+                }],
+            },
+            CellTopology {
+                cell_id: upper_air,
+                origin: Vector3::new(180.0, -10.0, -30.0),
+                seen_outside: false,
+                visible_cells: vec![stairs, arch, throne],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(stairs),
+                        is_outdoor: false,
+                        center: Vector3::new(180.0, -15.0, -33.0),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(175.0, -15.0, -36.0),
+                            Vector3::new(185.0, -15.0, -36.0),
+                            Vector3::new(185.0, -15.0, -30.0),
+                            Vector3::new(175.0, -15.0, -30.0),
+                        ],
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(arch),
+                        is_outdoor: false,
+                        center: Vector3::new(181.2, -5.0, -34.5),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(178.0, -5.0, -36.0),
+                            Vector3::new(184.0, -5.0, -36.0),
+                            Vector3::new(184.0, -5.0, -33.0),
+                            Vector3::new(178.0, -5.0, -33.0),
+                        ],
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: arch,
+                origin: Vector3::new(180.0, 0.0, -36.0),
+                seen_outside: false,
+                visible_cells: vec![upper_air],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(upper_air),
+                    is_outdoor: false,
+                    center: Vector3::new(181.2, -5.0, -34.5),
+                    outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                    vertices: vec![
+                        Vector3::new(178.0, -5.0, -36.0),
+                        Vector3::new(184.0, -5.0, -36.0),
+                        Vector3::new(184.0, -5.0, -33.0),
+                        Vector3::new(178.0, -5.0, -33.0),
+                    ],
+                }],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, _x, _y, _start_z| {
+            if cell_id == stairs {
+                Some(FloorProbeSample {
+                    z: -41.7,
+                    normal_z: 0.85,
+                    cell_id: Some(stairs),
+                })
+            } else if cell_id == upper_air {
+                Some(FloorProbeSample {
+                    z: -42.0,
+                    normal_z: 1.0,
+                    cell_id: Some(throne),
+                })
+            } else if cell_id == arch {
+                Some(FloorProbeSample {
+                    z: -35.5,
+                    normal_z: 0.9,
+                    cell_id: Some(arch),
+                })
+            } else {
+                None
+            }
+        });
+
+        let stairs_to_air = &projected[0].portals[0];
+        assert!(!stairs_to_air.walkable && stairs_to_air.traversal == PortalTraversalKind::None);
+        let air_to_arch = &projected[1].portals[1];
+        assert!(!air_to_arch.walkable);
+    }
+}

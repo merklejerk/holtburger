@@ -213,6 +213,54 @@ pub fn read_landblock_terrain(
         .transpose()
 }
 
+/// Reads a landblock's outdoor terrain collision surface without loading objects, buildings, or
+/// interior cell geometry.
+///
+/// Matches `LandblockAssetAssembler` and `NavigationSceneSource` by returning
+/// `Some(TerrainCollisionSurface::empty())` for `LandblockSceneClass::DungeonOnly` landblocks so
+/// non-resident dungeon blocks never appear as walkable flat ground during outdoor pathing.
+pub fn read_outdoor_terrain_surface(
+    content: &ContentRepository,
+    decode_cache: &ContentDecodeCache,
+    active_region: &ActiveRegionData,
+    raw_landblock_id: u32,
+) -> Result<Option<crate::TerrainCollisionSurface>> {
+    let Some(landblock) = load_landblock(content, decode_cache, raw_landblock_id)? else {
+        return Ok(None);
+    };
+    let landblock_id = landblock.id;
+    let terrain = assemble_terrain(&landblock, &active_region.descriptor)?;
+    if terrain.height_indices.iter().all(|&height| height == 0) {
+        let info = if landblock.has_objects == 0 {
+            None
+        } else {
+            let info_id = landblock_id & 0xffff_fffe;
+            Some(
+                decode_cache
+                    .landblock_info(content, info_id)
+                    .with_context(|| {
+                        format!(
+                            "CellLandblock 0x{landblock_id:08X} promises required LandblockInfo 0x{info_id:08X}"
+                        )
+                    })?,
+            )
+        };
+        let declared_cells = info.as_deref().map_or(0, |info| info.num_cells);
+        let archived_cells = content.archived_env_cells(landblock_id).len() as u32;
+        let building_count = info.as_deref().map_or(0, |info| info.buildings.len());
+        if classify_landblock_scene(
+            landblock_id,
+            &terrain.height_indices,
+            declared_cells.max(archived_cells),
+            building_count,
+        ) == LandblockSceneClass::DungeonOnly
+        {
+            return Ok(Some(crate::TerrainCollisionSurface::empty()));
+        }
+    }
+    crate::TerrainCollisionSurface::from_terrain(&terrain).map(Some)
+}
+
 /// Load and validate the terrain root independently of optional scene products.
 fn load_landblock(
     content: &ContentRepository,
@@ -783,6 +831,29 @@ mod tests {
             .assemble(&repository, &cache, &region, 0x0107_ffff)
             .unwrap_err();
         assert!(format!("{error:#}").contains("promises required LandblockInfo"));
+
+        // `read_outdoor_terrain_surface` filters DungeonOnly to an empty surface while still
+        // skipping `LandblockInfo` on non-flat outdoor blocks.
+        assert!(
+            read_outdoor_terrain_surface(&repository, &cache, &region, 0x0104_ffff)
+                .unwrap()
+                .is_none()
+        );
+        let dungeon_surface =
+            read_outdoor_terrain_surface(&repository, &cache, &region, 0x0105_ffff)
+                .unwrap()
+                .unwrap();
+        assert!(dungeon_surface.cells.is_empty());
+        let outdoor_surface =
+            read_outdoor_terrain_surface(&repository, &cache, &region, 0x0106_ffff)
+                .unwrap()
+                .unwrap();
+        assert!(!outdoor_surface.cells.is_empty());
+        let hilly_without_info =
+            read_outdoor_terrain_surface(&repository, &cache, &region, 0x0107_ffff)
+                .unwrap()
+                .unwrap();
+        assert_eq!(hilly_without_info.cells.len(), outdoor_surface.cells.len());
     }
 
     fn synthetic_region(land_height_table: [f32; 256]) -> RegionDesc {

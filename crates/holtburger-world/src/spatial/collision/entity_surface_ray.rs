@@ -7,7 +7,7 @@ use parry3d::query::Ray;
 use super::static_surface_ray::{SurfaceCandidate, cast_placed_collision_shape, parry_vector};
 use super::{
     CollisionQueryPolicy, CollisionScene, SpatialMembership, StaticSurfaceRayHit,
-    StaticSurfaceRayRequest,
+    StaticSurfaceRayRequest, UncoveredCollisionQuery,
 };
 use crate::spatial::SpatialBodyId;
 use crate::spatial::dynamic_index::{EntityCollisionProof, EntityCollisionSnapshot};
@@ -91,9 +91,28 @@ impl CollisionScene {
         request: StaticSurfaceRayRequest,
         targetable: impl Fn(SpatialBodyId) -> bool,
     ) -> Result<Option<CollisionSurfaceRayHit>> {
+        Ok(self
+            .cast_surface_ray_with_policy(
+                entities,
+                request,
+                CollisionQueryPolicy::RequireCollisionCoverage,
+                targetable,
+            )?
+            .value)
+    }
+
+    /// Returns the nearest installed environment or selectable entity surface under the caller's
+    /// coverage policy, preserving uncovered-owner diagnostics when `AllowUncoveredQuery` is used.
+    pub fn cast_surface_ray_with_policy(
+        &self,
+        entities: &EntityCollisionSnapshot,
+        request: StaticSurfaceRayRequest,
+        policy: CollisionQueryPolicy,
+        targetable: impl Fn(SpatialBodyId) -> bool,
+    ) -> Result<UncoveredCollisionQuery<Option<CollisionSurfaceRayHit>>> {
         let trace = self.traverse_surface_ray(
             request,
-            CollisionQueryPolicy::RequireCollisionCoverage,
+            policy,
             super::PortalTraversalPolicy::Physical,
             |_, _| false,
             |interval, placement| {
@@ -126,7 +145,7 @@ impl CollisionScene {
                 })
             },
         )?;
-        Ok(trace.value.hit.map(|hit| match hit.candidate {
+        let value = trace.value.hit.map(|hit| match hit.candidate {
             RayCandidate::Environment(candidate) => {
                 CollisionSurfaceRayHit::Environment(StaticSurfaceRayHit {
                     point: hit.point,
@@ -147,7 +166,11 @@ impl CollisionScene {
                     proof: candidate.proof,
                 })
             }
-        }))
+        });
+        Ok(UncoveredCollisionQuery {
+            value,
+            unavailable_owner: trace.unavailable_owner,
+        })
     }
 
     /// Entity candidates share the environment ray's exact current domain and distance limit.

@@ -8,18 +8,17 @@ use std::time::Instant;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use strum::VariantNames as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::client_runtime::{CLIENT_COMMAND_NAMES, ClientHostCommand, dispatch_client};
+use crate::client_runtime::{ClientHostCommand, dispatch_client};
 use crate::explorer_entity_delivery::ExplorerFixedTickEnvelope;
 use crate::explorer_entity_runtime::PossessionEventOutcome;
-use crate::explorer_host::{EXPLORER_COMMAND_NAMES, ExplorerHostCommand, dispatch_explorer};
+use crate::explorer_host::{ExplorerHostCommand, dispatch_explorer};
 use crate::host_event_sink::{ClientEventSink, ExplorerEventSink};
 use crate::host_physical_fly_runtime::{PhysicalFlyFailure, PhysicalFlyMotionPath};
 use crate::runtime::{HostMode, HostRuntime};
-use crate::shared_host_content::{
-    SHARED_CONTENT_COMMAND_NAMES, SharedContentCommand, dispatch_shared_content,
-};
+use crate::shared_host_content::{SharedContentCommand, dispatch_shared_content};
 
 /// Current sidecar protocol version.
 pub const PROTOCOL_VERSION: u16 = 4;
@@ -62,17 +61,17 @@ impl<'de> Deserialize<'de> for HostCommand {
             .get("command")
             .and_then(Value::as_str)
             .ok_or_else(|| D::Error::custom("host command is missing its string command field"))?;
-        if SHARED_CONTENT_COMMAND_NAMES.contains(&command) {
+        if SharedContentCommand::VARIANTS.contains(&command) {
             return serde_json::from_value(value)
                 .map(HostCommand::Shared)
                 .map_err(D::Error::custom);
         }
-        if EXPLORER_COMMAND_NAMES.contains(&command) {
+        if ExplorerHostCommand::VARIANTS.contains(&command) {
             return serde_json::from_value(value)
                 .map(HostCommand::Explorer)
                 .map_err(D::Error::custom);
         }
-        if CLIENT_COMMAND_NAMES.contains(&command) {
+        if ClientHostCommand::VARIANTS.contains(&command) {
             return serde_json::from_value(value)
                 .map(HostCommand::Client)
                 .map_err(D::Error::custom);

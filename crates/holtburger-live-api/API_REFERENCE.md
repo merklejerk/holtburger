@@ -8,43 +8,50 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 
 ### Discovering the Exact Schema (Save Tokens)
 
-`GET /v1/openapi.json` is the authoritative OpenAPI 3.1 contract for every route, query parameter, command variant, preview payload, event, and WebSocket frame. Because it is large, inspect one schema at a time instead of loading the entire document into context:
+`GET /v1/openapi.json` is the authoritative OpenAPI 3.1 contract. Inspect individual schemas instead of loading the full document:
 
-- List component schema names: `GET /v1/schemas` (or offline via `api schema`).
-- Fetch a single component schema: `GET /v1/schema/{name}` (case-insensitive fallback, or offline via `api schema <Name>`) for any schema such as `components.schemas.ApiCommand`, `components.schemas.ApiPreviewRequest`, `components.schemas.ApiPreviewResponse`, `components.schemas.ApiQuery`, `components.schemas.ApiEvent`, `components.schemas.EntitySummary`, `components.schemas.CharacterSheetView`, `components.schemas.WsClientFrame`, or `components.schemas.WsServerFrame`.
-- List endpoints: inspect top-level `paths` keys in `GET /v1/openapi.json` and their `summary` / `description`.
+- List schema names: `GET /v1/schemas` (offline: `api schema`).
+- Fetch one schema: `GET /v1/schema/{name}` (case-insensitive, offline: `api schema <Name>`) — e.g. `ApiCommand`, `ApiPreviewRequest`, `ApiPreviewResponse`, `ApiQuery`, `ApiEvent`, `EntitySummary`, `CharacterSheetView`, `WsClientFrame`, `WsServerFrame`.
+- List routes: inspect top-level `paths` keys in `GET /v1/openapi.json`.
 
 ### Interaction Rhythm
 
-- **Lifecycle & discovery**: Both `DiscoveryRecord.lifecycle` (from `api instances --json`) and `GET /v1/info` `ApiInfo.lifecycle` use the identical kebab-case `LifecyclePhase` string (`"in-world"`, `"portal-space"`, `"character-selection"`, etc.). `ApiInfo.lifecycleDetail` carries phase-specific tagged metadata when needed.
-- **Reads (`GET /v1/...`)** are non-mutating snapshots executed on the client runtime loop. `GET /v1/self/sheet`, `GET /v1/self/enchantments`, and `SocialView.contracts` all return fully typed schemas.
-- **Previews (`POST /v1/preview`)** run pure spatial, coordinate, spell, item-use, salvage, or vendor checks without moving or sending packets. Every `ApiPreviewResponse` is discriminated by `"kind"` matching the request kind (`salvage` and `spell-inspection` nest their inner tagged verdict under `"outcome"`).
-- **Commands (`POST /v1/command`)** accept a `wait` policy (`timeoutMs` capped at `30000`):
-  - `until: "accepted"` returns as soon as the command is admitted.
-  - `until: "settled"` waits for async completion on commands that settle (navigation arrival, targeted jump touchdown, spell/use outcome, combat stance, inventory updates including `split` and `auto-merge-container`, appraisal, portal transition, or failure). For long walks exceeding 30s, use `until: "accepted"` and watch `navigation-finished` events.
-- **Targeted jumps**: Use `POST /v1/preview` `jump-to` (with `target`, optional `normal`, optional `power`, and optional `includeTrajectory: true` for collision-simulated `WorldPosition[]` samples) to check reachability, predicted first-impact touchdown (`landedPosition`; note the character may coast slightly further on landing under ground friction), `apexZ` ceiling clearance, and flight time off-tick; execute with `POST /v1/command` `jump-to` (`until: "settled"` settles on `jump-finished` on the `movement` topic; heading is preserved and indoor `landblockId` accepts any resident cell or normalized landblock). When `power` is omitted on `jump-to`, core auto-solves the lowest ceiling-safe arc (including midpoint refinement across parapet lips and overhangs) and returns `accepted: false` with `rejected-unreachable` if no verified landing exists; calling `jump-to` while airborne returns `accepted: false` with `rejected-airborne` without interrupting an in-flight jump. Check `airborne` and `jump` on `GET /v1/self` for current ground/jump state.
-- **Events**: long-poll `GET /v1/events?since=<seq>&waitMs=<ms>` (optionally filtered by `topics`) or connect to `WS /v1/ws` (JSON frames matching `WsClientFrame` / `WsServerFrame`) for live subscriptions, multiplexed requests, and opt-in throttled motion frames.
-- **Co-op control**: Human user input always takes precedence and interrupts active automation steering. If the user pauses automation, commands return `automation_paused` until resumed.
+- **Lifecycle & discovery**: `DiscoveryRecord.lifecycle` (`api instances --json`) and `GET /v1/info` `lifecycle` share kebab-case `LifecyclePhase` strings (`"in-world"`, `"portal-space"`, `"character-selection"`, etc.).
+- **Reads (`GET /v1/...`)** and **Previews (`POST /v1/preview`)** are pure read-only snapshots/checks; every preview response is tagged by `"kind"`.
+- **Commands (`POST /v1/command`)** take `wait`: `until: "accepted"` returns on admission; `until: "settled"` waits for async completion (`timeoutMs` capped at `30000`). For &gt;30s walks, use `"accepted"` and watch `navigation-finished`. For `recall` (~16–19s retail channel), omit `timeoutMs` (defaults to `25000` ms; never pass `15000` ms).
+- **Events**: long-poll `GET /v1/events?since=<seq>&waitMs=<ms>` (optional `topics`) or connect to `WS /v1/ws` for live subscriptions, multiplexed requests, and opt-in throttled motion frames.
+- **Co-op control**: Human input always interrupts automation steering. When paused, automation commands return `automation_paused` (local `h3d.hud` and `/api say` remain active).
 
-### Asheron's Call & Client Mental Model
+### Asheron's Call Mental Model & Gotchas
 
-- **Coordinates & spaces**: Dereth is partitioned into landblocks (`landblockId`) and cells. Outdoor areas use N/S/E/W map coordinates (`outdoorCoords` on `GET /v1/self`; convert N/S/E/W ↔ `WorldPosition` via `POST /v1/preview` `outdoor-coords`, noting `position.coords.z` is `0.0` on `coords -> position` when `terrainResident: false`), while dungeons and interiors use cell-local `(x, y, z)` positions (`landblockId` = room `cellId` from `GET /v1/world/cells`) where outdoor map coordinates do not apply. Because `landblockId` is an unsigned `u32` (high IDs such as `0xC7210100` have bit 31 set), coerce bitwise masks with `>>> 0` in JavaScript/TypeScript. Do not assume straight-line travel works indoors—rely on `GET /v1/world/cells` portal topology, spatial previews (`raycast`, `sphere-sweep`), and `steer` commands.
-- **Indoor cell topology (`GET /v1/world/cells`)**: EnvCell portal lists include visibility portals such as elevated windows, ceiling holes, and narrow transoms alongside doorways. Filter on `portal.walkable === true` for pathfinding and use `portal.floorCenter` (projected onto the doorway sill `minZ + 0.15`) rather than mid-doorway `portal.center` for steering and 3D overlays. When `portal.isOutdoor === true` (e.g. an outdoor building doorway), `portal.otherCellId` is `null`.
-- **World entities vs. carried/equipped items**: Entity snapshots include placed world objects, carried/contained items (`container` is non-null), and equipped gear (`wielder` is non-null); contained and equipped items both have `distanceToSelf: null` and `bodyPosition: null`. Pass `includeFacts=true` on `GET /v1/entities` (or `filter.includeFacts: true` on WS `entities`) to include derived `facts` (`blocksMovement`, `isOpen`, `isLocked`, `useCapability`) directly on each `EntitySummary` without N+1 `entity-detail` calls. Non-default visual scale is exposed on `EntitySummary.scale` (omitted when `1.0`). For world entities, `position` is the server-authoritative pose while `bodyPosition` is the client's simulated/rendered spatial body pose (`GET /v1/self` exposes local runtime `position` alongside server `authoritativePosition`). Use `GET /v1/inventory` for full carried container/item summaries (names, WCIDs, stack counts, use capabilities) in one call—skipping `container.guid === openWorldContainer` when checking owned items, since `containers` also includes any currently open chest or corpse—`GET /v1/equipment` for equipped gear, or `GET /v1/entities?container=<guid>` for raw entity summaries. JSON `guid` fields are decimal `u32` (shared across nearby clients for world objects; private to your client for carried items).
-- **Crafting, item use & inventory timing**: `POST /v1/preview` `item-use-target` checks client-side targeting bitmasks, ownership, location, and lockpick chance — Asheron's Call crafting recipes are server-authoritative, so `eligible: true` does not confirm a recipe exists. When `use-item` runs with `until: "settled"`, `outcome` returns `completion` (`weenieError` is `null` unless the server sent a protocol refusal), correlated crafting/system `messages`, and exact before/after carried-item diffs (`spawnedItems`, `updatedItems` with `previousStackCount`/`stackCount`, and `removedItems`, after draining any `CreateObject` packets trailing `UseDone`). Similarly, `inventory` `split` returns `createdItem` (full `InventoryItemView` including `container`) and `auto-merge-container` settles on `auto-merge-finished`. Every settled `CommandResponse.outcome` is discriminated by `"kind"`. Note that server-side pickup animations can keep the character briefly busy after `inventory` `pickup` settles on `updated`; if an immediately following `give` or `inventory` action settles with `settledBy: "rejected"` and a `"busy"` error (e.g. `"You're too busy!"`), wait briefly (~400ms) and retry.
-- **Plan spell component stock** with `GET /v1/content/spells?known=true&include=effectiveComponents`. Filter by `search`, `school`, or comma-separated `ids` to fetch a batch. The `effectiveComponents` result accounts for foci, infused-school augmentations, and account personalization. When its `kind` is `ready`, use `ingredients[].wcid` to identify items and `ingredients[].unitsPerCast` to calculate stock for your planned casts. Sum quantities that share a WCID and carry the formula's `character` into the target edit. An ingredient with `wcid: null` has no resolved purchase template. Requery `pending` formulas after character or inventory data arrives. The top-level `components` are authored formula IDs. Spell inspection previews also resolve effective ingredients. To look up components by name or join formula IDs to WCIDs directly, use `GET /v1/content/spell-components?search=scarab`.
-- **Saved component targets** are available via `GET /v1/self/component-targets`. Send `set-component-targets` with the returned `character` and `changes: { "kind": "edit", "quantities": [[itemTemplateId, target]] }` to edit targets or `changes: { "kind": "clear" }` to clear them. A target of zero removes that entry. Positive edits require the catalog. Read and clear are available independently of the open vendor and catalog.
-- **Vendor restocking** uses `POST /v1/preview` with `kind: "vendor"`, the open `vendor` GUID, and `fill: {}` when `content.spell-components` is advertised. Optional `buys` and `sells` supply a starting draft. Fill uses the character's saved targets and accepts an optional `category` and positive pyreal `budget` for added purchases. Review `outcome.quote`, `outcome.fill.shortfalls`, and `outcome.fill.budgetReached`. Submit `outcome.fill.draft` with `kind: "vendor-trade"` to buy. Stock and prices are checked again at submission.
-- **Doors, levers, chests, corpses & portals**: Doors that reject direct use (`facts.useCapability == "unsupported"`) must be opened via a nearby lever, switch, or key (note: puzzle levers/switches often appear under `door`, `item`, `static_object`, or `unknown` categories, and lockpicks appear under `category: "key"`). On doors, `facts.blocksMovement` is immediately authoritative pre-appraisal and `facts.isOpen` mirrors `!facts.blocksMovement` when `PropertyBool::Open` has not arrived yet (`facts.isLocked` remains `null` until appraised). Door switches toggle already-open doors shut: verify live door state at the switch right before activating it, and do not skip walking to a remote timed return switch merely because the door momentarily appears open from floors away. When `use-entity` targets a closed world container (chest or corpse) with `until: "settled"`, `outcome.openedContainer` reports whether the server actually opened it (`InventoryView.openWorldContainer == guid`), and server permission/lock refusals settle with `succeeded: false` and the server's refusal notice in `outcome.error`. Entering a portal transitions lifecycle through `portal-space` until back `in-world` and clears transient local navigation/overlays; portal summoning right after a teleport may hit `"You have been teleported too recently."` and require a ~4–5 s backoff retry.
-- **Appraisal, combat & prompts**: Full item/creature stats are populated after requesting an appraisal. Combat actions require the appropriate combat mode/stance and weapon/spell prerequisites—use `GET /v1/content/spells?known=true` directly for decoded known spell metadata (`isBeneficial`, `castingRoute`). Server prompts (fellowship invites, allegiance, trade, etc.) surface as pending confirmations (`confirmationType` enum) or active session state.
-- **Chat & h3d visual/audio hooks**: Local `ui-print` messages stay in the client and never go to the game server; `chat` commands transmit in-game (common Unicode dashes, curly quotes, and ellipses are automatically normalized to plain ASCII for AC server compatibility; `soul-emote` requires `peace` combat mode and is rejected both in combat stance and while the combat-to-peace sheathing animation is settling, so wait ~1–1.5 s after `set-combat-mode: "peace"` settles before emoting). For fellowship loot sharing, set `ShareFellowshipLoot` via `set-character-option` on the leader before `fellowship` `create` (the server snapshots it at creation time). Users can also message Live API clients locally via `/api say <message>` (or `/bot <message>`), which emits a `user-message` event on the `automation` topic (including while paused) without sending anything to the game server. In `h3d` clients (including recipients of in-game chat), outdoor coordinates (e.g. `42.3N, 15.8E`) render as clickable waypoint links and `[Label](0xHEX)` spans (convert decimal `guid` to 1..=8 case-insensitive hex digits for a non-zero `u32`) render as clickable entity selection tags (plain text in TUI/retail). When `h3d.hud` is advertised in `GET /v1/info` capabilities, the following player-assist primitives are available (and remain active even while automation is paused): transient toasts (`hud-toast`, with optional `cue` in `"info" | "success" | "warn" | "error" | "alert"` to play an attention chime in the same command), TTL 3D markers (`hud-upsert-markers` with `ring`, `polyline`, or `entity` callouts tracking moving GUIDs — use `entity.label` for short static tags up to 48 chars, not per-frame timers), synced outdoor waypoints (`GET /v1/hud/waypoint`, `hud-set-waypoint` accepting outdoor positions or outdoor building EnvCell positions, and `waypoint-changed` events on the `hud` topic), persistent text-only status tracker (`GET /v1/hud/status`, `hud-set-status` accepting optional `title` and basic markdown `content` with bold/italic/underline/strikethrough/bullet/checkbox/numbered lists, or `content: null` to hide, plus `status-changed` events on `hud`), synthesized UI attention chimes (`hud-play-cue`), and HUD-free screenshots (`GET /v1/screenshot`).
+- **Coordinates & unsigned IDs**: Outdoors use N/S/E/W coords (`outdoorCoords` on `/v1/self`; convert via `preview` `outdoor-coords` — note `z == 0.0` when `terrainResident: false`). Indoors use cell-local `(x, y, z)` (`landblockId` = room `cellId`). Because `landblockId` is unsigned `u32` (high IDs set bit 31), coerce bitwise masks with `>>> 0` in JS/TS. `guid` fields are decimal `u32`.
+- **Indoor topology (`GET /v1/world/cells`)**: Filter `portal.walkable === true` for walking and steer to `portal.floorCenter` (never mid-doorway `portal.center`). `traversal === "ledge"` (`walkable: false`) marks jumpable indoor chasms (verify with `preview` `jump-to`); `"none"` marks windows/transoms. Outdoor exits have `isOutdoor === true`, `otherCellId: null`, and horizontal unit `inwardNormal` pointing *into* the EnvCell (step inside via `floorCenter + inwardNormal * 2.0`).
+- **Entities vs. inventory**:
+  - Pass `worldOnly=true` on `GET /v1/entities` (or WS `filter.worldOnly: true`) to drop carried/wielded gear, monster-held attachments, and projectiles *before* `limit` truncation. Pass `includeFacts=true` to avoid N+1 `entity-detail` calls.
+  - `position` is server-authoritative; `bodyPosition` is client-simulated (contained/equipped items have `distanceToSelf: null` and `bodyPosition: null`).
+  - `GET /v1/inventory` returns all carried containers/items plus any currently open chest/corpse — skip `container.guid === openWorldContainer` when checking owned items.
+  - Rare drops have `isRare: true` on `EntitySummary` and `InventoryItemView` pre-appraisal and emit a `system` chat line `"<Killer> has discovered the <Item>!"`.
+- **Crafting, item use & pickup busy window**: `preview` `item-use-target` checks client bitmasks/ownership/lockpick chance only — recipes are server-authoritative, so `eligible: true` does not prove a recipe exists. Settled `use-item`, `inventory` `split`, and `auto-merge-container` return carried-item diffs (`spawnedItems`/`updatedItems`/`removedItems`/`createdItem`). Server pickup animations can keep the character briefly busy after `pickup` settles; if the next `give`/`inventory` returns `settledBy: "rejected"` with a busy error (`"You're too busy!"`), wait ~400 ms and retry.
+- **Spell components & vendor restocking**:
+  - Query `GET /v1/content/spells?known=true&include=effectiveComponents` (add `hasComponents=true` to filter to castable stock; requery `pending` formulas after inventory arrives). `POST /v1/preview` `spell-inspection` reports `readiness.hasComponents` and `missingComponents`.
+  - Saved targets live at `GET /v1/self/component-targets` and update via `set-component-targets` (target `0` removes an entry).
+  - Open a vendor with `use-entity` / `use-item` (`until: "settled"` drains `VendorUpdated` so `GET /v1/vendor` is ready), preview restock with `preview` `vendor` + `fill: {}`, inspect `shortfalls`/`budgetReached`, and submit `outcome.fill.draft` via `vendor-trade`.
+- **Doors, levers, chests, corpses & portals**:
+  - Doors with `facts.useCapability == "unsupported"` require a lever/switch/key (levers may classify as `door`, `item`, `static_object`, or `unknown`; lockpicks are `key`).
+  - On doors, `facts.blocksMovement` and `facts.isOpen` (`!blocksMovement`) are authoritative pre-appraisal; `facts.isLocked` stays `null` until appraised or a failed open is observed (`facts.lockDifficulty` exposes `ResistLockpick`). Switches toggle open doors shut — verify live state right before pulling.
+  - Settled `use-entity` on a closed chest/corpse reports `outcome.openedContainer` (`false` + server refusal in `outcome.error` if locked/denied).
+  - Out-of-range `use-entity` runs server approach without obstacle avoidance — `steer` close first around obstacles/cliffs. Portal summoning right after teleporting may hit `"You have been teleported too recently."` (~4–5 s backoff).
+- **Chat, emotes, fellowship & `h3d.hud`**:
+  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
+  - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
+  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), TTL 3D `hud-upsert-markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
 
-### Practical Bot & Automation Notes
+### Navigation, Jumps & Combat
 
-- **Indoor navigation**: Prefer `portal.traversal == "walk"` over one-way `"drop"` portals in cell-graph routing, overlay closed doors (`category=door&includeFacts=true`) as blocked graph edges, and exit caves/buildings via `portal.isOutdoor === true` portals before running outdoor travel. When collapsing straight corridor spans or routing around mid-room pillars/altars, batch-verify waist-height clearance via `POST /v1/preview` `raycast` (`includeDynamicDoors: true`). On physical (`h3d`) clients, drops `>= 1.2 m` trigger edge protection and require `jump-to` rather than `steer`; on `holtburger-cli` (no edge protection), `steer` steps directly down. When racing timed doors, push past corridor mobs normally and only stop to clear a hostile if `steer` actually returns `stuck` or `timed-out` with a hostile blocking the path vector.
-- **Outdoor terrain & edge protection**: Physical clients enforce grounded edge protection on slopes steeper than ~48° (`normal.z < 0.664`), so steering straight across steep ridges causes slow sideways edge-sliding. Use batched downward `POST /v1/preview` `raycast` calls (up to `64` rays per batch) to detect steep faces (`normal.z < 0.72` safety margin or abrupt elevation steps scaled to sample spacing), keep path clearance away from cliff-adjacent cells, allow re-planning on snags, and verify intermediate midpoints on radial flank probes so detours never select flat ground across a cliff rim.
-- **Combat, LoS, & preemption**: Plan how survival actions (especially emergency self-healing) preempt long-running movement or interaction commands. Because `self.navigation.settled` briefly flips to `true` between consecutive waypoints, avoid triggering stationary corridor combat during those inter-hop gaps when racing a timed door. For casters, batch-check chest-height LoS with `raycast` and track `combat-feedback` events to cool down silently obstructed targets and adapt spell elements to creature resistances; restrict mobile casts while running to forward targets so casting does not turn the runner around.
-- **Multi-bot coordination & irreversible steps**: In multi-bot parties, prefer the bot closest to a door/entity for live state instead of trusting a distant view, keep melee teammates within spell-support range (~24 m) of healers during outdoor travel, and avoid pausing a distant healer's travel for a hurt ally out of range. Let door-watching teammates advance asynchronously after a remote timed switch is pulled so the switch runner can immediately race the same timer, hold boss aggro until the party regroups forward at the boss room, verify required corpse loot in carried inventory (excluding `openWorldContainer`) before one-way portals, and reconcile portal entry idempotently per straggler.
+- **Targeted jumps**: Preview with `preview` `jump-to` (`landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`.
+- **Indoor pathing**: Call `preview` `indoor-path` and pass `waypoints` to `steer` `follow-path`. With `includeDynamicDoors: true` (default), it routes around PVS-visible solid closed doors; if every route is blocked, it returns `reachable: false`, `blockedByDoor`, and an approach prefix stopping ~1.5 m short of the door. When `maxDropHeight > 1.5` uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down.
+- **Outdoor pathing**: Call `preview` `outdoor-path` (works up to 8.2 km via `content.macro-terrain`) and pass `waypoints` to `steer` `follow-path`. When `reachedGoal: false`, follow the frontier carrot and re-query with the same `to` as landblocks stream in. Use `avoidPositions` to skirt hostiles/hazards and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`).
+- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS; restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
 
 ## Endpoints
 
@@ -61,6 +68,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 | `GET` | `/v1/entities/{guid}` | Get detailed entity state |
 | `GET` | `/v1/equipment` | Get equipped items |
 | `GET` | `/v1/events` | Poll or long-poll semantic events |
+| `GET` | `/v1/hud/bars` | Get configured action bars and spell bar (h3d only) |
 | `GET` | `/v1/hud/status` | Get active persistent API status HUD panel (h3d only) |
 | `GET` | `/v1/hud/waypoint` | Get active outdoor navigation waypoint (h3d only) |
 | `GET` | `/v1/info` | Get client capabilities and session metadata |
@@ -126,6 +134,7 @@ List static skill definitions
 
 | Parameter | In | Type | Required | Description |
 | --------- | -- | ---- | -------- | ----------- |
+| `hasComponents` | `query` | `boolean` | No | Restrict results to spells for which the character currently carries all effective components. |
 | `ids` | `query` | `string` \| `null` | No | Comma-separated decimal spell IDs. |
 | `include` | `query` | [`SpellInclude`](#spellinclude) \| `null` | No | Include the active character's effective ingredients. |
 | `known` | `query` | `boolean` | No | When `true`, returns only spells known by the local character. |
@@ -158,6 +167,7 @@ List static skill definitions
 | `maxDistance` | `query` | `number` (float) \| `null` | No | Maximum distance in meters from the local player. |
 | `name` | `query` | `string` \| `null` | No | Case-insensitive substring match against the entity name. |
 | `wcid` | `query` | `integer` (uint32) \| `null` | No | Exact Weenie Class ID (WCID) filter. |
+| `worldOnly` | `query` | `boolean` | No | When `true`, restricts results to independent world-placed non-projectile entities (`container == null && wielder == null`, excluding carried/wielded gear, parent-attached child objects such as monster-held weapons, and in-flight spell/missile projectiles) before applying `limit`. |
 
 **Responses:** `200` → [`EntitySummary`](#entitysummary)[]
 
@@ -190,6 +200,12 @@ List static skill definitions
 | `waitMs` | `query` | `integer` (uint32) | No | Long-poll duration in milliseconds when no matching events are available yet (max `30000`). |
 
 **Responses:** `200` → [`EventsPage`](#eventspage)
+
+### `GET /v1/hud/bars`
+
+**Get configured action bars and spell bar (h3d only).** Returns a read-only snapshot of the active character's configured h3d action bars (item shortcuts, named equipment loadouts, chat macros) and spell bar tabs.
+
+**Responses:** `200` → [`HudBarsView`](#hudbarsview)
 
 ### `GET /v1/hud/status`
 
@@ -490,7 +506,7 @@ Changes resting posture (`standing`, `crouching`, `sitting`, `lying`).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `posture` | [`RestPostureSpec`](#restposturespec) | Yes | — |
+| `posture` | [`RestPosture`](#restposture) | Yes | — |
 
 ### `cancel-rest-posture`
 
@@ -500,7 +516,14 @@ No additional fields beyond `kind: "cancel-rest-posture"`.
 
 ### `recall`
 
-Initiates a recall spell to the specified `destination`.
+Initiates a recall to the specified `destination`.
+
+ With `wait.until = "settled"`, settles once the recall completes its `portal-space` -&gt;
+ `in-world` teleport (`outcome.kind == "lifecycle"`, `rejection == null`) or fails with a
+ server `ErrorNotice` (e.g. `"You have moved too far."` / `"You're too busy!"`, `rejection`
+ non-null). Retail lifestone/marketplace channels take ~15s before teleport (~16-19s total),
+ so omitting `timeoutMs` defaults to `25_000` ms (do not pass a shorter timeout like
+ `15_000` ms unless you intentionally want early timeout).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
@@ -794,13 +817,70 @@ Casts up to 64 finite rays against static world geometry (terrain, dungeon shell
 
 ### `sphere-sweep`
 
-Sweeps a collision sphere from `from` (defaults to player position + 0.5m) to `to` against static world geometry (terrain, shells, and in h3d static objects; excludes dynamic doors).
+Sweeps a static-collision sphere from `from` to `to`.
+
+ Note: `WorldPosition.coords.z` is feet/ground elevation. Passing raw ground positions
+ without lifting `z` (or setting `heightOffset`) will immediately clip the ground or curbs.
+ Pass `heightOffset` (e.g. `0.9`) to lift both endpoints uniformly above feet elevation.
+ When `heightOffset` is omitted, an omitted `from` defaults to the player's feet `+ 0.5m`
+ while explicit `from` and `to` are swept at their exact `coords.z`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Default `null` |
+| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Sweep start position (defaults to the local player's position). (default `null`) |
+| `heightOffset` | `number` (float) \| `null` | No | Optional vertical offset in meters added to both `from.coords.z` and `to.coords.z` (must be finite and in `[-5.0, 10.0]`). Overrides the default `+0.5m` lift on an omitted `from` so both endpoints share the exact same lift above feet elevation. (default `null`) |
 | `radius` | `number` (float) \| `null` | No | Sphere radius in meters (default `0.35`; must be finite and in `(0.01, 5.0]`). (default `null`) |
-| `to` | [`WorldPosition`](#worldposition) | Yes | — |
+| `to` | [`WorldPosition`](#worldposition) | Yes | Sweep target position. |
+
+### `outdoor-path`
+
+Computes a collision-free, receding-horizon outdoor route from `from` to any outdoor
+ destination `to` (10m to 8.2km away), returning `WorldPosition[]` waypoints ready for
+ `steer` (`kind: "follow-path"`).
+
+ - **Near field (resident `CollisionScene`)**: runs 3D sphere-swept A* and string-pulling
+   over exact terrain, bridges/ramps, and static colliders (trees, rocks, fences, walls) so
+   narrow tree trunks and gates can never slip between samples.
+ - **Far field (beyond resident landblocks, or peninsula detours leaving the window)**: when
+   capability `"content.macro-terrain"` is available, runs native-24m A* directly over static
+   `cell.dat` / navigation heightmaps (zero downsampling aliasing) to pick a verified
+   collision-free carrot near the resident frontier, returning `reachedGoal: false` and
+   `macroRemainingDistance` so the caller simply re-queries as new landblocks stream in.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `avoidPositions` | [`OutdoorAvoidZoneSpec`](#outdooravoidzonespec)[] \| `null` | No | Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver. (default `null`) |
+| `clearanceRadius` | `number` (float) \| `null` | No | Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and walls (default `0.55`; finite in `[0.25, 1.5]`). (default `null`) |
+| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Start outdoor position (defaults to the local player's position). Must be outdoor. (default `null`) |
+| `includeDynamicDoors` | `boolean` | No | When `true` (default), treats currently visible/retained solid closed dynamic outdoor doors/gates in `WorldState` as obstacles (routing around them when open detours exist, or returning `blockedByDoor` + ~1.5m approach prefix for walled keeps/fortresses). (default `true`) |
+| `minSlopeNormalZ` | `number` (float) \| `null` | No | Minimum upward terrain/deck normal Z considered walkable (default retail `0.66417414`; finite in `(0.0, 1.0]`). Use a stricter margin such as `0.72` to stay clear of cliff rims. (default `null`) |
+| `spacing` | `number` (float) \| `null` | No | Planar A* lattice spacing in meters inside the resident window (default `2.0`; finite in `[1.0, 4.0]`). Every step and chord runs 3D sphere sweeps regardless of spacing. (default `null`) |
+| `to` | [`WorldPosition`](#worldposition) | Yes | Target outdoor position anywhere on Dereth within `8192m`. Must be outdoor. |
+
+### `indoor-path`
+
+Computes a collision-free, drop-preserving, string-pulled indoor route between two indoor
+ positions in the same dungeon landblock over the resident BSP collision scene.
+
+ Handles multi-cell indoor geometry (T-staircases, curved spiral stairwells, central
+ pillars, stacked bridges over pits, and thin doorway vestibules) without 2.5D heightmap
+ overlap. Returns `WorldPosition[]` waypoints ready for `steer` (`kind: "follow-path"`).
+
+ When `includeDynamicDoors` is `true` (default), blocks on currently visible/retained solid
+ closed door entities in `WorldState` (unseen doors beyond PVS are discovered on approach):
+ if all routes are blocked by a known closed door, returns `reachable: false`,
+ `blockedByDoor`, and prefix `waypoints` stopping ~1.5m in front of that door.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `avoidCellIds` | [`Guid`](#guid)[] \| `null` | No | Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing. (default `null`) |
+| `clearanceRadius` | `number` (float) \| `null` | No | Horizontal capsule clearance radius in meters from walls, pillars, and balustrades (default `0.45`; finite in `[0.25, 1.0]`). (default `null`) |
+| `corridorCellIds` | [`Guid`](#guid)[] \| `null` | No | Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search. Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped. When omitted, expands lazily across the resident dungeon landblock. (default `null`) |
+| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Start indoor position (defaults to the local player's position). Must be indoor. (default `null`) |
+| `includeDynamicDoors` | `boolean` | No | When `true` (default), treats currently visible/retained solid closed dynamic door entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on approach). (default `true`) |
+| `maxDropHeight` | `number` (float) \| `null` | No | Maximum downward step/drop height in meters admitted per step (default `1.5`, retail grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled across open air and emit explicit lip -&gt; landing waypoint pairs. (default `null`) |
+| `spacing` | `number` (float) \| `null` | No | Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`). (default `null`) |
+| `to` | [`WorldPosition`](#worldposition) | Yes | Target indoor position in the same dungeon landblock. Must be indoor. |
 
 ### `outdoor-coords`
 
@@ -850,6 +930,12 @@ Fields from [`RaycastPreview`](#raycastpreview) alongside `kind: "raycast"`.
 #### `sphere-sweep`
 
 Fields from [`SphereSweepPreview`](#spheresweeppreview) alongside `kind: "sphere-sweep"`.
+#### `outdoor-path`
+
+Fields from [`OutdoorPathPreview`](#outdoorpathpreview) alongside `kind: "outdoor-path"`.
+#### `indoor-path`
+
+Fields from [`IndoorPathPreview`](#indoorpathpreview) alongside `kind: "indoor-path"`.
 #### `outdoor-coords`
 
 Fields from [`OutdoorCoordsPreview`](#outdoorcoordspreview) alongside `kind: "outdoor-coords"`.
@@ -1112,71 +1198,63 @@ Connect to `WS /v1/ws` to subscribe to event topics, multiplex queries and comma
 
 ### Client frames (`WsClientFrame`)
 
-#### `frame`
+#### `query`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `id` | `integer` (uint64) | Yes | — |
-| `kind` | `"query"` | Yes | — |
 | `query` | [`ApiQuery`](#websocket-queries) | Yes | — |
 
-#### `frame`
+#### `preview`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `id` | `integer` (uint64) | Yes | — |
-| `kind` | `"preview"` | Yes | — |
 | `preview` | [`ApiPreviewRequest`](#previews) | Yes | — |
 
-#### `frame`
+#### `command`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `command` | [`ApiCommand`](#commands) | Yes | — |
 | `id` | `integer` (uint64) | Yes | — |
-| `kind` | `"command"` | Yes | — |
-| `wait` | [`WaitPolicy`](#waitpolicy) | No | Default `{"timeoutMs":10000,"until":"accepted"}` |
+| `wait` | [`WaitPolicy`](#waitpolicy) | No | Default `{"until":"accepted"}` |
 
-#### `frame`
+#### `subscribe`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `id` | `integer` (uint64) | Yes | — |
 | `includeMotionHz` | `integer` (uint8) \| `null` | No | Optional live throttled motion feed rate in Hz (1..=15); never stored in the ring buffer. (default `null`) |
-| `kind` | `"subscribe"` | Yes | — |
 | `since` | `integer` (uint64) \| `null` | No | Optional starting sequence cursor for catch-up replay from the ring buffer. (default `null`) |
 | `topics` | [`ApiEventTopic`](#apieventtopic)[] | No | Empty subscribes to all semantic topics. (default `[]`) |
 
 ### Server frames (`WsServerFrame`)
 
-#### `frame` — Reply correlated to a client `query`, `preview`, `command`, or `subscribe` frame. `result` matches the corresponding REST response shape, or `{ "subscribed": [...], "latestEventSeq": u64, "nextSeq": u64, "replayed": usize, "droppedBefore": u64 \| null }` for `subscribe`.
+#### `response` — Reply correlated to a client `query`, `preview`, `command`, or `subscribe` frame. `result` matches the corresponding REST response shape, or `{ "subscribed": [...], "latestEventSeq": u64, "nextSeq": u64, "replayed": usize, "droppedBefore": u64 \| null }` for `subscribe`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `id` | `integer` (uint64) | Yes | — |
-| `kind` | `"response"` | Yes | — |
 | `result` | `any` | Yes | — |
 
-#### `frame`
+#### `error`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `error` | [`ApiError`](#apierror) | Yes | — |
 | `id` | `integer` (uint64) | Yes | — |
-| `kind` | `"error"` | Yes | — |
 
-#### `frame`
+#### `event`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `envelope` | [`ApiEventEnvelope`](#apieventenvelope) | Yes | — |
-| `kind` | `"event"` | Yes | — |
 
-#### `frame`
+#### `motion`
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `kind` | `"motion"` | Yes | — |
 | `motion` | [`MotionEventFrame`](#motioneventframe) | Yes | — |
 
 ## WebSocket queries
@@ -1227,7 +1305,7 @@ No additional fields beyond `kind: "death-locations"`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `filter` | [`EntityFilter`](#entityfilter) | No | Default `{"category":null,"container":null,"includeFacts":false,"limit":null,"maxDistance":null,"name":null,"wcid":null}` |
+| `filter` | [`EntityFilter`](#entityfilter) | No | Default `{"category":null,"container":null,"includeFacts":false,"limit":null,"maxDistance":null,"name":null,"wcid":null,"worldOnly":false}` |
 
 ### `entity-detail`
 
@@ -1268,6 +1346,14 @@ No additional fields beyond `kind: "selection"`.
 
 No additional fields beyond `kind: "waypoint"`.
 
+### `hud-status`
+
+No additional fields beyond `kind: "hud-status"`.
+
+### `hud-bars`
+
+No additional fields beyond `kind: "hud-bars"`.
+
 ### `world-cells`
 
 | Field | Type | Required | Description |
@@ -1280,6 +1366,7 @@ Spell list selectors shared by all Live API transports.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `hasComponents` | `boolean` | No | Restrict results to spells for which the active character currently carries all effective formula components (accounting for foci, infused augmentations, and prismatic tapers). (default `false`) |
 | `ids` | `integer` (uint32)[] \| `null` | No | Restrict results to these spell IDs. |
 | `include` | [`SpellInclude`](#spellinclude) \| `null` | No | Include the active character's effective formula. |
 | `known` | `boolean` | No | Restrict results to spells known by the active character. (default `false`) |
@@ -1325,7 +1412,7 @@ The direct stat/property heading affected by a modifier.
 - `damage`
 - `damageVariance`
 - `other`: Preserve effects whose modifier cannot yet be assigned to a typed heading.
-  Fields: `key`: `any`[]
+  Fields: `key`: \[`integer` (uint32), `integer` (uint32)\]
 
 ### AllegianceCommandSpec
 
@@ -1534,10 +1621,11 @@ One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surfa
 | `dropHeight` | `number` (float) \| `null` | No | Downward vertical drop distance in meters when `traversal == "drop"`, allowing callers to distinguish safe short hops from tall pit drops. Omitted for `"walk"` and `"none"`. |
 | `floorCenter` | [`Vector3`](#vector3) | Yes | Walkable threshold point projected onto the doorway sill (`center.x`, `center.y`, `minZ + 0.15`). |
 | `height` | `number` (float) | Yes | Vertical height span (`maxZ - minZ`) of the portal aperture in meters. |
+| `inwardNormal` | [`Vector3`](#vector3) \| `null` | No | Unit horizontal XY vector `(nx, ny, 0.0)` pointing from the outdoor threshold *into* this indoor EnvCell when `isOutdoor == true` (allowing callers to step `1.5-3.0m` inside along `floorCenter + inwardNormal * d` even for thin entrance frames). Omitted for indoor-to-indoor portals and purely vertical roof shafts. |
 | `isOutdoor` | `boolean` | Yes | True when this doorway exits to the outdoor landblock surface (`otherCellId` is `null`). |
 | `minZ` | `number` (float) | Yes | Minimum Z elevation among the portal aperture vertices (sill elevation). |
 | `otherCellId` | [`Guid`](#guid) \| `null` | No | Target indoor EnvCell GUID in the same landblock, or `null` when `isOutdoor` is `true`. |
-| `traversal` | [`PortalTraversalKind`](#portaltraversalkind) | Yes | Derived traversal classification (`"walk"`, `"drop"`, or `"none"`) combining aperture dimensions with floor-continuity probing in the resident collision scene. |
+| `traversal` | [`PortalTraversalKind`](#portaltraversalkind) | Yes | Derived traversal classification (`"walk"`, `"drop"`, `"ledge"`, or `"none"`) combining aperture dimensions with floor-continuity probing in the resident collision scene. |
 | `vertices` | [`Vector3`](#vector3)[] | Yes | Ordered doorway polygon corners in landblock-local coordinates. |
 | `walkable` | `boolean` | Yes | True strictly when `traversal == "walk"` (continuous floor within step-up/step-down tolerance so `steer` can cross without hitting ledge edge protection). Drop-offs (`"drop"`), windows, transom slivers, and ceiling shafts report `false`. |
 | `width` | `number` (float) | Yes | Maximum horizontal width span of the portal aperture in meters. |
@@ -1657,6 +1745,10 @@ One character skill row (`CharacterSheetView.skills`).
 ### CharacterSpellFormulaView
 
 Effective spell formula bound to the character used to evaluate it.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `character` | [`Guid`](#guid) \| `null` | No | Character GUID to carry into component target edits, when a character is available. |
 
 - `pending`
 - `ready`
@@ -1808,6 +1900,7 @@ Settlement outcome of `set-combat-mode`.
 | ----- | ---- | -------- | ----------- |
 | `combatMode` | `string` | Yes | — |
 | `profile` | [`AttackProfileSpec`](#attackprofilespec) \| `null` | No | — |
+| `recentAttackers` | [`Guid`](#guid)[] | No | Living, world-placed hostile entities currently targeting the local player or observed attacking/damaging the player within the last 15 seconds, sorted closest first. (default `[]`) |
 | `state` | [`ClientCombatControlState`](#clientcombatcontrolstate) | Yes | — |
 | `target` | [`Guid`](#guid) \| `null` | No | — |
 
@@ -1825,6 +1918,7 @@ Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait
 - `lifecycle`
 - `combat-mode`
 - `inventory`
+- `equipment-set`
 
 ### CommandRequest
 
@@ -1833,7 +1927,7 @@ Request envelope for `POST /v1/command`.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `command` | [`ApiCommand`](#commands) | Yes | — |
-| `wait` | [`WaitPolicy`](#waitpolicy) | No | Default `{"timeoutMs":10000,"until":"accepted"}` |
+| `wait` | [`WaitPolicy`](#waitpolicy) | No | Default `{"until":"accepted"}` |
 
 ### CommandResponse
 
@@ -1862,7 +1956,7 @@ Components that still need stock after the fill.
 Target edits for a character's spell component buyer.
 
 - `edit`: Set the listed (item template, quantity) pairs. A zero removes that target.
-  Fields: `quantities`: `any`[][]
+  Fields: `quantities`: \[`integer` (uint32), `integer` (uint32)\][]
 - `clear`: Remove the targets currently known to core for this character.
 
 ### ComponentTargets
@@ -1873,7 +1967,7 @@ Saved targets for the active character, independent of vendor and catalog availa
 | ----- | ---- | -------- | ----------- |
 | `character` | [`Guid`](#guid) | Yes | — |
 | `maxTarget` | `integer` (uint32) | Yes | — |
-| `targets` | `any`[][] | Yes | Item template and restock quantity pairs. |
+| `targets` | \[`integer` (uint32), `integer` (uint32)\][] | Yes | Item template and restock quantity pairs. |
 
 ### ConfirmationType
 
@@ -2087,14 +2181,15 @@ Derived client gameplay facts on an entity (`EntityDetail.facts`).
 | `corpseOpen` | `boolean` | Yes | — |
 | `isCorpse` | `boolean` | Yes | — |
 | `isHostile` | `boolean` | Yes | — |
-| `isLocked` | `boolean` \| `null` | No | — |
+| `isLocked` | `boolean` \| `null` | No | Lock state when known from appraisal (`PropertyBool::Locked`) or a failed-open lock sound; `null` before appraisal or an open attempt. |
 | `isOpen` | `boolean` \| `null` | No | Open state on doors and containers. On world-placed doors this is derived from live `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses `PropertyBool::Open` when present. |
 | `itemCapacity` | `integer` (uint32) \| `null` | No | — |
-| `lockTool` | [`LockToolView`](#locktoolview) \| `null` | No | — |
+| `lockDifficulty` | `integer` (int32) \| `null` | No | Lockpicking resistance (`PropertyInt::ResistLockpick`) when the entity is known to be locked (`isLocked == true`) and appraised; omitted otherwise. |
+| `lockTool` | [`LockToolFacts`](#locktoolfacts) \| `null` | No | — |
 | `ownedByPlayer` | `boolean` | Yes | — |
 | `packCapacity` | `integer` (uint32) \| `null` | No | — |
 | `summonOwner` | [`Guid`](#guid) \| `null` | No | — |
-| `useCapability` | [`ItemUseCapabilityView`](#itemusecapabilityview) | Yes | — |
+| `useCapability` | [`ItemUseCapability`](#itemusecapability) | Yes | — |
 | `worldContainerContent` | `boolean` | Yes | — |
 
 ### EntityFilter
@@ -2110,6 +2205,7 @@ Filter parameters for `GET /v1/entities` and `ApiQuery::Entities`.
 | `maxDistance` | `number` (float) \| `null` | No | Maximum distance in meters from the local player. (default `null`) |
 | `name` | `string` \| `null` | No | Case-insensitive substring match against the entity name. (default `null`) |
 | `wcid` | `integer` (uint32) \| `null` | No | Exact Weenie Class ID (WCID) filter. (default `null`) |
+| `worldOnly` | `boolean` | No | When `true`, restricts results to independent world-placed non-projectile entities (`container == null && wielder == null`, excluding carried/wielded gear, parent-attached child objects such as monster-held weapons, and in-flight spell/missile projectiles) before applying `limit`. (default `false`) |
 
 ### EntityGuidPath
 
@@ -2146,6 +2242,8 @@ Compact summary row returned by `GET /v1/entities`.
 | `healthFraction` | `number` (float) \| `null` | No | Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). |
 | `isDead` | `boolean` | Yes | — |
 | `isHostile` | `boolean` | Yes | — |
+| `isRare` | `boolean` | Yes | True when server-authored item properties mark this entity as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). |
+| `isTargetingSelf` | `boolean` | Yes | True when this living entity's active motion (`stickyTarget` or `MoveToObject` / `TurnToObject` directive) is currently targeting the local player. |
 | `isVendor` | `boolean` | Yes | — |
 | `name` | `string` | Yes | — |
 | `position` | [`WorldPosition`](#worldposition) | Yes | Last server-authoritative entity position (`Entity::position`). |
@@ -2160,6 +2258,17 @@ Compact summary row returned by `GET /v1/entities`.
 | ----- | ---- | -------- | ----------- |
 | `equipMask` | `integer` (uint32) | Yes | Raw AC `EquipMask` bitflags (copy from `GET /v1/equipment`; for single-item equipping without bitmasks, prefer `inventory` with `target.kind = "equip-preferred"`). |
 | `item` | [`Guid`](#guid) \| `null` | No | Item GUID to equip, or `null` to unequip/leave the slot empty. |
+
+### EquipmentSetOutcome
+
+Settlement outcome of `apply-equipment-set`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `error` | `string` \| `null` | No | — |
+| `satisfied` | `integer` (uint) | Yes | Number of requested bindings satisfied in live equipment state when settled. |
+| `settledBy` | `string` | Yes | `"applied"`, `"already-equipped"`, or `"rejected"`. |
+| `total` | `integer` (uint) | Yes | Total number of requested bindings. |
 
 ### EquipmentView
 
@@ -2262,6 +2371,18 @@ Primary attribute input to a vital or skill formula.
 | `effective` | `integer` (uint32) | Yes | — |
 | `modifiers` | [`ModifierContributionView`](#modifiercontributionview)[] | Yes | — |
 
+### ForwardObstructionKind
+
+Primary category of obstruction found ahead of a grounded actor along a heading.
+
+- `"steep-slope"` — Forward ground slope is steeper than retail's walkable threshold (`normal.z < 0.664`).
+- `"closed-door"` — A solid, closed door entity directly blocks the forward heading.
+- `"entity"` — A solid non-door world entity (creature, portal, or solid prop) blocks the forward heading.
+- `"water"` — A whole-water landblock barrier or water boundary blocks forward travel.
+- `"static-obstacle"` — Static world geometry (wall, building, rock, tree, or fence) blocks forward clearance.
+- `"edge-drop"` — Grounded edge protection prevented stepping off a drop (`>= 1.2m` or missing floor ahead).
+- `"unknown"` — Unable to isolate a single geometric obstruction along the attempted heading.
+
 ### FriendView
 
 One character entry on the friends list (`SocialView.friends`).
@@ -2296,11 +2417,72 @@ One selected server timer per group, sampled at the enclosing snapshot's receipt
 
 **Type:** `integer` (uint32)
 
+### HudActionBar
+
+One configured h3d action bar containing its occupied cells in slot order.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `cells` | [`HudActionBarCell`](#hudactionbarcell)[] | Yes | — |
+| `id` | `integer` (uint32) | Yes | Stable 1-based bar identity from h3d. |
+| `index` | `integer` (uint8) | Yes | Zero-based display order index (`0` = primary bar 1). |
+
+### HudActionBarCell
+
+One occupied cell inside an h3d action bar.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `content` | [`HudActionBarCellContent`](#hudactionbarcellcontent) | Yes | — |
+| `slot` | `integer` (uint8) | Yes | Zero-based slot index within the bar (`0..=9`; `0` is key `1`, `9` is key `0`). |
+
+### HudActionBarCellContent
+
+Discriminated content of one occupied h3d action-bar cell.
+
+- `item`: Curated inventory-backed item shortcut.
+  Fields: `itemGuid`: [`Guid`](#guid), `mode`: [`HudItemActionMode`](#huditemactionmode), `name`: `string` \| `null`
+- `loadout`: Named equipment loadout snapshot (`bindings` can be passed straight to `apply-equipment-set`).
+  Fields: `bindings`: [`HudLoadoutBinding`](#hudloadoutbinding)[], `name`: `string`
+- `chat-macro`: Named multi-line chat / slash-command macro.
+  Fields: `lines`: `string`[], `name`: `string`
+
 ### HudAudioCue
 
 Semantic non-diegetic UI attention chime identifier for `hud-play-cue`.
 
 **Values:** `"info"`, `"success"`, `"warn"`, `"error"`, `"alert"`
+
+### HudBarsView
+
+Combined read-only snapshot of h3d's configured action bars and spell bar (`GET /v1/hud/bars`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `actionBars` | [`HudActionBar`](#hudactionbar)[] | Yes | — |
+| `spellBar` | [`HudSpellBar`](#hudspellbar) | Yes | — |
+
+### HudItemActionMode
+
+Activation mode of an inventory-backed action-bar item shortcut.
+
+- `"equipment"` — Toggles wearing/wielding the bound equipment item.
+- `"direct"` — Uses the bound item directly without a secondary target.
+- `"targeted"` — Uses the bound item against a target (e.g., mana stone, healing kit, lockpick).
+
+### HudLoadoutBinding
+
+One slot row inside a saved action-bar equipment loadout.
+
+ Uses the same `item` and `equipMask` field names as `EquipmentBindingSpec` so callers can pass
+ `bindings` directly to `apply-equipment-set`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `equipMask` | `integer` (uint32) | Yes | Raw AC `EquipMask` bitflags for this equipment row. |
+| `item` | [`Guid`](#guid) \| `null` | No | Exact item GUID to equip in this slot, or `null` to explicitly clear/unequip the slot. |
+| `name` | `string` \| `null` | No | Captured item label when `item` is present, or `null` for an unequip row. (default `null`) |
+| `slots` | `string`[] | No | Decoded kebab-case `EquipMask` slot names (e.g. `["melee-weapon"]`, `["chest-armor"]`). (default `[]`) |
 
 ### HudMarkerGeometry
 
@@ -2321,6 +2503,34 @@ One keyed 3D HUD marker with an automatic expiration TTL.
 | `id` | `string` | Yes | Stable identifier within `namespace`; upserting the same ID replaces the marker in place. |
 | `namespace` | `string` \| `null` | No | Optional logical group (e.g. `"nav"`, `"combat"`) used for targeted clearing. (default `null`) |
 | `ttlMs` | `integer` (uint32) | No | Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`). (default `60000`) |
+
+### HudSpellBar
+
+Read-only snapshot of h3d's configured spell bar.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `selectedTab` | `integer` (uint8) | Yes | Active zero-based spell-bar tab index (`0..=9`). |
+| `tabs` | [`HudSpellBarTab`](#hudspellbartab)[] | Yes | Tabs containing at least one bound spell, in ascending tab order. |
+
+### HudSpellBarSlot
+
+One occupied spell slot inside an h3d spell-bar tab.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `name` | `string` \| `null` | No | Resolved spell name from the spell catalog when loaded. |
+| `slot` | `integer` (uint16) | Yes | Zero-based slot index within the tab (`0..=9` are keyboard-bound; `>= 10` overflow). |
+| `spellId` | `integer` (uint32) | Yes | — |
+
+### HudSpellBarTab
+
+One spell-bar tab containing its occupied spell slots in slot order.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `slots` | [`HudSpellBarSlot`](#hudspellbarslot)[] | Yes | — |
+| `tab` | `integer` (uint8) | Yes | Zero-based tab index (`0..=9`). |
 
 ### HudStatusPanel
 
@@ -2368,6 +2578,30 @@ Active outdoor navigation waypoint mirrored from h3d's navigation waypoint owner
 | `lon` | `number` (float) | Yes | Signed unbiased AC longitude in degrees (matches `OutdoorCoordsView.lon`). |
 | `position` | [`WorldPosition`](#worldposition) | Yes | Normalized outdoor `WorldPosition` (`coords.z` is `0.0` when created from map coordinates). |
 
+### IndoorPathFailureReason
+
+Structured diagnostic reason returned when [`IndoorPathResult::reachable`] is `false`.
+
+- `"start-off-mesh"` — Start position could not be grounded onto a walkable floor in its cell.
+- `"goal-off-mesh"` — Goal position could not be grounded onto a walkable floor in its cell (e.g. an empty upper-air ceiling cell or a point inside solid geometry).
+- `"blocked-by-door"` — All valid routes are blocked by a currently visible/retained solid closed door (`blocked_by_door`).
+- `"node-budget-exceeded"` — A* exhausted its expansion budget before reaching the goal.
+- `"goal-unreachable"` — Search exhausted reachable cells without finding a valid route under the active `max_drop_height`, `corridor_cell_ids`, and `avoid_cell_ids` constraints.
+
+### IndoorPathPreview
+
+Result of `ApiPreviewRequest::IndoorPath`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `blockedByDoor` | [`Guid`](#guid) \| `null` | No | Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/ retained solid closed door. |
+| `dropWaypointIndices` | `integer` (uint)[] | No | Present when `waypoints` includes one or more drop edges (`> 1.5m`), listing 0-based indices of each pre-drop lip waypoint (whose immediate successor is the post-drop landing). |
+| `failureReason` | [`IndoorPathFailureReason`](#indoorpathfailurereason) \| `null` | No | Present when `reachable` is `false`, identifying why no route was returned. |
+| `reachable` | `boolean` | Yes | `true` when a complete collision-free route from `from` to `to` exists without hitting a currently visible/retained solid closed door. |
+| `totalDistance` | `number` (float) | Yes | Total 3D polyline length of `waypoints` from `from` in meters. |
+| `visitedCellIds` | [`Guid`](#guid)[] | Yes | Distinct indoor EnvCell GUIDs traversed by `waypoints` in travel order. |
+| `waypoints` | [`WorldPosition`](#worldposition)[] | Yes | Ordered, string-pulled `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the walkable prefix stopping ~1.5m in front of that door (empty if already within ~1.5m). |
+
 ### InspectionSubjectKind
 
 Subject classification of a flattened `ObjectInspectionView`.
@@ -2397,10 +2631,11 @@ Agent-friendly summary of one carried item inside a container (`ContainerView.it
 | `category` | `string` | Yes | — |
 | `container` | [`Guid`](#guid) | Yes | Direct containing inventory/pack GUID. |
 | `guid` | [`Guid`](#guid) | Yes | — |
+| `isRare` | `boolean` | Yes | True when server-authored item properties mark this item as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). |
 | `maxStackSize` | `integer` (uint32) \| `null` | No | — |
 | `name` | `string` | Yes | — |
 | `stackCount` | `integer` (uint32) \| `null` | No | — |
-| `useCapability` | [`ItemUseCapabilityView`](#itemusecapabilityview) | Yes | — |
+| `useCapability` | [`ItemUseCapability`](#itemusecapability) | Yes | — |
 | `wcid` | `integer` (uint32) \| `null` | No | — |
 
 ### InventoryOutcome
@@ -2447,18 +2682,18 @@ Identity-based destination; no frontend array positions cross this boundary.
 | `burden` | `number` (float) \| `null` | No | — |
 | `containers` | [`ContainerView`](#containerview)[] | Yes | Carried containers plus the currently open world container (`openWorldContainer`), if any. |
 | `openWorldContainer` | [`Guid`](#guid) \| `null` | No | — |
-| `projectileSupply` | [`ProjectileSupplyView`](#projectilesupplyview) | Yes | — |
+| `projectileSupply` | [`ProjectileSupply`](#projectilesupply) | Yes | — |
 | `pyreals` | `integer` (uint32) \| `null` | No | — |
 
-### ItemUseCapabilityView
+### ItemUseCapability
 
-Public interaction capability derived from an entity's `ItemUseable` flags.
+Authored use shape, independent of the current target and character busy state.
 
 - `"unavailable"` — Required public description facts have not arrived.
-- `"unsupported"` — Public useability explicitly disallows direct use (e.g. a lever-controlled door).
-- `"direct"` — Client permits sending direct `use-item` without a target (includes items with `Usable::UNDEF`, such as passive crafting ingredients whose server `OnActivate` may be a no-op).
-- `"salvage-tool"` — Authored Ust salvage tool.
-- `"targeted"` — Requires a second compatible target object (`use-item` with `source` and `target`).
+- `"unsupported"` — Public useability explicitly disallows use.
+- `"direct"` — Use the source without a second object.
+- `"salvage-tool"` — Authored Ust interaction; each frontend opens its own salvage workflow.
+- `"targeted"` — A separate compatible target is required.
 
 ### ItemUseCompletionView
 
@@ -2561,6 +2796,7 @@ Event payload published when local steering concludes.
 | ----- | ---- | -------- | ----------- |
 | `correlationId` | `integer` (uint64) | Yes | — |
 | `outcome` | [`LocalNavigationOutcome`](#localnavigationoutcome) | Yes | — |
+| `stuckDetail` | [`LocalNavigationStuckDetail`](#localnavigationstuckdetail) \| `null` | No | Cold-path obstruction diagnosis populated when `outcome` is `stuck` and a collision scene is available; omitted for all other outcomes. |
 
 ### LocalNavigationOutcome
 
@@ -2568,12 +2804,24 @@ Terminal outcome emitted once when a local steering operation ends.
 
 **Values:** `"arrived"`, `"stuck"`, `"target-lost"`, `"timed-out"`, `"cancelled"`, `"superseded"`, `"interrupted-by-user"`, `"interrupted-by-server"`, `"teleported"`
 
+### LocalNavigationStuckDetail
+
+Cold-path obstruction diagnosis attached to `LocalNavigationFinished` on `Stuck`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `blockingEntity` | [`Guid`](#guid) \| `null` | No | Solid entity obstructing forward travel (e.g. closed door or blocking creature), when applicable. |
+| `normal` | [`Vector3`](#vector3) \| `null` | No | Outward surface normal of the obstructing geometry or slope, when available. |
+| `reason` | [`ForwardObstructionKind`](#forwardobstructionkind) | Yes | Primary obstruction category along the player's attempted heading. |
+
 ### LocalSteeringGoal
 
 High-level local steering goal executed through `MovementSystem`.
 
 - `move-to`: Steer toward a fixed world position and stop within `arrival_distance`.
   Fields: `arrivalDistance`: `number` (float), `destination`: [`WorldPosition`](#worldposition), `finalHeading`: `number` (float) \| `null`, `gait`: [`Gait`](#gait)
+- `follow-path`: Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping at intermediate corners, settling only at the final waypoint. Intermediate waypoints advance seamlessly when within `waypointRadius` (curving while running for bends `<= 35 deg`, or briefly pivoting on sharper corners to avoid wall clip); the final waypoint settles within `arrivalDistance` with optional `finalHeading`.
+  Fields: `arrivalDistance`: `number` (float), `finalHeading`: `number` (float) \| `null`, `gait`: [`Gait`](#gait), `waypointRadius`: `number` (float), `waypoints`: [`WorldPosition`](#worldposition)[]
 - `approach`: Steer toward a live entity and stop within `arrival_distance` (defaults to entity use radius or 1m).
   Fields: `arrivalDistance`: `number` (float) \| `null`, `gait`: [`Gait`](#gait), `target`: [`Guid`](#guid)
 - `follow`: Continuously follow a live entity within `follow_distance` until cancelled or lost.
@@ -2592,15 +2840,17 @@ Read-only snapshot of the currently active local steering operation.
 | `correlationId` | `integer` (uint64) | Yes | — |
 | `goal` | [`LocalSteeringGoal`](#localsteeringgoal) | Yes | — |
 | `origin` | [`ControlSource`](#controlsource) | Yes | — |
-| `remainingDistance` | `number` (float) \| `null` | No | Current distance to the goal when measurable. |
+| `remainingDistance` | `number` (float) \| `null` | No | Current distance to the active waypoint/goal when measurable. |
 | `settled` | `boolean` | Yes | True when `Follow` is currently settled within range and awaiting target movement. |
+| `waypointCount` | `integer` (uint) \| `null` | No | Total waypoint count when `goal` is `follow-path`; omitted otherwise. |
+| `waypointIndex` | `integer` (uint) \| `null` | No | Zero-based active waypoint index when `goal` is `follow-path`; omitted otherwise. |
 
-### LockToolView
+### LockToolFacts
 
-Lock-tool classification on keys and lockpicks.
+Public tool classification and authored template knowledge for targeted lock interactions.
 
-- `key`
-- `lockpick`
+- `key`: Template grouping and use policy remain frontend concerns.
+- `lockpick`: Authored additive template bonus; None means the WCID/property is unavailable.
   Fields: `bonus`: `integer` (int32) \| `null`
 
 ### LongitudinalMotion
@@ -2638,6 +2888,18 @@ Melee weapon mastery reported via `PropertyInt::MeleeMastery`.
 - `twoHandedWeapons`
 - `unknown`
   Fields: `id`: `integer` (int32)
+
+### MissingSpellComponentView
+
+One missing spell component deficit reported inside `SpellCastReadinessView`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `available` | `integer` (uint32) | Yes | Units currently carried or equipped. |
+| `componentId` | `integer` (uint32) | Yes | Formula component ID from the effective spell formula. |
+| `name` | `string` \| `null` | No | Component name from the static catalog, when available. |
+| `required` | `integer` (uint8) | Yes | Units required for a single cast. |
+| `wcid` | `integer` (uint32) | Yes | Item template WCID required in carried or equipped inventory. |
 
 ### ModifierBreakdownView
 
@@ -2688,6 +2950,15 @@ Flattened object appraisal payload returned on `request-appraisal` / `AppraisalC
 | `level` | `integer` (uint32) \| `null` | No | — |
 | `name` | `string` | Yes | — |
 
+### OutdoorAvoidZoneSpec
+
+One circular outdoor hazard/avoidance zone accepted by `POST /v1/preview` (`kind: "outdoor-path"`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `position` | [`WorldPosition`](#worldposition) | Yes | Center outdoor position of the avoidance circle. |
+| `radius` | `number` (float) \| `null` | No | Horizontal exclusion radius in meters (default `4.0`; finite in `[0.5, 128.0]`). (default `null`) |
+
 ### OutdoorCoordsPreview
 
 Result of `ApiPreviewRequest::OutdoorCoords`.
@@ -2709,24 +2980,38 @@ Outdoor AC map coordinates corresponding to an outdoor `WorldPosition`.
 | `lat` | `number` (float) | Yes | Signed unbiased latitude in degrees (North positive, South negative). |
 | `lon` | `number` (float) | Yes | Signed unbiased longitude in degrees (East positive, West negative). |
 
+### OutdoorPathPreview
+
+Result of `ApiPreviewRequest::OutdoorPath`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `blockedByDoor` | [`Guid`](#guid) \| `null` | No | Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/ retained solid closed outdoor door or fortress gate. |
+| `macroRemainingDistance` | `number` (float) \| `null` | No | Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when `reachedGoal` is `false` and macro terrain routing ran. |
+| `reachable` | `boolean` | Yes | `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists. |
+| `reachedGoal` | `boolean` | Yes | `true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier. |
+| `totalDistance` | `number` (float) | Yes | Total 3D polyline length of `waypoints` from `from` in meters. |
+| `waypoints` | [`WorldPosition`](#worldposition)[] | Yes | Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. |
+
 ### PortalTraversalKind
 
 How a grounded actor can traverse an indoor cell portal.
 
 - `"walk"` — Continuous floor within step-up/step-down tolerance; `steer (move-to)` can walk across.
 - `"drop"` — Open aperture with a vertical drop deeper than step-down height; retail edge protection blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.
+- `"ledge"` — Full doorway-sized open aperture leading from a pit/chasm onto a higher walkable far ledge (cannot be walked up from the pit floor, but identifies jumpable indoor chasm landings when paired with a `"drop"` edge on the opposite side).
 - `"none"` — Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).
 
-### ProjectileSupplyView
+### ProjectileSupply
 
-Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`).
+Reusable missile supply, independent of combat controls and HUD formatting.
 
-- `pending`: Equipment or consumption facts are incomplete; never interpret as zero.
+- `pending`: Equipment or consumption facts are incomplete; never present this as zero.
   Fields: `appraisal`: [`Guid`](#guid) \| `null`
 - `not-applicable`: No missile weapon is equipped.
-- `finite`: Server-confirmed remaining equipped ammunition count.
+- `finite`: Server-confirmed remaining projectiles, including a non-stackable single item.
   Fields: `count`: `integer` (uint32)
-- `unlimited`: Equipped projectile source is confirmed unlimited.
+- `unlimited`: The equipped projectile source is confirmed not to be consumed by firing.
 
 ### Quaternion
 
@@ -2848,7 +3133,9 @@ Reusable semantic snapshot; frontends choose filters and display order.
 | `groups` | [`EnchantmentLayerGroup`](#enchantmentlayergroup)[] | Yes | — |
 | `instances` | [`ResolvedEnchantment`](#resolvedenchantment)[] | Yes | — |
 
-### RestPostureSpec
+### RestPosture
+
+Gameplay resting postures, distinct from similarly named social animations.
 
 **Values:** `"standing"`, `"crouching"`, `"sitting"`, `"lying"`
 
@@ -3034,17 +3321,19 @@ Live character prerequisites for casting an inspected spell right now.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `hasCasterEquipped` | `boolean` | Yes | Whether a casting implement (`EquipMask::CASTER`) is currently equipped. |
+| `hasComponents` | `boolean` \| `null` | No | Whether carried/equipped inventory satisfies every component in the effective formula (accounting for foci, infused-school augmentations, and prismatic tapers; `null` while formula, component catalog, or inventory rosters are pending). |
 | `inMagicMode` | `boolean` | Yes | Whether the character is currently in `"magic"` combat mode. |
 | `known` | `boolean` \| `null` | No | Whether the character knows this spell (`null` before spellbook login state arrives). |
+| `missingComponents` | [`MissingSpellComponentView`](#missingspellcomponentview)[] \| `null` | No | Missing component deficits when `hasComponents` is `false`; omitted when all required components are present or readiness is pending. |
 | `sufficientMana` | `boolean` \| `null` | No | Whether current mana is at least the spell's `baseMana` (`null` if spell metadata is absent). |
 
-### SpellCastingRouteView
+### SpellCastingRoute
 
-Ordinary-cast targeting route for a spellbook spell.
+Recipient source for an ordinary spellbook cast, independent of UI selection.
 
-- `"self-target"` — Targets the caster directly regardless of selection.
-- `"untargeted"` — Requires no target object.
-- `"selected-target"` — Requires an explicit target selection (`aim.selection`).
+- `"self-target"` — The caster is the recipient, regardless of selection.
+- `"untargeted"` — The spell is cast without an object recipient.
+- `"selected-target"` — The caller must supply its selected object.
 
 ### SpellComponentCategory
 
@@ -3079,7 +3368,7 @@ Static spell metadata from `SpellCatalog`.
 | `baseRangeConstant` | `number` (float) | Yes | — |
 | `baseRangeMod` | `number` (float) | Yes | — |
 | `bitfield` | `integer` (uint32) | Yes | — |
-| `castingRoute` | [`SpellCastingRouteView`](#spellcastingrouteview) | Yes | Decoded targeting route (`self-target`, `untargeted`, or `selected-target`). |
+| `castingRoute` | [`SpellCastingRoute`](#spellcastingroute) | Yes | Decoded targeting route (`self-target`, `untargeted`, or `selected-target`). |
 | `category` | `integer` (uint32) | Yes | — |
 | `components` | `integer` (uint32)[] | Yes | Authored formula component IDs, independent of the current character. |
 | `description` | `string` | Yes | — |
@@ -3153,6 +3442,7 @@ Known spells and active cast target (`GET /v1/self/spells`).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `hasComponents` | `boolean` | No | Restrict results to spells for which the character currently carries all effective components. (default `false`) |
 | `ids` | `string` \| `null` | No | Comma-separated decimal spell IDs. |
 | `include` | [`SpellInclude`](#spellinclude) \| `null` | No | Include the active character's effective ingredients. |
 | `known` | `boolean` | No | When `true`, returns only spells known by the local character. (default `false`) |
@@ -3537,14 +3827,14 @@ Detailed formula and modifier breakdown for a vital.
 Optional waiting behavior for `POST /v1/command` and WS `command` frames.
 
  Commands with async runtime/server settlement under `until = "settled"` are `select-character`,
- `logout`, `set-combat-mode`, `inventory`, `auto-merge-container`, `use-entity`, `use-item`,
- `request-appraisal`, `steer` (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`,
- `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon
- admission (`outcome: null`).
+ `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,
+ `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/
+ `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands
+ return `settled: false` immediately upon admission (`outcome: null`).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `timeoutMs` | `integer` (uint32) | No | Timeout in milliseconds when `until = "settled"` (default `10_000`, capped at `30_000`). (default `10000`) |
+| `timeoutMs` | `integer` (uint32) \| `null` | No | Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes ~16-19s) and `10_000` for all other commands. |
 | `until` | [`WaitUntil`](#waituntil) | No | Default `"accepted"` |
 
 ### WaitUntil

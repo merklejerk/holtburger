@@ -702,8 +702,8 @@ impl crate::client::ClientRuntime {
         {
             return Err("Inventory changes require an active world".into());
         }
-        if self.inventory_change_pending() || self.character.active_busy_operation.is_some() {
-            return Err("Another inventory operation is still pending".into());
+        if let Some(blocker) = self.pending_inventory_blocker_message() {
+            return Err(blocker);
         }
         plan_inventory_intent(&self.world, intent, self.inventory_placement, storage)
             .map_err(|error| error.to_string())

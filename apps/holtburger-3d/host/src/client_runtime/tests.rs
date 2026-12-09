@@ -176,7 +176,9 @@ fn recall_command_decodes_the_frontend_destination_identity() {
             destination: holtburger_core::client::recall::RecallDestination::AllegianceHometown
         }
     ));
-    assert!(CLIENT_COMMAND_NAMES.contains(&"recall_client"));
+    assert!(
+        <ClientHostCommand as strum::VariantNames>::VARIANTS.contains(&"recall_client")
+    );
     assert!(
         serde_json::from_value::<ClientHostCommand>(serde_json::json!({
             "command": "recall_client", "destination": "somewhere"
@@ -565,7 +567,10 @@ mod auto_merge_tests {
         assert!(
             matches!(command, ClientHostCommand::AutoMergeClientContainer { container: holtburger_common::Guid(7), policy } if policy.step_timeout_ms == 250 && policy.operation_timeout_ms == 800)
         );
-        assert!(CLIENT_COMMAND_NAMES.contains(&"auto_merge_client_container"));
+        assert!(
+            <ClientHostCommand as strum::VariantNames>::VARIANTS
+                .contains(&"auto_merge_client_container")
+        );
         for invalid in [
             serde_json::json!({}),
             serde_json::json!({"stepTimeoutMs": -1, "operationTimeoutMs": 800}),

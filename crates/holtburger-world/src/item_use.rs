@@ -17,6 +17,7 @@ use crate::{
 
 /// Authored use shape, independent of the current target and character busy state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum ItemUseCapability {
     /// Required public description facts have not arrived.

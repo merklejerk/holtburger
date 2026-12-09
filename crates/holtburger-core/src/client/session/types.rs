@@ -1058,6 +1058,22 @@ pub enum BusyOperationKind {
     HousingManagement,
 }
 
+impl BusyOperationKind {
+    /// Kebab-case wire/diagnostic label matching this busy operation kind.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Use => "use",
+            Self::UseWithTarget => "use-with-target",
+            Self::SpellCast => "spell-cast",
+            Self::Buy => "buy",
+            Self::Sell => "sell",
+            Self::HousingPurchase => "housing-purchase",
+            Self::HousingMaintenance => "housing-maintenance",
+            Self::HousingManagement => "housing-management",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BusyOperationResult {
     /// Explicit refusal or incomplete vendor receipt, including reasonless wire failures.
@@ -1501,7 +1517,7 @@ pub enum ClientViewEvent {
 }
 
 /// Cold snapshot of currently active core-owned local movement goals.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ClientLocalMovementTargets {
     pub steering: Option<crate::client::steering::ActiveLocalSteering>,
     pub targeted_jump: Option<crate::client::targeted_jump::ActiveTargetedJumpSnapshot>,

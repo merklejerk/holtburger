@@ -22,6 +22,10 @@ pub const RETAIL_LANDING_NORMAL_Z: f32 = 0.087_155_7;
 
 /// Retail's step-down reach for bodies without walkable support.
 pub const RETAIL_AIRBORNE_STEP_DOWN_HEIGHT: f32 = 0.04;
+/// Retail grounded step-down height (meters); downward steps beyond this require a drop/jump.
+pub const RETAIL_GROUNDED_STEP_DOWN_M: f32 = 1.5;
+/// Retail grounded step-up height (meters) on flat transitions.
+pub const RETAIL_GROUNDED_STEP_UP_M: f32 = 0.65;
 
 /// Retail stops continuation after two consecutive stationary falling transitions.
 pub(crate) const STATIONARY_FALL_STOP_FRAMES: u8 = 2;

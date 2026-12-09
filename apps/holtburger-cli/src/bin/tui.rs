@@ -804,6 +804,9 @@ async fn bootstrap_once(
         spells: Arc::clone(&client.world.spell_catalog),
         skills: Arc::clone(&client.world.skill_table),
         spell_components,
+        terrain: Some(
+            Arc::clone(&content.navigation) as Arc<dyn holtburger_content::StaticTerrainSource>,
+        ),
     };
 
     apply_capture_path(&mut client, args.capture.as_ref());

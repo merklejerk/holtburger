@@ -19,6 +19,7 @@ holtburger-protocol.workspace = true
 holtburger-world.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+strum.workspace = true
 tokio.workspace = true
 geo = "0.33.1"
 hex.workspace = true

@@ -121,6 +121,12 @@ impl WorldState {
         );
         if let Some(entity) = self.entities.get_mut(target_guid) {
             entity.set_property(update.clone());
+            if matches!(
+                update,
+                PropertyUpdate::Bool(holtburger_common::properties::PropertyBool::Locked, _)
+            ) {
+                entity.observed_locked = false;
+            }
         } else if let Some(vendor) = self.vendor.as_mut()
             && let Some(item) = vendor
                 .items

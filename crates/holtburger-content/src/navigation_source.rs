@@ -49,3 +49,12 @@ impl SetupContentSource for PreparedNavigationSource {
         self.setups.setup_model(&self.bootstrap, setup_id)
     }
 }
+
+impl crate::StaticTerrainSource for PreparedNavigationSource {
+    fn load_terrain_surface(
+        &self,
+        owner: u32,
+    ) -> Result<Option<crate::TerrainCollisionSurface>> {
+        self.scenes.load_terrain_surface(owner)
+    }
+}

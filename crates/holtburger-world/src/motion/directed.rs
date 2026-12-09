@@ -94,7 +94,12 @@ struct DirectedTurnProgress {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum MoveToTarget {
     /// Fixed position command, including MoveToObject's retail fallback when lookup initially fails.
-    Position(WorldPosition),
+    Position {
+        pose: WorldPosition,
+        /// Measure horizontal XY distance instead of 3D distance (used for outdoor local steering,
+        /// which follows streaming terrain even when `pose.coords.z` is `0.0`).
+        planar_distance: bool,
+    },
     /// Object lookup succeeded at admission and must remain available for tracking.
     Object {
         /// Target object identity.
@@ -181,7 +186,7 @@ impl ServerDirectedMotionState {
     pub const fn target_position(self) -> Option<WorldPosition> {
         match self.kind {
             ServerDirectedMotionKind::MoveTo(MoveToState {
-                target: MoveToTarget::Position(pose),
+                target: MoveToTarget::Position { pose, .. },
                 ..
             }) => Some(pose),
             ServerDirectedMotionKind::MoveTo(_) | ServerDirectedMotionKind::TurnTo(_) => None,
@@ -289,7 +294,10 @@ pub fn begin_server_directed_motion(
                 params,
                 run_rate: run_rate.to_f32(),
                 starting_pose: current_pose,
-                target: MoveToTarget::Position(target.world_position()),
+                target: MoveToTarget::Position {
+                    pose: target.world_position(),
+                    planar_distance: false,
+                },
                 phase: MoveToPhase::InitialTurn { progress: None },
             }),
         },
@@ -305,7 +313,10 @@ pub fn begin_server_directed_motion(
                 run_rate: run_rate.to_f32(),
                 starting_pose: current_pose,
                 target: object_target.map_or_else(
-                    || MoveToTarget::Position(fallback_target.world_position()),
+                    || MoveToTarget::Position {
+                        pose: fallback_target.world_position(),
+                        planar_distance: false,
+                    },
                     |_| MoveToTarget::Object { guid: target },
                 ),
                 phase: MoveToPhase::InitialTurn { progress: None },
@@ -344,7 +355,11 @@ pub fn begin_server_directed_motion(
 }
 
 /// Builds a local position-steering state reusing the retail `MoveTo` motion-order reducer.
-/// Returns `None` if any supplied scalar is non-finite or invalid.
+///
+/// When `skip_initial_turn_below_rad` is `Some(limit)` (used for continuing multi-waypoint legs)
+/// and the angular delta from `current_pose`'s heading to `destination` is at or below `limit`,
+/// enters `MoveToPhase::Moving` immediately so the character curves smoothly while running instead
+/// of braking to turn in place. Returns `None` if any supplied scalar is non-finite or invalid.
 pub fn begin_local_move_to_position(
     current_pose: WorldPosition,
     destination: WorldPosition,
@@ -352,7 +367,13 @@ pub fn begin_local_move_to_position(
     run_rate: f32,
     run: bool,
     final_heading: Option<f32>,
+    skip_initial_turn_below_rad: Option<f32>,
 ) -> Option<ServerDirectedMotionState> {
+    if let Some(limit) = skip_initial_turn_below_rad
+        && (!limit.is_finite() || limit < 0.0)
+    {
+        return None;
+    }
     if !arrival_distance.is_finite()
         || arrival_distance < 0.0
         || !run_rate.is_finite()
@@ -379,13 +400,45 @@ pub fn begin_local_move_to_position(
         walk_run_threshold: OrderedMotionScalar::from_f32(0.0)?,
         desired_heading_degrees: OrderedMotionScalar::from_f32(final_heading_degrees)?,
     };
+    let planar_distance = destination.is_outdoor_frame();
+    let phase = if let Some(max_turn_rad) = skip_initial_turn_below_rad {
+        let distance = if planar_distance {
+            current_pose.horizontal_distance_to(&destination)
+        } else {
+            current_pose.distance_to(&destination)
+        };
+        if let Some((command, speed_mod, moving_away, turn_speed_mod)) =
+            select_move_command(params, run_rate, distance)
+        {
+            let desired_heading = travel_heading(current_pose, destination, command, moving_away);
+            let delta =
+                signed_heading_delta(current_pose.rotation.to_heading(), desired_heading).abs();
+            if delta <= max_turn_rad {
+                MoveToPhase::Moving {
+                    command,
+                    speed_mod,
+                    moving_away,
+                    turn_speed_mod,
+                }
+            } else {
+                MoveToPhase::InitialTurn { progress: None }
+            }
+        } else {
+            MoveToPhase::InitialTurn { progress: None }
+        }
+    } else {
+        MoveToPhase::InitialTurn { progress: None }
+    };
     Some(ServerDirectedMotionState {
         kind: ServerDirectedMotionKind::MoveTo(MoveToState {
             params,
             run_rate,
             starting_pose: current_pose,
-            target: MoveToTarget::Position(destination),
-            phase: MoveToPhase::InitialTurn { progress: None },
+            target: MoveToTarget::Position {
+                pose: destination,
+                planar_distance,
+            },
+            phase,
         }),
     })
 }
@@ -501,7 +554,17 @@ fn resolve_move_to(
     object_target: Option<ServerDirectedTarget>,
 ) -> ServerDirectedMotionResolution {
     let (target_pose, distance) = match state.target {
-        MoveToTarget::Position(pose) => {
+        MoveToTarget::Position {
+            pose,
+            planar_distance,
+        } => {
+            let measure = |a: WorldPosition, b: WorldPosition| {
+                if planar_distance {
+                    a.horizontal_distance_to(&b)
+                } else {
+                    a.distance_to(&b)
+                }
+            };
             // Retail position approach also applies `UseSpheres` against a zero-radius,
             // zero-height target cylinder so zero-distance moves (such as portal entry) complete
             // when the actor's cylinder overlaps the authored point. Fall back to origin distance
@@ -509,9 +572,9 @@ fn resolve_move_to(
             let distance = if state.params.flags & USE_SPHERES != 0 {
                 object_target
                     .and_then(|target| target.cylinder_distance)
-                    .unwrap_or_else(|| current_pose.distance_to(&pose))
+                    .unwrap_or_else(|| measure(current_pose, pose))
             } else {
-                current_pose.distance_to(&pose)
+                measure(current_pose, pose)
             };
             (pose, Some(distance))
         }

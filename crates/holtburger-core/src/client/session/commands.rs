@@ -237,7 +237,7 @@ impl ClientRuntime {
             }
             if let Err(message) =
                 crate::client::steering::LocalSteeringRuntime::validate_against_world(
-                    request,
+                    &request,
                     &self.world,
                 )
             {
@@ -249,11 +249,15 @@ impl ClientRuntime {
                 );
                 return Ok(());
             }
+            self.cancel_rest_posture();
             if origin == ControlSource::User {
                 self.retire_automation_targeted_jump(
                     crate::client::targeted_jump::TargetedJumpOutcome::InterruptedByUser,
                 );
             }
+            self.retire_queued_targeted_jump(
+                crate::client::targeted_jump::TargetedJumpOutcome::Superseded,
+            );
             let correlation_id = self.mint_correlation_id();
             self.movement
                 .enqueue_start_local_steering(correlation_id, origin, request);
@@ -317,6 +321,7 @@ impl ClientRuntime {
                 return Ok(());
             }
             let target_view = request.target.into_view();
+            self.cancel_rest_posture();
             self.movement
                 .enqueue_stop_local_steering(if origin == ControlSource::User {
                     LocalNavigationOutcome::InterruptedByUser

@@ -75,7 +75,8 @@ pub struct SpellInfo {
 }
 
 /// Recipient source for an ordinary spellbook cast, independent of UI selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum SpellCastingRoute {
     /// The caster is the recipient, regardless of selection.

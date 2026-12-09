@@ -6,7 +6,10 @@ use futures_util::{SinkExt, StreamExt};
 use holtburger_common::Guid;
 use holtburger_common::math::Vector3;
 use holtburger_common::position::WorldPosition;
-use holtburger_common::properties::{ItemType, ObjectDescriptionFlag, PropertyInt, PropertyString};
+use holtburger_common::properties::{
+    EquipMask, ItemType, ObjectDescriptionFlag, PhysicsState, PropertyDataId, PropertyInstanceId,
+    PropertyInt, PropertyString, WorldObjectPropertyAccessorsMut as _,
+};
 use holtburger_core::client::steering::{
     LocalNavigationOutcome, LocalSteeringGoal, LocalSteeringRequest,
 };
@@ -14,22 +17,24 @@ use holtburger_core::client::types::ChatSpeaker;
 use holtburger_core::{ClientRuntime, ClientViewEvent};
 use holtburger_live_api::event_log::{EVENT_LOG_CAPACITY, EventLog};
 use holtburger_live_api::hooks::{
-    ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudMarkersUpsertRequest,
-    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel,
-    HudToastRequest, HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS,
-    MAX_STATUS_CONTENT_CHARS, UiPrintRequest, resolve_waypoint_input,
+    ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudActionBar, HudActionBarCell,
+    HudActionBarCellContent, HudAudioCue, HudBarsView, HudItemActionMode, HudLoadoutBinding,
+    HudMarkersUpsertRequest, HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse,
+    HudSpellBar, HudSpellBarSlot, HudSpellBarTab, HudStatusPanel, HudToastRequest,
+    HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS,
+    UiPrintRequest, resolve_waypoint_input,
 };
 use holtburger_live_api::server::{LiveApiServerConfig, LiveApiServerHandle, start_server};
 use holtburger_live_api::types::{
     ApiCommand, ApiEvent, ApiEventTopic, ApiPreviewRequest, ApiPreviewResponse, ApiQuery,
-    ChatCommandSpec, CommandRequest, CommandResponse, EventsPage, WaitPolicy, WaitUntil,
-    WsClientFrame, WsServerFrame,
+    ChatCommandSpec, CommandOutcome, CommandRequest, CommandResponse, EntityFilter,
+    EquipmentBindingSpec, EventsPage, WaitPolicy, WaitUntil, WsClientFrame, WsServerFrame,
 };
 use holtburger_live_api::{LiveApiEngine, LiveApiEngineConfig};
 use holtburger_protocol::messages::combat::CombatMode;
 use holtburger_world::entity::Entity;
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -64,6 +69,7 @@ struct TestHudHook {
     markers: Mutex<Vec<HudMarkersUpsertRequest>>,
     waypoint: Mutex<Option<HudWaypointView>>,
     status: Mutex<Option<HudStatusPanel>>,
+    bars: Mutex<HudBarsView>,
     cues: Mutex<Vec<HudAudioCue>>,
 }
 
@@ -107,6 +113,10 @@ impl ClientHudHook for TestHudHook {
     async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()> {
         *self.status.lock().unwrap() = status;
         Ok(())
+    }
+
+    async fn get_bars(&self) -> ApiResult<HudBarsView> {
+        Ok(self.bars.lock().unwrap().clone())
     }
 
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()> {
@@ -198,6 +208,79 @@ fn spawn_synthetic_client_with(prepare: impl FnOnce(&mut ClientRuntime)) -> Synt
         shutdown_tx: Some(shutdown_tx),
         task,
     }
+}
+
+fn engine_default(handle: &holtburger_core::ClientRuntimeHandle) -> LiveApiEngine {
+    LiveApiEngine::start(
+        handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    )
+}
+
+fn engine_with_hud(
+    handle: &holtburger_core::ClientRuntimeHandle,
+    hud: Arc<TestHudHook>,
+) -> LiveApiEngine {
+    LiveApiEngine::start(
+        handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: Some(hud),
+        },
+    )
+}
+
+fn world_pos(landblock: u32, x: f32, y: f32, z: f32) -> WorldPosition {
+    WorldPosition {
+        landblock_id: Guid(landblock),
+        coords: Vector3::new(x, y, z),
+        rotation: holtburger_common::Quaternion::identity(),
+    }
+}
+
+fn set_entity_iid_prop(
+    world: &mut holtburger_world::WorldState,
+    sequence: u8,
+    guid: Guid,
+    property: PropertyInstanceId,
+    value: Guid,
+) {
+    let _ = world.handle_message(
+        &holtburger_protocol::messages::GameMessage::PublicUpdatePropertyInstanceId(Box::new(
+            holtburger_protocol::messages::PublicUpdatePropertyInstanceIdData {
+                sequence,
+                property: property as u32,
+                guid,
+                value,
+            },
+        )),
+    );
+}
+
+fn set_entity_int_prop_msg(
+    world: &mut holtburger_world::WorldState,
+    sequence: u8,
+    guid: Guid,
+    property: PropertyInt,
+    value: i32,
+) {
+    let _ = world.handle_message(
+        &holtburger_protocol::messages::GameMessage::PublicUpdatePropertyInt(Box::new(
+            holtburger_protocol::messages::PublicUpdatePropertyIntData {
+                sequence,
+                property: property as u32,
+                guid,
+                value,
+            },
+        )),
+    );
 }
 
 #[tokio::test]
@@ -296,6 +379,7 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
     let server = make_server(Some(StaticReferenceCatalogs {
         spells: Arc::default(),
         skills: Arc::default(),
+        terrain: None,
         spell_components: Arc::new(
             [(
                 1,
@@ -488,6 +572,7 @@ async fn spell_browsing_resolves_effective_ingredients_for_target_edits() {
             catalogs: Some(StaticReferenceCatalogs {
                 spells,
                 skills: Arc::default(),
+                terrain: None,
                 spell_components: Arc::new(
                     [
                         (
@@ -572,6 +657,13 @@ async fn spell_browsing_resolves_effective_ingredients_for_target_edits() {
     assert_eq!(
         inspection["outcome"]["formula"]["ingredients"],
         effective["ingredients"]
+    );
+    // Carried inventory has not been announced yet, so component readiness stays null (pending).
+    assert!(inspection["outcome"]["readiness"]["hasComponents"].is_null());
+    assert!(
+        inspection["outcome"]["readiness"]
+            .get("missingComponents")
+            .is_none()
     );
     let components = get("/v1/content/spell-components?search=taper").await;
     assert_eq!(
@@ -727,7 +819,7 @@ async fn engine_reads_previews_wait_settled_pause_and_ring_wraparound() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 3_000,
+                timeout_ms: Some(3_000),
             },
         )
         .await
@@ -907,7 +999,7 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "InventoryItemView",
         "InventoryItemDeltaView",
         "RemovedInventoryItemView",
-        "ProjectileSupplyView",
+        "ProjectileSupply",
         "ItemUseCompletionView",
         "ItemUseOutcome",
         "AutoMergeOutcome",
@@ -922,7 +1014,7 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
         "AllegianceView",
         "SpellInspectionPreview",
         "SpellCastReadinessView",
-        "SpellCastingRouteView",
+        "SpellCastingRoute",
         "SpellInclude",
         "SpellDefinitionView",
         "CharacterSpellFormulaView",
@@ -1143,6 +1235,7 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
             holtburger_core::client::steering::LocalNavigationFinished {
                 correlation_id: 99,
                 outcome: LocalNavigationOutcome::Arrived,
+                stuck_detail: None,
             },
         ));
     let pushed = tokio::time::timeout(Duration::from_secs(2), ws.next())
@@ -1296,7 +1389,7 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 5_000,
+                timeout_ms: Some(5_000),
             },
         )
         .await
@@ -1310,7 +1403,10 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
 
     // 2. Contained inventory item has distance_to_self == None while world mob has ~4.0m,
     //    and `EntityFilter.container` returns only items inside that container.
-    let entities = engine.entities(EntityFilter::default()).await.unwrap();
+    let entities = engine
+        .entities(holtburger_live_api::EntityFilter::default())
+        .await
+        .unwrap();
     let key_summary = entities
         .iter()
         .find(|e| e.guid == pack_item_guid)
@@ -1437,7 +1533,7 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -1467,7 +1563,7 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -1494,7 +1590,7 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -1522,7 +1618,7 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -2029,6 +2125,10 @@ async fn hud_status_panel_set_read_clear_events_and_validation() {
         after_set["status"]["content"],
         "**Current:** Area 2\n- Pull lever\n1. Pick door"
     );
+
+    // WS/V8 `ApiQuery::HudStatus` returns the exact same payload as `GET /v1/hud/status`.
+    let ws_status = server.engine().query(ApiQuery::HudStatus).await.unwrap();
+    assert_eq!(ws_status, after_set);
 
     // Validation: title without content is rejected, empty content is rejected, oversized content is rejected.
     let title_only = http
@@ -2916,7 +3016,7 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -2962,7 +3062,7 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -3015,7 +3115,7 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
             },
             WaitPolicy {
                 until: WaitUntil::Settled,
-                timeout_ms: 2_000,
+                timeout_ms: Some(2_000),
             },
         )
         .await
@@ -3290,7 +3390,7 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
                 },
                 WaitPolicy {
                     until: WaitUntil::Settled,
-                    timeout_ms: 2_000,
+                    timeout_ms: Some(2_000),
                 },
             )
             .await
@@ -3382,6 +3482,1105 @@ async fn soul_emote_rejected_in_combat_stance_and_accepted_in_peace() {
         .await
         .expect("soul-emote should succeed in peace mode");
     assert!(ok.accepted);
+}
+
+#[tokio::test]
+async fn spell_inspection_and_content_spells_report_component_readiness() {
+    use holtburger_common::properties::{InventoryEntryKind, WorldObjectPropertyAccessorsMut as _};
+    use holtburger_content::spells::{ComponentDefinition, SpellComponentCategory};
+    use holtburger_core::ClientCommand;
+    use holtburger_dat::file_type::spell_table::SpellBase;
+    use holtburger_live_api::StaticReferenceCatalogs;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, ViewContentsEventData, ViewContentsEventItem,
+    };
+    use holtburger_world::spell::{MagicSchool, SpellCatalog};
+    use holtburger_world::stats::{Skill, SkillType, TrainingLevel};
+    use serde_json::json;
+
+    const WAR_SPELL: u32 = 2001;
+    const READY_SPELL: u32 = 2002;
+    const SCARAB_COMPONENT: u32 = 1; // Lead Scarab (tier 1 -> 1 prismatic taper under foci)
+    const COPPER_COMPONENT: u32 = 3; // Copper Scarab (tier 3 -> 3 prismatic tapers under foci)
+    const PRISMATIC_COMPONENT: u32 = 188;
+    const LEAD_WCID: u32 = 753;
+    const COPPER_WCID: u32 = 755;
+    const TAPER_WCID: u32 = 20630;
+
+    let mut spells = SpellCatalog::default();
+    for (id, name, scarab) in [
+        (WAR_SPELL, "Copper Bolt", COPPER_COMPONENT),
+        (READY_SPELL, "Lead Bolt", SCARAB_COMPONENT),
+    ] {
+        spells.spells.insert(
+            id,
+            SpellBase {
+                name: name.into(),
+                school: MagicSchool::WarMagic as u32,
+                components: [scarab, 7, 0, 0, 0, 0, 0, 0],
+                ..SpellBase::default()
+            }
+            .into(),
+        );
+    }
+    let spells = Arc::new(spells);
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "MageBot", WorldPosition::default());
+        let world = client.world_mut();
+        world.spell_catalog = Arc::clone(&spells);
+        world
+            .player
+            .spells
+            .extend([(WAR_SPELL, 1.0), (READY_SPELL, 1.0)]);
+        world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::AugmentationInfusedWarMagic, 1);
+        world.player.skills.insert(
+            SkillType::WarMagic,
+            Skill {
+                skill_type: SkillType::WarMagic,
+                ranks: 0,
+                init: 100,
+                spent_xp: 0,
+                next_rank_xp: None,
+                base: 100,
+                current: 100,
+                training: TrainingLevel::Trained,
+                trained_cost: 0,
+                specialized_cost: 0,
+                breakdown: Default::default(),
+            },
+        );
+        // Carry 1 Lead Scarab, 1 Copper Scarab, and 2 Prismatic Tapers (enough for READY_SPELL=1, short for WAR_SPELL=3).
+        let lead = Guid(0x9100_0001);
+        let copper = Guid(0x9100_0002);
+        let tapers = Guid(0x9100_0003);
+        world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player,
+            sequence: 0,
+            event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+                container: player,
+                items: vec![
+                    ViewContentsEventItem {
+                        guid: lead,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                    ViewContentsEventItem {
+                        guid: copper,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                    ViewContentsEventItem {
+                        guid: tapers,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                ],
+            })),
+        })));
+        for (guid, name, wcid, stack) in [
+            (lead, "Lead Scarab", LEAD_WCID, 1),
+            (copper, "Copper Scarab", COPPER_WCID, 1),
+            (tapers, "Prismatic Taper", TAPER_WCID, 2),
+        ] {
+            let mut item = Entity::new(guid, name.into(), WorldPosition::default());
+            item.wcid = Some(wcid);
+            item.set_int_prop(PropertyInt::StackSize, stack);
+            world.add_entity(item);
+        }
+    });
+    fixture
+        .handle
+        .send_user_acknowledged(ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: Some(StaticReferenceCatalogs {
+                spells,
+                skills: Arc::default(),
+                terrain: None,
+                spell_components: Arc::new(
+                    [
+                        (
+                            SCARAB_COMPONENT,
+                            ComponentDefinition {
+                                wcid: Some(LEAD_WCID),
+                                name: "Lead Scarab".into(),
+                                icon: 0,
+                                category: Some(SpellComponentCategory::Scarab),
+                            },
+                        ),
+                        (
+                            COPPER_COMPONENT,
+                            ComponentDefinition {
+                                wcid: Some(COPPER_WCID),
+                                name: "Copper Scarab".into(),
+                                icon: 0,
+                                category: Some(SpellComponentCategory::Scarab),
+                            },
+                        ),
+                        (
+                            PRISMATIC_COMPONENT,
+                            ComponentDefinition {
+                                wcid: Some(TAPER_WCID),
+                                name: "Prismatic Taper".into(),
+                                icon: 0,
+                                category: Some(SpellComponentCategory::Taper),
+                            },
+                        ),
+                    ]
+                    .into(),
+                ),
+            }),
+            ui: None,
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+
+    // Missing components for WAR_SPELL (needs 3 tapers, only 2 carried).
+    let missing_resp: Value = http
+        .post(format!("{}/v1/preview", server.base_url()))
+        .json(&json!({ "kind": "spell-inspection", "spellId": WAR_SPELL }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(missing_resp["outcome"]["readiness"]["hasComponents"], false);
+    assert_eq!(
+        missing_resp["outcome"]["readiness"]["missingComponents"],
+        json!([{
+            "componentId": PRISMATIC_COMPONENT,
+            "name": "Prismatic Taper",
+            "wcid": TAPER_WCID,
+            "required": 3,
+            "available": 2
+        }])
+    );
+
+    // Sufficient components for READY_SPELL (needs 1 scarab + 1 taper).
+    let ready_resp: Value = http
+        .post(format!("{}/v1/preview", server.base_url()))
+        .json(&json!({ "kind": "spell-inspection", "spellId": READY_SPELL }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ready_resp["outcome"]["readiness"]["hasComponents"], true);
+    assert!(
+        ready_resp["outcome"]["readiness"]
+            .get("missingComponents")
+            .is_none()
+    );
+
+    // GET /v1/content/spells?known=true&hasComponents=true returns only READY_SPELL.
+    let castable: Value = http
+        .get(format!(
+            "{}/v1/content/spells?known=true&hasComponents=true",
+            server.base_url()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let list = castable.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"], READY_SPELL);
+}
+
+#[tokio::test]
+async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_inputs() {
+    use holtburger_content::{
+        LandblockTerrain, StaticTerrainSource, TerrainCellDiagonals, TerrainCollisionSurface,
+    };
+    use holtburger_live_api::{OutdoorAvoidZoneSpec, StaticReferenceCatalogs};
+
+    struct FixedTerrainSource(std::collections::HashMap<u32, TerrainCollisionSurface>);
+    impl StaticTerrainSource for FixedTerrainSource {
+        fn load_terrain_surface(
+            &self,
+            owner: u32,
+        ) -> anyhow::Result<Option<TerrainCollisionSurface>> {
+            Ok(self.0.get(&owner).cloned())
+        }
+    }
+
+    let center_lb = 0xbaea_ffff_u32;
+    let flat_surface = TerrainCollisionSurface::from_terrain(&LandblockTerrain {
+        grid_size: 9,
+        tile_size: 24.0,
+        height_indices: vec![0; 81],
+        heights: vec![24.5; 81],
+        terrain_samples: vec![0; 81],
+        cell_diagonals: TerrainCellDiagonals::for_landblock(center_lb),
+    })
+    .unwrap();
+    let mut surfaces = std::collections::HashMap::new();
+    surfaces.insert(center_lb, flat_surface);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(
+            player,
+            "OverlandScout",
+            WorldPosition::from_outdoor_frame(
+                Guid(center_lb),
+                Vector3::new(96.0, 96.0, 24.5),
+                Default::default(),
+            ),
+        );
+    });
+
+    // Without a terrain provider mounted, `content.macro-terrain` capability is absent.
+    let no_terrain_engine = engine_default(&fixture.handle);
+    assert!(
+        !no_terrain_engine
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "content.macro-terrain")
+    );
+
+    // With a terrain provider mounted, capability is advertised for macro receding-horizon routing.
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: Some(StaticReferenceCatalogs {
+                spells: Arc::default(),
+                skills: Arc::default(),
+                spell_components: Arc::default(),
+                terrain: Some(Arc::new(FixedTerrainSource(surfaces))),
+            }),
+            ui: None,
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        server
+            .engine()
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "content.macro-terrain")
+    );
+
+    let http = reqwest::Client::new();
+    let preview_url = format!("{}/v1/preview", server.base_url());
+
+    // outdoor-path rejects indoor target, out-of-range clearanceRadius, and invalid avoid radius.
+    for payload in [
+        json!({
+            "kind": "outdoor-path",
+            "to": {
+                "landblockId": 0x019a_0100u32,
+                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            }
+        }),
+        json!({
+            "kind": "outdoor-path",
+            "to": {
+                "landblockId": 0x0101_0001u32,
+                "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "clearanceRadius": 5.0
+        }),
+        json!({
+            "kind": "sphere-sweep",
+            "to": {
+                "landblockId": 0x0101_0001u32,
+                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "heightOffset": 25.0
+        }),
+        json!({
+            "kind": "indoor-path",
+            "to": {
+                "landblockId": 0x0101_0001u32,
+                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            }
+        }),
+    ] {
+        let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");
+    }
+
+    let bad_avoid = server
+        .engine()
+        .preview(ApiPreviewRequest::OutdoorPath {
+            from: None,
+            to: WorldPosition::from_outdoor_frame(
+                Guid(center_lb),
+                Vector3::new(120.0, 96.0, 24.5),
+                Default::default(),
+            ),
+            avoid_positions: Some(vec![OutdoorAvoidZoneSpec {
+                position: WorldPosition::from_outdoor_frame(
+                    Guid(center_lb),
+                    Vector3::new(108.0, 96.0, 24.5),
+                    Default::default(),
+                ),
+                radius: Some(0.1),
+            }]),
+            clearance_radius: None,
+            spacing: None,
+            min_slope_normal_z: None,
+            include_dynamic_doors: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_avoid.code, ApiErrorCode::InvalidRequest);
+
+    // Outdoor landblock owner frames (`0xXXYY_FFFF`) must be rejected by `indoor-path` (both as
+    // endpoints and as corridor/avoid cell filters) and accepted by `outdoor-path`.
+    for bad_indoor in [
+        json!({
+            "kind": "indoor-path",
+            "from": {
+                "landblockId": 0x0116_0100u32,
+                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "to": {
+                "landblockId": 0x0116_ffffu32,
+                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            }
+        }),
+        json!({
+            "kind": "indoor-path",
+            "from": {
+                "landblockId": 0x0116_0100u32,
+                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "to": {
+                "landblockId": 0x0116_0101u32,
+                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "corridorCellIds": [0x0116_ffffu32]
+        }),
+    ] {
+        let resp = http.post(&preview_url).json(&bad_indoor).send().await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "owner frame 0xFFFF must be rejected by indoor-path: payload={bad_indoor}"
+        );
+    }
+
+    // Valid outdoor-path (including 0xFFFF owner frame) and indoor-path pass validation and reach
+    // 501 `world.spatial` without a scene.
+    for payload in [
+        json!({
+            "kind": "outdoor-path",
+            "to": {
+                "landblockId": 0x0101_ffffu32,
+                "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "clearanceRadius": 0.6,
+            "avoidPositions": [
+                {
+                    "position": {
+                        "landblockId": 0x0101_0001u32,
+                        "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                        "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+                    },
+                    "radius": 6.0
+                }
+            ]
+        }),
+        json!({
+            "kind": "indoor-path",
+            "from": {
+                "landblockId": 0x0116_0100u32,
+                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "to": {
+                "landblockId": 0x0116_0101u32,
+                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            }
+        }),
+    ] {
+        let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_IMPLEMENTED,
+            "payload={payload}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recall_command_settles_on_portal_roundtrip_and_on_error_notice() {
+    use holtburger_core::client::recall::RecallDestination;
+    use holtburger_core::client::types::{ClientLifecycleState, ClientWorldActivationCause};
+    use holtburger_live_api::LifecyclePhase;
+    use holtburger_protocol::errors::WeenieError;
+
+    let fixture = spawn_synthetic_client();
+    let engine = engine_default(&fixture.handle);
+
+    // 1. Recall succeeds after PortalSpace -> InWorld lifecycle roundtrip.
+    let event_tx = fixture.event_tx.clone();
+    let emit_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = event_tx.send(ClientViewEvent::LifecycleChanged(
+            ClientLifecycleState::PortalSpace {
+                world_generation: 2,
+                cause: ClientWorldActivationCause::Teleport,
+            },
+        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = event_tx.send(ClientViewEvent::LifecycleChanged(
+            ClientLifecycleState::InWorld,
+        ));
+    });
+    let arrived = engine
+        .execute(
+            ApiCommand::Recall {
+                destination: RecallDestination::Lifestone,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit_task.await.unwrap();
+    assert!(arrived.accepted);
+    assert!(arrived.settled);
+    assert!(!arrived.timed_out);
+    assert_eq!(
+        arrived.outcome,
+        Some(holtburger_live_api::types::CommandOutcome::Lifecycle(
+            holtburger_live_api::types::LifecycleOutcome {
+                lifecycle: LifecyclePhase::InWorld,
+                rejection: None,
+            }
+        ))
+    );
+
+    // 2. Recall interrupted/refused by server WeenieError settles immediately with rejection.
+    let event_tx = fixture.event_tx.clone();
+    let err_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = event_tx.send(ClientViewEvent::WeenieError {
+            error: WeenieError::YouHaveMovedTooFar,
+            parameter: None,
+        });
+    });
+    let interrupted = engine
+        .execute(
+            ApiCommand::Recall {
+                destination: RecallDestination::Marketplace,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    err_task.await.unwrap();
+    assert!(interrupted.accepted);
+    assert!(interrupted.settled);
+    assert!(!interrupted.timed_out);
+    match interrupted.outcome {
+        Some(holtburger_live_api::types::CommandOutcome::Lifecycle(outcome)) => {
+            assert_eq!(outcome.lifecycle, LifecyclePhase::InWorld);
+            assert!(outcome.rejection.is_some());
+        }
+        other => panic!("expected Lifecycle rejection outcome, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn entities_and_combat_expose_active_aggro_without_including_idle_hostiles() {
+    let active_golem = Guid(0x8800_0001);
+    let idle_golem = Guid(0x8800_0002);
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "DefenderBot", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
+        let world = client.world_mut();
+        for (guid, x) in [(active_golem, 13.0), (idle_golem, 28.0)] {
+            let mut mob = Entity::new(guid, "Magma Golem".into(), world_pos(0x0101_0001, x, 10.0, 0.0));
+            mob.flags = ObjectDescriptionFlag::ATTACKABLE;
+            mob.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+            world.add_entity(mob);
+        }
+        // Only active_golem targets the player; idle_golem stays untouched in an adjacent room.
+        world.admit_entity_sticky_target(active_golem, Some(player));
+        world.record_player_attacker(active_golem, std::time::Instant::now());
+    });
+
+    let engine = engine_default(&fixture.handle);
+
+    let entities = engine
+        .entities(holtburger_live_api::EntityFilter::default())
+        .await
+        .unwrap();
+    let active = entities.iter().find(|e| e.guid == active_golem).unwrap();
+    let idle = entities.iter().find(|e| e.guid == idle_golem).unwrap();
+    assert!(active.is_hostile && active.is_targeting_self);
+    assert!(idle.is_hostile && !idle.is_targeting_self);
+
+    let combat = engine.combat().await.unwrap();
+    assert_eq!(combat.recent_attackers, vec![active_golem]);
+}
+
+#[tokio::test]
+async fn vendor_use_drains_vendor_updated_and_locked_doors_report_facts() {
+    use holtburger_common::properties::{
+        ObjectDescriptionFlag, PropertyBool, PropertyInt, WorldObjectPropertyAccessorsMut as _,
+    };
+    use holtburger_core::client::types::{BusyOperationKind, BusyOperationResult};
+    use holtburger_protocol::errors::WeenieError;
+    use holtburger_world::vendor::VendorState;
+
+    let vendor_guid = Guid(0x8900_0001);
+    let appraised_door = Guid(0x8900_0002);
+    let sounded_door = Guid(0x8900_0003);
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        let origin = WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: holtburger_common::Vector3::new(10.0, 10.0, 0.0),
+            rotation: holtburger_common::Quaternion::identity(),
+        };
+        client.seed_synthetic_player(player, "ShopperBot", origin);
+        let world = client.world_mut();
+
+        let mut vendor = Entity::new(vendor_guid, "Archmage".into(), origin);
+        vendor.flags = ObjectDescriptionFlag::VENDOR;
+        world.add_entity(vendor);
+
+        let mut door1 = Entity::new(appraised_door, "Iron Door".into(), origin);
+        door1.flags = ObjectDescriptionFlag::DOOR;
+        door1.set_bool_prop(PropertyBool::Locked, true);
+        door1.set_int_prop(PropertyInt::ResistLockpick, 275);
+        world.add_entity(door1);
+
+        let mut door2 = Entity::new(sounded_door, "Sylsfear Door".into(), origin);
+        door2.flags = ObjectDescriptionFlag::DOOR;
+        world.add_entity(door2);
+        world.mark_entity_observed_locked(sounded_door);
+    });
+
+    let engine = LiveApiEngine::start(
+        fixture.handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+
+    // 1. Locked doors expose `isLocked` (from appraisal OR observed lock sound) and `lockDifficulty`.
+    let entities = engine
+        .entities(holtburger_live_api::EntityFilter {
+            include_facts: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let d1 = entities
+        .iter()
+        .find(|e| e.guid == appraised_door)
+        .unwrap()
+        .facts
+        .as_ref()
+        .unwrap();
+    assert_eq!(d1.is_locked, Some(true));
+    assert_eq!(d1.lock_difficulty, Some(275));
+
+    let d2 = entities
+        .iter()
+        .find(|e| e.guid == sounded_door)
+        .unwrap()
+        .facts
+        .as_ref()
+        .unwrap();
+    assert_eq!(d2.is_locked, Some(true));
+    assert_eq!(d2.lock_difficulty, None);
+
+    // 2. `use-entity` on a vendor waits for trailing `VendorUpdated` after `BusyOperationFinished`.
+    let event_tx = fixture.event_tx.clone();
+    let emit_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Completed {
+                error: WeenieError::None,
+                parameter: None,
+            },
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let _ = event_tx.send(ClientViewEvent::VendorStateUpdated {
+            vendor: Some(VendorState {
+                vendor_guid,
+                items: Vec::new(),
+                buy_multiplier: 1.0,
+                sell_multiplier: 1.0,
+                merchandise_item_types: 0,
+                value_limits: Default::default(),
+                alternate_currency_wcid: 0,
+                alternate_currency_amount: 0,
+                alternate_currency_name: String::new(),
+            }),
+        });
+    });
+    let started = std::time::Instant::now();
+    let resp = engine
+        .execute(
+            ApiCommand::UseEntity {
+                guid: vendor_guid,
+                unrestricted: true,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit_task.await.unwrap();
+    assert!(resp.settled);
+    assert!(
+        started.elapsed() >= Duration::from_millis(80),
+        "expected vendor drain to wait for trailing VendorUpdated, elapsed {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn entities_world_only_filters_carried_wielded_and_missiles_before_limit() {
+    use holtburger_world::resolve_effective_entity_physics_state;
+
+    let monster_near = Guid(0x8810_0001);
+    let monster_far = Guid(0x8810_0002);
+    let wielded_sword = Guid(0x8810_0003);
+    let carried_gem = Guid(0x8810_0004);
+    let frost_bolt = Guid(0x8810_0005);
+    let attached_yaoji = Guid(0x8810_0006);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "Scanner", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
+        let world = client.world_mut();
+
+        for (guid, name, x) in [
+            (monster_near, "Near Cultist", 14.0),
+            (monster_far, "Far Apprentice", 22.0),
+        ] {
+            let mut mob = Entity::new(guid, name.into(), world_pos(0x0101_0001, x, 10.0, 0.0));
+            mob.flags = ObjectDescriptionFlag::ATTACKABLE;
+            mob.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+            world.add_entity(mob);
+        }
+
+        // Monster-held weapon spawned as a physics child attachment without public Wielder IID.
+        let mut yaoji = Entity::new(
+            attached_yaoji,
+            "Yaoji".into(),
+            world_pos(0x0101_0001, 11.2, 10.0, 0.0),
+        );
+        yaoji.set_int_prop(PropertyInt::ItemType, ItemType::MELEE_WEAPON.bits() as i32);
+        yaoji.set_attachment(Some(holtburger_world::PhysicsAttachment {
+            parent: monster_near,
+            location: holtburger_common::ParentLocation::RightHand,
+            placement: holtburger_common::Placement::Resting,
+        }));
+        world.add_entity(yaoji);
+
+        let mut sword = Entity::new(wielded_sword, "Tachi".into(), WorldPosition::default());
+        sword.set_int_prop(PropertyInt::ItemType, ItemType::MELEE_WEAPON.bits() as i32);
+        world.add_entity(sword);
+        set_entity_iid_prop(world, 1, wielded_sword, PropertyInstanceId::Wielder, monster_near);
+
+        world.add_entity(Entity::new(carried_gem, "Pyreal".into(), WorldPosition::default()));
+        set_entity_iid_prop(world, 2, carried_gem, PropertyInstanceId::Container, player);
+
+        let mut bolt = Entity::new(
+            frost_bolt,
+            "Frost Bolt".into(),
+            world_pos(0x0101_0001, 11.0, 10.0, 1.0),
+        );
+        bolt.physics
+            .reconcile(resolve_effective_entity_physics_state(PhysicsState::MISSILE));
+        world.add_entity(bolt);
+    });
+
+    let engine = engine_default(&fixture.handle);
+
+    // Without `worldOnly` and without a limit, carried/wielded/attached gear and projectiles are all listed.
+    let all_guids: Vec<Guid> = engine
+        .entities(EntityFilter::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.guid)
+        .collect();
+    for guid in [wielded_sword, carried_gem, frost_bolt, attached_yaoji] {
+        assert!(all_guids.contains(&guid));
+    }
+
+    // Without `worldOnly`, Frost Bolt and attached Yaoji consume slots under `limit=4`, truncating Far Apprentice.
+    let unfiltered_guids: Vec<Guid> = engine
+        .entities(EntityFilter {
+            limit: Some(4),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.guid)
+        .collect();
+    assert!(unfiltered_guids.contains(&frost_bolt));
+    assert!(unfiltered_guids.contains(&attached_yaoji));
+    assert!(!unfiltered_guids.contains(&monster_far));
+
+    // With `worldOnly=true` and `limit=3`, non-world entities are excluded before truncation.
+    let world_guids: Vec<Guid> = engine
+        .entities(EntityFilter {
+            world_only: true,
+            limit: Some(3),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.guid)
+        .collect();
+    assert!(world_guids.contains(&monster_near));
+    assert!(world_guids.contains(&monster_far));
+    for excluded in [wielded_sword, carried_gem, frost_bolt, attached_yaoji] {
+        assert!(!world_guids.contains(&excluded));
+    }
+}
+
+#[tokio::test]
+async fn entity_summary_and_inventory_surface_is_rare() {
+    use holtburger_world::RARE_ICON_UNDERLAY_DID;
+
+    let ground_rare = Guid(0x8820_0001);
+    let carried_rare = Guid(0x8820_0002);
+    let carried_plain = Guid(0x8820_0003);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        let origin = world_pos(0x0101_0001, 10.0, 10.0, 0.0);
+        client.seed_synthetic_player(player, "Looter", origin);
+        let world = client.world_mut();
+
+        let mut drop_item = Entity::new(ground_rare, "Rare Armor".into(), origin);
+        drop_item.set_did_prop(PropertyDataId::IconUnderlay, RARE_ICON_UNDERLAY_DID);
+        world.add_entity(drop_item);
+
+        let mut gem = Entity::new(carried_rare, "Rare Gem".into(), WorldPosition::default());
+        gem.set_int_prop(PropertyInt::RareId, 17);
+        world.add_entity(gem);
+        set_entity_iid_prop(world, 1, carried_rare, PropertyInstanceId::Container, player);
+
+        world.add_entity(Entity::new(carried_plain, "Pyreal".into(), WorldPosition::default()));
+        set_entity_iid_prop(world, 2, carried_plain, PropertyInstanceId::Container, player);
+    });
+
+    let engine = engine_default(&fixture.handle);
+
+    let entities = engine.entities(EntityFilter::default()).await.unwrap();
+    assert!(entities.iter().find(|e| e.guid == ground_rare).unwrap().is_rare);
+    assert!(entities.iter().find(|e| e.guid == carried_rare).unwrap().is_rare);
+    assert!(!entities.iter().find(|e| e.guid == carried_plain).unwrap().is_rare);
+
+    let inventory = engine.inventory().await.unwrap();
+    let items: Vec<_> = inventory.containers.iter().flat_map(|c| &c.items).collect();
+    assert!(items.iter().find(|i| i.guid == carried_rare).unwrap().is_rare);
+    assert!(!items.iter().find(|i| i.guid == carried_plain).unwrap().is_rare);
+}
+
+#[tokio::test]
+async fn hud_bars_enriches_names_and_slots_and_rejects_without_hud_hook() {
+    use holtburger_dat::file_type::spell_table::SpellBase;
+    use holtburger_world::spell::SpellCatalog;
+
+    let wand_guid = Guid(0x8830_0001);
+    let stone_guid = Guid(0x8830_0002);
+
+    let mut spells = SpellCatalog::default();
+    spells.spells.insert(
+        2088,
+        SpellBase {
+            name: "Incantation of Flame Bolt".into(),
+            ..SpellBase::default()
+        }
+        .into(),
+    );
+    let spells = Arc::new(spells);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "Mage", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
+        let world = client.world_mut();
+        world.spell_catalog = Arc::clone(&spells);
+        world.add_entity(Entity::new(wand_guid, "Fire Wand".into(), WorldPosition::default()));
+        world.add_entity(Entity::new(stone_guid, "Major Mana Stone".into(), WorldPosition::default()));
+    });
+
+    // Without h3d.hud hook (TUI), `hud_bars()` fails cleanly with UnsupportedCapability.
+    let tui_engine = LiveApiEngine::start(
+        fixture.handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "tui",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+    assert_eq!(
+        tui_engine.hud_bars().await.unwrap_err().code,
+        ApiErrorCode::UnsupportedCapability
+    );
+
+    // With h3d.hud hook, live entity names, decoded EquipMask slot names, and spell names enrich.
+    let hud = Arc::new(TestHudHook::default());
+    *hud.bars.lock().unwrap() = HudBarsView {
+        action_bars: vec![HudActionBar {
+            id: 1,
+            index: 0,
+            cells: vec![
+                HudActionBarCell {
+                    slot: 0,
+                    content: HudActionBarCellContent::Item {
+                        mode: HudItemActionMode::Targeted,
+                        item_guid: stone_guid,
+                        name: None,
+                    },
+                },
+                HudActionBarCell {
+                    slot: 2,
+                    content: HudActionBarCellContent::Loadout {
+                        name: "Fire Suit".into(),
+                        bindings: vec![
+                            HudLoadoutBinding {
+                                item: Some(wand_guid),
+                                equip_mask: EquipMask::CASTER.bits(),
+                                slots: Vec::new(),
+                                name: None,
+                            },
+                            HudLoadoutBinding {
+                                item: None,
+                                equip_mask: EquipMask::SHIELD.bits(),
+                                slots: Vec::new(),
+                                name: None,
+                            },
+                        ],
+                    },
+                },
+                HudActionBarCell {
+                    slot: 4,
+                    content: HudActionBarCellContent::ChatMacro {
+                        name: "Buffs".into(),
+                        lines: vec!["@t BuffBot, buff".into()],
+                    },
+                },
+            ],
+        }],
+        spell_bar: HudSpellBar {
+            selected_tab: 1,
+            tabs: vec![HudSpellBarTab {
+                tab: 1,
+                slots: vec![HudSpellBarSlot {
+                    slot: 0,
+                    spell_id: 2088,
+                    name: None,
+                }],
+            }],
+        },
+    };
+
+    let h3d_engine = engine_with_hud(&fixture.handle, hud);
+
+    let bars = h3d_engine.hud_bars().await.unwrap();
+    assert_eq!(bars.action_bars.len(), 1);
+    assert_eq!(bars.action_bars[0].cells.len(), 3);
+    match &bars.action_bars[0].cells[0].content {
+        HudActionBarCellContent::Item {
+            mode,
+            item_guid,
+            name,
+        } => {
+            assert_eq!(*mode, HudItemActionMode::Targeted);
+            assert_eq!(*item_guid, stone_guid);
+            assert_eq!(name.as_deref(), Some("Major Mana Stone"));
+        }
+        other => panic!("expected item cell, got {other:?}"),
+    }
+    match &bars.action_bars[0].cells[1].content {
+        HudActionBarCellContent::Loadout { name, bindings } => {
+            assert_eq!(name, "Fire Suit");
+            assert_eq!(bindings[0].item, Some(wand_guid));
+            assert_eq!(bindings[0].name.as_deref(), Some("Fire Wand"));
+            assert_eq!(bindings[0].slots, vec!["caster"]);
+            assert_eq!(bindings[1].item, None);
+            assert_eq!(bindings[1].slots, vec!["shield"]);
+        }
+        other => panic!("expected loadout cell, got {other:?}"),
+    }
+    assert_eq!(bars.spell_bar.selected_tab, 1);
+    assert_eq!(
+        bars.spell_bar.tabs[0].slots[0].name.as_deref(),
+        Some("Incantation of Flame Bolt")
+    );
+
+    // WS `ApiQuery::HudBars` returns the exact same enriched JSON shape.
+    let ws_value = h3d_engine.query(ApiQuery::HudBars).await.unwrap();
+    let round_tripped: HudBarsView = serde_json::from_value(ws_value).unwrap();
+    assert_eq!(round_tripped, bars);
+}
+
+#[tokio::test]
+async fn apply_equipment_set_validates_fast_paths_already_equipped_and_settles() {
+    let wand_guid = Guid(0x8840_0001);
+    let missing_guid = Guid(0x8840_9999);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "Equipper", world_pos(0x0101_0001, 10.0, 10.0, 0.0));
+        let world = client.world_mut();
+
+        world.add_entity(Entity::new(wand_guid, "Fire Wand".into(), WorldPosition::default()));
+        set_entity_iid_prop(world, 1, wand_guid, PropertyInstanceId::Wielder, player);
+        set_entity_int_prop_msg(
+            world,
+            2,
+            wand_guid,
+            PropertyInt::CurrentWieldedLocation,
+            EquipMask::CASTER.bits() as i32,
+        );
+    });
+
+    let engine = engine_default(&fixture.handle);
+    let settled = WaitPolicy {
+        until: WaitUntil::Settled,
+        timeout_ms: Some(1_000),
+    };
+
+    // 1. Empty bindings and zero equipMask fail validation immediately.
+    assert_eq!(
+        engine
+            .execute(ApiCommand::ApplyEquipmentSet { bindings: Vec::new() }, settled)
+            .await
+            .unwrap_err()
+            .code,
+        ApiErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        engine
+            .execute(
+                ApiCommand::ApplyEquipmentSet {
+                    bindings: vec![EquipmentBindingSpec {
+                        item: Some(wand_guid),
+                        equip_mask: 0,
+                    }],
+                },
+                settled,
+            )
+            .await
+            .unwrap_err()
+            .code,
+        ApiErrorCode::InvalidRequest
+    );
+
+    // 2. When every binding (equipped wand + empty shield slot) is already satisfied, settle immediately.
+    let already = engine
+        .execute(
+            ApiCommand::ApplyEquipmentSet {
+                bindings: vec![
+                    EquipmentBindingSpec {
+                        item: Some(wand_guid),
+                        equip_mask: EquipMask::CASTER.bits(),
+                    },
+                    EquipmentBindingSpec {
+                        item: None,
+                        equip_mask: EquipMask::SHIELD.bits(),
+                    },
+                ],
+            },
+            settled,
+        )
+        .await
+        .unwrap();
+    assert!(already.settled && !already.timed_out);
+    match already.outcome {
+        Some(CommandOutcome::EquipmentSet(eq)) => {
+            assert_eq!(eq.settled_by, "already-equipped");
+            assert_eq!(eq.satisfied, 2);
+            assert_eq!(eq.total, 2);
+            assert!(eq.error.is_none());
+        }
+        other => panic!("expected already-equipped EquipmentSet outcome, got {other:?}"),
+    }
+
+    // 3. Requesting an unavailable item settles cleanly as rejected via client equipment-set feedback.
+    let rejected = engine
+        .execute(
+            ApiCommand::ApplyEquipmentSet {
+                bindings: vec![EquipmentBindingSpec {
+                    item: Some(missing_guid),
+                    equip_mask: EquipMask::CASTER.bits(),
+                }],
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(rejected.settled);
+    match rejected.outcome {
+        Some(CommandOutcome::EquipmentSet(eq)) => {
+            assert_eq!(eq.settled_by, "rejected");
+            assert_eq!(eq.satisfied, 0);
+            assert_eq!(eq.total, 1);
+            assert!(eq.error.is_some());
+        }
+        other => panic!("expected rejected EquipmentSet outcome, got {other:?}"),
+    }
 }
 
 #[test]

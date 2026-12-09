@@ -74,85 +74,34 @@ pub async fn handle_socket(
                         };
                         match frame {
                             WsClientFrame::Query { id, query } => {
-                                if inflight.len() >= MAX_INFLIGHT_WS_REQUESTS {
-                                    let err = WsServerFrame::Error {
-                                        id,
-                                        error: ApiError::invalid("too many concurrent in-flight WebSocket requests"),
-                                    };
-                                    if send_frame(&mut sender, &err).await.is_err() {
-                                        break;
-                                    }
-                                    continue;
-                                }
                                 let engine = engine.clone();
-                                let reply_tx = reply_tx.clone();
-                                inflight.spawn(async move {
-                                    let reply = match engine.query(query).await {
-                                        Ok(result) => WsServerFrame::Response { id, result },
-                                        Err(error) => WsServerFrame::Error { id, error },
-                                    };
-                                    let _ = reply_tx.send(reply).await;
-                                });
+                                if !spawn_ws_request(&mut inflight, &mut sender, &reply_tx, id, async move {
+                                    engine.query(query).await
+                                })
+                                .await
+                                {
+                                    break;
+                                }
                             }
                             WsClientFrame::Preview { id, preview } => {
-                                if inflight.len() >= MAX_INFLIGHT_WS_REQUESTS {
-                                    let err = WsServerFrame::Error {
-                                        id,
-                                        error: ApiError::invalid("too many concurrent in-flight WebSocket requests"),
-                                    };
-                                    if send_frame(&mut sender, &err).await.is_err() {
-                                        break;
-                                    }
-                                    continue;
-                                }
                                 let engine = engine.clone();
-                                let reply_tx = reply_tx.clone();
-                                inflight.spawn(async move {
-                                    let reply = match engine.preview(preview).await {
-                                        Ok(result) => match serde_json::to_value(result) {
-                                            Ok(result) => WsServerFrame::Response { id, result },
-                                            Err(err) => WsServerFrame::Error {
-                                                id,
-                                                error: ApiError::new(
-                                                    crate::hooks::ApiErrorCode::Internal,
-                                                    err.to_string(),
-                                                ),
-                                            },
-                                        },
-                                        Err(error) => WsServerFrame::Error { id, error },
-                                    };
-                                    let _ = reply_tx.send(reply).await;
-                                });
+                                if !spawn_ws_request(&mut inflight, &mut sender, &reply_tx, id, async move {
+                                    to_ws_value(engine.preview(preview).await?)
+                                })
+                                .await
+                                {
+                                    break;
+                                }
                             }
                             WsClientFrame::Command { id, command, wait } => {
-                                if inflight.len() >= MAX_INFLIGHT_WS_REQUESTS {
-                                    let err = WsServerFrame::Error {
-                                        id,
-                                        error: ApiError::invalid("too many concurrent in-flight WebSocket requests"),
-                                    };
-                                    if send_frame(&mut sender, &err).await.is_err() {
-                                        break;
-                                    }
-                                    continue;
-                                }
                                 let engine = engine.clone();
-                                let reply_tx = reply_tx.clone();
-                                inflight.spawn(async move {
-                                    let reply = match engine.execute(command, wait).await {
-                                        Ok(res) => match serde_json::to_value(res) {
-                                            Ok(result) => WsServerFrame::Response { id, result },
-                                            Err(error) => WsServerFrame::Error {
-                                                id,
-                                                error: ApiError::new(
-                                                    crate::hooks::ApiErrorCode::Internal,
-                                                    error.to_string(),
-                                                ),
-                                            },
-                                        },
-                                        Err(error) => WsServerFrame::Error { id, error },
-                                    };
-                                    let _ = reply_tx.send(reply).await;
-                                });
+                                if !spawn_ws_request(&mut inflight, &mut sender, &reply_tx, id, async move {
+                                    to_ws_value(engine.execute(command, wait).await?)
+                                })
+                                .await
+                                {
+                                    break;
+                                }
                             }
                             WsClientFrame::Subscribe {
                                 id,
@@ -175,7 +124,7 @@ pub async fn handle_socket(
                                     let page = engine.event_log().read_since(
                                         since_seq,
                                         (!topic_filter.is_empty()).then_some(&topic_filter),
-                                        500,
+                                        crate::event_log::EVENT_LOG_CAPACITY,
                                     );
                                     dropped_before = page.dropped_before;
                                     last_sent_seq = page.next_seq;
@@ -254,6 +203,39 @@ pub async fn handle_socket(
         }
     }
     inflight.abort_all();
+}
+
+async fn spawn_ws_request<F>(
+    inflight: &mut JoinSet<()>,
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    reply_tx: &mpsc::Sender<WsServerFrame>,
+    id: u64,
+    fut: F,
+) -> bool
+where
+    F: std::future::Future<Output = Result<serde_json::Value, ApiError>> + Send + 'static,
+{
+    if inflight.len() >= MAX_INFLIGHT_WS_REQUESTS {
+        let err = WsServerFrame::Error {
+            id,
+            error: ApiError::invalid("too many concurrent in-flight WebSocket requests"),
+        };
+        return send_frame(sender, &err).await.is_ok();
+    }
+    let reply_tx = reply_tx.clone();
+    inflight.spawn(async move {
+        let reply = match fut.await {
+            Ok(result) => WsServerFrame::Response { id, result },
+            Err(error) => WsServerFrame::Error { id, error },
+        };
+        let _ = reply_tx.send(reply).await;
+    });
+    true
+}
+
+fn to_ws_value<T: serde::Serialize>(value: T) -> Result<serde_json::Value, ApiError> {
+    serde_json::to_value(value)
+        .map_err(|error| ApiError::new(crate::hooks::ApiErrorCode::Internal, error.to_string()))
 }
 
 async fn send_frame(

@@ -124,7 +124,12 @@ pub struct WorldState {
     pub(crate) last_visibility_fingerprint:
         Option<super::liveness::VisibilityMaintenanceFingerprint>,
     pub(crate) self_movement_capabilities_override: Option<SelfMovementCapabilities>,
+    /// Hostile entities observed targeting or damaging the local player, mapped to last-seen time.
+    pub(crate) recent_player_attackers: std::collections::HashMap<Guid, std::time::Instant>,
 }
+
+/// Rolling window for retaining recent hostile attackers targeting or damaging the local player.
+pub const RECENT_PLAYER_ATTACKER_TTL: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl WorldState {
     pub fn player_entity(&self) -> Option<&Entity> {
@@ -143,6 +148,167 @@ impl WorldState {
 
     pub fn player_position(&self) -> Option<holtburger_common::position::WorldPosition> {
         self.player_entity().map(|entity| entity.position)
+    }
+
+    /// Whether a living remote entity's current motion (`sticky_target` or active `MoveToObject` /
+    /// `TurnToObject` directive) is targeting the local player.
+    pub fn entity_is_targeting_player(&self, guid: Guid) -> bool {
+        self.entity_is_targeting_player_at(guid, std::time::Instant::now())
+    }
+
+    pub fn entity_is_targeting_player_at(&self, guid: Guid, now: std::time::Instant) -> bool {
+        let player_guid = self.player.guid;
+        if player_guid.is_null() || guid == player_guid {
+            return false;
+        }
+        let Some(entity) = self.entities.get(guid) else {
+            return false;
+        };
+        if entity.is_dead() {
+            return false;
+        }
+        self.motion_runtimes
+            .get(guid)
+            .and_then(|rt| rt.sticky_target())
+            == Some(player_guid)
+            || entity.wire_sticky_target.is_some_and(|(target, observed_at)| {
+                target == player_guid
+                    && now.saturating_duration_since(observed_at) <= RECENT_PLAYER_ATTACKER_TTL
+            })
+    }
+
+    /// Records `guid` as observed locked (e.g. after receiving `OpenFailDueToLock`).
+    pub fn mark_entity_observed_locked(&mut self, guid: Guid) {
+        if let Some(entity) = self.entities.get_mut(guid) {
+            entity.observed_locked = true;
+        }
+    }
+
+    /// Updates the wire-admitted sticky/directive target for `guid` independently of motion-table
+    /// residency, stamped with the current observation instant so stale entries expire.
+    pub(crate) fn set_entity_sticky_target(&mut self, guid: Guid, target: Option<Guid>) {
+        if let Some(entity) = self.entities.get_mut(guid) {
+            let now = std::time::Instant::now();
+            entity.wire_sticky_target = target
+                .filter(|target| !target.is_null())
+                .map(|target| (target, now));
+        }
+    }
+
+    /// Cancels both the motion runtime's sticky target and the entity's wire sticky target.
+    pub(crate) fn cancel_entity_sticky_target(&mut self, guid: Guid) {
+        self.motion_runtimes.cancel_sticky_target(guid);
+        self.set_entity_sticky_target(guid, None);
+    }
+
+    /// Records `guid` as an active/recent attacker of the local player at `observed_at`.
+    pub fn record_player_attacker(&mut self, guid: Guid, observed_at: std::time::Instant) {
+        if guid.is_null() || guid == self.player.guid {
+            return;
+        }
+        self.recent_player_attackers.insert(guid, observed_at);
+    }
+
+    /// Clears `guid` from recent attackers (e.g. when the creature dies).
+    pub fn clear_player_attacker(&mut self, guid: Guid) {
+        self.recent_player_attackers.remove(&guid);
+        self.set_entity_sticky_target(guid, None);
+    }
+
+    /// Iterates living, world-placed hostile entities currently visible to the local player.
+    fn iter_living_visible_hostiles(&self) -> impl Iterator<Item = &Entity> {
+        let player_guid = self.player.guid;
+        self.iter_visible_entities().filter(move |entity| {
+            if entity.guid == player_guid || entity.is_dead() {
+                return false;
+            }
+            let Ok(Some(facts)) = self.client_entity_facts(entity.guid) else {
+                return false;
+            };
+            facts.is_hostile
+                && matches!(
+                    facts.location,
+                    crate::entity_facts::EntityStorageLocation::None
+                )
+        })
+    }
+
+    /// Attributes a name-only defender combat notification (`DamageTaken` / `Evasion`) to a
+    /// nearby living hostile entity when unambiguous (unique match, already targeting self, or
+    /// within melee reach), avoiding false pulls on idle packs sharing the same name.
+    pub fn record_player_attacker_by_name(
+        &mut self,
+        attacker_name: &str,
+        observed_at: std::time::Instant,
+    ) {
+        let trimmed = attacker_name.trim();
+        if trimmed.is_empty() || self.player.guid.is_null() {
+            return;
+        }
+        let player_pos = self.local_player_runtime_pose().or_else(|| self.player_position());
+        let candidates: Vec<(Guid, f32, bool)> = self
+            .iter_living_visible_hostiles()
+            .filter(|entity| entity.name().eq_ignore_ascii_case(trimmed))
+            .filter_map(|entity| {
+                let dist = player_pos
+                    .map(|p| p.distance_to(&entity.position))
+                    .unwrap_or(f32::MAX);
+                (dist <= 45.0).then(|| (entity.guid, dist, self.entity_is_targeting_player(entity.guid)))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        if candidates.len() == 1 {
+            self.record_player_attacker(candidates[0].0, observed_at);
+            return;
+        }
+        // Multiple living hostiles share the name: only record those already targeting self or
+        // directly in melee reach (<= 5.0m) so idle distant packs are never pulled.
+        let mut matched_any = false;
+        for &(guid, _, targeting) in &candidates {
+            if targeting {
+                self.record_player_attacker(guid, observed_at);
+                matched_any = true;
+            }
+        }
+        if !matched_any
+            && let Some(&(guid, dist, _)) = candidates
+                .iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+            && dist <= 5.0
+        {
+            self.record_player_attacker(guid, observed_at);
+        }
+    }
+
+    /// Returns living, world-placed hostile entities currently targeting the local player or
+    /// observed attacking/damaging the player within `RECENT_PLAYER_ATTACKER_TTL`, sorted closest
+    /// first.
+    pub fn recent_player_attackers(&self, now: std::time::Instant) -> Vec<Guid> {
+        if self.player.guid.is_null() {
+            return Vec::new();
+        }
+        let player_pos = self.local_player_runtime_pose().or_else(|| self.player_position());
+        let mut threats: Vec<(Guid, f32)> = self
+            .iter_living_visible_hostiles()
+            .filter_map(|entity| {
+                let recent = self
+                    .recent_player_attackers
+                    .get(&entity.guid)
+                    .is_some_and(|&seen| {
+                        now.saturating_duration_since(seen) <= RECENT_PLAYER_ATTACKER_TTL
+                    });
+                (recent || self.entity_is_targeting_player_at(entity.guid, now)).then(|| {
+                    let dist = player_pos
+                        .map(|p| p.distance_to(&entity.position))
+                        .unwrap_or(f32::MAX);
+                    (entity.guid, dist)
+                })
+            })
+            .collect();
+        threats.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        threats.into_iter().map(|(guid, _)| guid).collect()
     }
 
     pub fn player_landblock(&self) -> Option<Guid> {
@@ -532,6 +698,7 @@ impl WorldState {
         self.entity_lifecycle = Default::default();
         self.last_visibility_fingerprint = None;
         self.self_movement_capabilities_override = None;
+        self.recent_player_attackers.clear();
     }
 
     pub fn new(bootstrap: Arc<WorldBootstrap>) -> Self {
@@ -570,6 +737,7 @@ impl WorldState {
             entity_lifecycle: EntityLifecycleStore::default(),
             last_visibility_fingerprint: None,
             self_movement_capabilities_override: None,
+            recent_player_attackers: std::collections::HashMap::new(),
         }
     }
 
@@ -683,6 +851,7 @@ impl WorldState {
         if let Some(entity) = self.entities.remove(guid) {
             self.retire_entity_dependency_endpoint(guid, entity.instance_sequence());
             self.motion_runtimes.forget(guid);
+            self.recent_player_attackers.remove(&guid);
             self.retire_authoritative_body_for_guid(guid);
             self.entity_lifecycle.clear(guid);
             // Accepted deletion already retired the old relationships. Later declarations must
@@ -754,5 +923,40 @@ impl WorldState {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod targeting_ttl_tests {
+    use super::*;
+    use crate::entity::Entity;
+    use holtburger_common::position::WorldPosition;
+    use holtburger_common::properties::{ItemType, ObjectDescriptionFlag, PropertyInt};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn wire_sticky_target_expires_with_recent_player_attacker_ttl() {
+        let mut world = WorldState::synthetic();
+        let player = Guid(0x5000_0001);
+        let mob = Guid(0x7000_0002);
+        let pos = WorldPosition {
+            landblock_id: Guid(0x5050_0001),
+            ..WorldPosition::default()
+        };
+        world.seed_local_player_entity(player, "Hero", pos);
+
+        let t0 = Instant::now();
+        let mut entity = Entity::new(mob, "Drudge".into(), pos);
+        entity.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        entity.flags = ObjectDescriptionFlag::ATTACKABLE;
+        entity.wire_sticky_target = Some((player, t0));
+        world.add_entity(entity);
+
+        assert!(world.entity_is_targeting_player_at(mob, t0));
+        assert_eq!(world.recent_player_attackers(t0), vec![mob]);
+
+        let expired = t0 + RECENT_PLAYER_ATTACKER_TTL + Duration::from_secs(1);
+        assert!(!world.entity_is_targeting_player_at(mob, expired));
+        assert!(world.recent_player_attackers(expired).is_empty());
     }
 }

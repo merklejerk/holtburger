@@ -246,6 +246,7 @@ const CLIENT_HOST_COMMAND_NAMES = [
 	"stop_client_camera",
 	"report_client_selected_entity",
 	"report_client_navigation_waypoint",
+	"report_client_hud_bars",
 	"set_client_api_enabled",
 	"set_client_automation_paused",
 	"send_client_api_message",
@@ -254,11 +255,14 @@ const CLIENT_HOST_COMMAND_NAMES = [
 	"disconnect_client",
 ] as const;
 
+/** One client-authority command accepted by the app-local host boundary. */
+export type ClientHostCommandName = (typeof CLIENT_HOST_COMMAND_NAMES)[number];
+
 /** One command accepted by the app-local host boundary. */
 export type HostCommandName =
 	| (typeof SHARED_HOST_COMMAND_NAMES)[number]
 	| (typeof EXPLORER_HOST_COMMAND_NAMES)[number]
-	| (typeof CLIENT_HOST_COMMAND_NAMES)[number];
+	| ClientHostCommandName;
 
 /** Host compositions supported by the Electron shell and protocol diagnostics. */
 export const HOST_MODES = ["explorer", "client"] as const;
@@ -379,11 +383,14 @@ const CLIENT_HOST_EVENT_NAMES = [
 	"client-local-locomotion-active-changed",
 ] as const;
 
+/** One client-authority event emitted by the app-local host boundary. */
+export type ClientHostEventName = (typeof CLIENT_HOST_EVENT_NAMES)[number];
+
 /** One event emitted by the app-local host boundary. */
 export type HostEventName =
 	| (typeof SHARED_HOST_EVENT_NAMES)[number]
 	| (typeof EXPLORER_HOST_EVENT_NAMES)[number]
-	| (typeof CLIENT_HOST_EVENT_NAMES)[number];
+	| ClientHostEventName;
 
 /** Composed event inventories used by the Electron listener installation and diagnostics. */
 export const MODE_EVENT_NAMES = {

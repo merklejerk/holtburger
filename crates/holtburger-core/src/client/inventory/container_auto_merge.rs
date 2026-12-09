@@ -426,9 +426,8 @@ impl ClientRuntime {
             || self.portal.activation.is_some()
         {
             Err("Auto-merge requires an active world".into())
-        } else if self.inventory_change_pending() || self.character.active_busy_operation.is_some()
-        {
-            Err("Another inventory operation is still pending".into())
+        } else if let Some(blocker) = self.pending_inventory_blocker_message() {
+            Err(blocker)
         } else if self.world.trade.is_some() || !self.character.trade_additions.is_empty() {
             Err("Finish trading before auto-merging".into())
         } else if status.state != ClientCombatControlState::Idle

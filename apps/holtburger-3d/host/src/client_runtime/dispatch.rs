@@ -521,11 +521,15 @@ pub async fn dispatch_client(
             }
         }
         ReportClientSelectedEntity { guid } => {
-            runtime.report_selected_entity(guid).await;
+            runtime.report_selected_entity(guid);
             Ok(HostResponse::Unit)
         }
         ReportClientNavigationWaypoint { waypoint } => {
-            runtime.report_navigation_waypoint(waypoint).await;
+            runtime.report_navigation_waypoint(waypoint);
+            Ok(HostResponse::Unit)
+        }
+        ReportClientHudBars { bars } => {
+            runtime.report_hud_bars(bars);
             Ok(HostResponse::Unit)
         }
         SetClientApiEnabled { enabled, port } => {
@@ -547,12 +551,10 @@ pub async fn dispatch_client(
             base64_data,
             error,
         } => {
-            runtime
-                .submit_api_screenshot(&request_id, content_type, base64_data, error)
-                .await;
+            runtime.submit_api_screenshot(&request_id, content_type, base64_data, error);
             Ok(HostResponse::Unit)
         }
-        LogoutClient => send_unit(runtime, ClientCommand::Logout).await,
+        LogoutClient => unit_result(runtime.logout().await).await,
         DisconnectClient => unit_result(runtime.disconnect().await).await,
 
         command @ (CreateClientCharacter { .. }

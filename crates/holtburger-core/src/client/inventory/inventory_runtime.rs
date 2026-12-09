@@ -68,6 +68,30 @@ impl ClientRuntime {
         self.equipment_change_pending() || self.inventory_operation_pending()
     }
 
+    /// Describes the specific active busy or dependent inventory/equipment operation currently
+    /// blocking a new inventory mutation, if any.
+    pub(in crate::client) fn pending_inventory_blocker_message(&self) -> Option<String> {
+        if let Some(op) = self.portal.inventory_operation.as_ref() {
+            let kind = match op {
+                InventoryOperation::PackExchange(_) => "pack-exchange",
+                InventoryOperation::AutoMerge(_) => "auto-merge",
+            };
+            return Some(format!(
+                "Another inventory operation is still pending ({kind})"
+            ));
+        }
+        if self.equipment_change_pending() {
+            return Some("Another inventory operation is still pending (equipment-change)".into());
+        }
+        if let Some(busy) = self.active_busy_operation() {
+            return Some(format!(
+                "Another inventory operation is still pending (busy: {})",
+                busy.label()
+            ));
+        }
+        None
+    }
+
     pub(in crate::client) fn stop_inventory_operation(&mut self, reason: &str) {
         match self.portal.inventory_operation.take() {
             Some(InventoryOperation::AutoMerge(operation)) => self

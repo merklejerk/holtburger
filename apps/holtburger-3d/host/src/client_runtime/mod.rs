@@ -26,7 +26,7 @@ use crate::host_mode::ClientLaunchConfiguration;
 use crate::shared_host_content::SharedHostContent;
 
 pub use commands::{
-    CLIENT_COMMAND_NAMES, ClientAppearanceOption, ClientCameraIdentityRequest, ClientChatRequest,
+    ClientAppearanceOption, ClientCameraIdentityRequest, ClientChatRequest,
     ClientEntitySelectionQueryRequest, ClientHostCommand, ClientMapPosition,
     ClientNavigationWaypointReport, ClientPreciseJumpAimRequest, ClientPreciseJumpCommitRequest,
     RequestedCombatMode,
@@ -41,11 +41,6 @@ pub(super) struct ClientHostState {
     camera_input: Option<holtburger_core::ClientCameraInputHandle>,
     pub(super) task: Option<tokio::task::JoinHandle<()>>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
-    frontend_mirror: H3dFrontendMirror,
-    screenshots: H3dScreenshotBroker,
-    /// Always-mounted transport-free Live API engine shared across the localhost server and
-    /// future in-process extensions.
-    pub(super) live_api_engine: Arc<std::sync::Mutex<Option<LiveApiEngine>>>,
     /// Optional localhost HTTP/WS server handle attached to `live_api_engine`.
     pub(super) live_api: Arc<std::sync::Mutex<Option<LiveApiServerHandle>>>,
     /// Default bind port used by `/api on` when no explicit port is provided (`0` = ephemeral).
@@ -59,6 +54,15 @@ pub struct ClientHostRuntime {
     /// Static-content discovery and reusable content service shared with Explorer.
     pub content: SharedHostContent,
     event_sink: Arc<dyn ClientEventSink>,
+    /// Session-scoped frontend mirror accessed without contending on `state`.
+    frontend_mirror: H3dFrontendMirror,
+    /// Screenshot broker accessed without contending on `state`.
+    screenshots: H3dScreenshotBroker,
+    /// Always-mounted transport-free Live API engine shared across the localhost server and
+    /// future in-process extensions.
+    live_api_engine: Arc<std::sync::Mutex<Option<LiveApiEngine>>>,
+    /// Serializes `set_api_enabled` across async listener bind/teardown and `ApiState` publication.
+    api_lifecycle: tokio::sync::Mutex<()>,
     pub(super) state: tokio::sync::Mutex<ClientHostState>,
     /// Retained cancellation permit also covers disconnect before socket construction finishes.
     stop_startup: tokio::sync::Notify,
@@ -71,6 +75,10 @@ impl ClientHostRuntime {
             performance: Default::default(),
             content,
             event_sink,
+            frontend_mirror: H3dFrontendMirror::default(),
+            screenshots: H3dScreenshotBroker::default(),
+            live_api_engine: Arc::new(std::sync::Mutex::new(None)),
+            api_lifecycle: tokio::sync::Mutex::new(()),
             stop_startup: tokio::sync::Notify::new(),
             state: tokio::sync::Mutex::new(ClientHostState {
                 started: false,
@@ -79,9 +87,6 @@ impl ClientHostRuntime {
                 camera_input: None,
                 task: None,
                 shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                frontend_mirror: H3dFrontendMirror::default(),
-                screenshots: H3dScreenshotBroker::default(),
-                live_api_engine: Arc::new(std::sync::Mutex::new(None)),
                 live_api: Arc::new(std::sync::Mutex::new(None)),
                 live_api_default_port: 0,
             }),
@@ -191,14 +196,14 @@ impl ClientHostRuntime {
         let handle = client.create_handle();
         let events = handle.subscribe();
         let camera_input = client.camera_input_handle();
-        let (frontend_mirror, screenshots) = {
-            let state = self.state.lock().await;
-            (state.frontend_mirror.clone(), state.screenshots.clone())
-        };
         let catalogs = StaticReferenceCatalogs {
             spells: Arc::new(SpellCatalog::from(bootstrap.spell_table.as_ref().clone())),
             skills: Arc::clone(&bootstrap.skill_table),
             spell_components,
+            terrain: Some(
+                Arc::clone(&self.content.service)
+                    as Arc<dyn holtburger_content::StaticTerrainSource>,
+            ),
         };
         let live_api_engine = LiveApiEngine::start(
             handle.clone(),
@@ -206,13 +211,13 @@ impl ClientHostRuntime {
                 client_kind: "h3d",
                 catalogs: Some(catalogs),
                 ui: Some(Arc::new(H3dUiHook::new(
-                    frontend_mirror.clone(),
+                    self.frontend_mirror.clone(),
                     Arc::clone(&self.event_sink),
                 ))),
                 hud: Some(Arc::new(H3dHudHook::new(
-                    frontend_mirror,
+                    self.frontend_mirror.clone(),
                     Arc::clone(&self.event_sink),
-                    screenshots,
+                    self.screenshots.clone(),
                 ))),
             },
         );
@@ -267,9 +272,10 @@ impl ClientHostRuntime {
                 Arc::clone(&self.event_sink),
                 shutdown_requested,
                 self.performance.clone(),
+                self.frontend_mirror.clone(),
             );
             state.live_api_default_port = live_api_default_port;
-            *state
+            *self
                 .live_api_engine
                 .lock()
                 .expect("live_api_engine mutex poisoned") = Some(live_api_engine);
@@ -277,15 +283,16 @@ impl ClientHostRuntime {
                 *state.live_api.lock().expect("live_api mutex poisoned") = Some(server);
             }
             let cleanup_live_api = Arc::clone(&state.live_api);
-            let cleanup_live_api_engine = Arc::clone(&state.live_api_engine);
-            let cleanup_screenshots = state.screenshots.clone();
+            let cleanup_live_api_engine = Arc::clone(&self.live_api_engine);
+            let cleanup_frontend_mirror = self.frontend_mirror.clone();
+            let cleanup_screenshots = self.screenshots.clone();
             state.task = Some(tokio::spawn(async move {
                 if let Err(error) = supervisor.await {
                     log::error!("client supervisor stopped: {error:#}");
                 }
-                // Retire the Live API listener, engine, discovery file, and pending screenshots
-                // even when the game session ends naturally via server disconnect rather than
-                // explicit retire.
+                // Retire the Live API listener, engine, discovery file, mirrored HUD state, and
+                // pending screenshots even when the game session ends naturally via server
+                // disconnect rather than explicit retire.
                 let live_api = cleanup_live_api
                     .lock()
                     .expect("live_api mutex poisoned")
@@ -294,6 +301,7 @@ impl ClientHostRuntime {
                     .lock()
                     .expect("live_api_engine mutex poisoned")
                     .take();
+                cleanup_frontend_mirror.clear();
                 cleanup_screenshots.cancel_all();
                 drop(live_api);
                 drop(live_api_engine);
@@ -365,10 +373,9 @@ impl ClientHostRuntime {
     }
 
     /// Mirrors renderer target selection into `H3dFrontendMirror` and the Live API event log.
-    pub async fn report_selected_entity(&self, guid: Option<holtburger_common::Guid>) {
-        let state = self.state.lock().await;
-        if state.frontend_mirror.set_selection(guid)
-            && let Some(engine) = state
+    pub fn report_selected_entity(&self, guid: Option<holtburger_common::Guid>) {
+        if self.frontend_mirror.set_selection(guid)
+            && let Some(engine) = self
                 .live_api_engine
                 .lock()
                 .expect("live_api_engine mutex poisoned")
@@ -379,15 +386,11 @@ impl ClientHostRuntime {
     }
 
     /// Mirrors renderer outdoor navigation waypoint into `H3dFrontendMirror` and the Live API event log.
-    pub async fn report_navigation_waypoint(
-        &self,
-        waypoint: Option<ClientNavigationWaypointReport>,
-    ) {
+    pub fn report_navigation_waypoint(&self, waypoint: Option<ClientNavigationWaypointReport>) {
         let projected =
             waypoint.and_then(|wp| waypoint_from_scene_point(wp.scene_x, wp.scene_z, &wp.label));
-        let state = self.state.lock().await;
-        if state.frontend_mirror.set_waypoint(projected.clone())
-            && let Some(engine) = state
+        if self.frontend_mirror.set_waypoint(projected.clone())
+            && let Some(engine) = self
                 .live_api_engine
                 .lock()
                 .expect("live_api_engine mutex poisoned")
@@ -397,16 +400,21 @@ impl ClientHostRuntime {
         }
     }
 
+    /// Mirrors configured frontend action bars and spell bar into `H3dFrontendMirror`.
+    pub fn report_hud_bars(&self, bars: holtburger_live_api::HudBarsView) {
+        self.frontend_mirror.set_bars(bars);
+    }
+
     /// Completes a pending Live API `GET /v1/screenshot` request from the renderer.
-    pub async fn submit_api_screenshot(
+    pub fn submit_api_screenshot(
         &self,
         request_id: &str,
         content_type: Option<String>,
         base64_data: Option<String>,
         error: Option<String>,
     ) {
-        let screenshots = self.state.lock().await.screenshots.clone();
-        screenshots.resolve(request_id, content_type, base64_data, error);
+        self.screenshots
+            .resolve(request_id, content_type, base64_data, error);
     }
 
     /// Enables or disables the localhost Live API HTTP/WS server for the current session without
@@ -419,6 +427,7 @@ impl ClientHostRuntime {
         if let Some(0) = port {
             bail!("Port must be an integer between 1 and 65535.");
         }
+        let _api_lifecycle = self.api_lifecycle.lock().await;
         if enabled {
             let (engine, handle, default_port) = {
                 let state = self.state.lock().await;
@@ -449,7 +458,7 @@ impl ClientHostRuntime {
                         endpoint: Some(existing.base_url()),
                     });
                 }
-                let engine = state
+                let engine = self
                     .live_api_engine
                     .lock()
                     .expect("live_api_engine mutex poisoned")
@@ -475,21 +484,12 @@ impl ClientHostRuntime {
                     bail!("client host is shutting down");
                 }
                 let mut guard = state.live_api.lock().expect("live_api mutex poisoned");
-                if let Some(existing) = guard.as_ref() {
-                    drop(server);
-                    ClientApiStateWire {
-                        active: true,
-                        paused: handle.is_automation_paused(),
-                        endpoint: Some(existing.base_url()),
-                    }
-                } else {
-                    let endpoint = server.base_url();
-                    *guard = Some(server);
-                    ClientApiStateWire {
-                        active: true,
-                        paused: handle.is_automation_paused(),
-                        endpoint: Some(endpoint),
-                    }
+                let endpoint = server.base_url();
+                *guard = Some(server);
+                ClientApiStateWire {
+                    active: true,
+                    paused: handle.is_automation_paused(),
+                    endpoint: Some(endpoint),
                 }
             };
             let _ = self
@@ -497,7 +497,7 @@ impl ClientHostRuntime {
                 .publish_client_event(ClientHostEvent::ApiState(api_state.clone()));
             Ok(api_state)
         } else {
-            let (live_api, screenshots, api_state) = {
+            let (live_api, api_state) = {
                 let state = self.state.lock().await;
                 if !state.accepting {
                     bail!("client host is shutting down");
@@ -513,7 +513,6 @@ impl ClientHostRuntime {
                     .take();
                 (
                     live_api,
-                    state.screenshots.clone(),
                     ClientApiStateWire {
                         active: false,
                         paused,
@@ -521,7 +520,8 @@ impl ClientHostRuntime {
                     },
                 )
             };
-            screenshots.cancel_all();
+            self.frontend_mirror.set_status(None);
+            self.screenshots.cancel_all();
             drop(live_api);
             let _ = self
                 .event_sink
@@ -585,6 +585,10 @@ impl ClientHostRuntime {
     pub async fn select_character(&self, guid: holtburger_common::Guid) -> Result<()> {
         self.send_command(ClientCommand::SelectCharacter(guid))
             .await
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        self.send_command(ClientCommand::Logout).await
     }
 
     pub async fn replace_drive(
@@ -702,7 +706,7 @@ impl ClientHostRuntime {
     }
 
     async fn retire(&self, host_shutdown: bool) -> Result<()> {
-        let (handle, task, live_api, live_api_engine, screenshots, frontend_mirror) = {
+        let (handle, task, live_api, live_api_engine) = {
             let mut state = self.state.lock().await;
             state.accepting = false;
             state
@@ -717,17 +721,14 @@ impl ClientHostRuntime {
                     .lock()
                     .expect("live_api mutex poisoned")
                     .take(),
-                state
-                    .live_api_engine
+                self.live_api_engine
                     .lock()
                     .expect("live_api_engine mutex poisoned")
                     .take(),
-                state.screenshots.clone(),
-                state.frontend_mirror.clone(),
             )
         };
-        frontend_mirror.clear();
-        screenshots.cancel_all();
+        self.frontend_mirror.clear();
+        self.screenshots.cancel_all();
         drop(live_api);
         drop(live_api_engine);
         self.stop_startup.notify_one();

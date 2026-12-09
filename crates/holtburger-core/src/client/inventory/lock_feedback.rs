@@ -158,14 +158,18 @@ impl ClientRuntime {
         );
     }
 
+    fn is_pickable_lock_entity(entity: &holtburger_world::entity::Entity) -> bool {
+        // Housing permission failures are not evidence of a pickable lock. Custom/remapped
+        // storage templates and another player's same-target sound remain ambiguous.
+        entity.wcid != Some(RETAIL_HOUSING_STORAGE_WCID)
+    }
+
     fn valid_lock_entity(&self, pending: &LockUse) -> Option<&holtburger_world::entity::Entity> {
         self.world.entities.get(pending.target).filter(|entity| {
             Instant::now() < pending.deadline
                 && self.conn.world_generation == pending.world_generation
                 && u64::from(entity.instance_sequence()) == pending.generation
-                // Housing permission failures are not evidence of a pickable lock. Custom/remapped
-                // storage templates and another player's same-target sound remain ambiguous.
-                && entity.wcid != Some(RETAIL_HOUSING_STORAGE_WCID)
+                && Self::is_pickable_lock_entity(entity)
         })
     }
 
@@ -176,6 +180,15 @@ impl ClientRuntime {
         if matches!(sound_id, PICKLOCK_FAIL_SOUND | OPEN_FAIL_DUE_TO_LOCK_SOUND) {
             self.emit_lock_feedback(target, LockFeedbackOutcome::Failed);
             if sound_id == OPEN_FAIL_DUE_TO_LOCK_SOUND {
+                if self
+                    .world
+                    .entities
+                    .get(target)
+                    .is_some_and(Self::is_pickable_lock_entity)
+                {
+                    self.world.mark_entity_observed_locked(target);
+                    self.publish_entity_facts();
+                }
                 self.observe_used_lock_rejection(target);
             }
         }
@@ -183,7 +196,7 @@ impl ClientRuntime {
 
     /// Property events are explicit updates; initial object hydration does not produce effects.
     pub(in crate::client) fn observe_lock_properties(
-        &self,
+        &mut self,
         target: Guid,
         updates: &[PropertyUpdate],
     ) {
@@ -563,5 +576,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn open_fail_sound_marks_door_observed_locked_until_unlocked_and_skips_housing_storage() {
+        let mut client = builder::build_test_client(ClientState::InWorld);
+        let door = Guid(11);
+        let storage = Guid(12);
+        client.world.add_entity(Entity::new(
+            door,
+            "Sylsfear Door".into(),
+            WorldPosition::default(),
+        ));
+        let mut housing_storage = Entity::new(
+            storage,
+            "Storage".into(),
+            WorldPosition::default(),
+        );
+        housing_storage.wcid = Some(RETAIL_HOUSING_STORAGE_WCID);
+        client.world.add_entity(housing_storage);
+
+        receive_lock_sound(&mut client, door).await;
+        receive_lock_sound(&mut client, storage).await;
+        assert_eq!(
+            client
+                .world
+                .client_entity_facts(door)
+                .unwrap()
+                .and_then(|f| f.is_locked),
+            Some(true)
+        );
+        assert_eq!(
+            client
+                .world
+                .client_entity_facts(storage)
+                .unwrap()
+                .and_then(|f| f.is_locked),
+            None
+        );
+
+        let mut unlock_bytes = Vec::new();
+        GameMessage::PublicUpdatePropertyBool(Box::new(PublicUpdatePropertyBoolData {
+            sequence: 1,
+            guid: door,
+            property: PropertyBool::Locked as u32,
+            value: false,
+        }))
+        .pack(&mut unlock_bytes);
+        client.handle_message(&unlock_bytes).await.unwrap();
+        assert_eq!(
+            client
+                .world
+                .client_entity_facts(door)
+                .unwrap()
+                .and_then(|f| f.is_locked),
+            Some(false)
+        );
     }
 }

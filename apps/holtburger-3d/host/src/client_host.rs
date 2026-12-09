@@ -176,12 +176,14 @@ pub async fn run_client_task(
     sink: Arc<dyn crate::host_event_sink::ClientEventSink>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     performance: crate::client_performance::ClientPerformance,
+    frontend_mirror: crate::client_api::H3dFrontendMirror,
 ) -> anyhow::Result<()> {
     let authority_performance = performance.clone();
     let resync =
         move || handle.send_user(holtburger_core::ClientCommand::RequestCurrentApplicationState);
     supervise_client_runtime(
         Some(performance),
+        Some(frontend_mirror),
         async move {
             let result = client.run().await;
             authority_performance.retire();
@@ -229,6 +231,7 @@ fn client_task_exit(
 /// JoinSet aborts the authority if forwarding fails or the host cancels this supervisor.
 async fn supervise_client_runtime(
     performance: Option<crate::client_performance::ClientPerformance>,
+    frontend_mirror: Option<crate::client_api::H3dFrontendMirror>,
     run: impl std::future::Future<Output = ClientHostEvent> + Send + 'static,
     events: broadcast::Receiver<ClientViewEvent>,
     request_resync: impl Fn() -> anyhow::Result<()>,
@@ -236,7 +239,14 @@ async fn supervise_client_runtime(
 ) -> anyhow::Result<()> {
     let mut authority = tokio::task::JoinSet::new();
     authority.spawn(run);
-    forward_client_events(performance.as_ref(), events, request_resync, sink.as_ref()).await?;
+    forward_client_events(
+        performance.as_ref(),
+        frontend_mirror.as_ref(),
+        events,
+        request_resync,
+        sink.as_ref(),
+    )
+    .await?;
     while let Some(result) = authority.join_next().await {
         let exit = match result {
             Ok(exit) => exit,
@@ -247,9 +257,19 @@ async fn supervise_client_runtime(
     Ok(())
 }
 
+fn lifecycle_clears_frontend_mirror(lifecycle: &holtburger_core::ClientLifecycleState) -> bool {
+    matches!(
+        lifecycle,
+        holtburger_core::ClientLifecycleState::CharacterSelection { .. }
+            | holtburger_core::ClientLifecycleState::EnteringWorld { .. }
+            | holtburger_core::ClientLifecycleState::Exiting { .. }
+    )
+}
+
 /// Preserve snapshot recovery and event order independently of the authority's tick polling.
 async fn forward_client_events(
     performance: Option<&crate::client_performance::ClientPerformance>,
+    frontend_mirror: Option<&crate::client_api::H3dFrontendMirror>,
     mut events: broadcast::Receiver<ClientViewEvent>,
     request_resync: impl Fn() -> anyhow::Result<()>,
     sink: &dyn crate::host_event_sink::ClientEventSink,
@@ -268,6 +288,21 @@ async fn forward_client_events(
                 if matches!(event, ClientViewEvent::ApplicationSnapshot(_)) {
                     awaiting_snapshot = false;
                     snapshot_request_pending = false;
+                }
+                if let Some(mirror) = frontend_mirror {
+                    match &event {
+                        ClientViewEvent::LifecycleChanged(lifecycle)
+                            if lifecycle_clears_frontend_mirror(lifecycle) =>
+                        {
+                            mirror.clear();
+                        }
+                        ClientViewEvent::ApplicationSnapshot(snapshot)
+                            if lifecycle_clears_frontend_mirror(&snapshot.lifecycle) =>
+                        {
+                            mirror.clear();
+                        }
+                        _ => {}
+                    }
                 }
                 let generation = performance.and_then(|profile| profile.forwarding_generation());
                 let started = (generation.is_some()
@@ -670,6 +705,7 @@ mod tests {
         }));
         supervise_client_runtime(
             Some(performance.clone()),
+            None,
             async move {
                 event_tx.send(snapshot_event()).unwrap();
                 // Deliberately occupy the authority worker until forwarding makes progress.
@@ -730,6 +766,7 @@ mod tests {
         }
         let forwarder = tokio::spawn(async move {
             forward_client_events(
+                None,
                 None,
                 events,
                 move || {
@@ -862,6 +899,7 @@ mod tests {
         let sink = Arc::new(TestSink(|_| anyhow::bail!("output closed")));
         let error = supervise_client_runtime(
             None,
+            None,
             async move {
                 let _lifetime = lifetime;
                 event_tx.send(snapshot_event()).unwrap();
@@ -891,6 +929,7 @@ mod tests {
         let (lifetime, dropped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(supervise_client_runtime(
             None,
+            None,
             async move {
                 let _lifetime = lifetime;
                 started_tx.send(()).unwrap();
@@ -918,6 +957,7 @@ mod tests {
         let (event_tx, events) = broadcast::channel(2);
         let (forwarded_tx, mut forwarded) = mpsc::unbounded_channel();
         supervise_client_runtime(
+            None,
             None,
             async move {
                 let _events = event_tx;
@@ -1380,6 +1420,7 @@ mod tests {
                 sink,
                 Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 Default::default(),
+                crate::client_api::H3dFrontendMirror::default(),
             ),
         )
         .await
@@ -1394,5 +1435,55 @@ mod tests {
             }
         }
         assert!(saw_exit, "terminal ExitRequested must be published");
+    }
+
+    #[tokio::test]
+    async fn lifecycle_transitions_clear_frontend_mirror_on_character_change_not_portal() {
+        let (event_tx, events) = broadcast::channel(8);
+        let mirror = crate::client_api::H3dFrontendMirror::default();
+        mirror.set_selection(Some(Guid(7)));
+        assert_eq!(mirror.get_selection(), Some(Guid(7)));
+
+        let sink = Arc::new(TestSink(|_| Ok(())));
+        let mirror_for_task = mirror.clone();
+        let forwarder = tokio::spawn(async move {
+            forward_client_events(
+                None,
+                Some(&mirror_for_task),
+                events,
+                || Ok(()),
+                sink.as_ref(),
+            )
+            .await
+        });
+
+        event_tx.send(snapshot_event()).unwrap();
+        // Portal transition preserves character session mirror state.
+        event_tx
+            .send(ClientViewEvent::LifecycleChanged(
+                ClientLifecycleState::PortalSpace {
+                    world_generation: 2,
+                    cause: holtburger_core::ClientWorldActivationCause::Teleport,
+                },
+            ))
+            .unwrap();
+        // Wait for portal transition to be processed before asserting preservation.
+        tokio::task::yield_now().await;
+        assert_eq!(mirror.get_selection(), Some(Guid(7)));
+
+        // Returning to character selection clears mirror state regardless of caller origin.
+        event_tx
+            .send(ClientViewEvent::LifecycleChanged(
+                ClientLifecycleState::CharacterSelection {
+                    rejection: None,
+                    max_slots: 11,
+                    characters: Vec::new(),
+                },
+            ))
+            .unwrap();
+        drop(event_tx);
+        forwarder.await.unwrap().unwrap();
+
+        assert_eq!(mirror.get_selection(), None);
     }
 }

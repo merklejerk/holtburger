@@ -12,7 +12,33 @@ impl ClientRuntime {
 
     /// Flushes any terminal local-steering completions out of `MovementSystem`.
     pub(in crate::client) fn flush_navigation_completions(&mut self) {
-        for completion in self.movement.take_navigation_completions() {
+        let mut collision_scene = None;
+        for pending in self.movement.take_navigation_completions() {
+            let mut completion = pending.event;
+            if completion.outcome == crate::client::steering::LocalNavigationOutcome::Stuck
+                && completion.stuck_detail.is_none()
+                && let Some(pose) = self.world.local_player_runtime_pose()
+            {
+                let scene = collision_scene.get_or_insert_with(|| {
+                    self.collision_coordinator
+                        .as_ref()
+                        .map(|coordinator| std::sync::Arc::clone(&coordinator.snapshot().scene))
+                });
+                if let Some(scene) = scene.as_deref() {
+                    let heading = pending
+                        .stuck_heading
+                        .unwrap_or_else(|| pose.rotation.to_heading());
+                    completion.stuck_detail = Some(
+                        holtburger_world::diagnose_forward_obstruction(
+                            &self.world,
+                            scene,
+                            pose,
+                            heading,
+                        )
+                        .into(),
+                    );
+                }
+            }
             let _ = self
                 .client_view_event_tx
                 .send(crate::client::types::ClientViewEvent::LocalNavigationFinished(completion));
@@ -57,6 +83,20 @@ impl ClientRuntime {
         }
     }
 
+    /// Retires a queued (not yet airborne) targeted jump and emits its terminal event.
+    pub(in crate::client) fn retire_queued_targeted_jump(
+        &mut self,
+        outcome: crate::client::targeted_jump::TargetedJumpOutcome,
+    ) {
+        let position = self.local_player_pose();
+        if let Some(finished) = self.targeted_jump.retire_if_queued(outcome, position) {
+            let _ = self.client_view_event_tx.send(
+                crate::client::types::ClientViewEvent::TargetedJumpFinished(finished),
+            );
+            self.publish_local_movement_state_if_changed();
+        }
+    }
+
     /// Retires any queued or in-flight targeted jump owned by `ControlSource::Automation`.
     pub(in crate::client) fn retire_automation_targeted_jump(
         &mut self,
@@ -69,6 +109,19 @@ impl ClientRuntime {
             );
             self.publish_local_movement_state_if_changed();
         }
+    }
+
+    /// Retires active/queued local steering and targeted jumps together with consistent event flush
+    /// and local movement state publication.
+    pub(in crate::client) fn retire_local_movement_goals(
+        &mut self,
+        nav_outcome: crate::client::steering::LocalNavigationOutcome,
+        jump_outcome: crate::client::targeted_jump::TargetedJumpOutcome,
+    ) {
+        self.movement.cancel_local_steering_and_queued(nav_outcome);
+        self.flush_navigation_completions();
+        self.retire_targeted_jump(jump_outcome);
+        self.publish_local_movement_state_if_changed();
     }
 
     /// Retire transient portal-epoch state across world activation and character retirement.
@@ -90,15 +143,13 @@ impl ClientRuntime {
         self.reset_combat_engagement();
         self.portal = crate::client::PortalResyncState::default();
         self.movement.retire_movement_epoch(nav_outcome);
-        self.flush_navigation_completions();
         let jump_outcome = match nav_outcome {
             crate::client::steering::LocalNavigationOutcome::Teleported => {
                 crate::client::targeted_jump::TargetedJumpOutcome::Teleported
             }
             _ => crate::client::targeted_jump::TargetedJumpOutcome::Cancelled,
         };
-        self.retire_targeted_jump(jump_outcome);
-        self.publish_local_movement_state_if_changed();
+        self.retire_local_movement_goals(nav_outcome, jump_outcome);
         self.reset_camera();
         if let Some(coordinator) = self.collision_coordinator.as_mut() {
             coordinator.invalidate();
@@ -219,8 +270,10 @@ impl ClientRuntime {
         self.stop_character_actions();
         self.movement
             .retire_movement_epoch(crate::client::steering::LocalNavigationOutcome::Cancelled);
-        self.flush_navigation_completions();
-        self.retire_targeted_jump(crate::client::targeted_jump::TargetedJumpOutcome::Cancelled);
+        self.retire_local_movement_goals(
+            crate::client::steering::LocalNavigationOutcome::Cancelled,
+            crate::client::targeted_jump::TargetedJumpOutcome::Cancelled,
+        );
         self.reset_camera();
         self.portal.activation = None;
         self.set_state(ClientState::LoggingOut);

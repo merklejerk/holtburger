@@ -278,6 +278,7 @@ impl WorldState {
         &mut self,
     ) -> std::collections::HashMap<Guid, crate::spatial::StickyBodyTarget> {
         let mut targets = std::collections::HashMap::new();
+        let mut stale_sticky = Vec::new();
         for entity in self.entities.iter() {
             let guid = entity.guid;
             let Some(runtime) = self.motion_runtimes.get(guid) else {
@@ -288,7 +289,7 @@ impl WorldState {
             };
             let speed_mps = runtime.sticky_speed_mps();
             let Some(target_body) = self.scene.body_for_guid(target_guid) else {
-                self.motion_runtimes.cancel_sticky_target(guid);
+                stale_sticky.push(guid);
                 continue;
             };
             let Some(actor) = self.scene.body_for_guid(guid) else {
@@ -330,6 +331,9 @@ impl WorldState {
             self.scene.wake_dynamic_body(body_id);
             targets.insert(guid, target);
         }
+        for guid in stale_sticky {
+            self.cancel_entity_sticky_target(guid);
+        }
         targets
     }
 
@@ -346,7 +350,7 @@ impl WorldState {
         let target_guid = runtime.sticky_target()?;
         let speed_mps = runtime.sticky_speed_mps();
         if self.scene.body_for_guid(target_guid).is_none() {
-            self.motion_runtimes.cancel_sticky_target(guid);
+            self.cancel_entity_sticky_target(guid);
             return None;
         }
         let physics = self.entities.get(guid)?.physics.effective();
@@ -830,6 +834,7 @@ impl WorldState {
     /// Fresh accepted movement renews/cancels sticky intent even when presentation is unchanged.
     /// Missing executable content follows the existing action-admission policy: never replay later.
     pub fn admit_entity_sticky_target(&mut self, guid: Guid, target: Option<Guid>) {
+        self.set_entity_sticky_target(guid, target);
         if target.is_none() {
             self.motion_runtimes.cancel_sticky_target(guid);
             return;
@@ -859,6 +864,12 @@ impl WorldState {
         actions: impl IntoIterator<Item = crate::entity::EntityMotionAction>,
         sticky_target: Option<Guid>,
     ) -> bool {
+        let wire_target = sticky_target.or_else(|| {
+            snapshot
+                .directive
+                .and_then(|directive| directive.target_guid())
+        });
+        self.set_entity_sticky_target(guid, wire_target);
         let Some(source) = self.motion_table_source_for_guid(guid) else {
             log::warn!("body 0x{guid:08X} cannot apply admitted motion: no motion table source");
             return false;

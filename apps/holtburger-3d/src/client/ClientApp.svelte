@@ -53,6 +53,10 @@
 	import { sceneMapPoint } from "../lib/game/map/map-coordinates";
 	import type { MapWaypointTarget } from "../lib/game/map/map-waypoint";
 	import { ClientApiCuePlayer } from "./hud/api-cue-player";
+	import {
+		EMPTY_HUD_BARS_REPORT,
+		projectHudBarsReport,
+	} from "./hud/api-bars-report";
 	import { ClientNavigationWaypointOwner } from "./world/navigation-waypoint";
 	import { runClientAssetsCommand } from "./session/assets-command";
 	import { runClientVersionCommand } from "./session/version-command";
@@ -439,6 +443,30 @@
 			characterSettings.kind === "ready"
 				? characterSettings.settings.spellBarBindings.tabs
 				: emptySpellBarBindings.tabs,
+	});
+	let lastReportedHudBarsSession: ClientLifecycleSession | null = null;
+	let lastReportedHudBarsJson: string | null = null;
+	$effect(() => {
+		const activeSession = session;
+		if (activeSession === null) {
+			lastReportedHudBarsSession = null;
+			lastReportedHudBarsJson = null;
+			return;
+		}
+		const report =
+			characterSettings.kind === "ready"
+				? projectHudBarsReport(characterSettings.settings.actionBars, spellBar)
+				: EMPTY_HUD_BARS_REPORT;
+		const serialized = JSON.stringify(report);
+		if (
+			lastReportedHudBarsSession === activeSession &&
+			lastReportedHudBarsJson === serialized
+		) {
+			return;
+		}
+		lastReportedHudBarsSession = activeSession;
+		lastReportedHudBarsJson = serialized;
+		void activeSession.reportHudBars(report).catch(() => undefined);
 	});
 	let hudMode = $state<"runtime" | "layout">("runtime");
 	/** Temporary HUD visibility; never persisted to layout settings. */
@@ -1507,8 +1535,10 @@
 				if (
 					event.state.lifecycle.kind === "character-selection" ||
 					event.state.lifecycle.kind === "exiting"
-				)
+				) {
 					retireChatCharacter();
+					apiStatus = null;
+				}
 				navigationWaypoint.acceptCurrentState(event.state);
 				housing = event.state.housing;
 				canTeleportFromMap = event.state.canTeleportFromMap;
@@ -1584,6 +1614,7 @@
 					event.lifecycle.kind === "character-selection"
 				) {
 					retireCharacterSettings();
+					apiStatus = null;
 				}
 				appLifecycle.acceptAuthority(
 					event.lifecycle,

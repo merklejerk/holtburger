@@ -205,9 +205,7 @@ impl WorldPosition {
         if self.landblock_id == Guid::NULL {
             return Err(WorldPositionReanchorError::NullSource);
         }
-        // `0xXXYYFFFF` is the authored landblock-owner frame used for coordinate-only math; it
-        // is not an indoor EnvCell selector even though its low word is numerically above 0x100.
-        if self.is_indoors() && self.landblock_id.0 & 0xffff != 0xffff {
+        if self.is_indoors() {
             return Err(WorldPositionReanchorError::IndoorSource(self.landblock_id));
         }
         let Some(target) = outdoor_landblock_owner_at(self.landblock_id, self.coords) else {
@@ -226,11 +224,21 @@ impl WorldPosition {
         )
     }
 
+    /// Whether `landblock_id` selects an indoor/dungeon EnvCell (`0x0100..=0xFFFE`), excluding
+    /// outdoor cells (`0x0000..=0x00FF`) and the outdoor landblock-owner sentinel (`0xFFFF`).
+    pub fn is_indoor_cell_id(landblock_id: Guid) -> bool {
+        let cell = landblock_id.0 & 0xFFFF;
+        cell >= 0x0100 && cell != 0xFFFF
+    }
+
     pub fn is_indoors(&self) -> bool {
-        // In Asheron's Call, the low 16 bits of the landblock ID contain the cell.
-        // Cell IDs 0x0000 - 0x003F are used for the 64 outdoor cells in a landblock.
-        // Cell IDs 0x0100 and above are used for indoor/dungeon cells.
-        (self.landblock_id & 0xFFFF) >= 0x0100
+        Self::is_indoor_cell_id(self.landblock_id)
+    }
+
+    /// Whether this position uses an outdoor cell (`0x0000..=0x00FF`) or block-owner (`0xFFFF`)
+    /// frame rather than an indoor EnvCell or null landblock.
+    pub fn is_outdoor_frame(&self) -> bool {
+        !self.landblock_id.is_null() && !self.is_indoors()
     }
 
     pub fn landblock_coords(&self) -> (u8, u8) {
@@ -349,17 +357,24 @@ impl WorldPosition {
         }
     }
 
-    pub fn distance_to(&self, other: &Self) -> f32 {
+    /// Displacement vector from `self` to `other` in meters, using direct local subtraction when
+    /// both positions share a landblock and global coordinates otherwise.
+    pub fn delta_to(&self, other: &Self) -> Vector3 {
         if self.landblock_id == other.landblock_id {
-            return self.coords.distance(&other.coords);
+            other.coords - self.coords
+        } else {
+            other.global_coords() - self.global_coords()
         }
+    }
 
-        // Global-space distance in meters.
-        // Mirrors ACE Position.DistanceTo semantics, which use landblock offsets for
-        // both outdoor and indoor cells.
-        let delta = self.global_coords() - other.global_coords();
+    pub fn distance_to(&self, other: &Self) -> f32 {
+        self.delta_to(other).length()
+    }
 
-        delta.length()
+    /// Planar XY distance in meters, ignoring elevation (`z`).
+    pub fn horizontal_distance_to(&self, other: &Self) -> f32 {
+        let delta = self.delta_to(other);
+        delta.x.hypot(delta.y)
     }
 
     pub fn heading_to(&self, other: &Self) -> f32 {
@@ -870,5 +885,19 @@ mod tests {
             WorldPosition::from_outdoor_degrees(slat, slon, 0.0).expect("parsed seam");
         assert!(parsed_seam.coords.x >= 0.0 && parsed_seam.coords.x < METERS_PER_LANDBLOCK);
         assert!(parsed_seam.coords.y >= 0.0 && parsed_seam.coords.y < METERS_PER_LANDBLOCK);
+    }
+
+    #[test]
+    fn owner_frame_0xffff_partitions_cleanly_as_outdoor_not_indoor() {
+        let owner = WorldPosition {
+            landblock_id: Guid(0x5050_FFFF),
+            coords: Vector3::new(10.0, 20.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        assert!(!owner.is_indoors());
+        assert!(owner.is_outdoor_frame());
+        assert!(!WorldPosition::is_indoor_cell_id(Guid(0x5050_FFFF)));
+        assert!(WorldPosition::is_indoor_cell_id(Guid(0x5050_0100)));
+        assert!(!WorldPosition::is_indoor_cell_id(Guid(0x5050_0001)));
     }
 }

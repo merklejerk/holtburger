@@ -379,11 +379,8 @@ impl ClientRuntime {
         bindings: Vec<EquipmentBinding>,
         storage: EquipmentStoragePolicy,
     ) -> RuntimeResult<()> {
-        if self.inventory_change_pending() || self.character.active_busy_operation.is_some() {
-            self.equipment_set_failure(
-                bindings,
-                "Another inventory operation is still pending".into(),
-            );
+        if let Some(blocker) = self.pending_inventory_blocker_message() {
+            self.equipment_set_failure(bindings, blocker);
             return Ok(());
         }
         if !matches!(self.conn.state, ClientState::InWorld) || self.portal.activation.is_some() {

@@ -75,9 +75,11 @@ pub use client::selection_envelope::{
     ContentClientSelectionEnvelopeSource,
 };
 pub use client::steering::{
-    ActiveLocalSteering, DEFAULT_FOLLOW_DISTANCE_M, DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
-    DEFAULT_STUCK_TIMEOUT_MS, LocalNavigationFinished, LocalNavigationOutcome, LocalSteeringGoal,
-    LocalSteeringRequest, LocalSteeringStatus, MAX_STEERING_TARGET_DISTANCE_M,
+    ActiveLocalSteering, DEFAULT_FOLLOW_DISTANCE_M, DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    DEFAULT_STEERING_ARRIVAL_DISTANCE_M, DEFAULT_STUCK_TIMEOUT_MS, LocalNavigationFinished,
+    LocalNavigationOutcome, LocalNavigationStuckDetail, LocalNavigationStuckReason,
+    LocalSteeringGoal, LocalSteeringRequest, LocalSteeringStatus, MAX_FOLLOW_PATH_WAYPOINTS,
+    MAX_STEERING_TARGET_DISTANCE_M,
 };
 pub use client::targeted_jump::{
     ActiveTargetedJumpSnapshot, TARGETED_JUMP_MAXIMUM_TICKS, TargetedJumpFinished,

@@ -92,6 +92,7 @@ pub struct MotionCommand(pub u32);
 
 /// Gameplay resting postures, distinct from similarly named social animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum RestPosture {
     Standing,
@@ -249,6 +250,10 @@ impl MotionCommand {
         Some(Self((u32::from(*prefix) << 16) | u32::from(index)))
     }
 
+    /// Retail no-gesture sentinel (interpreted index `0`, style-bit-only `0x8000_0000`) authored
+    /// on non-gesturing spell components such as Lead Scarab and emitted as `forward_command = 0`
+    /// by ACE's non-fast-tick windup path.
+    pub const NO_GESTURE: Self = Self(0x8000_0000);
     /// Explicit death substate; admitted commands interrupt pending transitions.
     pub const DEAD: Self = Self(0x4000_0011);
 

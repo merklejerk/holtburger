@@ -1,6 +1,7 @@
 //! Player formula semantics over already decoded fixed slots.
 
 use holtburger_dat::file_type::spell_table::component_power_tier;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::Wrapping;
 
 /// Retail target mask from the original decoded formula, before customization. require five
@@ -182,9 +183,133 @@ pub fn has_foci(world: &crate::WorldState, school: super::MagicSchool) -> Option
     complete.then_some(false)
 }
 
+/// One missing component deficit for an evaluated spell formula.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingSpellComponent {
+    /// Formula component ID from the effective spell formula.
+    pub component_id: u32,
+    /// Item template WCID mapped to this component.
+    pub wcid: u32,
+    /// Total units of this template required for one cast.
+    pub required: u8,
+    /// Units currently carried or equipped by the player.
+    pub available: u32,
+}
+
+/// Result of checking whether carried/equipped inventory satisfies an effective spell formula.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpellComponentAvailability {
+    /// Inventory rosters or component-to-WCID mappings are still incomplete.
+    Pending,
+    /// Every required component was verified against owned stock (`missing` is empty when ready).
+    Evaluated {
+        missing: Vec<MissingSpellComponent>,
+    },
+}
+
+impl SpellComponentAvailability {
+    /// Returns `Some(true)` if all components are owned, `Some(false)` if any are missing, or
+    /// `None` when availability cannot be verified yet.
+    pub fn has_all(&self) -> Option<bool> {
+        match self {
+            Self::Pending => None,
+            Self::Evaluated { missing } => Some(missing.is_empty()),
+        }
+    }
+}
+
+/// Collects the unique WCIDs required by `slots`, returning `None` if any non-zero slot lacks a WCID.
+pub fn required_component_wcids(
+    slots: [u32; 8],
+    component_wcid: impl Fn(u32) -> Option<u32>,
+) -> Option<BTreeSet<u32>> {
+    let mut wcids = BTreeSet::new();
+    for id in slots.into_iter().filter(|&id| id != 0) {
+        wcids.insert(component_wcid(id)?);
+    }
+    Some(wcids)
+}
+
+/// Aggregates non-zero formula slots into per-WCID `(first_component_id, required_units)` totals.
+/// Returns `None` if any non-zero slot lacks a WCID mapping.
+fn collect_required_by_wcid(
+    slots: [u32; 8],
+    component_wcid: impl Fn(u32) -> Option<u32>,
+) -> Option<BTreeMap<u32, (u32, u8)>> {
+    let mut required_by_wcid = BTreeMap::<u32, (u32, u8)>::new();
+    for component_id in slots.into_iter().filter(|&id| id != 0) {
+        let wcid = component_wcid(component_id)?;
+        let entry = required_by_wcid.entry(wcid).or_insert((component_id, 0));
+        entry.1 = entry.1.saturating_add(1);
+    }
+    Some(required_by_wcid)
+}
+
+fn missing_components_against_stock(
+    required_by_wcid: BTreeMap<u32, (u32, u8)>,
+    stock: &BTreeMap<u32, u32>,
+) -> Vec<MissingSpellComponent> {
+    required_by_wcid
+        .into_iter()
+        .filter_map(|(wcid, (component_id, required))| {
+            let available = stock.get(&wcid).copied().unwrap_or(0);
+            (available < u32::from(required)).then_some(MissingSpellComponent {
+                component_id,
+                wcid,
+                required,
+                available,
+            })
+        })
+        .collect()
+}
+
+/// Verifies an effective formula against a precomputed owned-stock map (`wcid -> total count`).
+///
+/// Mirrors server casting checks by aggregating per-WCID requirements across all formula slots.
+pub fn evaluate_component_availability_with_stock(
+    slots: [u32; 8],
+    stock: &BTreeMap<u32, u32>,
+    component_wcid: impl Fn(u32) -> Option<u32>,
+) -> SpellComponentAvailability {
+    let Some(required_by_wcid) = collect_required_by_wcid(slots, component_wcid) else {
+        return SpellComponentAvailability::Pending;
+    };
+    SpellComponentAvailability::Evaluated {
+        missing: missing_components_against_stock(required_by_wcid, stock),
+    }
+}
+
+/// Verifies an effective formula against `world`'s carried and equipped inventory.
+pub fn evaluate_component_availability(
+    world: &crate::WorldState,
+    slots: [u32; 8],
+    component_wcid: impl Fn(u32) -> Option<u32>,
+) -> SpellComponentAvailability {
+    let Some(required_by_wcid) = collect_required_by_wcid(slots, component_wcid) else {
+        return SpellComponentAvailability::Pending;
+    };
+    if required_by_wcid.is_empty() {
+        return SpellComponentAvailability::Evaluated {
+            missing: Vec::new(),
+        };
+    }
+    let wcids: BTreeSet<u32> = required_by_wcid.keys().copied().collect();
+    let Ok(stock) = world.component_stock(&wcids) else {
+        return SpellComponentAvailability::Pending;
+    };
+    SpellComponentAvailability::Evaluated {
+        missing: missing_components_against_stock(required_by_wcid, &stock),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{WorldState, entity::Entity, spell::MagicSchool};
+    use holtburger_common::{
+        Guid,
+        properties::{InventoryEntryKind, PropertyInt},
+    };
 
     #[test]
     fn casting_targets_follow_complete_contiguous_formulas() {
@@ -236,16 +361,6 @@ mod tests {
         );
         assert_eq!(foci([193; 8]), [193; 8]);
     }
-}
-
-#[cfg(test)]
-mod foci_tests {
-    use super::*;
-    use crate::{WorldState, entity::Entity, spell::MagicSchool};
-    use holtburger_common::{
-        Guid,
-        properties::{InventoryEntryKind, PropertyInt},
-    };
 
     #[test]
     fn distinguishes_unannounced_unhydrated_owned_and_augmented_foci() {
@@ -273,5 +388,75 @@ mod foci_tests {
             .ints
             .insert(PropertyInt::AugmentationInfusedWarMagic, 1);
         assert_eq!(has_foci(&world, MagicSchool::WarMagic), Some(true));
+    }
+
+    #[test]
+    fn evaluates_component_availability_for_pending_missing_and_ready_stock() {
+        let mut world = WorldState::synthetic();
+        let player = Guid(1);
+        let scarab_item = Guid(2);
+        let taper_item = Guid(3);
+        world.seed_local_player_entity(player, "Player", Default::default());
+        let slots = [1, 188, 188, 188, 0, 0, 0, 0];
+        let wcid_of = |id| match id {
+            1 => Some(753),
+            188 => Some(20630),
+            _ => None,
+        };
+
+        // Pending before carried roster is announced.
+        assert_eq!(
+            evaluate_component_availability(&world, slots, wcid_of),
+            SpellComponentAvailability::Pending
+        );
+
+        // Announced with scarab (1) and only 2 tapers (need 3).
+        world.storage.replace_contents(
+            player,
+            &[
+                (scarab_item, InventoryEntryKind::Item),
+                (taper_item, InventoryEntryKind::Item),
+            ],
+        );
+        let mut scarab = Entity::new(scarab_item, "Lead Scarab".into(), Default::default());
+        scarab.wcid = Some(753);
+        world.add_entity(scarab);
+        let mut tapers = Entity::new(taper_item, "Prismatic Taper".into(), Default::default());
+        tapers.wcid = Some(20630);
+        tapers.properties.ints.insert(PropertyInt::StackSize, 2);
+        world.add_entity(tapers);
+
+        assert_eq!(
+            evaluate_component_availability(&world, slots, wcid_of),
+            SpellComponentAvailability::Evaluated {
+                missing: vec![MissingSpellComponent {
+                    component_id: 188,
+                    wcid: 20630,
+                    required: 3,
+                    available: 2,
+                }],
+            }
+        );
+
+        // Increase taper stack to 3 -> all components ready.
+        world
+            .entities
+            .get_mut(taper_item)
+            .unwrap()
+            .properties
+            .ints
+            .insert(PropertyInt::StackSize, 3);
+        assert_eq!(
+            evaluate_component_availability(&world, slots, wcid_of),
+            SpellComponentAvailability::Evaluated {
+                missing: Vec::new()
+            }
+        );
+
+        // Unmapped formula component stays Pending instead of fabricating false.
+        assert_eq!(
+            evaluate_component_availability(&world, [999, 0, 0, 0, 0, 0, 0, 0], wcid_of),
+            SpellComponentAvailability::Pending
+        );
     }
 }

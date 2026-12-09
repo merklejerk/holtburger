@@ -659,12 +659,22 @@ impl ClientRuntime {
 
     /// Publishes cold local movement targets and universal locomotion activity on change.
     pub(in crate::client) fn publish_local_movement_state_if_changed(&mut self) {
-        let targets = types::ClientLocalMovementTargets {
-            steering: self.movement.active_local_steering(),
-            targeted_jump: self.targeted_jump.active_snapshot(),
-        };
-        if self.conn.published_local_movement_targets != targets {
-            self.conn.published_local_movement_targets = targets;
+        let steering_key = self.movement.active_local_steering_key();
+        let published_steering_key = self
+            .conn
+            .published_local_movement_targets
+            .steering
+            .as_ref()
+            .map(|steering| (steering.correlation_id, steering.settled));
+        let targeted_jump = self.targeted_jump.active_snapshot();
+        if published_steering_key != steering_key
+            || self.conn.published_local_movement_targets.targeted_jump != targeted_jump
+        {
+            let targets = types::ClientLocalMovementTargets {
+                steering: self.movement.active_local_steering(),
+                targeted_jump,
+            };
+            self.conn.published_local_movement_targets = targets.clone();
             let _ = self
                 .client_view_event_tx
                 .send(ClientViewEvent::LocalMovementTargetsUpdated(targets));

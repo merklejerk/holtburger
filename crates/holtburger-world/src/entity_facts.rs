@@ -318,7 +318,8 @@ fn nearby_category(
 }
 
 /// Public tool classification and authored template knowledge for targeted lock interactions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LockToolFacts {
     /// Template grouping and use policy remain frontend concerns.
@@ -703,7 +704,19 @@ impl WorldState {
             salvage: self.salvage_candidate(guid),
             lock_tool: entity
                 .and_then(|entity| lock_tool_facts(entity.flags, entity.item_type(), entity.wcid)),
-            is_locked: entity.and_then(|entity| entity.get_bool_prop_opt(PropertyBool::Locked)),
+            is_locked: entity
+                .and_then(|entity| entity.get_bool_prop_opt(PropertyBool::Locked))
+                .or_else(|| {
+                    entity
+                        .filter(|e| {
+                            e.observed_locked
+                                && (crate::entity_classification::classify_entity(e)
+                                    != crate::entity_classification::EntityClass::Door
+                                    || e.physics.effective().dynamic_collision.target
+                                        == crate::EntityCollisionParticipation::Solid)
+                        })
+                        .map(|_| true)
+                }),
             scene_placement,
             targeting,
             is_hostile,

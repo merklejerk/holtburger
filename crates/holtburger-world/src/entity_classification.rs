@@ -10,8 +10,9 @@ use holtburger_protocol::messages::object::messages::PublicWeenieDescription;
 use serde::{Deserialize, Serialize};
 
 /// Semantic classification for live entities, vendor items, and weenie descriptions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum EntityClass {
     Player,
     Npc,
@@ -38,6 +39,11 @@ pub enum EntityClass {
 }
 
 impl EntityClass {
+    /// Wire/API `snake_case` category name matching serde serialization.
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+
     pub fn is_creature(&self) -> bool {
         matches!(
             self,

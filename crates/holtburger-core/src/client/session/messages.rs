@@ -52,11 +52,11 @@ impl ClientRuntime {
             .filter(|engagement| matches!(engagement.profile, ClientAttackProfile::Missile { .. }))
             .map(|engagement| engagement.target);
         // Stationary, grounded spell casts retain retail animated TurnToObject so the caster turns
-        // smoothly toward the target; suppress only when turning would interrupt active movement
-        // or jumping (or mobile missile fire).
+        // smoothly toward the target; suppress when turning would interrupt active/queued local
+        // steering, manual drive, targeted jump, airborne motion, or mobile missile fire.
         let suppress_cast_turn = casting_target == Some(turn.target)
-            && (self.movement.has_active_locomotion()
-                || self.movement.has_active_manual_drive()
+            && (self.movement.has_local_movement_or_pending()
+                || self.targeted_jump.active_snapshot().is_some()
                 || self.player_is_airborne());
         suppress_cast_turn || missile_target == Some(turn.target)
     }
@@ -98,8 +98,22 @@ impl ClientRuntime {
                 }),
             None => self.world.set_player_position(position),
         };
-        if reset_cause.is_some() {
+        if let Some(cause) = reset_cause {
             self.movement.reset_navigation_progress();
+            let nav_outcome = match cause {
+                AuthoritativePoseResetCause::Teleport => {
+                    crate::client::steering::LocalNavigationOutcome::Teleported
+                }
+                AuthoritativePoseResetCause::ForcedReposition
+                | AuthoritativePoseResetCause::WorldReset
+                | AuthoritativePoseResetCause::MissingCellRecovery => {
+                    crate::client::steering::LocalNavigationOutcome::InterruptedByServer
+                }
+            };
+            self.retire_local_movement_goals(
+                nav_outcome,
+                crate::client::targeted_jump::TargetedJumpOutcome::Teleported,
+            );
         }
 
         if installs_teleport_destination {
@@ -201,6 +215,8 @@ impl ClientRuntime {
                         {
                             self.movement
                                 .admit_server_gesture(Instant::now(), &mut self.world);
+                            self.flush_navigation_completions();
+                            self.publish_local_movement_state_if_changed();
                         }
                     }
                     WorldEvent::SelfServerControlledMotion(data) => {
@@ -231,10 +247,14 @@ impl ClientRuntime {
                         if admission
                             == crate::client::simulation::ServerMotionAdmission::DisplacesLocalMovement
                         {
+                            self.retire_queued_targeted_jump(
+                                crate::client::targeted_jump::TargetedJumpOutcome::Cancelled,
+                            );
                             let _ = self
                                 .client_view_event_tx
                                 .send(ClientViewEvent::LocalMovementDisplaced);
                         }
+                        self.flush_navigation_completions();
                         self.publish_local_movement_state_if_changed();
                     }
                     WorldEvent::SelfUpdatePosition {
@@ -758,6 +778,8 @@ impl ClientRuntime {
                     Ok(())
                 }
                 GameEvent::DefenderNotification(data) => {
+                    self.world
+                        .record_player_attacker_by_name(&data.attacker_name, Instant::now());
                     let _ = self
                         .client_view_event_tx
                         .send(ClientViewEvent::CombatFeedback(
@@ -789,6 +811,8 @@ impl ClientRuntime {
                     Ok(())
                 }
                 GameEvent::EvasionDefenderNotification(data) => {
+                    self.world
+                        .record_player_attacker_by_name(&data.attacker_name, Instant::now());
                     let _ = self
                         .client_view_event_tx
                         .send(ClientViewEvent::CombatFeedback(
@@ -2594,6 +2618,234 @@ mod tests {
         assert_eq!(client.world.player.server_control_sequence, 10);
         assert!(!client.movement.has_server_controlled_motion());
         assert!(client.combat_engagement.has_sent_sequence());
+    }
+
+    #[tokio::test]
+    async fn lead_scarab_spell_cast_preserves_active_local_steering() {
+        use crate::ControlSource;
+        use crate::client::movement_types::Gait;
+        use crate::client::steering::{LocalSteeringGoal, LocalSteeringRequest};
+        use holtburger_common::properties::{PropertyDataId, WorldObjectPropertyAccessorsMut as _};
+
+        const TABLE: u32 = 0x0900_0025;
+        const ANIMATION: u32 = 0x0300_0025;
+        const MAGIC_SELF_HEART: u32 = 0x4000_002d;
+        let magic = MotionStance::Magic as u32;
+        let ready = MotionCommand::READY.raw();
+
+        let mut client = build_test_client();
+        let guid = Guid(0x5000_0001);
+        client.world.seed_local_player_entity(
+            guid,
+            "Player",
+            WorldPosition {
+                landblock_id: Guid(0x0100_0001),
+                coords: Vector3::new(10.0, 10.0, 0.0),
+                ..Default::default()
+            },
+        );
+        let motion = MotionData {
+            bitfield: 0,
+            flags: MotionDataFlags::empty(),
+            anims: vec![AnimData {
+                anim_id: ANIMATION,
+                low_frame: 0,
+                high_frame: -1,
+                framerate: 1.0,
+            }],
+            velocity: None,
+            omega: None,
+        };
+        client.world.set_motion_sequences(
+            MotionSequenceCatalog::assemble(
+                [MotionTable {
+                    id: TABLE,
+                    default_style: magic,
+                    style_defaults: HashMap::from([(magic, ready)]),
+                    cycles: HashMap::from([
+                        (MotionTable::cycle_key(magic, ready), motion.clone()),
+                        (
+                            MotionTable::cycle_key(magic, MAGIC_SELF_HEART),
+                            motion.clone(),
+                        ),
+                        (
+                            MotionTable::cycle_key(magic, MotionCommand::RUN_FORWARD.raw()),
+                            MotionData {
+                                flags: MotionDataFlags::HAS_VELOCITY,
+                                velocity: Some(Vector3::new(0.0, 4.0, 0.0)),
+                                ..motion
+                            },
+                        ),
+                    ]),
+                    modifiers: HashMap::new(),
+                    links: HashMap::new(),
+                }],
+                [Animation {
+                    id: ANIMATION,
+                    flags: AnimationFlags::empty(),
+                    num_parts: 0,
+                    num_frames: 1,
+                    pos_frames: Vec::new(),
+                    part_frames: vec![AnimationFrame {
+                        frames: Vec::new(),
+                        hooks: Vec::new(),
+                    }],
+                }],
+                [],
+            )
+            .unwrap(),
+        );
+        client
+            .world
+            .player_entity_mut()
+            .unwrap()
+            .set_did_prop(PropertyDataId::MotionTable, Guid(TABLE));
+
+        let now = Instant::now();
+        client.movement.enqueue_start_local_steering(
+            140,
+            ControlSource::Automation,
+            LocalSteeringRequest {
+                goal: LocalSteeringGoal::MoveTo {
+                    destination: WorldPosition {
+                        landblock_id: Guid(0x0100_0001),
+                        coords: Vector3::new(10.0, 40.0, 0.0),
+                        ..Default::default()
+                    },
+                    arrival_distance: 1.0,
+                    gait: Gait::Run,
+                    final_heading: None,
+                },
+                stuck_timeout_ms: crate::DEFAULT_STUCK_TIMEOUT_MS,
+                max_duration_ms: None,
+            },
+        );
+        client
+            .movement
+            .tick(now, &mut client.world, &mut client.session)
+            .await
+            .unwrap();
+        assert!(client.movement.has_local_steering());
+
+        let mut events = client.client_view_event_tx.subscribe();
+        // Exact ACE non-fast-tick Level-1 Heal Self I sequence: Lead Scarab no-gesture windup
+        // (`forward_command = 0`), Willow Talisman release (`MagicSelfHeart`), and `Ready` return.
+        for (seq, forward_command) in [
+            (1_u16, MotionCommand::NO_GESTURE.raw() as u16),
+            (2_u16, MAGIC_SELF_HEART as u16),
+            (3_u16, ready as u16),
+        ] {
+            let packet = MovementEventData {
+                guid,
+                object_instance_sequence: client.world.player.instance_sequence,
+                movement_sequence: seq,
+                server_control_sequence: seq,
+                is_autonomous: false,
+                movement_type: MovementType::Invalid,
+                motion_flags: 0,
+                current_style: MotionStance::Magic.interpreted(),
+                data: MovementTypeData::Invalid(MovementInvalid {
+                    state: InterpretedMotionState {
+                        flags: MovementStateFlags::CURRENT_STYLE
+                            | MovementStateFlags::FORWARD_COMMAND
+                            | MovementStateFlags::FORWARD_SPEED,
+                        current_style: Some(MotionStance::Magic.interpreted()),
+                        forward_command: Some(InterpretedMotionCommand(forward_command)),
+                        forward_speed: Some(2.0),
+                        ..Default::default()
+                    },
+                    sticky_object: None,
+                }),
+            };
+            client
+                .handle_message(&encode_message(&GameMessage::UpdateMotion(Box::new(
+                    packet,
+                ))))
+                .await
+                .unwrap();
+            assert!(
+                client.movement.has_local_steering(),
+                "active local steering must survive cast packet seq={seq} forward=0x{forward_command:04x}"
+            );
+        }
+
+        assert!(client.movement.take_navigation_completions().is_empty());
+        assert!(
+            !std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, ClientViewEvent::LocalMovementDisplaced))
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_local_steering_suppresses_targeted_spell_turn_to_object() {
+        use crate::ControlSource;
+        use crate::client::movement_types::Gait;
+        use crate::client::steering::{LocalSteeringGoal, LocalSteeringRequest};
+
+        let mut client = build_test_client();
+        let guid = Guid(0x5000_0001);
+        let target = Guid(0x5000_0002);
+        client.world.seed_local_player_entity(
+            guid,
+            "Player",
+            WorldPosition {
+                landblock_id: Guid(0x0100_0001),
+                coords: Vector3::new(10.0, 10.0, 0.0),
+                ..Default::default()
+            },
+        );
+
+        // Queue `steer` and immediately arm a targeted spell cast without an intervening tick.
+        client.movement.enqueue_start_local_steering(
+            141,
+            ControlSource::Automation,
+            LocalSteeringRequest {
+                goal: LocalSteeringGoal::MoveTo {
+                    destination: WorldPosition {
+                        landblock_id: Guid(0x0100_0001),
+                        coords: Vector3::new(10.0, 40.0, 0.0),
+                        ..Default::default()
+                    },
+                    arrival_distance: 1.0,
+                    gait: Gait::Run,
+                    final_heading: None,
+                },
+                stuck_timeout_ms: crate::DEFAULT_STUCK_TIMEOUT_MS,
+                max_duration_ms: None,
+            },
+        );
+        assert!(client.arm_busy_operation(crate::client::PendingOperation::SpellCast {
+            target: Some(target),
+        }));
+
+        let turn = MovementEventData {
+            guid,
+            object_instance_sequence: client.world.player.instance_sequence,
+            movement_sequence: 20,
+            server_control_sequence: 10,
+            is_autonomous: false,
+            movement_type: MovementType::TurnToObject,
+            motion_flags: 0,
+            current_style: MotionStance::Magic.interpreted(),
+            data: MovementTypeData::TurnToObject(TurnToObject {
+                target,
+                desired_heading: 180.0,
+                params: TurnToParameters {
+                    movement_parameters: 0,
+                    speed: 1.0,
+                    desired_heading: 180.0,
+                },
+            }),
+        };
+
+        assert!(client.suppresses_local_target_turn(&turn));
+        client
+            .handle_message(&encode_message(&GameMessage::UpdateMotion(Box::new(turn))))
+            .await
+            .unwrap();
+        assert_eq!(client.world.player.server_control_sequence, 10);
+        assert!(client.movement.has_local_steering());
+        assert!(client.movement.take_navigation_completions().is_empty());
     }
 
     #[tokio::test]

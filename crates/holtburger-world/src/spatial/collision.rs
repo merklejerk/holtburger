@@ -1,6 +1,12 @@
 //! Resident static collision geometry and explicit query families.
 
+mod cell_topology;
+mod door_obstacle;
 mod entity_surface_ray;
+mod indoor_path;
+mod obstruction;
+mod outdoor_path;
+mod path_common;
 mod point_placement;
 mod selection_ray;
 mod solid_recovery;
@@ -11,7 +17,19 @@ mod static_surface_ray;
 mod surface_ray_path;
 mod terrain_placement;
 
+pub use cell_topology::{
+    ClassifiedCellPortal, ClassifiedCellTopology, PortalTraversalKind, classify_cell_topology,
+};
+pub use door_obstacle::PathDoorObstacle;
 pub use entity_surface_ray::{CollisionSurfaceRayHit, EntitySurfaceRayHit};
+pub use indoor_path::{IndoorPathFailureReason, IndoorPathRequest, IndoorPathResult};
+pub use obstruction::{
+    DYNAMIC_DOOR_RAY_HEIGHT, DYNAMIC_DOOR_RAY_RADIUS, FallbackDoorObstacle, ForwardObstruction,
+    ForwardObstructionKind, SolidDoorPartition, diagnose_forward_obstruction,
+    ray_intersects_vertical_cylinder,
+};
+pub use outdoor_path::{OutdoorAvoidZone, OutdoorPathRequest, OutdoorPathResult};
+pub use path_common::MAX_PATH_WAYPOINTS;
 pub use point_placement::PointPlacement;
 pub use selection_ray::{
     AvailableEntitySelectionCandidates, EntitySelectionCandidateResult, EntitySelectionQueryError,
@@ -1257,6 +1275,9 @@ pub struct CellPortalTopology {
     pub is_outdoor: bool,
     /// Centroid of the doorway polygon in landblock-local coordinates.
     pub center: Vector3,
+    /// Unit outward normal pointing from the owning cell toward the target domain in
+    /// landblock/world axes (for outdoor portals, negating this points into the indoor cell).
+    pub outward_normal: Vector3,
     /// Ordered doorway polygon corners in landblock-local coordinates.
     pub vertices: Vec<Vector3>,
 }
@@ -1274,6 +1295,21 @@ pub struct CellTopology {
     pub visible_cells: Vec<Guid>,
     /// Doorway portals connecting this cell to adjacent cells or the outdoor surface.
     pub portals: Vec<CellPortalTopology>,
+}
+
+/// Sampled outdoor terrain facts at one planar `(x, y)` point in a resident landblock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutdoorTerrainSample {
+    /// Authored outdoor landblock owner containing `(x, y)`.
+    pub owner: Guid,
+    /// Immersed terrain elevation (meters) matching grounded movement.
+    pub z: f32,
+    /// Unit upward surface normal of the terrain triangle at `(x, y)` (XY points downhill).
+    pub normal: Vector3,
+    /// Whether `(x, y)` lies on a partially or wholly flooded water terrain surface.
+    pub is_water: bool,
+    /// Whether the containing landblock is wholly water (blocks ordinary grounded entry).
+    pub entirely_water_landblock: bool,
 }
 
 impl CollisionScene {
@@ -1441,19 +1477,12 @@ impl CollisionScene {
                                     + volume.placement.orientation.rotate_vector(v)
                             })
                             .collect();
-                        let center = if vertices.is_empty() {
-                            volume.placement.origin
-                        } else {
-                            let sum = vertices
-                                .iter()
-                                .copied()
-                                .fold(Vector3::zero(), |acc, v| acc + v);
-                            sum * (1.0 / vertices.len() as f32)
-                        };
+                        let center = portal_centroid(volume, portal);
                         CellPortalTopology {
                             other_cell_id,
                             is_outdoor,
                             center,
+                            outward_normal: portal_target_direction(volume, portal),
                             vertices,
                         }
                     })
@@ -1502,6 +1531,129 @@ impl CollisionScene {
     pub fn landblock_has_outdoor_terrain(&self, landblock: Guid) -> Option<bool> {
         self.landblock_asset(landblock_key(landblock))
             .map(|asset| !asset.terrain.cells.is_empty() || asset.terrain.entirely_water)
+    }
+
+    /// Samples exact resident outdoor terrain elevation, slope normal Z, and water classification
+    /// at the planar `(point.x, point.y)` coordinates relative to `anchor`.
+    ///
+    /// Returns `None` when `(x, y)` falls outside AC's finite landscape, in an unresident
+    /// landblock, or in an indoor-only landblock with no outdoor terrain mesh.
+    pub fn sample_outdoor_terrain_point(
+        &self,
+        anchor: Guid,
+        point: Vector3,
+    ) -> Option<OutdoorTerrainSample> {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            return None;
+        }
+        let owner = outdoor_landblock_owner_at(anchor, point)?;
+        let asset = self.landblock_asset(owner)?;
+        let local = anchor_to_landblock(point, anchor, owner);
+        let sample = asset.terrain.sample_local_point(local.x, local.y)?;
+        Some(OutdoorTerrainSample {
+            owner,
+            z: sample.z,
+            normal: sample.normal,
+            is_water: sample.is_water,
+            entirely_water_landblock: sample.entirely_water_landblock,
+        })
+    }
+
+    pub(super) fn is_static_sphere_sweep_clear(
+        &self,
+        anchor: Guid,
+        previous_cell: Option<Guid>,
+        start: Vector3,
+        end: Vector3,
+        radius: f32,
+    ) -> bool {
+        let disp = end - start;
+        if disp.length_squared() <= 1e-8 {
+            return true;
+        }
+        let req = StaticSphereSweepRequest {
+            anchor,
+            start,
+            displacement: disp,
+            previous_cell,
+            radius,
+            filter: PhysicalCollisionFilter::ALL,
+        };
+        matches!(
+            self.sweep_static_sphere_with_policy(req, CollisionQueryPolicy::AllowUncoveredQuery),
+            Ok(query) if query.value.is_none()
+        )
+    }
+
+    fn visit_static_collider_contacts<F>(
+        &self,
+        anchor: Guid,
+        placement: &SpatialMembership,
+        center: Vector3,
+        radius: f32,
+        mut visitor: F,
+    ) -> std::ops::ControlFlow<()>
+    where
+        F: FnMut(super::bsp_query::ShapeContact) -> std::ops::ControlFlow<()>,
+    {
+        let query_cells = GlobalCellRange::from_sphere(anchor, center, radius);
+        let mut collider_scratch = Vec::new();
+        for selected in self.selected_colliders_with(query_cells, placement, &mut collider_scratch)
+        {
+            let reference = selected.reference;
+            let collider = selected.collider;
+            let local_center = anchor_to_landblock(center, anchor, reference.owner);
+            if !collider.bounds.intersects_sphere(local_center, radius) {
+                continue;
+            }
+            match &*collider.shape {
+                CollisionShape::Bsp(solid) => {
+                    for contact in placed_solid_contacts(
+                        collider,
+                        solid,
+                        local_center,
+                        radius,
+                        selected.center_solid,
+                    )
+                    .into_iter()
+                    .chain(placed_polygon_contacts(
+                        collider,
+                        solid,
+                        local_center,
+                        radius,
+                    )) {
+                        visitor(contact)?;
+                    }
+                }
+                CollisionShape::Cylinder(cylinder) => {
+                    if let Some(contact) =
+                        placed_cylinder_contact(collider, cylinder, local_center, radius)
+                    {
+                        visitor(contact)?;
+                    }
+                }
+                CollisionShape::Ball(ball) => {
+                    if let Some(contact) = placed_ball_contact(collider, ball, local_center, radius)
+                    {
+                        visitor(contact)?;
+                    }
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    }
+
+    fn has_static_collider_contact(
+        &self,
+        anchor: Guid,
+        placement: &SpatialMembership,
+        center: Vector3,
+        radius: f32,
+    ) -> bool {
+        self.visit_static_collider_contacts(anchor, placement, center, radius, |_| {
+            std::ops::ControlFlow::Break(())
+        })
+        .is_break()
     }
 
     /// Returns the exact installed product proof for one normalized owner.
@@ -2869,66 +3021,24 @@ impl CollisionScene {
                 }
             }
         }
-        let query_cells =
-            GlobalCellRange::from_sphere(request.anchor, request.center, request.radius);
-        let mut collider_scratch = Vec::new();
-        for selected in
-            self.selected_colliders_with(query_cells, request.placement, &mut collider_scratch)
-        {
-            let reference = selected.reference;
-            let collider = selected.collider;
-            let local_center = anchor_to_landblock(request.center, request.anchor, reference.owner);
-            if !collider
-                .bounds
-                .intersects_sphere(local_center, request.radius)
-            {
-                continue;
-            }
-            // One movement gate and contract mapping for every shape's contacts.
-            let mut push = |contact: super::bsp_query::ShapeContact| {
+        let _ = self.visit_static_collider_contacts(
+            request.anchor,
+            request.placement,
+            request.center,
+            request.radius,
+            |contact| {
                 if request
                     .movement
-                    .is_some_and(|delta| delta.dot(&contact.normal) >= 0.0)
+                    .is_none_or(|delta| delta.dot(&contact.normal) < 0.0)
                 {
-                    return;
+                    contacts.push(StaticContact {
+                        normal: contact.normal,
+                        depth: contact.depth,
+                    });
                 }
-                contacts.push(StaticContact {
-                    normal: contact.normal,
-                    depth: contact.depth,
-                });
-            };
-            match &*collider.shape {
-                CollisionShape::Bsp(solid) => placed_solid_contacts(
-                    collider,
-                    solid,
-                    local_center,
-                    request.radius,
-                    selected.center_solid,
-                )
-                .into_iter()
-                .chain(placed_polygon_contacts(
-                    collider,
-                    solid,
-                    local_center,
-                    request.radius,
-                ))
-                .for_each(&mut push),
-                CollisionShape::Cylinder(cylinder) => {
-                    if let Some(contact) =
-                        placed_cylinder_contact(collider, cylinder, local_center, request.radius)
-                    {
-                        push(contact);
-                    }
-                }
-                CollisionShape::Ball(ball) => {
-                    if let Some(contact) =
-                        placed_ball_contact(collider, ball, local_center, request.radius)
-                    {
-                        push(contact);
-                    }
-                }
-            }
-        }
+                std::ops::ControlFlow::Continue(())
+            },
+        );
         contacts
     }
 
@@ -3534,7 +3644,17 @@ fn retail_building_entry_reaches(volume: &CellVolume, query_point: Vector3, radi
         .all(|plane| plane.distance_to_point(&local) > -(radius + BUILDING_ENTRY_SPHERE_TOLERANCE))
 }
 
-fn volume_reaches(
+pub(super) fn portal_centroid(volume: &CellVolume, portal: &CellCollisionPortal) -> Vector3 {
+    if portal.aperture_vertices.is_empty() {
+        return volume.placement.origin;
+    }
+    let sum = portal.aperture_vertices.iter().fold(Vector3::zero(), |acc, &v| {
+        acc + volume.placement.origin + volume.placement.orientation.rotate_vector(v)
+    });
+    sum * (1.0 / (portal.aperture_vertices.len() as f32))
+}
+
+pub(super) fn volume_reaches(
     volume: &holtburger_content::CellVolume,
     landblock_point: Vector3,
     radius: f32,

@@ -312,18 +312,7 @@ impl NavigationSceneSource {
                 portals,
             });
         }
-        let surface = match terrain.scene_class {
-            LandblockSceneClass::DungeonOnly => TerrainCollisionSurface::empty(),
-            LandblockSceneClass::OutdoorOnly | LandblockSceneClass::OutdoorWithEnvCells => {
-                TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
-                    grid_size: terrain.grid_size,
-                    tile_size: terrain.tile_size,
-                    heights: &terrain.heights,
-                    terrain_samples: &terrain.terrain_samples,
-                    cell_diagonals: &terrain.cell_diagonals,
-                })?
-            }
-        };
+        let surface = navigation_terrain_surface(&terrain)?;
         Ok(Some(LandblockCollisionAsset {
             landblock_id: owner,
             terrain: surface,
@@ -397,6 +386,31 @@ impl NavigationSceneSource {
             .expect("navigation scenery catalog lock should not be poisoned");
         let entry = guard.get_or_insert(loaded);
         Ok(entry.as_ref().map(Arc::clone))
+    }
+}
+
+impl crate::StaticTerrainSource for NavigationSceneSource {
+    fn load_terrain_surface(&self, raw_owner: u32) -> Result<Option<TerrainCollisionSurface>> {
+        let owner = normalize_landblock_id(raw_owner);
+        let Some(terrain) = self.archive.terrain(owner)? else {
+            return Ok(None);
+        };
+        navigation_terrain_surface(&terrain).map(Some)
+    }
+}
+
+fn navigation_terrain_surface(terrain: &NavigationTerrain) -> Result<TerrainCollisionSurface> {
+    match terrain.scene_class {
+        LandblockSceneClass::DungeonOnly => Ok(TerrainCollisionSurface::empty()),
+        LandblockSceneClass::OutdoorOnly | LandblockSceneClass::OutdoorWithEnvCells => {
+            TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
+                grid_size: terrain.grid_size,
+                tile_size: terrain.tile_size,
+                heights: &terrain.heights,
+                terrain_samples: &terrain.terrain_samples,
+                cell_diagonals: &terrain.cell_diagonals,
+            })
+        }
     }
 }
 

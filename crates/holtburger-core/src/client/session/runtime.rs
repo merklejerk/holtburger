@@ -220,6 +220,10 @@ impl ClientRuntime {
                 // so it owns the one generation increment. A standalone reset remains an
                 // in-place presentation discontinuity.
                 if !teleport_batch && self.portal.activation.is_none() {
+                    self.retire_local_movement_goals(
+                        crate::client::steering::LocalNavigationOutcome::InterruptedByServer,
+                        crate::client::targeted_jump::TargetedJumpOutcome::Teleported,
+                    );
                     self.bump_world_generation();
                     let _ = self.client_view_event_tx.send(
                         ClientViewEvent::PresentationDiscontinuity {
@@ -231,7 +235,8 @@ impl ClientRuntime {
             }
             WorldEvent::ForcedReposition { guid, .. } if *guid == self.world.player.guid => {
                 self.movement.clear_server_controlled_motion();
-                self.retire_targeted_jump(
+                self.retire_local_movement_goals(
+                    crate::client::steering::LocalNavigationOutcome::InterruptedByServer,
                     crate::client::targeted_jump::TargetedJumpOutcome::Teleported,
                 );
                 self.reset_camera();
@@ -619,10 +624,12 @@ impl ClientRuntime {
                 .world
                 .scene
                 .body(SpatialBodyId::LocalPlayer(self.world.player.guid));
+            let collision_scene = collision_snapshot.as_deref().map(|s| s.scene.as_ref());
             if is_targeted_jump {
                 if let Some(finished) = self.targeted_jump.on_launch_result(
                     simulation_tick.precise_jump_feedback,
                     player_body,
+                    collision_scene,
                     now,
                 ) {
                     let _ = self
@@ -635,7 +642,10 @@ impl ClientRuntime {
                         .client_view_event_tx
                         .send(ClientViewEvent::PreciseJumpTransactionFeedback(feedback));
                 }
-                if let Some(finished) = self.targeted_jump.on_post_tick(player_body, now) {
+                if let Some(finished) =
+                    self.targeted_jump
+                        .on_post_tick(player_body, collision_scene, now)
+                {
                     let _ = self
                         .client_view_event_tx
                         .send(ClientViewEvent::TargetedJumpFinished(finished));

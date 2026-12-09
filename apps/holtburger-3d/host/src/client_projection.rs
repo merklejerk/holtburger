@@ -659,6 +659,18 @@ fn project_automation_movement_targets(
     use holtburger_core::LocalSteeringGoal;
     use holtburger_core::client::control::ControlSource;
 
+    let project_move_to = |destination: &holtburger_common::position::WorldPosition,
+                           arrival_distance: f32| {
+        crate::placed_motion_presentation::world_position_to_scene_point(destination)
+            .ok()
+            .map(
+                |(position, render_scope_key)| ClientAutomationSteeringTargetWire::MoveTo {
+                    position,
+                    render_scope_key,
+                    arrival_distance,
+                },
+            )
+    };
     let steering = targets
         .steering
         .filter(|active| active.origin == ControlSource::Automation)
@@ -667,15 +679,14 @@ fn project_automation_movement_targets(
                 destination,
                 arrival_distance,
                 ..
-            } => crate::placed_motion_presentation::world_position_to_scene_point(&destination)
-                .ok()
-                .map(
-                    |(position, render_scope_key)| ClientAutomationSteeringTargetWire::MoveTo {
-                        position,
-                        render_scope_key,
-                        arrival_distance,
-                    },
-                ),
+            } => project_move_to(&destination, arrival_distance),
+            LocalSteeringGoal::FollowPath {
+                waypoints,
+                arrival_distance,
+                ..
+            } => waypoints
+                .last()
+                .and_then(|destination| project_move_to(destination, arrival_distance)),
             LocalSteeringGoal::Approach { target, .. } => {
                 Some(ClientAutomationSteeringTargetWire::Approach { guid: target })
             }

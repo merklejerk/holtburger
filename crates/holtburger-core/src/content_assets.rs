@@ -169,6 +169,24 @@ impl ContentAssetService {
             .expect("active-region cache lock should not be poisoned");
         Ok(Arc::clone(cached.get_or_insert(loaded)))
     }
+}
+
+impl holtburger_content::StaticTerrainSource for ContentAssetService {
+    fn load_terrain_surface(
+        &self,
+        owner: u32,
+    ) -> Result<Option<holtburger_content::TerrainCollisionSurface>> {
+        let active_region = self.active_region()?;
+        holtburger_content::landblock::read_outdoor_terrain_surface(
+            &self.content,
+            &self.decode_cache,
+            &active_region,
+            owner,
+        )
+    }
+}
+
+impl ContentAssetService {
 
     /// Loads the complete shallow foundation for one landblock.
     pub fn load_landblock(&self, raw_landblock_id: u32) -> Result<Option<Arc<LandblockAsset>>> {

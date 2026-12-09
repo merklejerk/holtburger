@@ -193,6 +193,22 @@ pub(crate) struct LocalNavigationInput {
     pub sticky_target: Option<holtburger_world::StickyBodyTarget>,
 }
 
+/// Queued terminal local-steering completion awaiting flush into `ClientViewEvent`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PendingNavigationCompletion {
+    pub(crate) event: LocalNavigationFinished,
+    pub(crate) stuck_heading: Option<f32>,
+}
+
+impl PendingNavigationCompletion {
+    const fn plain(event: LocalNavigationFinished) -> Self {
+        Self {
+            event,
+            stuck_heading: None,
+        }
+    }
+}
+
 pub(crate) struct MovementSystem {
     /// Immutable policy chosen together with the coordinator source at composition.
     movement_policy: ClientMovementPolicy,
@@ -216,7 +232,7 @@ pub(crate) struct MovementSystem {
     /// Control source that acquired the current manual drive/pulse.
     manual_origin: ControlSource,
     /// Terminal completions produced by `ActiveMovement::LocalSteered`, drained once per tick.
-    navigation_completions: Vec<LocalNavigationFinished>,
+    navigation_completions: Vec<PendingNavigationCompletion>,
     /// Resolved `MotionOrder` for the active `LocalSteered` tick, consumed by authored playback.
     local_steering_order: Option<MotionOrder>,
     /// Lifetime of manual input, retained independently while server playback owns movement.
@@ -248,7 +264,7 @@ pub(crate) struct PendingJumpAttempt {
 }
 
 /// Ordered input to the movement owner; category must never reorder lifecycle edges.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum QueuedControlCommand {
     Drive {
         origin: ControlSource,
@@ -272,7 +288,7 @@ enum QueuedControlCommand {
 }
 
 /// A selected movement source owns only the data needed by its execution mechanism.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum ActiveMovement {
     /// Drive values live in the character controller; input lifetime is independently retained.
     Manual,
@@ -424,15 +440,38 @@ impl MovementSystem {
     }
 
     fn finish_local_steering(&mut self, outcome: LocalNavigationOutcome) -> bool {
-        if let Some(ActiveMovement::LocalSteered(steering)) = self.active_movement {
+        if let Some(ActiveMovement::LocalSteered(steering)) = &self.active_movement {
+            let event = steering.finish_event(outcome);
             self.navigation_completions
-                .push(steering.finish_event(outcome));
-            self.local_steering_order = None;
-            self.active_movement = None;
+                .push(PendingNavigationCompletion::plain(event));
+            self.retire_active_movement();
             true
         } else {
             false
         }
+    }
+
+    /// Cancels active local steering and any queued `StartLocalSteering` commands without disturbing
+    /// held manual drive input (used by forced-reposition discontinuities).
+    pub(crate) fn cancel_local_steering_and_queued(&mut self, outcome: LocalNavigationOutcome) {
+        if self.finish_local_steering(outcome) {
+            self.pending_manual_playback_stop = true;
+            self.movement_publication_required = true;
+        }
+        let mut kept = Vec::with_capacity(self.queued_control_commands.len());
+        for queued in std::mem::take(&mut self.queued_control_commands) {
+            if let QueuedControlCommand::StartLocalSteering { correlation_id, .. } = queued {
+                self.navigation_completions
+                    .push(PendingNavigationCompletion::plain(LocalNavigationFinished {
+                        correlation_id,
+                        outcome,
+                        stuck_detail: None,
+                    }));
+            } else {
+                kept.push(queued);
+            }
+        }
+        self.queued_control_commands = kept;
     }
 
     /// A terminal movement boundary retires its uncommitted gap samples as one operation.
@@ -456,15 +495,8 @@ impl MovementSystem {
     /// after that rejection boundary. Protocol sequence diagnostics intentionally survive because
     /// the connected session and its server-authored ordering epochs remain continuous.
     pub(crate) fn retire_movement_epoch(&mut self, outcome: LocalNavigationOutcome) {
-        self.finish_local_steering(outcome);
-        for queued in std::mem::take(&mut self.queued_control_commands) {
-            if let QueuedControlCommand::StartLocalSteering { correlation_id, .. } = queued {
-                self.navigation_completions.push(LocalNavigationFinished {
-                    correlation_id,
-                    outcome,
-                });
-            }
-        }
+        self.cancel_local_steering_and_queued(outcome);
+        self.queued_control_commands.clear();
         self.character_motion.clear();
         self.manual_input = ManualInputLifetime::None;
         self.manual_origin = ControlSource::User;
@@ -489,15 +521,97 @@ impl MovementSystem {
         matches!(self.active_movement, Some(ActiveMovement::LocalSteered(_)))
     }
 
+    /// Whether locally initiated movement (active/queued local steering or manual drive ownership,
+    /// including stationary jump charging) is active or pending in the control queue. Excludes
+    /// `ServerDirected` motion so stationary spell casts still turn toward their target while
+    /// prior server motion settles.
+    pub(crate) fn has_local_movement_or_pending(&self) -> bool {
+        let mut manual_active = self.has_active_manual_drive();
+        let mut manual_automation =
+            manual_active && self.manual_origin == ControlSource::Automation;
+        let mut steering_active = self.has_local_steering();
+        let mut steering_automation = matches!(
+            &self.active_movement,
+            Some(ActiveMovement::LocalSteered(steering))
+                if steering.origin == ControlSource::Automation
+        );
+        for command in &self.queued_control_commands {
+            match command {
+                QueuedControlCommand::StartLocalSteering { origin, .. } => {
+                    steering_active = true;
+                    steering_automation = *origin == ControlSource::Automation;
+                    manual_active = false;
+                    manual_automation = false;
+                }
+                QueuedControlCommand::StopLocalSteering(_) => {
+                    steering_active = false;
+                    steering_automation = false;
+                }
+                QueuedControlCommand::ServerDirective(_) => {
+                    steering_active = false;
+                    steering_automation = false;
+                    manual_active = false;
+                    manual_automation = false;
+                }
+                QueuedControlCommand::Drive { origin, intent } => match intent {
+                    PlayerDriveIntent::ManualHeld(_)
+                    | PlayerDriveIntent::ManualPulse { .. } => {
+                        manual_active = true;
+                        manual_automation = *origin == ControlSource::Automation;
+                        steering_active = false;
+                        steering_automation = false;
+                    }
+                    PlayerDriveIntent::ReleaseManual => {
+                        manual_active = false;
+                        manual_automation = false;
+                    }
+                    PlayerDriveIntent::Stop => {
+                        manual_active = false;
+                        manual_automation = false;
+                        steering_active = false;
+                        steering_automation = false;
+                    }
+                    PlayerDriveIntent::RotateFacing { .. }
+                    | PlayerDriveIntent::SnapFacing { .. } => {
+                        steering_active = false;
+                        steering_automation = false;
+                    }
+                    PlayerDriveIntent::SynchronizeHeld(_) => {}
+                },
+                QueuedControlCommand::CancelAutomation => {
+                    if steering_automation {
+                        steering_active = false;
+                        steering_automation = false;
+                    }
+                    if manual_automation {
+                        manual_active = false;
+                        manual_automation = false;
+                    }
+                }
+                QueuedControlCommand::Authored(_) | QueuedControlCommand::CharacterMotion(_) => {}
+            }
+        }
+        manual_active || steering_active
+    }
+
+    pub(crate) fn active_local_steering_key(&self) -> Option<(u64, bool)> {
+        match &self.active_movement {
+            Some(ActiveMovement::LocalSteered(steering)) => {
+                Some((steering.correlation_id, !steering.is_actively_moving()))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn local_steering_status(&self) -> Option<LocalSteeringStatus> {
-        match self.active_movement {
+        match &self.active_movement {
             Some(ActiveMovement::LocalSteered(steering)) => Some(steering.status()),
             _ => None,
         }
     }
 
     pub(crate) fn active_local_steering(&self) -> Option<ActiveLocalSteering> {
-        match self.active_movement {
+        match &self.active_movement {
             Some(ActiveMovement::LocalSteered(steering)) => Some(steering.active_snapshot()),
             _ => None,
         }
@@ -522,7 +636,7 @@ impl MovementSystem {
     /// approach/turn) is currently driving the player. Settled `Follow` and stationary manual
     /// drives return `false`.
     pub(crate) fn has_active_locomotion(&self) -> bool {
-        match self.active_movement {
+        match &self.active_movement {
             Some(ActiveMovement::Manual) => {
                 !self.character_motion.effective_drive().is_stationary()
             }
@@ -666,6 +780,7 @@ impl MovementSystem {
                 if had_manual_drive {
                     self.retire_active_movement();
                     self.pending_manual_playback_stop = true;
+                    self.movement_publication_required = true;
                 }
             }
             PlayerDriveIntent::ManualHeld(state) => {
@@ -704,14 +819,15 @@ impl MovementSystem {
                     } else {
                         LocalNavigationOutcome::Cancelled
                     });
-                self.movement_publication_required |= had_server_directive || had_local_steering;
-                self.pending_manual_playback_stop |= had_server_directive || had_local_steering;
+                self.movement_publication_required |=
+                    had_server_directive || had_local_steering || had_manual_drive;
+                self.pending_manual_playback_stop |=
+                    had_server_directive || had_local_steering || had_manual_drive;
                 self.cancel_pending_authored_commands();
                 self.character_motion.release_input();
                 self.pending_jump_attempt = None;
                 self.pending_facing = PendingFacing::default();
                 self.retire_active_movement();
-                self.pending_manual_playback_stop |= had_manual_drive;
             }
         }
     }
@@ -785,7 +901,8 @@ impl MovementSystem {
         }
 
         if !command_sent {
-            match self.active_movement {
+            let support = self.directed_motion_support(world);
+            match self.active_movement.as_mut() {
                 Some(ActiveMovement::Manual) => events.extend(
                     self.execute_motion_state_at(
                         self.character_motion.effective_drive(),
@@ -795,18 +912,29 @@ impl MovementSystem {
                     )
                     .await?,
                 ),
-                Some(ActiveMovement::LocalSteered(mut steering)) => {
-                    let support = self.directed_motion_support(world);
+                Some(ActiveMovement::LocalSteered(steering)) => {
                     let style = world.resolve_player_motion_style().ok().map(MotionCommand);
                     let steady_order = MotionOrder {
                         style,
                         ..MotionOrder::default()
                     };
-                    match steering.advance(now, world, steady_order, support) {
+                    let tick = steering.advance(now, world, steady_order, support);
+                    let finished_completion = match tick {
+                        LocalSteeringTick::Finished(outcome) => {
+                            let stuck_heading = (outcome == LocalNavigationOutcome::Stuck)
+                                .then(|| steering.attempted_heading(world))
+                                .flatten();
+                            Some(PendingNavigationCompletion {
+                                event: steering.finish_event(outcome),
+                                stuck_heading,
+                            })
+                        }
+                        _ => None,
+                    };
+                    match tick {
                         LocalSteeringTick::Active {
                             order, wire_drive, ..
                         } => {
-                            self.active_movement = Some(ActiveMovement::LocalSteered(steering));
                             self.local_steering_order = Some(order);
                             if let Some(drive) = wire_drive {
                                 events.extend(
@@ -827,7 +955,6 @@ impl MovementSystem {
                             }
                         }
                         LocalSteeringTick::Settled { order } => {
-                            self.active_movement = Some(ActiveMovement::LocalSteered(steering));
                             self.local_steering_order = Some(order);
                             if self.should_send_stop_pulse() {
                                 events.extend(
@@ -842,9 +969,10 @@ impl MovementSystem {
                                 );
                             }
                         }
-                        LocalSteeringTick::Finished(outcome) => {
-                            self.navigation_completions
-                                .push(steering.finish_event(outcome));
+                        LocalSteeringTick::Finished(_) => {
+                            if let Some(completion) = finished_completion {
+                                self.navigation_completions.push(completion);
+                            }
                             self.retire_active_movement();
                             self.pending_manual_playback_stop = true;
                             events.extend(
@@ -951,16 +1079,18 @@ impl MovementSystem {
                             world.motion_runtimes.clear_locomotion(world.player.guid);
                         }
                         Err(_) => {
-                            self.navigation_completions.push(LocalNavigationFinished {
-                                correlation_id,
-                                outcome: LocalNavigationOutcome::TargetLost,
-                            });
+                            self.navigation_completions.push(PendingNavigationCompletion::plain(
+                                LocalNavigationFinished {
+                                    correlation_id,
+                                    outcome: LocalNavigationOutcome::TargetLost,
+                                    stuck_detail: None,
+                                },
+                            ));
                         }
                     }
                 }
                 QueuedControlCommand::StopLocalSteering(outcome) => {
                     if self.finish_local_steering(outcome) {
-                        self.navigation_progress.reset();
                         self.pending_manual_playback_stop = true;
                         self.movement_publication_required = true;
                         explicit_stop_requested = true;
@@ -968,7 +1098,7 @@ impl MovementSystem {
                 }
                 QueuedControlCommand::CancelAutomation => {
                     if matches!(
-                        self.active_movement,
+                        &self.active_movement,
                         Some(ActiveMovement::LocalSteered(steering))
                             if steering.origin == ControlSource::Automation
                     ) && self.finish_local_steering(LocalNavigationOutcome::Cancelled)
@@ -1119,8 +1249,8 @@ impl MovementSystem {
                 .combine(&offset)
             });
             source_rotation = Some(committed.rotation.multiply(&offset.rotation));
-            let travel = match self.active_movement {
-                Some(ActiveMovement::ServerDirected { travel, .. }) => travel,
+            let travel = match &self.active_movement {
+                Some(ActiveMovement::ServerDirected { travel, .. }) => *travel,
                 Some(ActiveMovement::LocalSteered(steering)) => steering.travel,
                 _ => None,
             };
@@ -1183,7 +1313,7 @@ impl MovementSystem {
         std::mem::take(&mut self.character_motion_feedback)
     }
 
-    pub(crate) fn take_navigation_completions(&mut self) -> Vec<LocalNavigationFinished> {
+    pub(crate) fn take_navigation_completions(&mut self) -> Vec<PendingNavigationCompletion> {
         std::mem::take(&mut self.navigation_completions)
     }
 
@@ -1218,6 +1348,30 @@ impl MovementSystem {
             .map_err(|error| anyhow::anyhow!("local motion order invalid: {error}"))
     }
 
+    fn local_motion_presentation(
+        &self,
+        world: &WorldState,
+        guid: Guid,
+    ) -> Result<CharacterMotionPresentation> {
+        if self.movement_policy == ClientMovementPolicy::Navigation {
+            return Ok(CharacterMotionPresentation::Grounded);
+        }
+        let contact = world
+            .runtime_body_view(SpatialBodyId::LocalPlayer(guid))
+            .map(|body| body.contact)
+            .unwrap_or(ContactState::Unknown);
+        Ok(
+            match world
+                .player_entity()
+                .context("manual player entity is unavailable")?
+                .motion_contact(contact)
+            {
+                MotionContact::Unrestricted(_) => CharacterMotionPresentation::Grounded,
+                MotionContact::RequiresSupport(contact) => self.character_presentation(contact),
+            },
+        )
+    }
+
     /// Advances the held local drive's authored motion once and returns that complete tick.
     ///
     /// Manual locomotion and accepted gestures advance independently in the world runtime.
@@ -1236,8 +1390,12 @@ impl MovementSystem {
             let Some(order) = self.local_steering_order else {
                 return Ok(None);
             };
+            // Route local steering through the same dual-track manual locomotion path as held
+            // input so concurrent spell windup/release gestures play on the upper-body track
+            // without stalling translation or allowing sticky-object facing to hijack heading.
+            let presentation = self.local_motion_presentation(world, guid)?;
             let tick = world
-                .drive_authored_motion_for_body(guid, order, dt)
+                .drive_manual_motion_for_body(guid, order, presentation, dt)
                 .map_err(|error| {
                     anyhow::anyhow!("local steering authored playback failed: {error}")
                 })?;
@@ -1356,23 +1514,7 @@ impl MovementSystem {
         };
 
         let order = Self::local_drive_order(world, state, run_rate)?;
-        let body_id = SpatialBodyId::LocalPlayer(guid);
-        let contact = world
-            .runtime_body_view(body_id)
-            .map(|body| body.contact)
-            .unwrap_or(ContactState::Unknown);
-        let presentation = if self.movement_policy == ClientMovementPolicy::Navigation {
-            CharacterMotionPresentation::Grounded
-        } else {
-            match world
-                .player_entity()
-                .context("manual player entity is unavailable")?
-                .motion_contact(contact)
-            {
-                MotionContact::Unrestricted(_) => CharacterMotionPresentation::Grounded,
-                MotionContact::RequiresSupport(contact) => self.character_presentation(contact),
-            }
-        };
+        let presentation = self.local_motion_presentation(world, guid)?;
         // Retail accepts turn-in-place while unsupported but replaces planar locomotion with
         // `Falling` until walkable contact returns. World arbitration applies this
         // presentation after resolving gesture ownership.

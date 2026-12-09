@@ -189,8 +189,9 @@ impl SharedHostContent {
 }
 
 /// Content and status commands available in every host mode.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, strum::VariantNames)]
 #[serde(tag = "command", rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum SharedContentCommand {
     HostStatus,
     /// Static pre-game choices; independent of character/world activation.
@@ -261,36 +262,6 @@ pub enum SharedContentCommand {
         request: MotionTableClosureRequest,
     },
 }
-
-/// Exact wire names owned by the shared-content dispatcher.
-pub const SHARED_CONTENT_COMMAND_NAMES: &[&str] = &[
-    "host_status",
-    "load_character_creation_catalog",
-    "resolve_character_creation_appearance",
-    "resolve_character_creation_stats",
-    "load_soul_emotes",
-    "open_world_map",
-    "read_world_map_tiles",
-    "load_active_region_data",
-    "load_animation",
-    "load_setup_visual",
-    "load_audio",
-    "load_sound_table",
-    "load_particle_emitter",
-    "load_particle_meshes",
-    "load_physics_script",
-    "load_physics_script_table",
-    "load_landblock_source_batch",
-    "load_landblock_profile",
-    "load_sky_source",
-    "load_winter_presentation_source",
-    "load_texture_pixels",
-    "prepare_ui_icons",
-    "load_spell_references",
-    "load_spell_components",
-    "load_stat_icons",
-    "load_motion_table_closure",
-];
 
 /// Dispatches one shared-content command without exposing either authority's runtime.
 pub async fn dispatch_shared_content(

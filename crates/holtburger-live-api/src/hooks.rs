@@ -362,12 +362,14 @@ pub fn sanitize_single_line_label(
     Ok(Some(trimmed.to_string()))
 }
 
-/// Resolves a `HudWaypointInput` (either printed `coords` or outdoor `position`) into a canonical
-/// `HudWaypointView` including its normalized outdoor `WorldPosition`.
-pub fn resolve_waypoint_input(input: &HudWaypointInput) -> ApiResult<HudWaypointView> {
-    let custom_label =
-        sanitize_single_line_label(input.label.as_deref(), MAX_WAYPOINT_LABEL_CHARS, "label")?;
-    let pos = match (&input.coords, &input.position) {
+/// Parses either printed outdoor coordinates (`"42.3N, 15.8E"`) or a finite outdoor
+/// `WorldPosition` into a normalized outdoor `WorldPosition`.
+pub fn parse_outdoor_coords_or_position(
+    coords: Option<&str>,
+    position: Option<WorldPosition>,
+    context: &str,
+) -> ApiResult<WorldPosition> {
+    match (coords, position) {
         (Some(text), None) => {
             let (lat, lon) = parse_printed_outdoor_coords(text).ok_or_else(|| {
                 ApiError::invalid(format!(
@@ -378,26 +380,35 @@ pub fn resolve_waypoint_input(input: &HudWaypointInput) -> ApiResult<HudWaypoint
                 ApiError::invalid(format!(
                     "outdoor coordinates '{text}' are outside Dereth bounds"
                 ))
-            })?
+            })
         }
         (None, Some(pos)) => {
             if !pos.coords.x.is_finite() || !pos.coords.y.is_finite() || !pos.coords.z.is_finite() {
-                return Err(ApiError::invalid(
-                    "waypoint `position` coordinates must be finite",
-                ));
+                return Err(ApiError::invalid(format!(
+                    "{context} `position` coordinates must be finite"
+                )));
             }
-            pos.normalize_outdoor_landblock_frame()
+            Ok(pos
+                .normalize_outdoor_landblock_frame()
                 .map_err(|_| {
-                    ApiError::invalid("waypoint `position` must be a valid outdoor WorldPosition")
+                    ApiError::invalid(format!(
+                        "{context} `position` must be a valid outdoor WorldPosition"
+                    ))
                 })?
-                .normalize_outdoor_cell()
+                .normalize_outdoor_cell())
         }
-        _ => {
-            return Err(ApiError::invalid(
-                "waypoint requires exactly one of `coords` or `position`",
-            ));
-        }
-    };
+        _ => Err(ApiError::invalid(format!(
+            "{context} requires exactly one of `coords` or `position`"
+        ))),
+    }
+}
+
+/// Resolves a `HudWaypointInput` (either printed `coords` or outdoor `position`) into a canonical
+/// `HudWaypointView` including its normalized outdoor `WorldPosition`.
+pub fn resolve_waypoint_input(input: &HudWaypointInput) -> ApiResult<HudWaypointView> {
+    let custom_label =
+        sanitize_single_line_label(input.label.as_deref(), MAX_WAYPOINT_LABEL_CHARS, "label")?;
+    let pos = parse_outdoor_coords_or_position(input.coords.as_deref(), input.position, "waypoint")?;
     HudWaypointView::from_outdoor_position(pos, custom_label).ok_or_else(|| {
         ApiError::invalid(
             "waypoints require an outdoor position within Dereth bounds (indoor cells are unsupported)",
@@ -498,6 +509,118 @@ pub struct HudScreenshotResponse {
     pub bytes: Vec<u8>,
 }
 
+/// Activation mode of an inventory-backed action-bar item shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum HudItemActionMode {
+    /// Toggles wearing/wielding the bound equipment item.
+    Equipment,
+    /// Uses the bound item directly without a secondary target.
+    Direct,
+    /// Uses the bound item against a target (e.g., mana stone, healing kit, lockpick).
+    Targeted,
+}
+
+/// One slot row inside a saved action-bar equipment loadout.
+///
+/// Uses the same `item` and `equipMask` field names as `EquipmentBindingSpec` so callers can pass
+/// `bindings` directly to `apply-equipment-set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudLoadoutBinding {
+    /// Exact item GUID to equip in this slot, or `null` to explicitly clear/unequip the slot.
+    pub item: Option<Guid>,
+    /// Raw AC `EquipMask` bitflags for this equipment row.
+    pub equip_mask: u32,
+    /// Decoded kebab-case `EquipMask` slot names (e.g. `["melee-weapon"]`, `["chest-armor"]`).
+    #[serde(default)]
+    pub slots: Vec<String>,
+    /// Captured item label when `item` is present, or `null` for an unequip row.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Discriminated content of one occupied h3d action-bar cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum HudActionBarCellContent {
+    /// Curated inventory-backed item shortcut.
+    Item {
+        mode: HudItemActionMode,
+        #[serde(rename = "itemGuid")]
+        item_guid: Guid,
+        /// Resolved live entity name when currently present in `WorldState`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Named equipment loadout snapshot (`bindings` can be passed straight to `apply-equipment-set`).
+    Loadout {
+        name: String,
+        bindings: Vec<HudLoadoutBinding>,
+    },
+    /// Named multi-line chat / slash-command macro.
+    ChatMacro { name: String, lines: Vec<String> },
+}
+
+/// One occupied cell inside an h3d action bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudActionBarCell {
+    /// Zero-based slot index within the bar (`0..=9`; `0` is key `1`, `9` is key `0`).
+    pub slot: u8,
+    pub content: HudActionBarCellContent,
+}
+
+/// One configured h3d action bar containing its occupied cells in slot order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudActionBar {
+    /// Stable 1-based bar identity from h3d.
+    pub id: u32,
+    /// Zero-based display order index (`0` = primary bar 1).
+    pub index: u8,
+    pub cells: Vec<HudActionBarCell>,
+}
+
+/// One occupied spell slot inside an h3d spell-bar tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudSpellBarSlot {
+    /// Zero-based slot index within the tab (`0..=9` are keyboard-bound; `>= 10` overflow).
+    pub slot: u16,
+    pub spell_id: u32,
+    /// Resolved spell name from the spell catalog when loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// One spell-bar tab containing its occupied spell slots in slot order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudSpellBarTab {
+    /// Zero-based tab index (`0..=9`).
+    pub tab: u8,
+    pub slots: Vec<HudSpellBarSlot>,
+}
+
+/// Read-only snapshot of h3d's configured spell bar.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudSpellBar {
+    /// Active zero-based spell-bar tab index (`0..=9`).
+    pub selected_tab: u8,
+    /// Tabs containing at least one bound spell, in ascending tab order.
+    pub tabs: Vec<HudSpellBarTab>,
+}
+
+/// Combined read-only snapshot of h3d's configured action bars and spell bar (`GET /v1/hud/bars`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudBarsView {
+    pub action_bars: Vec<HudActionBar>,
+    pub spell_bar: HudSpellBar,
+}
+
 /// Shared frontend hook implemented by both h3d and TUI (`ui.selection`, `ui.print`).
 #[async_trait::async_trait]
 pub trait ClientUiHook: Send + Sync {
@@ -519,6 +642,7 @@ pub trait ClientHudHook: Send + Sync {
     ) -> ApiResult<Option<HudWaypointView>>;
     async fn get_status(&self) -> ApiResult<Option<HudStatusPanel>>;
     async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()>;
+    async fn get_bars(&self) -> ApiResult<HudBarsView>;
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()>;
     async fn capture_screenshot(
         &self,
@@ -533,4 +657,7 @@ pub struct StaticReferenceCatalogs {
     pub skills: Arc<SkillTable>,
     /// Retail component definitions for vendor restocking.
     pub spell_components: Arc<SpellComponentCatalog>,
+    /// Optional static outdoor terrain source backing receding-horizon `outdoor-path` macro
+    /// routing beyond the resident 3x3 collision scene.
+    pub terrain: Option<Arc<dyn holtburger_content::StaticTerrainSource>>,
 }

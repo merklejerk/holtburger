@@ -345,8 +345,9 @@ where
 }
 
 /// Commands accepted only by the client authority.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, strum::VariantNames)]
 #[serde(tag = "command", rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum ClientHostCommand {
     /// Control/read a bounded diagnostic capture independently of gameplay commands.
     ClientPerformance {
@@ -681,6 +682,11 @@ pub enum ClientHostCommand {
         #[serde(default)]
         waypoint: Option<ClientNavigationWaypointReport>,
     },
+    /// Mirrors configured frontend action bars and spell bar into the Live API `h3d.hud` hook.
+    ReportClientHudBars {
+        #[serde(default)]
+        bars: holtburger_live_api::HudBarsView,
+    },
     /// Enables or disables the localhost Live API HTTP/WS server for the current session.
     SetClientApiEnabled {
         enabled: bool,
@@ -710,93 +716,6 @@ pub enum ClientHostCommand {
     LogoutClient,
     DisconnectClient,
 }
-
-/// Exact wire names owned by the client dispatcher.
-pub const CLIENT_COMMAND_NAMES: &[&str] = &[
-    "client_performance",
-    "examine_client_entity",
-    "request_client_facts_appraisal",
-    "cancel_client_appraisal",
-    "read_client_book_page",
-    "close_client_container",
-    "preview_client_inventory",
-    "preview_client_vendor",
-    "submit_client_vendor",
-    "submit_client_trade",
-    "request_client_barber",
-    "submit_client_inventory",
-    "auto_merge_client_container",
-    "apply_client_equipment_set",
-    "preview_client_salvage",
-    "submit_client_salvage",
-    "submit_client_item_use",
-    "query_client_item_use_target",
-    "query_client_spell_inspection",
-    "evaluate_client_progression",
-    "submit_client_progression",
-    "set_client_character_title",
-    "start_client",
-    "request_client_current_state",
-    "refresh_client_housing",
-    "query_client_housing_access",
-    "search_client_housing",
-    "preview_client_housing_payment",
-    "submit_client_housing_payment",
-    "submit_client_housing_management",
-    "select_client_character",
-    "create_client_character",
-    "delete_client_character",
-    "restore_client_character",
-    "replace_client_drive",
-    "queue_client_character_motion_event",
-    "submit_client_party",
-    "submit_client_friends",
-    "abandon_client_contract",
-    "submit_client_squelch",
-    "submit_client_allegiance",
-    "set_client_party_updates",
-    "query_client_death_locations",
-    "manage_client_corpse_consent",
-    "set_client_corpse_permission",
-    "set_client_corpse_consent",
-    "kill_client_character",
-    "send_client_chat",
-    "recall_client",
-    "teleport_client_to_map_position",
-    "toggle_client_combat_mode",
-    "set_client_combat_mode",
-    "set_client_rest_posture",
-    "cancel_client_rest_posture",
-    "set_client_appearance_option",
-    "set_client_gameplay_option",
-    "read_client_component_targets",
-    "read_client_spell_formulas",
-    "set_client_component_targets",
-    "cast_client_spell",
-    "begin_client_combat_engagement",
-    "update_client_combat_profile",
-    "stop_client_combat_engagement",
-    "query_client_entity_health",
-    "respond_to_client_confirmation",
-    "start_client_camera",
-    "set_client_camera_intent",
-    "set_client_camera_clearance",
-    "set_client_entity_collision_disabled",
-    "set_client_precise_jump_aim",
-    "query_client_entity_selection_candidates",
-    "commit_client_precise_jump",
-    "cancel_client_precise_jump",
-    "acknowledge_client_world_reveal",
-    "stop_client_camera",
-    "report_client_selected_entity",
-    "report_client_navigation_waypoint",
-    "set_client_api_enabled",
-    "set_client_automation_paused",
-    "send_client_api_message",
-    "submit_client_api_screenshot",
-    "logout_client",
-    "disconnect_client",
-];
 
 /// Renderer-reported outdoor navigation waypoint synced into `H3dFrontendMirror`.
 #[derive(Debug, Clone, Deserialize)]

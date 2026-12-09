@@ -41,8 +41,9 @@ use crate::{
 };
 
 /// Commands accepted only by the Explorer authority.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, strum::VariantNames)]
 #[serde(tag = "command", rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum ExplorerHostCommand {
     ExplorerCatalogCapability,
     SearchExplorerWeenies {
@@ -111,35 +112,6 @@ pub enum ExplorerHostCommand {
         session: u64,
     },
 }
-
-/// Exact wire names owned by the Explorer dispatcher.
-pub const EXPLORER_COMMAND_NAMES: &[&str] = &[
-    "explorer_catalog_capability",
-    "search_explorer_weenies",
-    "request_explorer_dynamic_entity_snapshot",
-    "explorer_possession_motion_probe",
-    "spawn_explorer_entity",
-    "despawn_explorer_entity",
-    "replace_explorer_entity_physics_state",
-    "launch_explorer_entity",
-    "relocate_explorer_entity",
-    "set_explorer_entity_transform",
-    "set_explorer_selected_entity",
-    "reset_explorer_entities",
-    "possess_explorer_entity",
-    "set_explorer_possession_intent",
-    "queue_explorer_possession_event",
-    "apply_explorer_possession_yaw",
-    "start_kinematic_boom",
-    "set_kinematic_boom_intent",
-    "set_kinematic_boom_clearance",
-    "stop_kinematic_boom",
-    "start_simulation_interest_session",
-    "replace_simulation_interest",
-    "start_physical_fly",
-    "set_physical_fly_intent",
-    "stop_physical_fly",
-];
 
 /// Complete app-local host state shared by every shell adapter.
 pub struct ExplorerHostRuntime {

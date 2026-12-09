@@ -10,11 +10,12 @@ use base64::Engine as _;
 use holtburger_common::Guid;
 use holtburger_common::position::{MAP_DEGREE_ORIGIN, METERS_PER_MAP_DEGREE, WorldPosition};
 use holtburger_live_api::hooks::{
-    ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudMarkerGeometry,
-    HudMarkerSpec, HudMarkersUpsertRequest, HudPlayCueRequest, HudScreenshotRequest,
-    HudScreenshotResponse, HudStatusPanel, HudToastLevel, HudToastRequest, HudWaypointInput,
-    HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_WAYPOINT_LABEL_CHARS, UiPrintRequest,
-    UiPrintStyle, resolve_waypoint_input, sanitize_single_line_label, validate_marker_spec,
+    ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudBarsView,
+    HudMarkerGeometry, HudMarkerSpec, HudMarkersUpsertRequest, HudPlayCueRequest,
+    HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel, HudToastLevel, HudToastRequest,
+    HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_WAYPOINT_LABEL_CHARS,
+    UiPrintRequest, UiPrintStyle, resolve_waypoint_input, sanitize_single_line_label,
+    validate_marker_spec,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -197,10 +198,12 @@ struct FrontendMirrorInner {
     selection: Option<Guid>,
     waypoint: Option<HudWaypointView>,
     status: Option<HudStatusPanel>,
+    bars: HudBarsView,
 }
 
-/// Session-scoped mirror of renderer-owned UI state (`selection`, outdoor `waypoint`, and
-/// persistent API `status` panel) synchronized between the h3d renderer and `LiveApiEngine`.
+/// Session-scoped mirror of renderer-owned UI state (`selection`, outdoor `waypoint`, persistent
+/// API `status` panel, and configured action/spell `bars`) synchronized between the h3d renderer
+/// and `LiveApiEngine`.
 #[derive(Clone, Default)]
 pub struct H3dFrontendMirror {
     inner: Arc<Mutex<FrontendMirrorInner>>,
@@ -255,12 +258,28 @@ impl H3dFrontendMirror {
             .status = status;
     }
 
+    pub fn get_bars(&self) -> HudBarsView {
+        self.inner
+            .lock()
+            .expect("frontend mirror mutex poisoned")
+            .bars
+            .clone()
+    }
+
+    pub fn set_bars(&self, bars: HudBarsView) {
+        self.inner
+            .lock()
+            .expect("frontend mirror mutex poisoned")
+            .bars = bars;
+    }
+
     /// Clears all mirrored session state symmetrically on disconnect or shutdown.
     pub fn clear(&self) {
         let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
         guard.selection = None;
         guard.waypoint = None;
         guard.status = None;
+        guard.bars = HudBarsView::default();
     }
 }
 
@@ -418,6 +437,10 @@ impl ClientHudHook for H3dHudHook {
             .map_err(|e| ApiError::runtime(e.to_string()))?;
         self.mirror.set_status(status);
         Ok(())
+    }
+
+    async fn get_bars(&self) -> ApiResult<HudBarsView> {
+        Ok(self.mirror.get_bars())
     }
 
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()> {
@@ -684,6 +707,16 @@ mod tests {
         hud.set_status(Some(status.clone())).await.unwrap();
         assert_eq!(hud.get_status().await.unwrap(), Some(status.clone()));
 
+        let sample_bars = HudBarsView {
+            action_bars: Vec::new(),
+            spell_bar: holtburger_live_api::HudSpellBar {
+                selected_tab: 3,
+                tabs: Vec::new(),
+            },
+        };
+        mirror.set_bars(sample_bars.clone());
+        assert_eq!(hud.get_bars().await.unwrap(), sample_bars);
+
         let events = sink.events.lock().unwrap();
         assert_eq!(events.len(), 5);
         match &events[1] {
@@ -755,5 +788,6 @@ mod tests {
         assert_eq!(mirror.get_selection(), None);
         assert_eq!(mirror.get_waypoint(), None);
         assert_eq!(mirror.get_status(), None);
+        assert_eq!(mirror.get_bars(), HudBarsView::default());
     }
 }

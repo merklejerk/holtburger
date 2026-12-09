@@ -70,16 +70,22 @@ pub(crate) use dead_reckoning::project_pose_by_velocity;
 mod tests;
 pub use collision::{
     AvailableEntitySelectionCandidates, CellPortalTopology, CellTopology, CellTransitRequest,
-    CollisionOwnerProof, CollisionQueryError, CollisionQueryPolicy, CollisionScene,
-    CollisionSceneUpdateError, CollisionSurfaceRayHit, EntitySelectionCandidateResult,
+    ClassifiedCellPortal, ClassifiedCellTopology, CollisionOwnerProof, CollisionQueryError,
+    CollisionQueryPolicy, CollisionScene, CollisionSceneUpdateError, CollisionSurfaceRayHit,
+    DYNAMIC_DOOR_RAY_HEIGHT, DYNAMIC_DOOR_RAY_RADIUS, EntitySelectionCandidateResult,
     EntitySelectionQueryError, EntitySelectionRayRequest, EntitySelectionUnavailable,
-    EntitySurfaceRayHit, GroundedObstruction, GroundedObstructionRequest, HardEntityShape,
-    HardSphereSweep, HardSphereSweepHit, MotionWaypoint, MotionWaypointPlacement,
-    MovementObstructionRequest, MovementRestrictionRequest, PlacedMotionLeg, PlacedMotionPath,
+    EntitySurfaceRayHit, FallbackDoorObstacle, ForwardObstruction, ForwardObstructionKind,
+    GroundedObstruction, GroundedObstructionRequest, HardEntityShape, HardSphereSweep,
+    HardSphereSweepHit, IndoorPathFailureReason, IndoorPathRequest, IndoorPathResult,
+    MAX_PATH_WAYPOINTS, MotionWaypoint, MotionWaypointPlacement, MovementObstructionRequest,
+    MovementRestrictionRequest, OutdoorAvoidZone, OutdoorPathRequest, OutdoorPathResult,
+    OutdoorTerrainSample, PathDoorObstacle, PlacedMotionLeg, PlacedMotionPath,
     PlacedMotionPathRequest, PlacedMotionPoint, PlacementRecovery, PlacementRequest,
-    PlacementRestrictionRequest, PointPlacement, SpatialMembership, SphereSweep, StaticContact,
-    StaticSphereSweepHit, StaticSphereSweepRequest, StaticSurfaceRayHit, StaticSurfaceRayRequest,
-    SupportContact, SupportFeature, SupportRequest, SupportSource, UncoveredCollisionQuery,
+    PlacementRestrictionRequest, PointPlacement, PortalTraversalKind, SolidDoorPartition,
+    SpatialMembership, SphereSweep, StaticContact, StaticSphereSweepHit, StaticSphereSweepRequest,
+    StaticSurfaceRayHit, StaticSurfaceRayRequest, SupportContact, SupportFeature, SupportRequest,
+    SupportSource, UncoveredCollisionQuery, classify_cell_topology, diagnose_forward_obstruction,
+    ray_intersects_vertical_cylinder,
 };
 pub use collision_report::{
     CollisionReportClassification, CollisionReportContact, CollisionReportOutcome,
@@ -98,8 +104,8 @@ pub use free_sphere::{
 
 pub use grounded_types::{
     EdgeProtection, GroundState, GroundSupport, GroundedBodySpheres, GroundedConfig,
-    GroundedSphere, RETAIL_AIRBORNE_STEP_DOWN_HEIGHT, RETAIL_LANDING_NORMAL_Z,
-    RETAIL_WALKABLE_NORMAL_Z,
+    GroundedSphere, RETAIL_AIRBORNE_STEP_DOWN_HEIGHT, RETAIL_GROUNDED_STEP_DOWN_M,
+    RETAIL_GROUNDED_STEP_UP_M, RETAIL_LANDING_NORMAL_Z, RETAIL_WALKABLE_NORMAL_Z,
 };
 pub(crate) use physical_body::DynamicBodyActivity;
 pub use physical_body::{

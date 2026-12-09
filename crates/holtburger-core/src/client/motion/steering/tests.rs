@@ -1,0 +1,534 @@
+use super::*;
+use holtburger_common::{Quaternion, Vector3};
+use holtburger_world::entity::Entity;
+use holtburger_world::motion::MotionContact;
+use holtburger_world::spatial::ContactState;
+
+fn world_with_player_and_target(player_x: f32, target_x: f32) -> (WorldState, Guid) {
+    let mut world = WorldState::synthetic();
+    let player_guid = Guid(0x5000_0001);
+    let target_guid = Guid(0x7000_0002);
+    let player = Entity::new(
+        player_guid,
+        "Player".into(),
+        WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(player_x, 0.0, 0.0),
+            rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+        },
+    );
+    world.player.guid = player_guid;
+    world.add_entity(player);
+
+    let target = Entity::new(
+        target_guid,
+        "Target".into(),
+        WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(target_x, 0.0, 0.0),
+            rotation: Quaternion::identity(),
+        },
+    );
+    world.add_entity(target);
+    (world, target_guid)
+}
+
+#[test]
+fn move_to_arrives_and_detects_stuck_under_physical_and_navigation_support() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let now = Instant::now();
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: WorldPosition {
+                landblock_id: Guid(0x0101_0001),
+                coords: Vector3::new(10.0, 0.0, 0.0),
+                rotation: Quaternion::identity(),
+            },
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 500,
+        max_duration_ms: None,
+    };
+
+    for support in [
+        DirectedMotionSupport::Physical(MotionContact::RequiresSupport(ContactState::Grounded)),
+        DirectedMotionSupport::PositionOnly,
+    ] {
+        let mut runtime = LocalSteeringRuntime::start(
+            1,
+            ControlSource::Automation,
+            req.clone(),
+            now,
+            &world,
+        )
+        .unwrap();
+        let step = runtime.advance(now, &world, MotionOrder::default(), support);
+        assert!(matches!(step, LocalSteeringTick::Active { .. }));
+
+        // Without pose progress past stuck_timeout_ms, reports Stuck.
+        let stuck = runtime.advance(
+            now + Duration::from_millis(600),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert_eq!(
+            stuck,
+            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+        );
+
+        // Fresh runtime that moves within arrival_distance reports Arrived.
+        let mut arriving = LocalSteeringRuntime::start(
+            2,
+            ControlSource::Automation,
+            req.clone(),
+            now,
+            &world,
+        )
+        .unwrap();
+        let _ = world.set_local_player_runtime_pose(WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(9.5, 0.0, 0.0),
+            rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+        });
+        let done = arriving.advance(
+            now + Duration::from_millis(100),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert_eq!(
+            done,
+            LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
+        );
+        // Reset player pose for next support loop iteration.
+        let _ = world.set_local_player_runtime_pose(WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(0.0, 0.0, 0.0),
+            rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+        });
+    }
+}
+
+#[test]
+fn follow_settles_in_range_rearms_and_fails_on_target_despawn() {
+    let (mut world, target) = world_with_player_and_target(0.0, 1.0);
+    let now = Instant::now();
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::Follow {
+            target,
+            follow_distance: 2.0,
+            gait: Gait::Run,
+        },
+        stuck_timeout_ms: 1_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(7, ControlSource::Automation, req, now, &world).unwrap();
+
+    // Already within follow_distance -> settles rather than finishing.
+    let settled = runtime.advance(
+        now,
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert!(matches!(settled, LocalSteeringTick::Settled { .. }));
+    assert!(runtime.status().settled);
+
+    // Target moves far away -> re-arms Active steering.
+    world.entities.get_mut(target).unwrap().position = WorldPosition {
+        landblock_id: Guid(0x0101_0001),
+        coords: Vector3::new(15.0, 0.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    let rearmed = runtime.advance(
+        now + Duration::from_millis(100),
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert!(matches!(rearmed, LocalSteeringTick::Active { .. }));
+    assert!(!runtime.status().settled);
+
+    // Despawn target -> TargetLost.
+    world.remove_entity(target);
+    let lost = runtime.advance(
+        now + Duration::from_millis(200),
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert_eq!(
+        lost,
+        LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost)
+    );
+}
+
+#[test]
+fn turn_in_place_progress_does_not_trip_linear_stuck_timer() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    // Face West (0 rad) while moving East (PI rad): forces a full 180-degree InitialTurn.
+    let _ = world.set_local_player_runtime_pose(WorldPosition {
+        landblock_id: Guid(0x0101_0001),
+        coords: Vector3::new(0.0, 0.0, 0.0),
+        rotation: Quaternion::from_heading(0.0),
+    });
+    let now = Instant::now();
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: WorldPosition {
+                landblock_id: Guid(0x0101_0001),
+                coords: Vector3::new(10.0, 0.0, 0.0),
+                rotation: Quaternion::identity(),
+            },
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 500,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(9, ControlSource::Automation, req, now, &world).unwrap();
+
+    // Advance past stuck_timeout_ms (900ms > 500ms) while turning in place with no translation.
+    for step_idx in 1..=6 {
+        let heading = (step_idx as f32) * 0.45;
+        let _ = world.set_local_player_runtime_pose(WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(0.0, 0.0, 0.0),
+            rotation: Quaternion::from_heading(heading),
+        });
+        let tick = runtime.advance(
+            now + Duration::from_millis(step_idx * 150),
+            &world,
+            MotionOrder::default(),
+            DirectedMotionSupport::PositionOnly,
+        );
+        assert!(
+            matches!(tick, LocalSteeringTick::Active { .. }),
+            "turn progress at step {step_idx} should stay Active, got {tick:?}"
+        );
+    }
+
+    // Once facing East (PI rad), translation begins and gets a fresh stuck window.
+    let _ = world.set_local_player_runtime_pose(WorldPosition {
+        landblock_id: Guid(0x0101_0001),
+        coords: Vector3::new(0.0, 0.0, 0.0),
+        rotation: Quaternion::from_heading(std::f32::consts::PI),
+    });
+    let translating = runtime.advance(
+        now + Duration::from_millis(1_050),
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert!(matches!(
+        translating,
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+
+    // Staying blocked past stuck_timeout_ms during translation still reports Stuck.
+    let stuck = runtime.advance(
+        now + Duration::from_millis(1_600),
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert_eq!(
+        stuck,
+        LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+    );
+}
+
+#[test]
+fn outdoor_move_to_uses_horizontal_distance_for_range_progress_and_arrival() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    // Standing high on Mount Esper (z = 241.5m) facing East toward a target 300m away with z = 0.
+    let _ = world.set_local_player_runtime_pose(WorldPosition {
+        landblock_id: Guid(0x0101_0001),
+        coords: Vector3::new(0.0, 0.0, 241.5),
+        rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+    });
+    let destination = WorldPosition {
+        landblock_id: Guid(0x0201_0001),
+        coords: Vector3::new(108.0, 0.0, 0.0), // 192 + 108 = 300m horizontal; 3D = 385.1m > 384m
+        rotation: Quaternion::identity(),
+    };
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination,
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 500,
+        max_duration_ms: None,
+    };
+    let now = Instant::now();
+    let mut runtime =
+        LocalSteeringRuntime::start(11, ControlSource::Automation, req, now, &world)
+            .expect("300m horizontal outdoor goal should pass 384m cap despite 241.5m z delta");
+    let active = runtime.advance(
+        now,
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert!(matches!(active, LocalSteeringTick::Active { .. }));
+
+    // Climbing higher while moving closer horizontally still counts as progress (no false Stuck).
+    let _ = world.set_local_player_runtime_pose(WorldPosition {
+        landblock_id: Guid(0x0101_0001),
+        coords: Vector3::new(5.0, 0.0, 250.0),
+        rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+    });
+    let progressing = runtime.advance(
+        now + Duration::from_millis(400),
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert!(matches!(progressing, LocalSteeringTick::Active { .. }));
+
+    // Reaching XY within arrival_distance arrives even while z differs by 245m.
+    let _ = world.set_local_player_runtime_pose(WorldPosition {
+        landblock_id: Guid(0x0201_0001),
+        coords: Vector3::new(107.5, 0.0, 245.0),
+        rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+    });
+    let arrived = runtime.advance(
+        now + Duration::from_millis(800),
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert_eq!(
+        arrived,
+        LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
+    );
+
+    // Indoor MoveTo still preserves full 3D distance so multi-story rooms don't arrive early.
+    let _ = world.set_local_player_runtime_pose(WorldPosition {
+        landblock_id: Guid(0x0101_0100),
+        coords: Vector3::new(10.0, 0.0, 0.0),
+        rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+    });
+    let indoor_req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: WorldPosition {
+                landblock_id: Guid(0x0101_0100),
+                coords: Vector3::new(10.0, 0.0, 6.0),
+                rotation: Quaternion::identity(),
+            },
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 500,
+        max_duration_ms: None,
+    };
+    let mut indoor =
+        LocalSteeringRuntime::start(12, ControlSource::Automation, indoor_req, now, &world)
+            .unwrap();
+    let indoor_step = indoor.advance(
+        now,
+        &world,
+        MotionOrder::default(),
+        DirectedMotionSupport::PositionOnly,
+    );
+    assert!(matches!(indoor_step, LocalSteeringTick::Active { .. }));
+}
+
+#[test]
+fn follow_path_advances_continuously_through_gentle_bends_and_pivots_on_sharp_corners() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let landblock_id = Guid(0x0101_0001);
+    let pos = |x: f32, y: f32| WorldPosition {
+        landblock_id,
+        coords: Vector3::new(x, y, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    let _ = world.set_local_player_runtime_pose(pos(0.0, 0.0));
+    let now = Instant::now();
+
+    // Validation rejects empty waypoint lists.
+    let empty_req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: Vec::new(),
+            waypoint_radius: DEFAULT_PATH_WAYPOINT_RADIUS_M,
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 1_000,
+        max_duration_ms: None,
+    };
+    assert!(
+        LocalSteeringRuntime::start(10, ControlSource::Automation, empty_req, now, &world).is_err()
+    );
+
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![pos(0.0, 10.0), pos(6.0, 20.0), pos(6.0, 8.0)],
+            waypoint_radius: 1.2,
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 1_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(11, ControlSource::Automation, req, now, &world).unwrap();
+    assert_eq!(runtime.status().waypoint_index, Some(0));
+    assert_eq!(runtime.status().waypoint_count, Some(3));
+
+    let support = DirectedMotionSupport::PositionOnly;
+    let first = runtime.advance(now, &world, MotionOrder::default(), support);
+    assert!(matches!(first, LocalSteeringTick::Active { .. }));
+
+    // Reach within waypoint_radius (1.2m) of waypoint 0 while facing North (+Y).
+    // Waypoint 1 at (6, 20) is a ~29 deg bend (<= 60 deg), so the runner keeps forward travel
+    // engaged instead of braking to pivot in place.
+    let _ = world.set_local_player_runtime_pose(pos(0.0, 9.2));
+    let gentle_bend = runtime.advance(
+        now + Duration::from_millis(200),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    match gentle_bend {
+        LocalSteeringTick::Active { travel, .. } => {
+            assert!(
+                travel.is_some(),
+                "gentle bend (<= 35 deg) should transition directly into Moving without stopping"
+            );
+        }
+        other => panic!("expected Active continuous turn on gentle bend, got {other:?}"),
+    }
+    assert_eq!(runtime.status().waypoint_index, Some(1));
+
+    // Reach within waypoint_radius of waypoint 1 still facing roughly North.
+    // Waypoint 2 at (6, 8) is a ~180 deg hairpin (> 35 deg), so the runner pivots cleanly first.
+    let _ = world.set_local_player_runtime_pose(pos(6.0, 19.2));
+    let sharp_corner = runtime.advance(
+        now + Duration::from_millis(400),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    match sharp_corner {
+        LocalSteeringTick::Active { travel, .. } => {
+            assert!(
+                travel.is_none(),
+                "sharp corner (> 35 deg) should pivot in place before resuming forward run"
+            );
+        }
+        other => panic!("expected Active initial turn on sharp corner, got {other:?}"),
+    }
+    assert_eq!(runtime.status().waypoint_index, Some(2));
+
+    // Reaching within arrival_distance of the final waypoint completes the path.
+    let _ = world.set_local_player_runtime_pose(pos(6.0, 8.5));
+    let finished = runtime.advance(
+        now + Duration::from_millis(600),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert_eq!(
+        finished,
+        LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
+    );
+}
+
+#[test]
+fn follow_path_advances_across_passthrough_plane_and_repivots_instead_of_orbiting() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let landblock_id = Guid(0x0101_0001);
+    let pos = |x: f32, y: f32, z: f32| WorldPosition {
+        landblock_id,
+        coords: Vector3::new(x, y, z),
+        rotation: Quaternion::identity(),
+    };
+    let _ = world.set_local_player_runtime_pose(pos(0.0, 0.0, 0.0));
+    let now = Instant::now();
+
+    // Tight 0.7m waypointRadius (much smaller than ~3.3m running turn radius).
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![pos(0.0, 10.0, 0.0), pos(3.0, 20.0, 0.0)],
+            waypoint_radius: 0.7,
+            arrival_distance: 0.7,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 1_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(21, ControlSource::Automation, req, now, &world).unwrap();
+    let support = DirectedMotionSupport::PositionOnly;
+    assert!(matches!(
+        runtime.advance(now, &world, MotionOrder::default(), support),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+
+    // Passing 0.85m laterally past waypoint 0 (outside 0.7m radius, inside corridor gate)
+    // crosses the pass-through plane and advances smoothly onto waypoint 1 without braking.
+    let _ = world.set_local_player_runtime_pose(pos(0.85, 10.05, 0.0));
+    let passthrough = runtime.advance(
+        now + Duration::from_millis(200),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(
+            passthrough,
+            LocalSteeringTick::Active {
+                travel: Some(_),
+                ..
+            }
+        ),
+        "crossing pass-through plane within corridor gate should keep running: {passthrough:?}"
+    );
+    assert_eq!(runtime.status().waypoint_index, Some(1));
+
+    // Overshooting the final waypoint while still in `Moving` (facing North, target now > 45 deg
+    // behind/beside the runner) must brake into `InitialTurn` (`travel: None`) rather than orbit.
+    let _ = world.set_local_player_runtime_pose(pos(4.0, 21.0, 0.0));
+    let repivot = runtime.advance(
+        now + Duration::from_millis(400),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(repivot, LocalSteeringTick::Active { travel: None, .. }),
+        "overshooting final waypoint > 45 deg off-axis must re-pivot instead of orbiting: {repivot:?}"
+    );
+
+    // Multi-story guard: crossing XY plane 3m below an indoor waypoint must not skip it.
+    let indoor_pos = |x: f32, y: f32, z: f32| WorldPosition {
+        landblock_id: Guid(0x0101_0100),
+        coords: Vector3::new(x, y, z),
+        rotation: Quaternion::identity(),
+    };
+    assert!(!crossed_waypoint_plane(
+        indoor_pos(0.0, 0.0, 0.0),
+        indoor_pos(0.2, 10.2, 0.0),
+        indoor_pos(0.0, 10.0, 3.0),
+        0.7,
+    ));
+}

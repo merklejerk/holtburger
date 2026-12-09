@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use crate::engine::{LiveApiEngine, LiveApiEngineConfig, snapshot_discovery_metadata};
 use crate::hooks::{
-    ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudScreenshotRequest,
+    ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudScreenshotRequest,
     StaticReferenceCatalogs,
 };
 use crate::server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
@@ -520,6 +520,13 @@ fn build_api_router() -> ApiRouter<ServerState> {
             }),
         )
         .api_route(
+            "/v1/hud/bars",
+            get_with(get_hud_bars, |op| {
+                op.summary("Get configured action bars and spell bar (h3d only)")
+                    .description("Returns a read-only snapshot of the active character's configured h3d action bars (item shortcuts, named equipment loadouts, chat macros) and spell bar tabs.")
+            }),
+        )
+        .api_route(
             "/v1/world/cells",
             get_with(get_world_cells, |op| {
                 op.summary("Get resident indoor cell-portal topology")
@@ -997,6 +1004,10 @@ async fn get_hud_status(State(state): State<ServerState>) -> HttpResult<HudStatu
     Ok(Json(state.engine.hud_status().await?))
 }
 
+async fn get_hud_bars(State(state): State<ServerState>) -> HttpResult<HudBarsView> {
+    Ok(Json(state.engine.hud_bars().await?))
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 struct WorldCellsQuery {
@@ -1084,6 +1095,9 @@ struct SpellsQuery {
     /// When `true`, returns only spells known by the local character.
     #[serde(default)]
     known: bool,
+    /// Restrict results to spells for which the character currently carries all effective components.
+    #[serde(default, rename = "hasComponents")]
+    has_components: bool,
     /// Comma-separated decimal spell IDs.
     ids: Option<String>,
     /// Include the active character's effective ingredients.
@@ -1116,6 +1130,7 @@ async fn get_content_spells(
                 search: query.search,
                 school: query.school,
                 known: query.known,
+                has_components: query.has_components,
                 ids,
                 include: query.include,
             })

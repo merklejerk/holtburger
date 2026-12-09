@@ -1,4 +1,5 @@
 import { ClientPackAffinities } from "../settings/pack-affinities";
+import type { ClientHudBarsReport } from "../hud/api-bars-report";
 import {
 	localMotionFeedbackSchema,
 	socialMotionReadySchema,
@@ -309,187 +310,15 @@ import {
 } from "../../lib/game/runtime/dynamic-entity-feed";
 import { DynamicEntitySession } from "../../lib/game/runtime/dynamic-entity-session";
 import {
+	type ClientHostCommandName,
+	type ClientHostEventName,
 	type HostCommandArguments,
-	type HostCommandName,
-	type HostEventName,
 	type HostTransport,
 } from "../../lib/host/host-transport";
 import type { ClientSpellCastAim } from "../magic/spell-casting";
 
-type ClientCommandName = Extract<
-	HostCommandName,
-	| "examine_client_entity"
-	| "request_client_facts_appraisal"
-	| "cancel_client_appraisal"
-	| "read_client_book_page"
-	| "request_client_current_state"
-	| "refresh_client_housing"
-	| "query_client_housing_access"
-	| "search_client_housing"
-	| "preview_client_housing_payment"
-	| "submit_client_housing_payment"
-	| "submit_client_housing_management"
-	| "select_client_character"
-	| "create_client_character"
-	| "delete_client_character"
-	| "restore_client_character"
-	| "replace_client_drive"
-	| "queue_client_character_motion_event"
-	| "submit_client_friends"
-	| "abandon_client_contract"
-	| "submit_client_squelch"
-	| "submit_client_allegiance"
-	| "submit_client_party"
-	| "set_client_party_updates"
-	| "query_client_death_locations"
-	| "manage_client_corpse_consent"
-	| "set_client_corpse_permission"
-	| "set_client_corpse_consent"
-	| "kill_client_character"
-	| "send_client_chat"
-	| "teleport_client_to_map_position"
-	| "recall_client"
-	| "toggle_client_combat_mode"
-	| "set_client_combat_mode"
-	| "set_client_rest_posture"
-	| "cancel_client_rest_posture"
-	| "set_client_appearance_option"
-	| "set_client_gameplay_option"
-	| "read_client_component_targets"
-	| "read_client_spell_formulas"
-	| "set_client_component_targets"
-	| "cast_client_spell"
-	| "begin_client_combat_engagement"
-	| "update_client_combat_profile"
-	| "stop_client_combat_engagement"
-	| "query_client_entity_health"
-	| "preview_client_inventory"
-	| "preview_client_vendor"
-	| "submit_client_vendor"
-	| "submit_client_trade"
-	| "request_client_barber"
-	| "submit_client_inventory"
-	| "auto_merge_client_container"
-	| "close_client_container"
-	| "apply_client_equipment_set"
-	| "query_client_item_use_target"
-	| "query_client_spell_inspection"
-	| "evaluate_client_progression"
-	| "submit_client_progression"
-	| "set_client_character_title"
-	| "preview_client_salvage"
-	| "submit_client_salvage"
-	| "submit_client_item_use"
-	| "respond_to_client_confirmation"
-	| "start_client_camera"
-	| "set_client_camera_intent"
-	| "set_client_camera_clearance"
-	| "set_client_entity_collision_disabled"
-	| "set_client_precise_jump_aim"
-	| "query_client_entity_selection_candidates"
-	| "commit_client_precise_jump"
-	| "cancel_client_precise_jump"
-	| "acknowledge_client_world_reveal"
-	| "stop_client_camera"
-	| "report_client_selected_entity"
-	| "report_client_navigation_waypoint"
-	| "set_client_api_enabled"
-	| "set_client_automation_paused"
-	| "send_client_api_message"
-	| "submit_client_api_screenshot"
-	| "logout_client"
-	| "disconnect_client"
->;
-type ClientEventName = Extract<
-	HostEventName,
-	| "client-object-inspection-result"
-	| "client-book-opened"
-	| "client-book-updated"
-	| "client-object-preview-result"
-	| "client-current-state"
-	| "client-connection-updated"
-	| "client-inventory-preview"
-	| "client-vendor-snapshot"
-	| "client-vendor-approached"
-	| "client-housing-updated"
-	| "client-housing-payment-preview"
-	| "client-housing-payment-finished"
-	| "client-housing-management-finished"
-	| "client-housing-crystal-received"
-	| "client-trade-snapshot"
-	| "client-barber-updated"
-	| "client-barber-preview"
-	| "client-vendor-result"
-	| "client-vendor-phase"
-	| "client-death-locations"
-	| "client-item-use-target-result"
-	| "client-spell-inspection-context"
-	| "client-spell-inspection-result"
-	| "client-salvage-preview"
-	| "client-salvage-result"
-	| "client-item-use-result"
-	| "client-item-use-finished"
-	| "client-locked-target"
-	| "client-lock-feedback"
-	| "client-state-resyncing"
-	| "client-entity-facts-changed"
-	| "client-entity-collision-disabled"
-	| "client-map-teleport-capability-changed"
-	| "client-recall-destinations-changed"
-	| "client-lifecycle-changed"
-	| "client-character-management-changed"
-	| "client-player-visual-capture-changed"
-	| "client-character-motion-capabilities-updated"
-	| "client-character-motion-feedback"
-	| "client-local-movement-displaced"
-	| "client-precise-jump-evaluation"
-	| "client-precise-jump-transaction-feedback"
-	| "client-entity-selection-query-result"
-	| "client-entity-combat-observed"
-	| "client-local-player-established"
-	| "client-server-time-updated"
-	| "client-world-name-updated"
-	| "client-player-entered"
-	| "client-player-vitals-updated"
-	| "client-character-sheet-updated"
-	| "client-progression-evaluated"
-	| "client-progression-feedback"
-	| "client-player-spells-updated"
-	| "client-player-enchantments-updated"
-	| "client-character-preferences-updated"
-	| "client-friends-updated"
-	| "client-contracts-updated"
-	| "client-contract-membership-changed"
-	| "client-squelch-updated"
-	| "client-allegiance-updated"
-	| "client-party-updated"
-	| "client-social-motion-ready-updated"
-	| "client-local-motion-feedback"
-	| "client-combat-mode-updated"
-	| "client-combat-status-updated"
-	| "client-spell-cast-target-updated"
-	| "client-appraisal-facts-settled"
-	| "client-summon-ended"
-	| "client-chat-message"
-	| "client-combat-outcome"
-	| "client-self-spell-resisted"
-	| "client-transient-string"
-	| "client-popup-string"
-	| "client-confirmation-updated"
-	| "client-action-feedback"
-	| "client-dynamic-entity"
-	| "client-dynamic-script-cue"
-	| "client-dynamic-sound-cue"
-	| "client-camera-started"
-	| "client-camera"
-	| "client-presentation-tick"
-	| "client-presentation-discontinuity"
-	| "client-exit-requested"
-	| "client-api-state"
-	| "client-api-hud"
-	| "client-automation-movement-targets"
-	| "client-local-locomotion-active-changed"
->;
+type ClientCommandName = Exclude<ClientHostCommandName, "client_performance">;
+type ClientEventName = ClientHostEventName;
 
 /** Narrow injected seam used by the client lifecycle owner and its browser tests. */
 export interface ClientLifecycleTransport {
@@ -1677,6 +1506,11 @@ export class ClientLifecycleSession {
 		await this.#transport.invoke("report_client_navigation_waypoint", {
 			waypoint,
 		});
+	}
+
+	/** Mirrors configured frontend action bars and spell bar into the Live API `h3d.hud` hook. */
+	async reportHudBars(bars: ClientHudBarsReport): Promise<void> {
+		await this.#transport.invoke("report_client_hud_bars", { bars });
 	}
 
 	/** Enables or disables the localhost Live API HTTP/WS server for the current session. */

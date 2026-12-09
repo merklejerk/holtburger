@@ -12,10 +12,10 @@ use crate::motion::{MotionCommand, MotionContact};
 use crate::spatial::ContactState;
 use holtburger_common::position::WorldPosition;
 use holtburger_common::properties::{
-    HasProperties, HasPropertiesMut, ObjectDescriptionFlag, PhysicsState, PropertyFloat,
-    PropertyInstanceId, PropertyInt, PropertyString, PropertyUpdate, WeenieHeaderFlag,
-    WeenieHeaderFlag2, WorldObjectExt, WorldObjectProperties, WorldObjectPropertyAccessors,
-    WorldObjectPropertyAccessorsMut,
+    HasProperties, HasPropertiesMut, ObjectDescriptionFlag, PhysicsState, PropertyDataId,
+    PropertyFloat, PropertyInstanceId, PropertyInt, PropertyString, PropertyUpdate,
+    WeenieHeaderFlag, WeenieHeaderFlag2, WorldObjectExt, WorldObjectProperties,
+    WorldObjectPropertyAccessors, WorldObjectPropertyAccessorsMut,
 };
 use holtburger_common::sequence::is_newer_u16;
 use holtburger_common::{Guid, Vector3};
@@ -437,10 +437,15 @@ impl EntityMotionSnapshot {
                 .state
                 .turn_speed
                 .and_then(OrderedMotionScalar::from_f32);
+            // Action-class commands carried in `forward_command` are extracted into `actions` by
+            // `reduce_motion_commands`; `NO_GESTURE` (`0x8000_0000`, interpreted index 0) is the
+            // retail no-gesture sentinel (e.g. Lead Scarab windups) and is not a forward substate.
             if snapshot
                 .forward_command
                 .and_then(MotionCommand::from_interpreted)
-                .is_some_and(MotionCommand::is_action)
+                .is_some_and(|command| {
+                    command.is_action() || command == MotionCommand::NO_GESTURE
+                })
             {
                 snapshot.forward_command = None;
                 snapshot.forward_speed = None;
@@ -521,8 +526,8 @@ impl EntityMotionSnapshot {
 mod tests {
     use super::{
         Entity, EntityMotionCommandRejection, EntityMotionCommandSource, EntityMotionDirective,
-        EntityMotionSnapshot, EntityMovementAdmission, MotionStance, MovementEventData,
-        MovementTypeData,
+        EntityMotionSnapshot, EntityMovementAdmission, MotionCommand, MotionStance,
+        MovementEventData, MovementTypeData,
     };
     use holtburger_common::Guid;
     use holtburger_common::position::WorldPosition;
@@ -545,6 +550,27 @@ mod tests {
             });
             assert_eq!(entity.placement_frame, requested.unwrap_or(0));
         }
+    }
+
+    #[test]
+    fn is_rare_detects_rare_icon_underlay_and_positive_rare_id() {
+        use holtburger_common::properties::{
+            PropertyDataId, PropertyInt, WorldObjectPropertyAccessorsMut as _,
+        };
+
+        let mut plain = Entity::new(Guid(1), "Pyreal".into(), WorldPosition::default());
+        assert!(!plain.is_rare());
+
+        plain.set_int_prop(PropertyInt::RareId, 0);
+        assert!(!plain.is_rare());
+
+        let mut by_underlay = Entity::new(Guid(2), "Rare Gem".into(), WorldPosition::default());
+        by_underlay.set_did_prop(PropertyDataId::IconUnderlay, super::RARE_ICON_UNDERLAY_DID);
+        assert!(by_underlay.is_rare());
+
+        let mut by_rare_id = Entity::new(Guid(3), "Appraised Rare".into(), WorldPosition::default());
+        by_rare_id.set_int_prop(PropertyInt::RareId, 42);
+        assert!(by_rare_id.is_rare());
     }
 
     #[test]
@@ -594,6 +620,41 @@ mod tests {
         assert_eq!(snapshot.forward_command, None);
         assert_eq!(snapshot.sidestep_command, None);
         assert_eq!(snapshot.turn_command, None);
+    }
+
+    #[test]
+    fn no_gesture_forward_sentinel_is_stripped_from_interpreted_snapshot() {
+        let snapshot = EntityMotionSnapshot::from_movement_event(
+            &MovementEventData {
+                guid: Guid(0x60000001),
+                object_instance_sequence: 1,
+                movement_sequence: 2,
+                server_control_sequence: 3,
+                is_autonomous: false,
+                movement_type: MovementType::Invalid,
+                motion_flags: 0,
+                current_style: MotionStance::Magic.interpreted(),
+                data: MovementTypeData::Invalid(MovementInvalid {
+                    state: InterpretedMotionState {
+                        flags: MovementStateFlags::CURRENT_STYLE
+                            | MovementStateFlags::FORWARD_COMMAND
+                            | MovementStateFlags::FORWARD_SPEED,
+                        current_style: Some(MotionStance::Magic.interpreted()),
+                        forward_command: Some(InterpretedMotionCommand(
+                            MotionCommand::NO_GESTURE.raw() as u16,
+                        )),
+                        forward_speed: Some(2.0),
+                        ..Default::default()
+                    },
+                    sticky_object: None,
+                }),
+            },
+            None,
+        );
+
+        assert_eq!(snapshot.current_style, Some(MotionStance::Magic));
+        assert_eq!(snapshot.forward_command, None);
+        assert_eq!(snapshot.forward_speed, None);
     }
 
     #[test]
@@ -1256,6 +1317,11 @@ pub struct Entity {
     pub network_motion: EntityNetworkMotion,
     /// Latest admitted command-list action stamp in retail's wrapping 15-bit domain.
     server_action_sequence: u16,
+    /// Wire-admitted sticky/directive target with observation timestamp (bounded by
+    /// `RECENT_PLAYER_ATTACKER_TTL`), independent of motion-table residency.
+    pub(crate) wire_sticky_target: Option<(Guid, std::time::Instant)>,
+    /// Client-observed lock hint (from a failed-open lock sound before appraisal arrives).
+    pub(crate) observed_locked: bool,
     pub health: Option<HealthObservation>,
     /// Incarnation-scoped summon lifecycle and appraisal timing observations.
     pub(crate) summon_observation: crate::summon::SummonObservation,
@@ -1322,6 +1388,9 @@ impl HasPropertiesMut for Entity {
         &mut self.properties
     }
 }
+
+/// Retail icon-underlay DID applied to generated rare items on `CreateObject`.
+pub const RARE_ICON_UNDERLAY_DID: Guid = Guid(0x0600_5B0C);
 
 impl Entity {
     /// Resolve retail animation contact eligibility from current authoritative entity facts.
@@ -1733,7 +1802,7 @@ impl Entity {
     }
 
     pub fn apply_identify_response(&mut self, data: &IdentifyObjectResponseEventData) -> bool {
-        identify::apply_identify_response(
+        let applied = identify::apply_identify_response(
             IdentifyTarget {
                 properties: &mut self.properties,
                 armor_profile: &mut self.armor_profile,
@@ -1751,7 +1820,38 @@ impl Entity {
                 resist_color: &mut self.resist_color,
             },
             data,
-        )
+        );
+        if applied
+            && self
+                .get_bool_prop_opt(holtburger_common::properties::PropertyBool::Locked)
+                .is_some()
+        {
+            self.observed_locked = false;
+        }
+        applied
+    }
+
+    /// Whether authoritative motion, creature profile, or observed health indicate this entity is
+    /// dead.
+    pub fn is_dead(&self) -> bool {
+        self.motion_command().is_some_and(|cmd| cmd.is_dead())
+            || self
+                .creature_profile
+                .as_ref()
+                .is_some_and(|profile| profile.health == 0)
+            || self
+                .health
+                .is_some_and(|health| health.fraction <= 0.0)
+    }
+
+    /// Whether server-authored item properties mark this entity as a rare drop.
+    ///
+    /// Retail behavior is to tag every generated rare with the purple rare icon underlay
+    /// (`RARE_ICON_UNDERLAY_DID`) in `CreateObject` and to populate a positive `RareId` on rare
+    /// consumables/appraised items.
+    pub fn is_rare(&self) -> bool {
+        self.get_data_prop(PropertyDataId::IconUnderlay) == Some(RARE_ICON_UNDERLAY_DID)
+            || self.get_int_prop(PropertyInt::RareId).is_some_and(|id| id > 0)
     }
 
     pub fn set_container_id(&mut self, val: Option<Guid>) {
@@ -1876,6 +1976,8 @@ impl Entity {
             autonomous_movement: false,
             network_motion: EntityNetworkMotion::Uninitialized,
             server_action_sequence: 0,
+            wire_sticky_target: None,
+            observed_locked: false,
             health: None,
             summon_observation: crate::summon::SummonObservation::default(),
             sequences: [0; 9],

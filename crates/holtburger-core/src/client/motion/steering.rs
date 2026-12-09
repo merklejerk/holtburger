@@ -6,9 +6,9 @@
 use std::time::{Duration, Instant};
 
 use holtburger_common::Guid;
+use holtburger_common::math::Vector3;
 use holtburger_common::position::WorldPosition;
 use holtburger_common::properties::{PropertyFloat, WorldObjectPropertyAccessors};
-use holtburger_world::WorldState;
 use holtburger_world::context::WorldContextExt as _;
 use holtburger_world::motion::{
     DirectedMotionSupport, DirectedMotionTravel, MotionCommand, MotionOrder,
@@ -16,6 +16,7 @@ use holtburger_world::motion::{
     begin_local_move_to_object, begin_local_move_to_position, begin_local_turn_to_heading,
     begin_local_turn_to_object, resolve_server_directed_motion,
 };
+use holtburger_world::{ForwardObstruction, ForwardObstructionKind, WorldState};
 use serde::{Deserialize, Serialize};
 
 use crate::client::control::ControlSource;
@@ -23,6 +24,26 @@ use crate::client::movement_types::{CharacterDrive, Gait, LongitudinalMotion, Tu
 
 /// Default arrival radius when approaching a point or an entity without an authored use radius.
 pub const DEFAULT_STEERING_ARRIVAL_DISTANCE_M: f32 = 1.0;
+/// Default pass-through radius for intermediate `FollowPath` waypoints.
+pub const DEFAULT_PATH_WAYPOINT_RADIUS_M: f32 = 1.2;
+/// Maximum waypoint count admitted in a single `FollowPath` request.
+pub const MAX_FOLLOW_PATH_WAYPOINTS: usize = holtburger_world::MAX_PATH_WAYPOINTS;
+/// Maximum angular bend (radians, 35 deg) across which `FollowPath` stays in continuous running
+/// turns (`MoveToPhase::Moving`) without braking to pivot in place. Keeping this at 35 deg caps
+/// full-speed radial drift to < 0.55m on curved stairwells and doorway exits.
+const FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD: f32 = 35.0_f32.to_radians();
+/// Multiplier on `waypoint_radius` for the pass-through plane lateral corridor gate.
+const FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 2.0;
+/// Minimum corridor half-width (meters) for pass-through plane advancement when `waypoint_radius`
+/// is tighter than the body's full-speed turning radius.
+const FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M: f32 = 1.8;
+/// Maximum vertical separation (meters) admitted by indoor pass-through plane advancement so
+/// multi-story waypoints directly above/below the runner are never skipped prematurely.
+const FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M: f32 = 1.5;
+/// Heading deviation (radians, 45 deg) above which an actively translating `MoveTo`/`FollowPath`
+/// leg re-enters `InitialTurn` to pivot in place instead of drifting radially into walls or
+/// orbiting a tight target. Leaves a 40 deg hysteresis band above `InitialTurn`'s ~5 deg exit.
+const STEERING_ANTI_ORBIT_REPIVOT_RAD: f32 = 45.0_f32.to_radians();
 /// Default follow distance when none is explicitly provided.
 pub const DEFAULT_FOLLOW_DISTANCE_M: f32 = 2.0;
 /// Extra distance before a settled `Follow` re-arms movement, preventing oscillation.
@@ -45,6 +66,10 @@ fn default_arrival_distance() -> f32 {
     DEFAULT_STEERING_ARRIVAL_DISTANCE_M
 }
 
+fn default_waypoint_radius() -> f32 {
+    DEFAULT_PATH_WAYPOINT_RADIUS_M
+}
+
 fn default_follow_distance() -> f32 {
     DEFAULT_FOLLOW_DISTANCE_M
 }
@@ -58,7 +83,7 @@ fn default_stuck_timeout_ms() -> u32 {
 }
 
 /// High-level local steering goal executed through `MovementSystem`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum LocalSteeringGoal {
@@ -67,8 +92,27 @@ pub enum LocalSteeringGoal {
     MoveTo {
         /// Target world position. Indoors, set `landblockId` to the target room's `cellId` from
         /// `GET /v1/world/cells`. Outdoors, steering follows streaming terrain even if `coords.z`
-        /// is `0.0` (e.g. from `outdoor-coords` when `terrainResident` is `false`).
+        /// is `0.0` (e.g. from `outdoor-coords` when `terrainResident` is `false`), and range,
+        /// stuck-progress, and arrival distance are measured horizontally in XY.
         destination: WorldPosition,
+        #[serde(default = "default_arrival_distance")]
+        arrival_distance: f32,
+        #[serde(default = "default_run_gait")]
+        gait: Gait,
+        #[serde(default)]
+        final_heading: Option<f32>,
+    },
+    /// Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping
+    /// at intermediate corners, settling only at the final waypoint.
+    ///
+    /// Intermediate waypoints advance seamlessly when within `waypointRadius` (curving while
+    /// running for bends `<= 35 deg`, or briefly pivoting on sharper corners to avoid wall clip);
+    /// the final waypoint settles within `arrivalDistance` with optional `finalHeading`.
+    #[serde(rename_all = "camelCase")]
+    FollowPath {
+        waypoints: Vec<WorldPosition>,
+        #[serde(default = "default_waypoint_radius")]
+        waypoint_radius: f32,
         #[serde(default = "default_arrival_distance")]
         arrival_distance: f32,
         #[serde(default = "default_run_gait")]
@@ -105,7 +149,7 @@ pub enum LocalSteeringGoal {
 impl LocalSteeringGoal {
     /// Validates finite numeric inputs and non-null entity targets before admission.
     pub fn validate(&self) -> Result<(), &'static str> {
-        match *self {
+        match self {
             Self::MoveTo {
                 destination,
                 arrival_distance,
@@ -118,11 +162,39 @@ impl LocalSteeringGoal {
                 {
                     return Err("MoveTo destination coordinates must be finite");
                 }
-                if !arrival_distance.is_finite() || arrival_distance < 0.0 {
+                if !arrival_distance.is_finite() || *arrival_distance < 0.0 {
                     return Err("MoveTo arrivalDistance must be finite and non-negative");
                 }
                 if final_heading.is_some_and(|heading| !heading.is_finite()) {
                     return Err("MoveTo finalHeading must be finite");
+                }
+            }
+            Self::FollowPath {
+                waypoints,
+                waypoint_radius,
+                arrival_distance,
+                final_heading,
+                ..
+            } => {
+                if waypoints.is_empty() || waypoints.len() > MAX_FOLLOW_PATH_WAYPOINTS {
+                    return Err("FollowPath waypoints must contain 1..=128 positions");
+                }
+                for wp in waypoints {
+                    if !wp.coords.x.is_finite()
+                        || !wp.coords.y.is_finite()
+                        || !wp.coords.z.is_finite()
+                    {
+                        return Err("FollowPath waypoint coordinates must be finite");
+                    }
+                }
+                if !waypoint_radius.is_finite() || *waypoint_radius < 0.0 {
+                    return Err("FollowPath waypointRadius must be finite and non-negative");
+                }
+                if !arrival_distance.is_finite() || *arrival_distance < 0.0 {
+                    return Err("FollowPath arrivalDistance must be finite and non-negative");
+                }
+                if final_heading.is_some_and(|heading| !heading.is_finite()) {
+                    return Err("FollowPath finalHeading must be finite");
                 }
             }
             Self::Approach {
@@ -145,7 +217,7 @@ impl LocalSteeringGoal {
                 if target.is_null() {
                     return Err("Follow target GUID must be non-null");
                 }
-                if !follow_distance.is_finite() || follow_distance < 0.0 {
+                if !follow_distance.is_finite() || *follow_distance < 0.0 {
                     return Err("Follow followDistance must be finite and non-negative");
                 }
             }
@@ -168,13 +240,13 @@ impl LocalSteeringGoal {
             Self::Approach { target, .. }
             | Self::Follow { target, .. }
             | Self::FaceEntity { target } => Some(target),
-            Self::MoveTo { .. } | Self::FaceHeading { .. } => None,
+            Self::MoveTo { .. } | Self::FollowPath { .. } | Self::FaceHeading { .. } => None,
         }
     }
 }
 
 /// Steering submission with stuck-detection and optional overall duration bounds.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSteeringRequest {
@@ -203,17 +275,49 @@ pub enum LocalNavigationOutcome {
     Teleported,
 }
 
+/// Coarse obstruction category diagnosed when local steering finishes with `Stuck`.
+pub type LocalNavigationStuckReason = ForwardObstructionKind;
+
+/// Cold-path obstruction diagnosis attached to `LocalNavigationFinished` on `Stuck`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LocalNavigationStuckDetail {
+    /// Primary obstruction category along the player's attempted heading.
+    pub reason: LocalNavigationStuckReason,
+    /// Outward surface normal of the obstructing geometry or slope, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<Vector3>,
+    /// Solid entity obstructing forward travel (e.g. closed door or blocking creature), when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_entity: Option<Guid>,
+}
+
+impl From<ForwardObstruction> for LocalNavigationStuckDetail {
+    fn from(value: ForwardObstruction) -> Self {
+        Self {
+            reason: value.kind,
+            normal: value.normal,
+            blocking_entity: value.blocking_entity,
+        }
+    }
+}
+
 /// Event payload published when local steering concludes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalNavigationFinished {
     pub correlation_id: u64,
     pub outcome: LocalNavigationOutcome,
+    /// Cold-path obstruction diagnosis populated when `outcome` is `stuck` and a collision scene
+    /// is available; omitted for all other outcomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck_detail: Option<LocalNavigationStuckDetail>,
 }
 
 /// Read-only snapshot of the currently active local steering operation.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSteeringStatus {
@@ -222,12 +326,18 @@ pub struct LocalSteeringStatus {
     pub goal: LocalSteeringGoal,
     /// True when `Follow` is currently settled within range and awaiting target movement.
     pub settled: bool,
-    /// Current distance to the goal when measurable.
+    /// Current distance to the active waypoint/goal when measurable.
     pub remaining_distance: Option<f32>,
+    /// Zero-based active waypoint index when `goal` is `follow-path`; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waypoint_index: Option<usize>,
+    /// Total waypoint count when `goal` is `follow-path`; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waypoint_count: Option<usize>,
 }
 
 /// Cold lifecycle snapshot of active local steering, omitting per-tick remaining distance.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ActiveLocalSteering {
     pub correlation_id: u64,
     pub origin: ControlSource,
@@ -252,11 +362,15 @@ pub(in crate::client) enum LocalSteeringTick {
 }
 
 /// Active local steering state stored inside `MovementSystem`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::client) struct LocalSteeringRuntime {
     pub correlation_id: u64,
     pub origin: ControlSource,
     pub goal: LocalSteeringGoal,
+    /// Active waypoint cursor for `FollowPath` (0 for single-target goals).
+    waypoint_index: usize,
+    /// Player pose captured when the current leg began, used for pass-through plane checks.
+    leg_start_pose: WorldPosition,
     /// Active directed reducer state; `None` while `Follow` is settled in range.
     directed: Option<ServerDirectedMotionState>,
     /// Current travel vector for `Navigation`-policy authored-offset integration.
@@ -273,7 +387,7 @@ pub(in crate::client) struct LocalSteeringRuntime {
 impl LocalSteeringRuntime {
     /// Validates goal bounds and target availability synchronously against the live world.
     pub(in crate::client) fn validate_against_world(
-        request: LocalSteeringRequest,
+        request: &LocalSteeringRequest,
         world: &WorldState,
     ) -> Result<WorldPosition, &'static str> {
         request.goal.validate()?;
@@ -287,9 +401,20 @@ impl LocalSteeringRuntime {
         {
             return Err("target entity is unavailable for steering");
         }
-        let initial_distance = Self::measure_distance(request.goal, current_pose, world);
-        if initial_distance.is_some_and(|d| d > MAX_STEERING_TARGET_DISTANCE_M) {
-            return Err("steering target exceeds maximum 384m range");
+        if let LocalSteeringGoal::FollowPath { waypoints, .. } = &request.goal {
+            let mut prev = current_pose;
+            for wp in waypoints {
+                let leg = position_distance(prev, *wp);
+                if leg > MAX_STEERING_TARGET_DISTANCE_M {
+                    return Err("FollowPath leg exceeds maximum 384m range");
+                }
+                prev = *wp;
+            }
+        } else {
+            let initial_distance = Self::measure_distance(&request.goal, 0, current_pose, world);
+            if initial_distance.is_some_and(|d| d > MAX_STEERING_TARGET_DISTANCE_M) {
+                return Err("steering target exceeds maximum 384m range");
+            }
         }
         Ok(current_pose)
     }
@@ -302,11 +427,33 @@ impl LocalSteeringRuntime {
         now: Instant,
         world: &WorldState,
     ) -> Result<Self, &'static str> {
-        let current_pose = Self::validate_against_world(request, world)?;
+        let current_pose = Self::validate_against_world(&request, world)?;
         let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
 
-        let directed = Self::build_directed_state(request.goal, current_pose, run_rate, world)?;
-        let initial_distance = Self::measure_distance(request.goal, current_pose, world);
+        let mut waypoint_index = 0usize;
+        if let LocalSteeringGoal::FollowPath {
+            waypoints,
+            waypoint_radius,
+            ..
+        } = &request.goal
+        {
+            while waypoint_index + 1 < waypoints.len()
+                && position_distance(current_pose, waypoints[waypoint_index]) <= *waypoint_radius
+            {
+                waypoint_index += 1;
+            }
+        }
+
+        let directed = Self::build_directed_state(
+            &request.goal,
+            waypoint_index,
+            current_pose,
+            run_rate,
+            world,
+            false,
+        )?;
+        let initial_distance =
+            Self::measure_distance(&request.goal, waypoint_index, current_pose, world);
         let stuck_timeout = Duration::from_millis(u64::from(request.stuck_timeout_ms.max(250)));
         let max_duration = request
             .max_duration_ms
@@ -317,6 +464,8 @@ impl LocalSteeringRuntime {
             correlation_id,
             origin,
             goal: request.goal,
+            waypoint_index,
+            leg_start_pose: current_pose,
             directed: Some(directed),
             travel: None,
             started_at: now,
@@ -330,12 +479,20 @@ impl LocalSteeringRuntime {
     }
 
     pub(in crate::client) fn status(&self) -> LocalSteeringStatus {
+        let (waypoint_index, waypoint_count) = match &self.goal {
+            LocalSteeringGoal::FollowPath { waypoints, .. } => {
+                (Some(self.waypoint_index), Some(waypoints.len()))
+            }
+            _ => (None, None),
+        };
         LocalSteeringStatus {
             correlation_id: self.correlation_id,
             origin: self.origin,
-            goal: self.goal,
+            goal: self.goal.clone(),
             settled: self.directed.is_none(),
             remaining_distance: self.last_distance,
+            waypoint_index,
+            waypoint_count,
         }
     }
 
@@ -347,7 +504,7 @@ impl LocalSteeringRuntime {
         ActiveLocalSteering {
             correlation_id: self.correlation_id,
             origin: self.origin,
-            goal: self.goal,
+            goal: self.goal.clone(),
             settled: self.directed.is_none(),
         }
     }
@@ -359,14 +516,55 @@ impl LocalSteeringRuntime {
         LocalNavigationFinished {
             correlation_id: self.correlation_id,
             outcome,
+            stuck_detail: None,
         }
     }
 
-    fn resolved_arrival_distance(goal: LocalSteeringGoal, world: &WorldState) -> f32 {
+    /// Resolves the heading this steering goal was attempting to travel along.
+    pub(in crate::client) fn attempted_heading(&self, world: &WorldState) -> Option<f32> {
+        let current_pose = world.local_player_runtime_pose()?;
+        let heading = match &self.goal {
+            LocalSteeringGoal::MoveTo { destination, .. } => current_pose.heading_to(destination),
+            LocalSteeringGoal::FollowPath { waypoints, .. } => {
+                let target = waypoints
+                    .get(self.waypoint_index)
+                    .or_else(|| waypoints.last())?;
+                current_pose.heading_to(target)
+            }
+            LocalSteeringGoal::Approach { target, .. }
+            | LocalSteeringGoal::Follow { target, .. }
+            | LocalSteeringGoal::FaceEntity { target } => world
+                .server_directed_target(world.player.guid, *target)
+                .map_or_else(
+                    || current_pose.rotation.to_heading(),
+                    |resolved| current_pose.heading_to(&resolved.pose),
+                ),
+            LocalSteeringGoal::FaceHeading { heading } => *heading,
+        };
+        Some(heading)
+    }
+
+    fn resolved_arrival_distance(
+        goal: &LocalSteeringGoal,
+        waypoint_index: usize,
+        world: &WorldState,
+    ) -> f32 {
         match goal {
             LocalSteeringGoal::MoveTo {
                 arrival_distance, ..
-            } => arrival_distance,
+            } => *arrival_distance,
+            LocalSteeringGoal::FollowPath {
+                waypoints,
+                waypoint_radius,
+                arrival_distance,
+                ..
+            } => {
+                if waypoint_index + 1 < waypoints.len() {
+                    *waypoint_radius
+                } else {
+                    *arrival_distance
+                }
+            }
             LocalSteeringGoal::Approach {
                 target,
                 arrival_distance,
@@ -374,25 +572,27 @@ impl LocalSteeringRuntime {
             } => arrival_distance.unwrap_or_else(|| {
                 world
                     .entities
-                    .get(target)
+                    .get(*target)
                     .and_then(|entity| entity.get_float_prop(PropertyFloat::UseRadius))
                     .map(|radius| (radius as f32).clamp(0.5, 6.0))
                     .unwrap_or(DEFAULT_STEERING_ARRIVAL_DISTANCE_M)
             }),
             LocalSteeringGoal::Follow {
                 follow_distance, ..
-            } => follow_distance,
+            } => *follow_distance,
             LocalSteeringGoal::FaceHeading { .. } | LocalSteeringGoal::FaceEntity { .. } => 0.0,
         }
     }
 
     fn build_directed_state(
-        goal: LocalSteeringGoal,
+        goal: &LocalSteeringGoal,
+        waypoint_index: usize,
         current_pose: WorldPosition,
         run_rate: f32,
         world: &WorldState,
+        continuing_path_leg: bool,
     ) -> Result<ServerDirectedMotionState, &'static str> {
-        let arrival = Self::resolved_arrival_distance(goal, world);
+        let arrival = Self::resolved_arrival_distance(goal, waypoint_index, world);
         match goal {
             LocalSteeringGoal::MoveTo {
                 destination,
@@ -401,21 +601,47 @@ impl LocalSteeringRuntime {
                 ..
             } => begin_local_move_to_position(
                 current_pose,
-                destination,
+                *destination,
                 arrival,
                 run_rate,
                 matches!(gait, Gait::Run),
-                final_heading,
+                *final_heading,
+                None,
             )
             .ok_or("invalid MoveTo steering parameters"),
+            LocalSteeringGoal::FollowPath {
+                waypoints,
+                gait,
+                final_heading,
+                ..
+            } => {
+                let destination = *waypoints
+                    .get(waypoint_index)
+                    .ok_or("invalid FollowPath waypoint index")?;
+                let leg_final_heading = if waypoint_index + 1 < waypoints.len() {
+                    None
+                } else {
+                    *final_heading
+                };
+                begin_local_move_to_position(
+                    current_pose,
+                    destination,
+                    arrival,
+                    run_rate,
+                    matches!(gait, Gait::Run),
+                    leg_final_heading,
+                    continuing_path_leg.then_some(FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD),
+                )
+                .ok_or("invalid FollowPath steering parameters")
+            }
             LocalSteeringGoal::Approach { target, gait, .. }
             | LocalSteeringGoal::Follow { target, gait, .. } => {
-                if world.entities.get(target).is_none() {
+                if world.entities.get(*target).is_none() {
                     return Err("target entity does not exist");
                 }
                 begin_local_move_to_object(
                     current_pose,
-                    target,
+                    *target,
                     arrival,
                     run_rate,
                     matches!(gait, Gait::Run),
@@ -424,33 +650,158 @@ impl LocalSteeringRuntime {
                 .ok_or("invalid object steering parameters")
             }
             LocalSteeringGoal::FaceHeading { heading } => {
-                begin_local_turn_to_heading(heading).ok_or("invalid FaceHeading parameters")
+                begin_local_turn_to_heading(*heading).ok_or("invalid FaceHeading parameters")
             }
             LocalSteeringGoal::FaceEntity { target } => {
-                if world.entities.get(target).is_none() {
+                if world.entities.get(*target).is_none() {
                     return Err("target entity does not exist");
                 }
-                begin_local_turn_to_object(target).ok_or("invalid FaceEntity parameters")
+                begin_local_turn_to_object(*target).ok_or("invalid FaceEntity parameters")
             }
         }
     }
 
     fn measure_distance(
-        goal: LocalSteeringGoal,
+        goal: &LocalSteeringGoal,
+        waypoint_index: usize,
         current_pose: WorldPosition,
         world: &WorldState,
     ) -> Option<f32> {
         match goal {
             LocalSteeringGoal::MoveTo { destination, .. } => {
-                Some(current_pose.distance_to(&destination))
+                Some(position_distance(current_pose, *destination))
             }
+            LocalSteeringGoal::FollowPath { waypoints, .. } => waypoints
+                .get(waypoint_index)
+                .map(|wp| position_distance(current_pose, *wp)),
             LocalSteeringGoal::Approach { target, .. }
             | LocalSteeringGoal::Follow { target, .. }
             | LocalSteeringGoal::FaceEntity { target } => world
-                .server_directed_target(world.player.guid, target)
+                .server_directed_target(world.player.guid, *target)
                 .map(|resolved| current_pose.distance_to(&resolved.pose)),
             LocalSteeringGoal::FaceHeading { .. } => None,
         }
+    }
+
+    /// Arms a new directed leg and resets stuck-progress baselines.
+    fn arm_leg(
+        &mut self,
+        now: Instant,
+        current_pose: WorldPosition,
+        world: &WorldState,
+        continuing_path_leg: bool,
+    ) -> Result<Option<f32>, LocalNavigationOutcome> {
+        let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
+        let state = Self::build_directed_state(
+            &self.goal,
+            self.waypoint_index,
+            current_pose,
+            run_rate,
+            world,
+            continuing_path_leg,
+        )
+        .map_err(|_| LocalNavigationOutcome::TargetLost)?;
+        let distance = Self::measure_distance(&self.goal, self.waypoint_index, current_pose, world);
+        self.directed = Some(state);
+        self.last_distance = distance;
+        self.best_distance = distance;
+        self.last_heading = Some(current_pose.rotation.to_heading());
+        self.last_progress_at = now;
+        Ok(distance)
+    }
+
+    /// Advances past any intermediate `FollowPath` waypoints already within `waypoint_radius` or
+    /// whose incoming pass-through plane has been crossed within corridor tolerance.
+    fn advance_follow_path_waypoints(
+        &mut self,
+        now: Instant,
+        current_pose: WorldPosition,
+        world: &WorldState,
+    ) -> Result<(), LocalNavigationOutcome> {
+        let LocalSteeringGoal::FollowPath {
+            waypoints,
+            waypoint_radius,
+            ..
+        } = &self.goal
+        else {
+            return Ok(());
+        };
+        let mut advanced = false;
+        while self.waypoint_index + 1 < waypoints.len() {
+            let waypoint = waypoints[self.waypoint_index];
+            let within_radius = position_distance(current_pose, waypoint) <= *waypoint_radius;
+            let crossed_plane = !advanced
+                && crossed_waypoint_plane(
+                    self.leg_start_pose,
+                    current_pose,
+                    waypoint,
+                    *waypoint_radius,
+                );
+            if within_radius || crossed_plane {
+                self.waypoint_index += 1;
+                self.leg_start_pose = current_pose;
+                advanced = true;
+            } else {
+                break;
+            }
+        }
+        if advanced {
+            self.arm_leg(now, current_pose, world, true)?;
+        }
+        Ok(())
+    }
+
+    /// Phase-aware stuck detector: tracks angular progress while turning in place and linear
+    /// remaining-distance progress while translating. Returns `true` when stuck.
+    fn update_stuck_progress(
+        &mut self,
+        now: Instant,
+        current_pose: WorldPosition,
+        distance: Option<f32>,
+        translating: bool,
+    ) -> bool {
+        if !matches!(
+            self.goal,
+            LocalSteeringGoal::MoveTo { .. }
+                | LocalSteeringGoal::FollowPath { .. }
+                | LocalSteeringGoal::Approach { .. }
+                | LocalSteeringGoal::Follow { .. }
+        ) {
+            return false;
+        }
+        let heading = current_pose.rotation.to_heading();
+        if translating {
+            if self.travel.is_none() {
+                self.best_distance = distance;
+                self.last_progress_at = now;
+            } else if let Some(dist) = distance {
+                let improved = self
+                    .best_distance
+                    .is_none_or(|best| best - dist >= STUCK_PROGRESS_EPSILON_M);
+                if improved {
+                    self.best_distance = Some(dist);
+                    self.last_progress_at = now;
+                } else if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
+                    return true;
+                }
+            }
+            self.last_heading = Some(heading);
+        } else if self.travel.is_some() {
+            // Entering FinalTurn from Moving gets a fresh angular stuck window.
+            self.last_heading = Some(heading);
+            self.last_progress_at = now;
+        } else {
+            let turned = self.last_heading.is_none_or(|prev| {
+                heading_delta_rad(prev, heading) >= STUCK_TURN_PROGRESS_EPSILON_RAD
+            });
+            if turned {
+                self.last_heading = Some(heading);
+                self.last_progress_at = now;
+            } else if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
+                return true;
+            }
+        }
+        false
     }
 
     /// Evaluates one tick against authoritative poses and support state.
@@ -471,6 +822,10 @@ impl LocalSteeringRuntime {
             return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
         };
 
+        if let Err(outcome) = self.advance_follow_path_waypoints(now, current_pose, world) {
+            return LocalSteeringTick::Finished(outcome);
+        }
+
         // Check entity presence and distance ceiling for entity-targeted goals.
         let object_target: Option<ServerDirectedTarget> = match self.goal.target_guid() {
             Some(target) => {
@@ -485,7 +840,8 @@ impl LocalSteeringRuntime {
             None => None,
         };
 
-        let distance = Self::measure_distance(self.goal, current_pose, world);
+        let mut distance =
+            Self::measure_distance(&self.goal, self.waypoint_index, current_pose, world);
         self.last_distance = distance;
 
         // Handle settled `Follow` re-arming with hysteresis.
@@ -495,16 +851,9 @@ impl LocalSteeringRuntime {
             } = self.goal
             {
                 if distance.is_some_and(|d| d > follow_distance + FOLLOW_REARM_HYSTERESIS_M) {
-                    let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
-                    if let Ok(state) =
-                        Self::build_directed_state(self.goal, current_pose, run_rate, world)
-                    {
-                        self.directed = Some(state);
-                        self.best_distance = distance;
-                        self.last_heading = Some(current_pose.rotation.to_heading());
-                        self.last_progress_at = now;
-                    } else {
-                        return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
+                    match self.arm_leg(now, current_pose, world, false) {
+                        Ok(d) => distance = d,
+                        Err(outcome) => return LocalSteeringTick::Finished(outcome),
                     }
                 } else {
                     self.travel = None;
@@ -517,88 +866,99 @@ impl LocalSteeringRuntime {
             }
         }
 
-        let Some(state) = self.directed else {
-            return LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived);
-        };
+        let mut repivoted = false;
+        loop {
+            let Some(state) = self.directed else {
+                return LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived);
+            };
 
-        match resolve_server_directed_motion(
-            state,
-            steady_order,
-            current_pose,
-            support,
-            object_target,
-        ) {
-            ServerDirectedMotionResolution::Active(step) => {
-                // Phase-aware stuck detection: while turning in place (`step.travel == None`),
-                // measure angular progress so 180° turnarounds don't trip the linear stuck timer;
-                // once translating (`step.travel == Some`), measure remaining-distance progress.
-                if matches!(
-                    self.goal,
-                    LocalSteeringGoal::MoveTo { .. }
-                        | LocalSteeringGoal::Approach { .. }
-                        | LocalSteeringGoal::Follow { .. }
-                ) {
-                    let heading = current_pose.rotation.to_heading();
-                    if step.travel.is_some() {
-                        if self.travel.is_none() {
-                            self.best_distance = distance;
-                            self.last_progress_at = now;
-                        } else if let Some(dist) = distance {
-                            let improved = self
-                                .best_distance
-                                .is_none_or(|best| best - dist >= STUCK_PROGRESS_EPSILON_M);
-                            if improved {
-                                self.best_distance = Some(dist);
-                                self.last_progress_at = now;
-                            } else if now.duration_since(self.last_progress_at)
-                                >= self.stuck_timeout
-                            {
-                                self.travel = None;
-                                return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);
+            match resolve_server_directed_motion(
+                state,
+                steady_order,
+                current_pose,
+                support,
+                object_target,
+            ) {
+                ServerDirectedMotionResolution::Active(step) => {
+                    // Anti-orbit / corner-drift guard: at full run speed a character's turning
+                    // radius (~3.3m) exceeds narrow doorways and spiral stairwells. If an actively
+                    // translating `MoveTo`/`FollowPath` leg exceeds 45 deg off-axis, briefly
+                    // re-enter `InitialTurn` to pivot straight at the target instead of drifting
+                    // radially into walls or orbiting.
+                    if !repivoted
+                        && matches!(
+                            self.goal,
+                            LocalSteeringGoal::MoveTo { .. } | LocalSteeringGoal::FollowPath { .. }
+                        )
+                        && let Some(travel) = step.travel
+                        && !travel.moving_away
+                    {
+                        let desired_heading = current_pose.heading_to(&travel.target);
+                        let heading_error =
+                            heading_delta_rad(current_pose.rotation.to_heading(), desired_heading);
+                        if heading_error > STEERING_ANTI_ORBIT_REPIVOT_RAD {
+                            let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
+                            if let Ok(pivot_state) = Self::build_directed_state(
+                                &self.goal,
+                                self.waypoint_index,
+                                current_pose,
+                                run_rate,
+                                world,
+                                false,
+                            ) {
+                                self.directed = Some(pivot_state);
+                                repivoted = true;
+                                continue;
                             }
                         }
-                        self.last_heading = Some(heading);
-                    } else if self.travel.is_some() {
-                        // Entering FinalTurn from Moving gets a fresh angular stuck window.
-                        self.last_heading = Some(heading);
-                        self.last_progress_at = now;
-                    } else {
-                        let turned = self.last_heading.is_none_or(|prev| {
-                            heading_delta_rad(prev, heading) >= STUCK_TURN_PROGRESS_EPSILON_RAD
-                        });
-                        if turned {
-                            self.last_heading = Some(heading);
-                            self.last_progress_at = now;
-                        } else if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
-                            self.travel = None;
-                            return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);
+                    }
+
+                    if self.update_stuck_progress(now, current_pose, distance, step.travel.is_some())
+                    {
+                        self.travel = None;
+                        return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);
+                    }
+
+                    self.directed = Some(step.state);
+                    self.travel = step.travel;
+                    let wire_drive = motion_order_to_wire_drive(step.order, self.goal_gait());
+                    return LocalSteeringTick::Active {
+                        order: step.order,
+                        wire_drive,
+                        travel: step.travel,
+                    };
+                }
+                ServerDirectedMotionResolution::Complete { .. } => {
+                    if let LocalSteeringGoal::FollowPath { waypoints, .. } = &self.goal
+                        && self.waypoint_index + 1 < waypoints.len()
+                    {
+                        self.waypoint_index += 1;
+                        self.leg_start_pose = current_pose;
+                        match self.arm_leg(now, current_pose, world, true) {
+                            Ok(d) => {
+                                distance = d;
+                                continue;
+                            }
+                            Err(outcome) => {
+                                self.travel = None;
+                                return LocalSteeringTick::Finished(outcome);
+                            }
                         }
                     }
-                }
-
-                self.directed = Some(step.state);
-                self.travel = step.travel;
-                let wire_drive = motion_order_to_wire_drive(step.order, self.goal_gait());
-                LocalSteeringTick::Active {
-                    order: step.order,
-                    wire_drive,
-                    travel: step.travel,
-                }
-            }
-            ServerDirectedMotionResolution::Complete { .. } => {
-                self.travel = None;
-                if matches!(self.goal, LocalSteeringGoal::Follow { .. }) {
-                    self.directed = None;
-                    LocalSteeringTick::Settled {
-                        order: idle_order(steady_order, support),
+                    self.travel = None;
+                    if matches!(self.goal, LocalSteeringGoal::Follow { .. }) {
+                        self.directed = None;
+                        return LocalSteeringTick::Settled {
+                            order: idle_order(steady_order, support),
+                        };
+                    } else {
+                        return LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived);
                     }
-                } else {
-                    LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
                 }
-            }
-            ServerDirectedMotionResolution::Failed(_) => {
-                self.travel = None;
-                LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost)
+                ServerDirectedMotionResolution::Failed(_) => {
+                    self.travel = None;
+                    return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
+                }
             }
         }
     }
@@ -606,12 +966,44 @@ impl LocalSteeringRuntime {
     const fn goal_gait(&self) -> Gait {
         match self.goal {
             LocalSteeringGoal::MoveTo { gait, .. }
+            | LocalSteeringGoal::FollowPath { gait, .. }
             | LocalSteeringGoal::Approach { gait, .. }
             | LocalSteeringGoal::Follow { gait, .. } => gait,
             LocalSteeringGoal::FaceHeading { .. } | LocalSteeringGoal::FaceEntity { .. } => {
                 Gait::Walk
             }
         }
+    }
+}
+
+fn crossed_waypoint_plane(
+    leg_start: WorldPosition,
+    current: WorldPosition,
+    waypoint: WorldPosition,
+    waypoint_radius: f32,
+) -> bool {
+    let seg = leg_start.delta_to(&waypoint);
+    let seg_xy_sq = seg.x * seg.x + seg.y * seg.y;
+    if seg_xy_sq <= 1e-4 {
+        return false;
+    }
+    let offset = waypoint.delta_to(&current);
+    if !waypoint.is_outdoor_frame() && offset.z.abs() > FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M {
+        return false;
+    }
+    let corridor = (waypoint_radius * FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER)
+        .max(FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M);
+    if offset.x.hypot(offset.y) > corridor {
+        return false;
+    }
+    offset.x * seg.x + offset.y * seg.y >= 0.0
+}
+
+fn position_distance(from: WorldPosition, to: WorldPosition) -> f32 {
+    if to.is_outdoor_frame() {
+        from.horizontal_distance_to(&to)
+    } else {
+        from.distance_to(&to)
     }
 }
 
@@ -667,243 +1059,4 @@ pub(in crate::client) fn motion_order_to_wire_drive(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use holtburger_common::{Quaternion, Vector3};
-    use holtburger_world::entity::Entity;
-    use holtburger_world::motion::MotionContact;
-    use holtburger_world::spatial::ContactState;
-
-    fn world_with_player_and_target(player_x: f32, target_x: f32) -> (WorldState, Guid) {
-        let mut world = WorldState::synthetic();
-        let player_guid = Guid(0x5000_0001);
-        let target_guid = Guid(0x7000_0002);
-        let player = Entity::new(
-            player_guid,
-            "Player".into(),
-            WorldPosition {
-                landblock_id: Guid(0x0101_0001),
-                coords: Vector3::new(player_x, 0.0, 0.0),
-                rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
-            },
-        );
-        world.player.guid = player_guid;
-        world.add_entity(player);
-
-        let target = Entity::new(
-            target_guid,
-            "Target".into(),
-            WorldPosition {
-                landblock_id: Guid(0x0101_0001),
-                coords: Vector3::new(target_x, 0.0, 0.0),
-                rotation: Quaternion::identity(),
-            },
-        );
-        world.add_entity(target);
-        (world, target_guid)
-    }
-
-    #[test]
-    fn move_to_arrives_and_detects_stuck_under_physical_and_navigation_support() {
-        let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
-        let now = Instant::now();
-        let req = LocalSteeringRequest {
-            goal: LocalSteeringGoal::MoveTo {
-                destination: WorldPosition {
-                    landblock_id: Guid(0x0101_0001),
-                    coords: Vector3::new(10.0, 0.0, 0.0),
-                    rotation: Quaternion::identity(),
-                },
-                arrival_distance: 1.0,
-                gait: Gait::Run,
-                final_heading: None,
-            },
-            stuck_timeout_ms: 500,
-            max_duration_ms: None,
-        };
-
-        for support in [
-            DirectedMotionSupport::Physical(MotionContact::RequiresSupport(ContactState::Grounded)),
-            DirectedMotionSupport::PositionOnly,
-        ] {
-            let mut runtime =
-                LocalSteeringRuntime::start(1, ControlSource::Automation, req, now, &world)
-                    .unwrap();
-            let step = runtime.advance(now, &world, MotionOrder::default(), support);
-            assert!(matches!(step, LocalSteeringTick::Active { .. }));
-
-            // Without pose progress past stuck_timeout_ms, reports Stuck.
-            let stuck = runtime.advance(
-                now + Duration::from_millis(600),
-                &world,
-                MotionOrder::default(),
-                support,
-            );
-            assert_eq!(
-                stuck,
-                LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
-            );
-
-            // Fresh runtime that moves within arrival_distance reports Arrived.
-            let mut arriving =
-                LocalSteeringRuntime::start(2, ControlSource::Automation, req, now, &world)
-                    .unwrap();
-            let _ = world.set_local_player_runtime_pose(WorldPosition {
-                landblock_id: Guid(0x0101_0001),
-                coords: Vector3::new(9.5, 0.0, 0.0),
-                rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
-            });
-            let done = arriving.advance(
-                now + Duration::from_millis(100),
-                &world,
-                MotionOrder::default(),
-                support,
-            );
-            assert_eq!(
-                done,
-                LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
-            );
-            // Reset player pose for next support loop iteration.
-            let _ = world.set_local_player_runtime_pose(WorldPosition {
-                landblock_id: Guid(0x0101_0001),
-                coords: Vector3::new(0.0, 0.0, 0.0),
-                rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
-            });
-        }
-    }
-
-    #[test]
-    fn follow_settles_in_range_rearms_and_fails_on_target_despawn() {
-        let (mut world, target) = world_with_player_and_target(0.0, 1.0);
-        let now = Instant::now();
-        let req = LocalSteeringRequest {
-            goal: LocalSteeringGoal::Follow {
-                target,
-                follow_distance: 2.0,
-                gait: Gait::Run,
-            },
-            stuck_timeout_ms: 1_000,
-            max_duration_ms: None,
-        };
-        let mut runtime =
-            LocalSteeringRuntime::start(7, ControlSource::Automation, req, now, &world).unwrap();
-
-        // Already within follow_distance -> settles rather than finishing.
-        let settled = runtime.advance(
-            now,
-            &world,
-            MotionOrder::default(),
-            DirectedMotionSupport::PositionOnly,
-        );
-        assert!(matches!(settled, LocalSteeringTick::Settled { .. }));
-        assert!(runtime.status().settled);
-
-        // Target moves far away -> re-arms Active steering.
-        world.entities.get_mut(target).unwrap().position = WorldPosition {
-            landblock_id: Guid(0x0101_0001),
-            coords: Vector3::new(15.0, 0.0, 0.0),
-            rotation: Quaternion::identity(),
-        };
-        let rearmed = runtime.advance(
-            now + Duration::from_millis(100),
-            &world,
-            MotionOrder::default(),
-            DirectedMotionSupport::PositionOnly,
-        );
-        assert!(matches!(rearmed, LocalSteeringTick::Active { .. }));
-        assert!(!runtime.status().settled);
-
-        // Despawn target -> TargetLost.
-        world.remove_entity(target);
-        let lost = runtime.advance(
-            now + Duration::from_millis(200),
-            &world,
-            MotionOrder::default(),
-            DirectedMotionSupport::PositionOnly,
-        );
-        assert_eq!(
-            lost,
-            LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost)
-        );
-    }
-
-    #[test]
-    fn turn_in_place_progress_does_not_trip_linear_stuck_timer() {
-        let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
-        // Face West (0 rad) while moving East (PI rad): forces a full 180-degree InitialTurn.
-        let _ = world.set_local_player_runtime_pose(WorldPosition {
-            landblock_id: Guid(0x0101_0001),
-            coords: Vector3::new(0.0, 0.0, 0.0),
-            rotation: Quaternion::from_heading(0.0),
-        });
-        let now = Instant::now();
-        let req = LocalSteeringRequest {
-            goal: LocalSteeringGoal::MoveTo {
-                destination: WorldPosition {
-                    landblock_id: Guid(0x0101_0001),
-                    coords: Vector3::new(10.0, 0.0, 0.0),
-                    rotation: Quaternion::identity(),
-                },
-                arrival_distance: 1.0,
-                gait: Gait::Run,
-                final_heading: None,
-            },
-            stuck_timeout_ms: 500,
-            max_duration_ms: None,
-        };
-        let mut runtime =
-            LocalSteeringRuntime::start(9, ControlSource::Automation, req, now, &world).unwrap();
-
-        // Advance past stuck_timeout_ms (900ms > 500ms) while turning in place with no translation.
-        for step_idx in 1..=6 {
-            let heading = (step_idx as f32) * 0.45;
-            let _ = world.set_local_player_runtime_pose(WorldPosition {
-                landblock_id: Guid(0x0101_0001),
-                coords: Vector3::new(0.0, 0.0, 0.0),
-                rotation: Quaternion::from_heading(heading),
-            });
-            let tick = runtime.advance(
-                now + Duration::from_millis(step_idx * 150),
-                &world,
-                MotionOrder::default(),
-                DirectedMotionSupport::PositionOnly,
-            );
-            assert!(
-                matches!(tick, LocalSteeringTick::Active { .. }),
-                "turn progress at step {step_idx} should stay Active, got {tick:?}"
-            );
-        }
-
-        // Once facing East (PI rad), translation begins and gets a fresh stuck window.
-        let _ = world.set_local_player_runtime_pose(WorldPosition {
-            landblock_id: Guid(0x0101_0001),
-            coords: Vector3::new(0.0, 0.0, 0.0),
-            rotation: Quaternion::from_heading(std::f32::consts::PI),
-        });
-        let translating = runtime.advance(
-            now + Duration::from_millis(1_050),
-            &world,
-            MotionOrder::default(),
-            DirectedMotionSupport::PositionOnly,
-        );
-        assert!(matches!(
-            translating,
-            LocalSteeringTick::Active {
-                travel: Some(_),
-                ..
-            }
-        ));
-
-        // Staying blocked past stuck_timeout_ms during translation still reports Stuck.
-        let stuck = runtime.advance(
-            now + Duration::from_millis(1_600),
-            &world,
-            MotionOrder::default(),
-            DirectedMotionSupport::PositionOnly,
-        );
-        assert_eq!(
-            stuck,
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
-        );
-    }
-}
+mod tests;

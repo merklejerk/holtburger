@@ -165,13 +165,33 @@ pub(crate) fn handle_message(
             }
 
             if is_death {
+                state.clear_player_attacker(guid);
                 state.update_health_fraction_at(guid, 0.0, observed_at, events);
-            } else if is_hostile_attack && let Some(entity) = state.entities.get(guid) {
-                events.push(WorldEvent::EntityCombatObserved {
-                    guid,
-                    instance_sequence: entity.instance_sequence(),
-                    observed_at,
-                });
+            } else {
+                let targets_player = !is_local
+                    && state.player.guid != Guid::NULL
+                    && (sticky_target == Some(state.player.guid)
+                        || snapshot
+                            .directive
+                            .and_then(|d| d.target_guid())
+                            == Some(state.player.guid));
+                if targets_player
+                    && (is_hostile_attack
+                        || state
+                            .client_entity_facts(guid)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|f| f.is_hostile))
+                {
+                    state.record_player_attacker(guid, observed_at);
+                }
+                if is_hostile_attack && let Some(entity) = state.entities.get(guid) {
+                    events.push(WorldEvent::EntityCombatObserved {
+                        guid,
+                        instance_sequence: entity.instance_sequence(),
+                        observed_at,
+                    });
+                }
             }
 
             true

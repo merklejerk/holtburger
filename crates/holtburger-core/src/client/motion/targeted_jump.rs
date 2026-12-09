@@ -9,7 +9,8 @@ use holtburger_common::position::WorldPosition;
 use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_world::state::SelfJumpCapabilities;
 use holtburger_world::{
-    CollisionScene, ContactState, EntityCollisionSnapshot, PhysicalBodyDefinition, SpatialBody,
+    CollisionQueryPolicy, CollisionScene, ContactState, EntityCollisionSnapshot,
+    PhysicalBodyDefinition, PhysicalCollisionFilter, SpatialBody, StaticSphereSweepRequest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,21 @@ const AUTO_POWER_SAFETY_MARGIN: f32 = 0.02;
 
 /// Minimum extent separation between distinct candidates in the ascending auto-power ladder.
 const AUTO_POWER_DEDUP_EPSILON: f32 = 0.005;
+
+/// Minimum vertical descent (meters) for a jump to qualify as a downward drop eligible for the
+/// safe-floor fallback when exact 0.35m touchdown is obstructed.
+const DOWNWARD_DROP_MIN_DESCENT_M: f32 = 1.2;
+
+/// Maximum elevation mismatch (meters) between touchdown and target floor for downward-drop fallback.
+const DOWNWARD_DROP_MAX_Z_DELTA_M: f32 = 0.6;
+
+/// Maximum horizontal distance (meters) between touchdown and target for downward-drop fallback.
+const DOWNWARD_DROP_MAX_HORIZ_MISS_M: f32 = 1.5;
+
+/// Waist-height lift and sphere radius (meters) used to verify unobstructed walkability from a
+/// downward-drop touchdown point to the requested target.
+const DOWNWARD_DROP_SWEEP_LIFT_M: f32 = 0.55;
+const DOWNWARD_DROP_SWEEP_RADIUS_M: f32 = 0.30;
 
 /// Minimum interval width between consecutive coarse ladder steps eligible for midpoint refinement.
 const AUTO_POWER_REFINEMENT_MIN_GAP: f32 = 0.08;
@@ -387,6 +403,9 @@ fn extract_trajectory(
 struct BestJumpMiss {
     miss_distance: f32,
     extent: JumpExtent,
+    anchor: Guid,
+    contact_point: Vector3,
+    committed_cell: Option<Guid>,
     landed_pos: WorldPosition,
     apex_z: Option<f32>,
     duration_ms: u32,
@@ -485,6 +504,7 @@ pub fn solve_targeted_jump(
     let mut state = JumpSearchState {
         attempts: 0,
         best_miss: None,
+        best_downward_drop: None,
         incomplete_reason: None,
     };
     let search_ctx = JumpSearchContext {
@@ -506,13 +526,35 @@ pub fn solve_targeted_jump(
 
     // When auto-solve's coarse ladder is blocked (e.g. a parapet lip blocking low arcs while a
     // ceiling/overhang blocks high arcs), probe midpoints across wide ladder intervals.
-    if power.is_none() && !out_of_range_ballistic && state.best_miss.is_some() {
+    if power.is_none()
+        && !out_of_range_ballistic
+        && state.best_miss.is_some()
+        && state.incomplete_reason != Some(TargetedJumpUnreachableReason::CollisionUnavailable)
+    {
         let refined = build_refinement_ladder(&candidates);
         if !refined.is_empty()
             && let Some(solution) = run_jump_pass(&search_ctx, &mut state, &refined)?
         {
             return Ok(solution);
         }
+    }
+
+    // For downward drops (e.g. indoor 6m pit drops targeting a lower doorway), accept the closest
+    // safe walkable touchdown at the target floor elevation within 1.5m horizontally whenever a
+    // waist-height static sweep from touchdown to target is unobstructed.
+    if !out_of_range_ballistic
+        && let Some(miss) = state.best_downward_drop.take()
+    {
+        return Ok(TargetedJumpSolution {
+            reachable: true,
+            power: Some(miss.extent),
+            landed_position: Some(miss.landed_pos),
+            apex_z: miss.apex_z,
+            flight_duration_ms: Some(miss.duration_ms),
+            reason: None,
+            attempts: state.attempts,
+            trajectory: miss.trajectory,
+        });
     }
 
     let reason = if out_of_range_ballistic {
@@ -567,6 +609,7 @@ struct JumpSearchContext<'a> {
 struct JumpSearchState {
     attempts: u8,
     best_miss: Option<BestJumpMiss>,
+    best_downward_drop: Option<BestJumpMiss>,
     incomplete_reason: Option<TargetedJumpUnreachableReason>,
 }
 
@@ -645,24 +688,48 @@ fn run_jump_pass(
                     }));
                 }
                 let miss_distance = contact_point.distance(&ctx.validated_target.view().point);
-                if state
-                    .best_miss
+                let candidate_miss = BestJumpMiss {
+                    miss_distance,
+                    extent,
+                    anchor: flight.anchor,
+                    contact_point,
+                    committed_cell,
+                    landed_pos,
+                    apex_z,
+                    duration_ms,
+                    trajectory: Vec::new(),
+                };
+                let qualifies_drop = state
+                    .best_downward_drop
                     .as_ref()
                     .is_none_or(|best| miss_distance < best.miss_distance)
-                {
+                    && best_miss_qualifies_as_downward_drop(
+                        ctx.snapshot,
+                        ctx.validated_target,
+                        &candidate_miss,
+                    );
+                let improves_miss = state
+                    .best_miss
+                    .as_ref()
+                    .is_none_or(|best| miss_distance < best.miss_distance);
+                if qualifies_drop || improves_miss {
                     let trajectory = if ctx.include_trajectory {
                         extract_trajectory(&flight, Some(landed_pos))
                     } else {
                         Vec::new()
                     };
-                    state.best_miss = Some(BestJumpMiss {
-                        miss_distance,
-                        extent,
-                        landed_pos,
-                        apex_z,
-                        duration_ms,
-                        trajectory,
-                    });
+                    if qualifies_drop {
+                        state.best_downward_drop = Some(BestJumpMiss {
+                            trajectory: trajectory.clone(),
+                            ..candidate_miss
+                        });
+                    }
+                    if improves_miss {
+                        state.best_miss = Some(BestJumpMiss {
+                            trajectory,
+                            ..candidate_miss
+                        });
+                    }
                 }
             }
             PreciseJumpFlightOutcome::Incomplete(reason) => {
@@ -682,6 +749,10 @@ fn run_jump_pass(
                     }
                 };
                 if mapped == TargetedJumpUnreachableReason::CollisionUnavailable {
+                    if state.best_downward_drop.is_some() {
+                        state.incomplete_reason.get_or_insert(mapped);
+                        return Ok(None);
+                    }
                     return Ok(Some(TargetedJumpSolution {
                         reachable: false,
                         power: Some(extent),
@@ -711,6 +782,8 @@ struct ActiveTargetedJump {
     extent: JumpExtent,
     target: PreciseJumpTargetView,
     target_position: WorldPosition,
+    /// Player Z elevation at launch, used to identify downward drops on touchdown.
+    launch_z: Option<f32>,
 }
 
 #[derive(Debug, Default)]
@@ -792,6 +865,7 @@ impl TargetedJumpTracker {
             extent,
             target,
             target_position,
+            launch_z: current_position.map(|p| p.coords.z),
         });
         superseded
     }
@@ -841,6 +915,7 @@ impl TargetedJumpTracker {
         &mut self,
         feedback: Option<PreciseJumpTransactionFeedback>,
         body: Option<&SpatialBody>,
+        collision_scene: Option<&CollisionScene>,
         now: Instant,
     ) -> Option<TargetedJumpFinished> {
         let TargetedJumpState::Queued(queued) = self.state else {
@@ -855,7 +930,7 @@ impl TargetedJumpTracker {
                     && body.retained.velocity.z <= 0.0
                 {
                     self.state = TargetedJumpState::Idle;
-                    return Some(Self::landed_event(queued, None, body));
+                    return Some(Self::landed_event(queued, None, body, collision_scene));
                 }
                 self.state = TargetedJumpState::InFlight {
                     jump: queued,
@@ -908,6 +983,7 @@ impl TargetedJumpTracker {
     pub(in crate::client) fn on_post_tick(
         &mut self,
         body: Option<&SpatialBody>,
+        collision_scene: Option<&CollisionScene>,
         now: Instant,
     ) -> Option<TargetedJumpFinished> {
         let TargetedJumpState::InFlight {
@@ -923,7 +999,7 @@ impl TargetedJumpTracker {
                 let jump = *jump;
                 let prev = *last_airborne_pose;
                 self.state = TargetedJumpState::Idle;
-                return Some(Self::landed_event(jump, prev, body));
+                return Some(Self::landed_event(jump, prev, body, collision_scene));
             }
             *last_airborne_pose = Some(body.pose);
         }
@@ -957,6 +1033,25 @@ impl TargetedJumpTracker {
             jump.origin,
             outcome,
             committed_power,
+            current_position,
+        ))
+    }
+
+    /// Retires a queued (not yet airborne) jump with `outcome`, leaving in-flight jumps untouched.
+    pub(in crate::client) fn retire_if_queued(
+        &mut self,
+        outcome: TargetedJumpOutcome,
+        current_position: Option<WorldPosition>,
+    ) -> Option<TargetedJumpFinished> {
+        let TargetedJumpState::Queued(jump) = self.state else {
+            return None;
+        };
+        self.state = TargetedJumpState::Idle;
+        Some(Self::finish(
+            jump.correlation_id,
+            jump.origin,
+            outcome,
+            None,
             current_position,
         ))
     }
@@ -999,6 +1094,7 @@ impl TargetedJumpTracker {
         jump: ActiveTargetedJump,
         last_airborne_pose: Option<WorldPosition>,
         body: &SpatialBody,
+        collision_scene: Option<&CollisionScene>,
     ) -> TargetedJumpFinished {
         let body_anchor = owner_for_position(body.pose.landblock_id);
         let landed_in_target_frame =
@@ -1022,6 +1118,22 @@ impl TargetedJumpTracker {
             }
             None => landed_in_target_frame.distance(&jump.target.point),
         };
+        let exact_match = distance <= tolerance;
+        let committed_cell =
+            WorldPosition::is_indoor_cell_id(body.pose.landblock_id).then_some(body.pose.landblock_id);
+        let target_in_body_frame =
+            point_between_anchors(jump.target.point, jump.target.anchor, body_anchor);
+        let drop_match = !exact_match
+            && jump.launch_z.is_some_and(|launch_z| {
+                qualifies_as_downward_drop(
+                    collision_scene,
+                    body_anchor,
+                    committed_cell,
+                    launch_z,
+                    body.pose.coords,
+                    target_in_body_frame,
+                )
+            });
         TargetedJumpFinished {
             correlation_id: Some(jump.correlation_id),
             origin: jump.origin,
@@ -1029,10 +1141,79 @@ impl TargetedJumpTracker {
             power: Some(jump.extent.get()),
             position: Some(body.pose),
             predicted_landing: None,
-            matched_target: distance <= tolerance,
+            matched_target: exact_match || drop_match,
             unreachable_reason: None,
         }
     }
+}
+
+/// Checks whether a landing at `contact` from `launch_z` falls within the downward-drop envelope
+/// for `target`: >= 1.2m descent, target elevation match (<= 0.6m), and horizontal proximity
+/// (<= 1.5m). Returns `Some(horiz_miss)` when satisfied.
+fn within_downward_drop_envelope(launch_z: f32, contact: Vector3, target: Vector3) -> Option<f32> {
+    if (launch_z - target.z) < DOWNWARD_DROP_MIN_DESCENT_M {
+        return None;
+    }
+    if (contact.z - target.z).abs() > DOWNWARD_DROP_MAX_Z_DELTA_M {
+        return None;
+    }
+    let horiz_miss = (contact.x - target.x).hypot(contact.y - target.y);
+    (horiz_miss <= DOWNWARD_DROP_MAX_HORIZ_MISS_M).then_some(horiz_miss)
+}
+
+/// Evaluates whether a non-exact landing qualifies as a safe downward drop (e.g. into a dungeon
+/// pit 1m short of a lower doorway): satisfies [`within_downward_drop_envelope`] plus an
+/// unobstructed waist-height static sweep from touchdown to target whenever a collision scene is
+/// present.
+fn qualifies_as_downward_drop(
+    collision_scene: Option<&CollisionScene>,
+    anchor: Guid,
+    committed_cell: Option<Guid>,
+    launch_z: f32,
+    contact: Vector3,
+    target_in_contact_frame: Vector3,
+) -> bool {
+    let Some(horiz_miss) =
+        within_downward_drop_envelope(launch_z, contact, target_in_contact_frame)
+    else {
+        return false;
+    };
+    if horiz_miss <= 1e-4 {
+        return true;
+    }
+    let Some(collision_scene) = collision_scene else {
+        return true;
+    };
+    let start = contact + Vector3::new(0.0, 0.0, DOWNWARD_DROP_SWEEP_LIFT_M);
+    let end = target_in_contact_frame + Vector3::new(0.0, 0.0, DOWNWARD_DROP_SWEEP_LIFT_M);
+    let sweep = StaticSphereSweepRequest {
+        anchor,
+        start,
+        displacement: end - start,
+        previous_cell: committed_cell,
+        radius: DOWNWARD_DROP_SWEEP_RADIUS_M,
+        filter: PhysicalCollisionFilter::ALL,
+    };
+    collision_scene
+        .sweep_static_sphere_with_policy(sweep, CollisionQueryPolicy::AllowUncoveredQuery)
+        .is_ok_and(|query| query.value.is_none())
+}
+
+fn best_miss_qualifies_as_downward_drop(
+    snapshot: &TargetedJumpSnapshot,
+    validated_target: &PreciseJumpTarget,
+    miss: &BestJumpMiss,
+) -> bool {
+    let target = validated_target.view();
+    let target_in_miss_frame = point_between_anchors(target.point, target.anchor, miss.anchor);
+    qualifies_as_downward_drop(
+        Some(&snapshot.collision_scene),
+        miss.anchor,
+        miss.committed_cell,
+        snapshot.body.pose.coords.z,
+        miss.contact_point,
+        target_in_miss_frame,
+    )
 }
 
 fn point_to_segment_distance(point: Vector3, start: Vector3, end: Vector3) -> f32 {
@@ -1361,6 +1542,7 @@ mod tests {
                         outcome: PreciseJumpTransactionOutcome::Committed,
                     }),
                     Some(&body),
+                    None,
                     now,
                 )
                 .is_none()
@@ -1370,14 +1552,14 @@ mod tests {
         body.pose.coords = Vector3::new(114.2, 96.0, 0.1);
         assert!(
             tracker
-                .on_post_tick(Some(&body), now + Duration::from_millis(60))
+                .on_post_tick(Some(&body), None, now + Duration::from_millis(60))
                 .is_none()
         );
 
         body.contact = ContactState::Grounded;
         body.pose.coords = Vector3::new(113.4, 96.0, 0.0);
         let landed = tracker
-            .on_post_tick(Some(&body), now + Duration::from_millis(500))
+            .on_post_tick(Some(&body), None, now + Duration::from_millis(500))
             .expect("expected landing event");
         assert_eq!(landed.correlation_id, Some(1));
         assert_eq!(landed.outcome, TargetedJumpOutcome::Landed);
@@ -1402,6 +1584,7 @@ mod tests {
                     },
                 }),
                 Some(&body),
+                None,
                 now,
             )
             .expect("expected rejection event");
@@ -1440,13 +1623,153 @@ mod tests {
                         outcome: PreciseJumpTransactionOutcome::Committed,
                     }),
                     Some(&body),
+                    None,
                     now,
                 )
                 .is_none()
         );
         let timed_out = tracker
-            .on_post_tick(Some(&body), now + TARGETED_JUMP_AIRBORNE_DEADLINE)
+            .on_post_tick(Some(&body), None, now + TARGETED_JUMP_AIRBORNE_DEADLINE)
             .expect("expected timeout event");
         assert_eq!(timed_out.outcome, TargetedJumpOutcome::TimedOut);
+    }
+
+    #[test]
+    fn downward_drop_fallback_accepts_clear_pit_floor_and_rejects_wall_blocked_or_flat() {
+        let owner = Guid(0x0101_ffff);
+        let side = holtburger_content::TERRAIN_GRID_CELLS + 1;
+        let flat_terrain = holtburger_content::TerrainCollisionSurface::from_terrain(
+            &holtburger_content::LandblockTerrain {
+                grid_size: side,
+                tile_size: 24.0,
+                height_indices: vec![0; side * side],
+                heights: vec![-6.0; side * side],
+                terrain_samples: vec![0; side * side],
+                cell_diagonals: holtburger_content::TerrainCellDiagonals::for_landblock(owner.0),
+            },
+        )
+        .unwrap();
+
+        let make_snapshot = |colliders: Vec<holtburger_content::PlacedCollider>, start_z: f32| {
+            let mut scene = CollisionScene::new();
+            scene
+                .insert(holtburger_content::LandblockCollisionAsset {
+                    landblock_id: owner.0,
+                    terrain: flat_terrain.clone(),
+                    static_geometry: holtburger_content::LandblockColliders::new(
+                        colliders,
+                        Vec::new(),
+                    ),
+                })
+                .unwrap();
+            let mut base = snapshot_from_fixture(flat_prediction_fixture());
+            base.body.pose.landblock_id = Guid(0x0101_0001);
+            base.body.pose.coords = Vector3::new(10.0, 10.0, start_z);
+            base.collision_scene = Arc::new(scene);
+            base
+        };
+
+        let target = PreciseJumpTarget::from_view(PreciseJumpTargetView {
+            anchor: owner,
+            point: Vector3::new(14.0, 10.0, -6.0),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            committed_cell: None,
+        })
+        .unwrap();
+        let miss = BestJumpMiss {
+            miss_distance: 1.0,
+            extent: JumpExtent::new(0.15).unwrap(),
+            anchor: owner,
+            contact_point: Vector3::new(13.0, 10.0, -6.0),
+            committed_cell: None,
+            landed_pos: WorldPosition {
+                landblock_id: Guid(0x0101_0001),
+                coords: Vector3::new(13.0, 10.0, -6.0),
+                rotation: Quaternion::identity(),
+            },
+            apex_z: Some(0.5),
+            duration_ms: 900,
+            trajectory: Vec::new(),
+        };
+
+        // 1. 6m downward drop landing 1.0m short on unobstructed pit floor -> accepted!
+        let open_snapshot = make_snapshot(Vec::new(), 0.0);
+        assert!(best_miss_qualifies_as_downward_drop(
+            &open_snapshot,
+            &target,
+            &miss
+        ));
+
+        // 2. Flat jump (descent < 1.2m) landing 1.0m short -> rejected!
+        let flat_snapshot = make_snapshot(Vec::new(), -5.5);
+        assert!(!best_miss_qualifies_as_downward_drop(
+            &flat_snapshot,
+            &target,
+            &miss
+        ));
+
+        // 3. Solid pillar between touchdown (13.0) and target (14.0) -> rejected!
+        let wall = holtburger_content::PlacedCollider::new(
+            Arc::new(holtburger_content::CollisionShape::Cylinder(
+                holtburger_content::CollisionCylinder {
+                    low_point: Vector3::zero(),
+                    radius: 0.4,
+                    height: 3.0,
+                },
+            )),
+            holtburger_content::LandblockPlacement {
+                origin: Vector3::new(13.5, 10.0, -6.0),
+                orientation: Quaternion::identity(),
+            },
+            holtburger_content::ColliderScale::uniform(1.0).unwrap(),
+            holtburger_content::StaticColliderPlacement::OutdoorExplicit { source_index: 0 },
+        )
+        .unwrap();
+        let walled_snapshot = make_snapshot(vec![wall], 0.0);
+        assert!(!best_miss_qualifies_as_downward_drop(
+            &walled_snapshot,
+            &target,
+            &miss
+        ));
+
+        // 4. Live touchdown evaluation applies the same static waist-height sweep as preflight.
+        let run_touchdown = |scene: &CollisionScene| {
+            let now = Instant::now();
+            let mut tracker = TargetedJumpTracker::default();
+            let mut body = open_snapshot.body.clone();
+            tracker.enqueue(
+                10,
+                ControlSource::Automation,
+                miss.extent,
+                *target.view(),
+                WorldPosition {
+                    landblock_id: Guid(0x0101_0001),
+                    coords: target.view().point,
+                    rotation: Quaternion::identity(),
+                },
+                Some(body.pose),
+            );
+            body.contact = ContactState::Airborne;
+            assert!(
+                tracker
+                    .on_launch_result(
+                        Some(PreciseJumpTransactionFeedback {
+                            sequence: PreciseJumpActionSequence(10),
+                            outcome: PreciseJumpTransactionOutcome::Committed,
+                        }),
+                        Some(&body),
+                        Some(scene),
+                        now,
+                    )
+                    .is_none()
+            );
+            body.contact = ContactState::Grounded;
+            body.pose = miss.landed_pos;
+            tracker
+                .on_post_tick(Some(&body), Some(scene), now + Duration::from_millis(500))
+                .expect("expected touchdown completion")
+        };
+        assert!(run_touchdown(&open_snapshot.collision_scene).matched_target);
+        assert!(!run_touchdown(&walled_snapshot.collision_scene).matched_target);
     }
 }

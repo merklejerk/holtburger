@@ -36,6 +36,11 @@ use crate::sheet_views::ContractsView;
 pub const LIVE_API_VERSION: &str = "1.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
+/// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
+pub const DEFAULT_WAIT_TIMEOUT_MS: u32 = 10_000;
+/// Default wait timeout for `recall` commands when `timeoutMs` is omitted (25 seconds, covering
+/// retail's ~15s lifestone/marketplace recall channel plus portal-space transition).
+pub const DEFAULT_RECALL_WAIT_TIMEOUT_MS: u32 = 25_000;
 /// Hard upper bound for `wait: settled` and long-poll `waitMs` (30 seconds).
 pub const MAX_WAIT_TIMEOUT_MS: u32 = 30_000;
 
@@ -251,6 +256,12 @@ pub struct EntityFilter {
     /// `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips.
     #[serde(default)]
     pub include_facts: bool,
+    /// When `true`, restricts results to independent world-placed non-projectile entities
+    /// (`container == null && wielder == null`, excluding carried/wielded gear, parent-attached
+    /// child objects such as monster-held weapons, and in-flight spell/missile projectiles)
+    /// before applying `limit`.
+    #[serde(default)]
+    pub world_only: bool,
 }
 
 /// Compact summary row returned by `GET /v1/entities`.
@@ -262,8 +273,14 @@ pub struct EntitySummary {
     pub wcid: Option<u32>,
     pub category: String,
     pub is_hostile: bool,
+    /// True when this living entity's active motion (`stickyTarget` or `MoveToObject` /
+    /// `TurnToObject` directive) is currently targeting the local player.
+    pub is_targeting_self: bool,
     pub is_dead: bool,
     pub is_vendor: bool,
+    /// True when server-authored item properties mark this entity as a rare drop (purple rare
+    /// icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`).
+    pub is_rare: bool,
     /// Last server-authoritative entity position (`Entity::position`).
     pub position: WorldPosition,
     /// Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped,
@@ -297,37 +314,21 @@ pub struct EntityPropertiesView {
     pub iids: BTreeMap<String, Guid>,
 }
 
-/// Public interaction capability derived from an entity's `ItemUseable` flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum ItemUseCapabilityView {
-    /// Required public description facts have not arrived.
-    Unavailable,
-    /// Public useability explicitly disallows direct use (e.g. a lever-controlled door).
-    Unsupported,
-    /// Client permits sending direct `use-item` without a target (includes items with `Usable::UNDEF`,
-    /// such as passive crafting ingredients whose server `OnActivate` may be a no-op).
-    Direct,
-    /// Authored Ust salvage tool.
-    SalvageTool,
-    /// Requires a second compatible target object (`use-item` with `source` and `target`).
-    Targeted,
-}
-
-/// Lock-tool classification on keys and lockpicks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum LockToolView {
-    Key,
-    Lockpick { bonus: Option<i32> },
-}
+pub use holtburger_world::entity_facts::LockToolFacts as LockToolView;
+pub use holtburger_world::item_use::ItemUseCapability as ItemUseCapabilityView;
 
 /// Derived client gameplay facts on an entity (`EntityDetail.facts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityFactsView {
     pub use_capability: ItemUseCapabilityView,
+    /// Lock state when known from appraisal (`PropertyBool::Locked`) or a failed-open lock sound;
+    /// `null` before appraisal or an open attempt.
     pub is_locked: Option<bool>,
+    /// Lockpicking resistance (`PropertyInt::ResistLockpick`) when the entity is known to be
+    /// locked (`isLocked == true`) and appraised; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_difficulty: Option<i32>,
     /// Open state on doors and containers. On world-placed doors this is derived from live
     /// `!blocksMovement` (since remote lever/timer toggles update `PhysicsState::ETHEREAL` without
     /// re-broadcasting appraised `PropertyBool::Open`); on non-door containers it uses
@@ -400,6 +401,9 @@ pub struct InventoryItemView {
     pub category: String,
     pub stack_count: Option<u32>,
     pub max_stack_size: Option<u32>,
+    /// True when server-authored item properties mark this item as a rare drop (purple rare
+    /// icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`).
+    pub is_rare: bool,
     pub use_capability: ItemUseCapabilityView,
 }
 
@@ -437,19 +441,7 @@ pub struct ContainerView {
     pub items: Vec<InventoryItemView>,
 }
 
-/// Equipped projectile/ammunition supply state (`InventoryView.projectileSupply`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum ProjectileSupplyView {
-    /// Equipment or consumption facts are incomplete; never interpret as zero.
-    Pending { appraisal: Option<Guid> },
-    /// No missile weapon is equipped.
-    NotApplicable,
-    /// Server-confirmed remaining equipped ammunition count.
-    Finite { count: u32 },
-    /// Equipped projectile source is confirmed unlimited.
-    Unlimited,
-}
+pub use holtburger_world::projectile_supply::ProjectileSupply as ProjectileSupplyView;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -485,6 +477,10 @@ pub struct CombatView {
     pub state: ClientCombatControlState,
     pub target: Option<Guid>,
     pub profile: Option<AttackProfileSpec>,
+    /// Living, world-placed hostile entities currently targeting the local player or observed
+    /// attacking/damaging the player within the last 15 seconds, sorted closest first.
+    #[serde(default)]
+    pub recent_attackers: Vec<Guid>,
 }
 
 /// One participant's side of an active player-to-player trade window.
@@ -730,18 +726,7 @@ pub struct DeathLocationsView {
     pub recent: Option<Value>,
 }
 
-/// How a grounded actor can traverse an indoor cell portal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum PortalTraversalKind {
-    /// Continuous floor within step-up/step-down tolerance; `steer (move-to)` can walk across.
-    Walk,
-    /// Open aperture with a vertical drop deeper than step-down height; retail edge protection
-    /// blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.
-    Drop,
-    /// Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).
-    None,
-}
+pub use holtburger_world::PortalTraversalKind;
 
 /// One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -765,13 +750,19 @@ pub struct CellPortalView {
     /// tolerance so `steer` can cross without hitting ledge edge protection). Drop-offs (`"drop"`),
     /// windows, transom slivers, and ceiling shafts report `false`.
     pub walkable: bool,
-    /// Derived traversal classification (`"walk"`, `"drop"`, or `"none"`) combining aperture
-    /// dimensions with floor-continuity probing in the resident collision scene.
+    /// Derived traversal classification (`"walk"`, `"drop"`, `"ledge"`, or `"none"`) combining
+    /// aperture dimensions with floor-continuity probing in the resident collision scene.
     pub traversal: PortalTraversalKind,
     /// Downward vertical drop distance in meters when `traversal == "drop"`, allowing callers to
     /// distinguish safe short hops from tall pit drops. Omitted for `"walk"` and `"none"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_height: Option<f32>,
+    /// Unit horizontal XY vector `(nx, ny, 0.0)` pointing from the outdoor threshold *into* this
+    /// indoor EnvCell when `isOutdoor == true` (allowing callers to step `1.5-3.0m` inside along
+    /// `floorCenter + inwardNormal * d` even for thin entrance frames). Omitted for indoor-to-indoor
+    /// portals and purely vertical roof shafts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inward_normal: Option<Vector3>,
     /// Ordered doorway polygon corners in landblock-local coordinates.
     pub vertices: Vec<Vector3>,
 }
@@ -816,18 +807,21 @@ pub struct RaycastSpec {
 pub const MAX_RAYCAST_BATCH: usize = 64;
 /// Default player-body sphere radius (meters) used by `sphere-sweep` previews when omitted.
 pub const DEFAULT_SPHERE_SWEEP_RADIUS: f32 = 0.35;
+/// Maximum explicit `corridorCellIds` or `avoidCellIds` count accepted by `indoor-path` previews.
+pub const MAX_INDOOR_PATH_CELL_FILTER_IDS: usize = 256;
 
-/// Ordinary-cast targeting route for a spellbook spell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum SpellCastingRouteView {
-    /// Targets the caster directly regardless of selection.
-    SelfTarget,
-    /// Requires no target object.
-    Untargeted,
-    /// Requires an explicit target selection (`aim.selection`).
-    SelectedTarget,
+/// One circular outdoor hazard/avoidance zone accepted by `POST /v1/preview` (`kind: "outdoor-path"`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OutdoorAvoidZoneSpec {
+    /// Center outdoor position of the avoidance circle.
+    pub position: WorldPosition,
+    /// Horizontal exclusion radius in meters (default `4.0`; finite in `[0.5, 128.0]`).
+    #[serde(default)]
+    pub radius: Option<f32>,
 }
+
+pub use holtburger_world::spell::SpellCastingRoute as SpellCastingRouteView;
 
 /// Static spell metadata from `SpellCatalog`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -913,6 +907,10 @@ pub struct SpellListFilter {
     /// Restrict results to spells known by the active character.
     #[serde(default)]
     pub known: bool,
+    /// Restrict results to spells for which the active character currently carries all effective
+    /// formula components (accounting for foci, infused augmentations, and prismatic tapers).
+    #[serde(default)]
+    pub has_components: bool,
     /// Restrict results to these spell IDs.
     pub ids: Option<Vec<u32>>,
     /// Include the active character's effective formula.
@@ -962,14 +960,7 @@ pub enum AttackProfileSpec {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum RestPostureSpec {
-    Standing,
-    Crouching,
-    Sitting,
-    Lying,
-}
+pub use holtburger_world::motion::RestPosture as RestPostureSpec;
 
 /// Outgoing in-game chat action. In h3d clients (including recipients), outdoor coordinates
 /// (e.g. `42.3N, 15.8E`) render as clickable waypoints and `[Label](0xHEX)` spans (1..=8
@@ -1132,6 +1123,10 @@ pub struct DrivePulseSpec {
     pub duration_ms: u32,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Synchronous read-only world preview requests served by `POST /v1/preview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -1171,15 +1166,112 @@ pub enum ApiPreviewRequest {
         #[serde(default)]
         include_dynamic_doors: bool,
     },
-    /// Sweeps a collision sphere from `from` (defaults to player position + 0.5m) to `to` against static world geometry (terrain, shells, and in h3d static objects; excludes dynamic doors).
+    /// Sweeps a static-collision sphere from `from` to `to`.
+    ///
+    /// Note: `WorldPosition.coords.z` is feet/ground elevation. Passing raw ground positions
+    /// without lifting `z` (or setting `heightOffset`) will immediately clip the ground or curbs.
+    /// Pass `heightOffset` (e.g. `0.9`) to lift both endpoints uniformly above feet elevation.
+    /// When `heightOffset` is omitted, an omitted `from` defaults to the player's feet `+ 0.5m`
+    /// while explicit `from` and `to` are swept at their exact `coords.z`.
     #[serde(rename_all = "camelCase")]
     SphereSweep {
+        /// Sweep start position (defaults to the local player's position).
         #[serde(default)]
         from: Option<WorldPosition>,
+        /// Sweep target position.
         to: WorldPosition,
         /// Sphere radius in meters (default `0.35`; must be finite and in `(0.01, 5.0]`).
         #[serde(default)]
         radius: Option<f32>,
+        /// Optional vertical offset in meters added to both `from.coords.z` and `to.coords.z`
+        /// (must be finite and in `[-5.0, 10.0]`). Overrides the default `+0.5m` lift on an
+        /// omitted `from` so both endpoints share the exact same lift above feet elevation.
+        #[serde(default)]
+        height_offset: Option<f32>,
+    },
+    /// Computes a collision-free, receding-horizon outdoor route from `from` to any outdoor
+    /// destination `to` (10m to 8.2km away), returning `WorldPosition[]` waypoints ready for
+    /// `steer` (`kind: "follow-path"`).
+    ///
+    /// - **Near field (resident `CollisionScene`)**: runs 3D sphere-swept A* and string-pulling
+    ///   over exact terrain, bridges/ramps, and static colliders (trees, rocks, fences, walls) so
+    ///   narrow tree trunks and gates can never slip between samples.
+    /// - **Far field (beyond resident landblocks, or peninsula detours leaving the window)**: when
+    ///   capability `"content.macro-terrain"` is available, runs native-24m A* directly over static
+    ///   `cell.dat` / navigation heightmaps (zero downsampling aliasing) to pick a verified
+    ///   collision-free carrot near the resident frontier, returning `reachedGoal: false` and
+    ///   `macroRemainingDistance` so the caller simply re-queries as new landblocks stream in.
+    #[serde(rename_all = "camelCase")]
+    OutdoorPath {
+        /// Start outdoor position (defaults to the local player's position). Must be outdoor.
+        #[serde(default)]
+        from: Option<WorldPosition>,
+        /// Target outdoor position anywhere on Dereth within `8192m`. Must be outdoor.
+        to: WorldPosition,
+        /// Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver.
+        #[serde(default)]
+        avoid_positions: Option<Vec<OutdoorAvoidZoneSpec>>,
+        /// Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and
+        /// walls (default `0.55`; finite in `[0.25, 1.5]`).
+        #[serde(default)]
+        clearance_radius: Option<f32>,
+        /// Planar A* lattice spacing in meters inside the resident window (default `2.0`; finite
+        /// in `[1.0, 4.0]`). Every step and chord runs 3D sphere sweeps regardless of spacing.
+        #[serde(default)]
+        spacing: Option<f32>,
+        /// Minimum upward terrain/deck normal Z considered walkable (default retail `0.66417414`;
+        /// finite in `(0.0, 1.0]`). Use a stricter margin such as `0.72` to stay clear of cliff rims.
+        #[serde(default)]
+        min_slope_normal_z: Option<f32>,
+        /// When `true` (default), treats currently visible/retained solid closed dynamic outdoor
+        /// doors/gates in `WorldState` as obstacles (routing around them when open detours exist,
+        /// or returning `blockedByDoor` + ~1.5m approach prefix for walled keeps/fortresses).
+        #[serde(default = "default_true")]
+        include_dynamic_doors: bool,
+    },
+    /// Computes a collision-free, drop-preserving, string-pulled indoor route between two indoor
+    /// positions in the same dungeon landblock over the resident BSP collision scene.
+    ///
+    /// Handles multi-cell indoor geometry (T-staircases, curved spiral stairwells, central
+    /// pillars, stacked bridges over pits, and thin doorway vestibules) without 2.5D heightmap
+    /// overlap. Returns `WorldPosition[]` waypoints ready for `steer` (`kind: "follow-path"`).
+    ///
+    /// When `includeDynamicDoors` is `true` (default), blocks on currently visible/retained solid
+    /// closed door entities in `WorldState` (unseen doors beyond PVS are discovered on approach):
+    /// if all routes are blocked by a known closed door, returns `reachable: false`,
+    /// `blockedByDoor`, and prefix `waypoints` stopping ~1.5m in front of that door.
+    #[serde(rename_all = "camelCase")]
+    IndoorPath {
+        /// Start indoor position (defaults to the local player's position). Must be indoor.
+        #[serde(default)]
+        from: Option<WorldPosition>,
+        /// Target indoor position in the same dungeon landblock. Must be indoor.
+        to: WorldPosition,
+        /// Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search.
+        /// Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped.
+        /// When omitted, expands lazily across the resident dungeon landblock.
+        #[serde(default)]
+        corridor_cell_ids: Option<Vec<Guid>>,
+        /// Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing.
+        #[serde(default)]
+        avoid_cell_ids: Option<Vec<Guid>>,
+        /// Maximum downward step/drop height in meters admitted per step (default `1.5`, retail
+        /// grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled
+        /// across open air and emit explicit lip -> landing waypoint pairs.
+        #[serde(default)]
+        max_drop_height: Option<f32>,
+        /// Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`).
+        #[serde(default)]
+        spacing: Option<f32>,
+        /// Horizontal capsule clearance radius in meters from walls, pillars, and balustrades
+        /// (default `0.45`; finite in `[0.25, 1.0]`).
+        #[serde(default)]
+        clearance_radius: Option<f32>,
+        /// When `true` (default), treats currently visible/retained solid closed dynamic door
+        /// entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on
+        /// approach).
+        #[serde(default = "default_true")]
+        include_dynamic_doors: bool,
     },
     /// Converts between printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"`) and a
     /// `WorldPosition`, sampling exact terrain `z` when the target landblock is resident.
@@ -1380,6 +1472,22 @@ pub enum SpellFormulaPreview {
     },
 }
 
+/// One missing spell component deficit reported inside `SpellCastReadinessView`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingSpellComponentView {
+    /// Formula component ID from the effective spell formula.
+    pub component_id: u32,
+    /// Component name from the static catalog, when available.
+    pub name: Option<String>,
+    /// Item template WCID required in carried or equipped inventory.
+    pub wcid: u32,
+    /// Units required for a single cast.
+    pub required: u8,
+    /// Units currently carried or equipped.
+    pub available: u32,
+}
+
 /// Live character prerequisites for casting an inspected spell right now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1392,6 +1500,14 @@ pub struct SpellCastReadinessView {
     pub in_magic_mode: bool,
     /// Whether current mana is at least the spell's `baseMana` (`null` if spell metadata is absent).
     pub sufficient_mana: Option<bool>,
+    /// Whether carried/equipped inventory satisfies every component in the effective formula
+    /// (accounting for foci, infused-school augmentations, and prismatic tapers; `null` while
+    /// formula, component catalog, or inventory rosters are pending).
+    pub has_components: Option<bool>,
+    /// Missing component deficits when `hasComponents` is `false`; omitted when all required
+    /// components are present or readiness is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_components: Option<Vec<MissingSpellComponentView>>,
 }
 
 /// Result of `ApiPreviewRequest::SpellInspection`.
@@ -1439,6 +1555,61 @@ pub struct JumpToPreview {
     pub trajectory: Option<Vec<WorldPosition>>,
 }
 
+/// Result of `ApiPreviewRequest::OutdoorPath`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OutdoorPathPreview {
+    /// `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists.
+    pub reachable: bool,
+    /// `true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside
+    /// the resident collision window (or requires an out-of-window detour) and `waypoints` advance
+    /// to a receding-horizon carrot near the resident frontier.
+    pub reached_goal: bool,
+    /// Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer`
+    /// (`kind: "follow-path"`), capped at `128`.
+    pub waypoints: Vec<WorldPosition>,
+    /// Total 3D polyline length of `waypoints` from `from` in meters.
+    pub total_distance: f32,
+    /// Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when
+    /// `reachedGoal` is `false` and macro terrain routing ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macro_remaining_distance: Option<f32>,
+    /// Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/
+    /// retained solid closed outdoor door or fortress gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by_door: Option<Guid>,
+}
+
+pub use holtburger_world::IndoorPathFailureReason;
+
+/// Result of `ApiPreviewRequest::IndoorPath`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IndoorPathPreview {
+    /// `true` when a complete collision-free route from `from` to `to` exists without hitting a
+    /// currently visible/retained solid closed door.
+    pub reachable: bool,
+    /// Ordered, string-pulled `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`),
+    /// capped at `128`. When `blockedByDoor` is set, contains the walkable prefix stopping ~1.5m
+    /// in front of that door (empty if already within ~1.5m).
+    pub waypoints: Vec<WorldPosition>,
+    /// Distinct indoor EnvCell GUIDs traversed by `waypoints` in travel order.
+    pub visited_cell_ids: Vec<Guid>,
+    /// Total 3D polyline length of `waypoints` from `from` in meters.
+    pub total_distance: f32,
+    /// Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/
+    /// retained solid closed door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by_door: Option<Guid>,
+    /// Present when `waypoints` includes one or more drop edges (`> 1.5m`), listing 0-based
+    /// indices of each pre-drop lip waypoint (whose immediate successor is the post-drop landing).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_waypoint_indices: Vec<usize>,
+    /// Present when `reachable` is `false`, identifying why no route was returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<IndoorPathFailureReason>,
+}
+
 /// Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -1449,6 +1620,8 @@ pub enum ApiPreviewResponse {
     SpellInspection { outcome: SpellInspectionPreview },
     Raycast(RaycastPreview),
     SphereSweep(SphereSweepPreview),
+    OutdoorPath(OutdoorPathPreview),
+    IndoorPath(IndoorPathPreview),
     OutdoorCoords(OutdoorCoordsPreview),
     JumpTo(JumpToPreview),
 }
@@ -1456,18 +1629,35 @@ pub enum ApiPreviewResponse {
 /// Optional waiting behavior for `POST /v1/command` and WS `command` frames.
 ///
 /// Commands with async runtime/server settlement under `until = "settled"` are `select-character`,
-/// `logout`, `set-combat-mode`, `inventory`, `auto-merge-container`, `use-entity`, `use-item`,
-/// `request-appraisal`, `steer` (`move-to`/`approach`/`face-heading`/`face-entity`), `jump-to`,
-/// `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon
-/// admission (`outcome: null`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,
+/// `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/
+/// `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands
+/// return `settled: false` immediately upon admission (`outcome: null`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitPolicy {
     #[serde(default)]
     pub until: WaitUntil,
-    /// Timeout in milliseconds when `until = "settled"` (default `10_000`, capped at `30_000`).
-    #[serde(default = "default_wait_timeout_ms")]
-    pub timeout_ms: u32,
+    /// Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When
+    /// omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes
+    /// ~16-19s) and `10_000` for all other commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+}
+
+impl WaitPolicy {
+    /// Resolves the effective settlement wait budget in milliseconds for a command.
+    pub const fn effective_timeout_ms(self, default_ms: u32) -> u32 {
+        let requested = match self.timeout_ms {
+            Some(ms) => ms,
+            None => default_ms,
+        };
+        if requested > MAX_WAIT_TIMEOUT_MS {
+            MAX_WAIT_TIMEOUT_MS
+        } else {
+            requested
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1476,19 +1666,6 @@ pub enum WaitUntil {
     #[default]
     Accepted,
     Settled,
-}
-
-fn default_wait_timeout_ms() -> u32 {
-    10_000
-}
-
-impl Default for WaitPolicy {
-    fn default() -> Self {
-        Self {
-            until: WaitUntil::Accepted,
-            timeout_ms: default_wait_timeout_ms(),
-        }
-    }
 }
 
 /// Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, and TUI V8 scripting.
@@ -1567,7 +1744,14 @@ pub enum ApiCommand {
     SetRestPosture { posture: RestPostureSpec },
     /// Cancels the current resting posture and stands up.
     CancelRestPosture,
-    /// Initiates a recall spell to the specified `destination`.
+    /// Initiates a recall to the specified `destination`.
+    ///
+    /// With `wait.until = "settled"`, settles once the recall completes its `portal-space` ->
+    /// `in-world` teleport (`outcome.kind == "lifecycle"`, `rejection == null`) or fails with a
+    /// server `ErrorNotice` (e.g. `"You have moved too far."` / `"You're too busy!"`, `rejection`
+    /// non-null). Retail lifestone/marketplace channels take ~15s before teleport (~16-19s total),
+    /// so omitting `timeoutMs` defaults to `25_000` ms (do not pass a shorter timeout like
+    /// `15_000` ms unless you intentionally want early timeout).
     #[serde(rename_all = "camelCase")]
     Recall { destination: RecallDestination },
 
@@ -1973,6 +2157,20 @@ pub struct InventoryOutcome {
     pub error: Option<String>,
 }
 
+/// Settlement outcome of `apply-equipment-set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EquipmentSetOutcome {
+    /// `"applied"`, `"already-equipped"`, or `"rejected"`.
+    pub settled_by: String,
+    /// Number of requested bindings satisfied in live equipment state when settled.
+    pub satisfied: usize,
+    /// Total number of requested bindings.
+    pub total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait.until = "settled"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -1987,6 +2185,7 @@ pub enum CommandOutcome {
     Lifecycle(LifecycleOutcome),
     CombatMode(CombatModeOutcome),
     Inventory(InventoryOutcome),
+    EquipmentSet(EquipmentSetOutcome),
 }
 
 /// Response returned by `POST /v1/command` and WS `command` requests.
@@ -2035,6 +2234,8 @@ pub enum ApiQuery {
     Social,
     Selection,
     Waypoint,
+    HudStatus,
+    HudBars,
     #[serde(rename_all = "camelCase")]
     WorldCells {
         #[serde(default)]
@@ -2090,33 +2291,11 @@ pub enum ApiEventTopic {
 
 impl ApiEventTopic {
     pub fn parse_name(name: &str) -> Option<Self> {
-        match name.trim() {
-            "lifecycle" => Some(Self::Lifecycle),
-            "busy" => Some(Self::Busy),
-            "confirmations" => Some(Self::Confirmations),
-            "errors" => Some(Self::Errors),
-            "vitals" => Some(Self::Vitals),
-            "enchantments" => Some(Self::Enchantments),
-            "spellbook" => Some(Self::Spellbook),
-            "character_sheet" => Some(Self::CharacterSheet),
-            "entities.lifecycle" | "entities_lifecycle" => Some(Self::EntitiesLifecycle),
-            "entities.facts" | "entities_facts" => Some(Self::EntitiesFacts),
-            "entities.health" | "entities_health" => Some(Self::EntitiesHealth),
-            "appraisal" => Some(Self::Appraisal),
-            "combat" => Some(Self::Combat),
-            "magic" => Some(Self::Magic),
-            "crafting" => Some(Self::Crafting),
-            "inventory" => Some(Self::Inventory),
-            "trade" => Some(Self::Trade),
-            "vendor" => Some(Self::Vendor),
-            "chat" => Some(Self::Chat),
-            "social" => Some(Self::Social),
-            "movement" => Some(Self::Movement),
-            "selection" => Some(Self::Selection),
-            "hud" => Some(Self::Hud),
-            "automation" => Some(Self::Automation),
-            _ => None,
-        }
+        let normalized = name.trim().replace('.', "_");
+        Self::deserialize(serde::de::value::StrDeserializer::<
+            serde::de::value::Error,
+        >::new(&normalized))
+        .ok()
     }
 }
 

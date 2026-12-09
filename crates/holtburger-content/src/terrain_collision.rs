@@ -9,6 +9,9 @@ use holtburger_common::math::Vector3;
 
 use crate::{LandblockTerrain, TERRAIN_GRID_CELLS, TerrainCellDiagonals};
 
+/// World-space width of one authored terrain grid cell in metres.
+pub const TERRAIN_CELL_METERS: f32 = 24.0;
+
 /// Borrowed resolved grid facts used by collision, independent of source height-table indices.
 #[derive(Debug, Clone, Copy)]
 pub struct TerrainCollisionGrid<'a> {
@@ -182,6 +185,111 @@ impl TerrainCollisionSurface {
             entirely_water,
         })
     }
+
+    /// Evaluates grounded elevation, slope normal, and water classification at one landblock-local
+    /// planar `(local_x, local_y)` point.
+    pub fn sample_local_point(&self, local_x: f32, local_y: f32) -> Option<TerrainSurfaceSample> {
+        if !local_x.is_finite() || !local_y.is_finite() {
+            return None;
+        }
+        if self.cells.is_empty() {
+            return self.entirely_water.then_some(TerrainSurfaceSample {
+                z: 0.0,
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                is_water: true,
+                entirely_water_landblock: true,
+            });
+        }
+        let side = TERRAIN_GRID_CELLS as i32;
+        let indexed = self.cells.len() == (side * side) as usize;
+        let mut best: Option<(f32, &TerrainCollisionCell, usize, [f32; 3])> = None;
+        if indexed {
+            let col = (local_x / TERRAIN_CELL_METERS)
+                .floor()
+                .clamp(0.0, (side - 1) as f32) as usize;
+            let row = (local_y / TERRAIN_CELL_METERS)
+                .floor()
+                .clamp(0.0, (side - 1) as f32) as usize;
+            let cell = &self.cells[row * TERRAIN_GRID_CELLS + col];
+            if let Some((tri_index, weights, min_weight)) =
+                select_terrain_triangle(&cell.immersed_triangles, local_x, local_y)
+            {
+                best = Some((min_weight, cell, tri_index, weights));
+            }
+        } else {
+            for cell in &self.cells {
+                if let Some((tri_index, weights, min_weight)) =
+                    select_terrain_triangle(&cell.immersed_triangles, local_x, local_y)
+                    && best.is_none_or(|(best_min, ..)| min_weight > best_min)
+                {
+                    best = Some((min_weight, cell, tri_index, weights));
+                }
+            }
+        }
+        let (_, cell, tri_index, weights) = best?;
+        let immersed = &cell.immersed_triangles[tri_index];
+        let authored = &cell.authored_triangles[tri_index];
+        let z = weights[0] * immersed.vertices[0].z
+            + weights[1] * immersed.vertices[1].z
+            + weights[2] * immersed.vertices[2].z;
+        let authored_z = weights[0] * authored.vertices[0].z
+            + weights[1] * authored.vertices[1].z
+            + weights[2] * authored.vertices[2].z;
+        // `TerrainCollisionSurface` lowers water vertices by `TERRAIN_WATER_COLLISION_DEPTH` (0.9m)
+        // on immersed triangles while preserving undisplaced authored triangles.
+        let is_water = self.entirely_water || (authored_z - z) > 0.05;
+        Some(TerrainSurfaceSample {
+            z,
+            normal: immersed.normal,
+            is_water,
+            entirely_water_landblock: self.entirely_water,
+        })
+    }
+}
+
+/// Grounded terrain elevation, slope normal, and water state sampled at one local `(x, y)` point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TerrainSurfaceSample {
+    /// Grounded surface elevation in metres (immersed on water triangles).
+    pub z: f32,
+    /// Unit upward surface normal of the sampled immersed triangle (XY points downhill).
+    pub normal: Vector3,
+    /// Whether the sampled point lies on water (shallow wadeable or whole-water landblock).
+    pub is_water: bool,
+    /// Whether every terrain vertex in the owning landblock is water (impassable ocean/deep water).
+    pub entirely_water_landblock: bool,
+}
+
+/// Static outdoor landblock terrain provider independent of resident collision scenes.
+pub trait StaticTerrainSource: Send + Sync + 'static {
+    /// Loads one outdoor landblock's canonical terrain surface without opening buildings,
+    /// objects, or interior EnvCells. Missing landblocks return `Ok(None)`.
+    fn load_terrain_surface(&self, owner: u32) -> Result<Option<TerrainCollisionSurface>>;
+}
+
+fn select_terrain_triangle(
+    triangles: &[TerrainCollisionTriangle; 2],
+    x: f32,
+    y: f32,
+) -> Option<(usize, [f32; 3], f32)> {
+    const EDGE_EPSILON: f32 = -1e-4;
+    let mut best: Option<(usize, [f32; 3], f32)> = None;
+    for (idx, tri) in triangles.iter().enumerate() {
+        let [a, b, c] = tri.vertices;
+        let det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        if det.abs() <= 1e-8 {
+            continue;
+        }
+        let inv_det = 1.0 / det;
+        let w0 = ((b.x - x) * (c.y - y) - (c.x - x) * (b.y - y)) * inv_det;
+        let w1 = ((c.x - x) * (a.y - y) - (a.x - x) * (c.y - y)) * inv_det;
+        let w2 = ((a.x - x) * (b.y - y) - (b.x - x) * (a.y - y)) * inv_det;
+        let min_w = w0.min(w1).min(w2);
+        if min_w >= EDGE_EPSILON && best.is_none_or(|(_, _, prev)| min_w > prev) {
+            best = Some((idx, [w0, w1, w2], min_w));
+        }
+    }
+    best
 }
 
 fn terrain_sample_is_water(sample: u16) -> bool {

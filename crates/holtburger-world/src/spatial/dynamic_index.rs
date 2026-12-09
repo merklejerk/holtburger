@@ -374,6 +374,42 @@ impl EntityCollisionSnapshot {
         self.target(body_id).and_then(|target| target.proof.clone())
     }
 
+    /// Whether `body_id` has sealed, settled target geometry available for surface raycasting.
+    pub fn has_selectable_target(&self, body_id: SpatialBodyId) -> bool {
+        self.proof(body_id).is_some()
+    }
+
+    /// Returns the union landblock-local `(anchor, min, max)` AABB of all posed collision shapes
+    /// for `body_id`, if indexed with finite non-empty geometry.
+    pub fn target_bounds(&self, body_id: SpatialBodyId) -> Option<(Guid, Vector3, Vector3)> {
+        let target = self.target(body_id)?;
+        if target.shapes.is_empty() {
+            return None;
+        }
+        let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for shape in target.shapes.iter() {
+            let smin = shape.bounds.minimum();
+            let smax = shape.bounds.maximum();
+            min.x = min.x.min(smin.x);
+            min.y = min.y.min(smin.y);
+            min.z = min.z.min(smin.z);
+            max.x = max.x.max(smax.x);
+            max.y = max.y.max(smax.y);
+            max.z = max.z.max(smax.z);
+        }
+        if !min.x.is_finite()
+            || !min.y.is_finite()
+            || !min.z.is_finite()
+            || !max.x.is_finite()
+            || !max.y.is_finite()
+            || !max.z.is_finite()
+        {
+            return None;
+        }
+        Some((target.anchor, min, max))
+    }
+
     /// Verifies one retained entity surface against this sealed target population.
     pub fn proves(&self, proof: &EntityCollisionProof) -> bool {
         self.target(proof.body_id())

@@ -1,7 +1,8 @@
 use holtburger_common::{Guid, Vector3, position::MAX_OUTDOOR_LANDBLOCK_AXIS};
+use holtburger_content::{TERRAIN_CELL_METERS, TERRAIN_GRID_CELLS};
 
 /// Side length of one outdoor land cell in meters.
-pub(crate) const OUTDOOR_CELL_METERS: f32 = 24.0;
+pub(crate) const OUTDOOR_CELL_METERS: f32 = TERRAIN_CELL_METERS;
 
 /// Inclusive rectangle of global 24 m outdoor cell coordinates.
 ///
@@ -50,7 +51,7 @@ impl GlobalCellRange {
 
     /// Distinct geographic owners needed to cover the entire cell rectangle, in coordinate order.
     pub(crate) fn owners(self) -> impl Iterator<Item = Guid> {
-        const CELLS_PER_LANDBLOCK: i32 = 8;
+        const CELLS_PER_LANDBLOCK: i32 = TERRAIN_GRID_CELLS as i32;
         let maximum_axis = i32::from(MAX_OUTDOOR_LANDBLOCK_AXIS);
         let first_x = self.minimum.0.div_euclid(CELLS_PER_LANDBLOCK).max(0);
         let first_y = self.minimum.1.div_euclid(CELLS_PER_LANDBLOCK).max(0);

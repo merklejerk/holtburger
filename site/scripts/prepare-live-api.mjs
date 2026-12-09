@@ -143,11 +143,14 @@ function renderType(schema, schemaAnchors, opts) {
 		return nullable ? `${base} \\| \`null\`` : base;
 	}
 	if (schema.type === 'array') {
-		if (Array.isArray(schema.prefixItems)) {
-			/** @type {any[]} */
-			const items = schema.prefixItems;
-			const tuple = items
-				.map((item) => renderType(item, schemaAnchors, opts))
+		const tupleItems = Array.isArray(schema.prefixItems)
+			? schema.prefixItems
+			: Array.isArray(schema.items)
+				? schema.items
+				: null;
+		if (tupleItems) {
+			const tuple = tupleItems
+				.map((/** @type {any} */ item) => renderType(item, schemaAnchors, opts))
 				.join(', ');
 			return `\\[${tuple}\\]`;
 		}
@@ -266,9 +269,10 @@ function renderTaggedUnion(variants, tagField, schemaAnchors, opts) {
 function renderWsFrames(heading, frames, schemaAnchors, opts) {
 	const body = frames
 		.map((v) => {
-			const tag = extractTag(v, 'type');
+			const tagField = extractTag(v, 'kind') ? 'kind' : 'type';
+			const tag = extractTag(v, tagField);
 			const desc = v.description ? ` — ${formatCell(v.description, opts)}` : '';
-			const table = renderPropertiesTable(v, schemaAnchors, opts, 'type');
+			const table = renderPropertiesTable(v, schemaAnchors, opts, tagField);
 			return `#### \`${tag ?? 'frame'}\`${desc}\n\n${table || 'No additional fields.'}`;
 		})
 		.join('\n\n');
@@ -575,6 +579,10 @@ export function renderLiveApiReference(spec, agentGuide, { mode }) {
 				`**Values:** ${values.map((v) => `\`${JSON.stringify(v)}\``).join(', ')}`
 			);
 		} else if (Array.isArray(schema.oneOf) || Array.isArray(schema.anyOf)) {
+			const commonTable = renderPropertiesTable(schema, schemaAnchors, opts);
+			if (commonTable) {
+				lines.push('', commonTable);
+			}
 			const variants = schema.oneOf ?? schema.anyOf;
 			lines.push('');
 			for (const v of variants) {
@@ -697,7 +705,20 @@ function renderTsType(schema, depth = 0) {
 		const variants = schema.oneOf ?? schema.anyOf;
 		const rendered = variants.map((v) => renderTsType(v, depth));
 		const unique = [...new Set(rendered)];
-		return unique.join(' | ');
+		const union = unique.join(' | ');
+		if (
+			schema.properties &&
+			typeof schema.properties === 'object' &&
+			Object.keys(schema.properties).length > 0
+		) {
+			const rest = { ...schema };
+			delete rest.oneOf;
+			delete rest.anyOf;
+			const base = renderTsType(rest, depth);
+			const unionPart = unique.length > 1 ? `(${union})` : union;
+			return `${base} & ${unionPart}`;
+		}
+		return union;
 	}
 	if (Array.isArray(schema.type)) {
 		/** @type {string[]} */
@@ -715,8 +736,13 @@ function renderTsType(schema, depth = 0) {
 	if (schema.type === 'integer' || schema.type === 'number') return 'number';
 	if (schema.type === 'string') return 'string';
 	if (schema.type === 'array') {
-		if (Array.isArray(schema.prefixItems)) {
-			const tuple = schema.prefixItems
+		const tupleItems = Array.isArray(schema.prefixItems)
+			? schema.prefixItems
+			: Array.isArray(schema.items)
+				? schema.items
+				: null;
+		if (tupleItems) {
+			const tuple = tupleItems
 				.map((/** @type {any} */ item) => renderTsType(item, depth))
 				.join(', ');
 			return `[${tuple}]`;

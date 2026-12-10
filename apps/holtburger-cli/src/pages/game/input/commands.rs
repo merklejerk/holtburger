@@ -1558,6 +1558,7 @@ mod tests {
         state.script.directories = crate::scripting::ScriptDirectories {
             personal: temp.path().join("personal"),
             bundled: temp.path().join("bundled"),
+            content: None,
         };
         state.view.focused_pane = FocusedPane::Input;
         state.chat_input.input.set_text("/scripts");

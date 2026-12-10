@@ -59,12 +59,27 @@ export const identityFields = z.object({
 /** CLI content stays one composite receipt, never independent unbound digests. */
 export const contentFields = {
   contentSha256: digestSchema.describe("Pinned generated ZIP identity"),
+  weaknessesSha256: digestSchema.describe(
+    "Pinned creature weaknesses ZIP identity",
+  ),
+  contentFiles: z
+    .strictObject({
+      "bootstrap.hba": digestSchema,
+      "navigation.hnav": digestSchema,
+      "creature-weaknesses.json": digestSchema,
+    })
+    .describe("Exact extracted companion identities"),
+};
+/** Historical schema 2 CLI records prior to creature weaknesses bundling. */
+const legacyCliContentFields = {
+  contentSha256: digestSchema.describe("Pinned generated ZIP identity"),
+  weaknessesSha256: z.never().optional(),
   contentFiles: z
     .strictObject({
       "bootstrap.hba": digestSchema,
       "navigation.hnav": digestSchema,
     })
-    .describe("Exact extracted companion identities"),
+    .describe("Exact extracted legacy companion identities"),
 };
 /** 3D Explorer catalog stays one composite receipt, never independent unbound digests. */
 export const explorerContentFields = {
@@ -125,9 +140,15 @@ const omittedExplorerContent = {
   contentSha256: z.never().optional(),
   contentFiles: z.never().optional(),
 };
-/** Published manifests admit both current bundled-catalog 3D records and historical schema 2 releases. */
+/** Published manifests admit current records and historical schema 2 releases. */
 const publishedNativeRecord = z.union([
   nativeRecord,
+  bundleFields.extend({
+    product: z.literal("cli"),
+    ...legacyCliContentFields,
+    archive: z.string(),
+    sha256: digestSchema,
+  }),
   bundleFields.extend({
     product: z.literal("3d"),
     ...omittedExplorerContent,
@@ -138,6 +159,14 @@ const publishedNativeRecord = z.union([
 /** Published Flatpak manifests mirror the native schema 2 compatibility boundary. */
 const publishedFlatpakRecord = z.union([
   flatpakRecord,
+  bundleFields.extend({
+    product: z.literal("cli"),
+    ...legacyCliContentFields,
+    archive: z.string(),
+    sha256: digestSchema,
+    appId: z.string(),
+    runtime: z.string(),
+  }),
   bundleFields.extend({
     product: z.literal("3d"),
     ...omittedExplorerContent,

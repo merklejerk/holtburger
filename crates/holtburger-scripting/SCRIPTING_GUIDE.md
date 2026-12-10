@@ -15,4 +15,4 @@ copies in this crate. Run `npm run check:examples` from `site/` to type-check th
 
 The shipped scripts live in [apps/holtburger-cli/scripts](../../apps/holtburger-cli/scripts/README.md).
 The [mage source package](../../apps/holtburger-cli/scripts/src/mage/README.md) documents its
-TypeScript build and data generation.
+TypeScript build.

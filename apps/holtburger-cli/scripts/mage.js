@@ -22,17 +22,22 @@
   var EMPTY_DAMAGE_TYPES = [];
 
   // src/skills.ts
+  var MAGE_SKILLS = [
+    ["healing", 21, "Healing"],
+    ["life", 33, "LifeMagic"],
+    ["war", 34, "WarMagic"],
+    ["void", 43, "VoidMagic"]
+  ];
   function isSkillUsable(skill) {
     return skill != null && skill.training !== "Unusable" && skill.training !== "Untrained";
   }
-  function currentSkills(data) {
+  function currentSkills() {
     const sheet = HB.sheet();
     const skills = /* @__PURE__ */ new Map();
     if (sheet == null || !Array.isArray(sheet.skills)) {
       return skills;
     }
-    for (const [debugId, skillId] of Object.entries(data.skills)) {
-      const targetName = skillTypeFromId(skillId);
+    for (const [debugId, skillId, targetName] of MAGE_SKILLS) {
       const entry = sheet.skills.find(
         (candidate) => candidate.stat?.skill_type === targetName
       );
@@ -53,20 +58,6 @@
     const ids = Array.isArray(spellbook?.knownSpells) ? spellbook.knownSpells : [];
     return new Set(ids.map((spellId) => spellId & 2147483647));
   }
-  function skillTypeFromId(skillId) {
-    switch (skillId) {
-      case 21:
-        return "Healing";
-      case 33:
-        return "LifeMagic";
-      case 34:
-        return "WarMagic";
-      case 43:
-        return "VoidMagic";
-      default:
-        throw new Error(`unsupported mage skill id ${skillId}`);
-    }
-  }
 
   // src/domain/spells.ts
   var DAMAGE_TYPES_BY_PREFERENCE = [
@@ -80,6 +71,11 @@
     "slash",
     "void"
   ];
+  var EMPTY_ASSESSMENT = {
+    preferredDamageTypes: EMPTY_DAMAGE_TYPES,
+    immuneDamageTypes: EMPTY_DAMAGE_TYPES,
+    nonProjectileMagicImmune: false
+  };
   function availableSpells(data, spellbook, skills) {
     return Object.values(data.spells).filter((spell) => {
       if (!spellbook.has(spell.spellId)) {
@@ -106,6 +102,7 @@
   }
   function chooseBestSpell(spells, options, distanceBetween) {
     const preferredDamageTypes = options.preferredDamageTypes ?? EMPTY_DAMAGE_TYPES;
+    const avoided = options.avoidDamageTypes != null && options.avoidDamageTypes.length > 0 ? new Set(options.avoidDamageTypes) : null;
     const preferredSpellIds = options.preferredSpellIds ?? [];
     const candidates = spells.filter((spell) => {
       if (options.school != null && spell.school !== options.school) {
@@ -118,6 +115,9 @@
         return false;
       }
       if (options.exactDamageType != null && spell.damageType !== options.exactDamageType) {
+        return false;
+      }
+      if (avoided != null && spell.damageType != null && avoided.has(spell.damageType)) {
         return false;
       }
       if (!canTargetSpell(spell, options.targetGuid ?? null, options.selfGuid)) {
@@ -163,22 +163,60 @@
     });
     return candidates[0] ?? null;
   }
-  function preferredDamageTypesForWeenie(data, weenieId) {
-    if (weenieId == null) {
-      return EMPTY_DAMAGE_TYPES;
+  function assessTargetWeakness(data, weenieId, creatureType = null) {
+    const weaknesses = data.weaknesses;
+    if (weaknesses == null) {
+      return EMPTY_ASSESSMENT;
     }
-    const resistWord = findResistWord(data.weenieResists, weenieId);
-    if (resistWord == null) {
-      return EMPTY_DAMAGE_TYPES;
-    }
-    return [...DAMAGE_TYPES_BY_PREFERENCE].sort((left, right) => {
-      const leftScore = resistScoreForDamageType(resistWord, left);
-      const rightScore = resistScoreForDamageType(resistWord, right);
-      if (leftScore !== rightScore) {
-        return rightScore - leftScore;
+    const wcidEntry = weenieId == null ? void 0 : weaknesses.wcids[String(weenieId)];
+    let profile;
+    const nether = wcidEntry?.nether;
+    let nonProjectileMagicImmune = false;
+    if (wcidEntry != null) {
+      profile = weaknesses.profiles[wcidEntry.magic];
+      nonProjectileMagicImmune = wcidEntry.flags?.includes("nonProjectileMagicImmune") ?? false;
+    } else if (creatureType != null) {
+      const typeEntry = weaknesses.types[String(creatureType)];
+      if (typeEntry != null) {
+        profile = weaknesses.profiles[typeEntry.magic];
       }
-      return DAMAGE_TYPES_BY_PREFERENCE.indexOf(left) - DAMAGE_TYPES_BY_PREFERENCE.indexOf(right);
-    });
+    }
+    if (profile == null) {
+      return EMPTY_ASSESSMENT;
+    }
+    const immuneDamageTypes = (profile.immune ?? []).map(
+      toMageDamageType
+    );
+    if (nether === "immune") {
+      immuneDamageTypes.push("void");
+    }
+    const immuneSet = new Set(immuneDamageTypes);
+    const preferredDamageTypes = ["direct"];
+    const seen = /* @__PURE__ */ new Set(["direct"]);
+    for (const tier of profile.tiers) {
+      for (const elem of tier) {
+        const mapped = toMageDamageType(elem);
+        if (!seen.has(mapped) && !immuneSet.has(mapped)) {
+          seen.add(mapped);
+          preferredDamageTypes.push(mapped);
+        }
+      }
+    }
+    if (nether === "weak" && !seen.has("void")) {
+      preferredDamageTypes.splice(1, 0, "void");
+      seen.add("void");
+    }
+    for (const fallback of DAMAGE_TYPES_BY_PREFERENCE) {
+      if (!seen.has(fallback) && !immuneSet.has(fallback)) {
+        seen.add(fallback);
+        preferredDamageTypes.push(fallback);
+      }
+    }
+    return {
+      preferredDamageTypes,
+      immuneDamageTypes,
+      nonProjectileMagicImmune
+    };
   }
   function knownAttackSpells(spells, school) {
     return spells.filter(
@@ -192,6 +230,9 @@
     }
     return Math.max(...ranged);
   }
+  function toMageDamageType(element) {
+    return element === "electric" ? "lightning" : element;
+  }
   function preferredDamageTypeIndex(preferredDamageTypes, damageType) {
     if (damageType == null) {
       return Number.POSITIVE_INFINITY;
@@ -202,55 +243,6 @@
   function preferredSpellIdIndex(preferredSpellIds, spellId) {
     const index = preferredSpellIds.indexOf(spellId);
     return index === -1 ? Number.POSITIVE_INFINITY : index;
-  }
-  function findResistWord(weenieResists, weenieId) {
-    if (weenieResists.byteLength < 8) {
-      return null;
-    }
-    const view = new DataView(
-      weenieResists.buffer,
-      weenieResists.byteOffset,
-      weenieResists.byteLength
-    );
-    let low = 0;
-    let high = Math.floor(view.byteLength / 8) - 1;
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const word = view.getBigUint64(mid * 8, true);
-      const recordWeenieId = Number(word & 0xffffffn);
-      if (recordWeenieId === weenieId) {
-        return word;
-      }
-      if (recordWeenieId < weenieId) {
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-    return null;
-  }
-  function resistScoreForDamageType(word, damageType) {
-    switch (damageType) {
-      case "pierce":
-        return Number(word >> 24n & 0xfn);
-      case "bludgeon":
-        return Number(word >> 28n & 0xfn);
-      case "slash":
-        return Number(word >> 32n & 0xfn);
-      case "acid":
-        return Number(word >> 36n & 0xfn);
-      case "cold":
-        return Number(word >> 40n & 0xfn);
-      case "fire":
-        return Number(word >> 44n & 0xfn);
-      case "lightning":
-        return Number(word >> 48n & 0xfn);
-      case "void":
-        return Number(word >> 52n & 0xfn);
-      case "direct":
-        return 15;
-    }
-    return 15;
   }
 
   // src/domain/targeting.ts
@@ -1250,13 +1242,13 @@
   function maybeCastAttackSpell(state2, self, data, spells, skills, target) {
     const warAttackSpells = knownAttackSpells(spells, "war");
     const voidAttackSpells = knownAttackSpells(spells, "void");
-    const preferredDamageTypes = preferredDamageTypesForWeenie(
-      data,
-      target.weenieId
-    );
+    const creatureType = resolveFallbackCreatureType(data, target);
+    const weakness = assessTargetWeakness(data, target.weenieId, creatureType);
+    const preferredDamageTypes = weakness.preferredDamageTypes;
+    const avoidDamageTypes = weakness.immuneDamageTypes;
     const vulnerabilityPolicy = vulnerabilityPolicyForTarget(state2, target.guid);
     logMageInfo(
-      `combat decision -> target=${describeAttackTarget(target)} war=${warAttackSpells.length} void=${voidAttackSpells.length} life=${isSkillUsable(skills.get("life")) ? "yes" : "no"} failedVulnAttempts=${vulnerabilityPolicy.failedVulnAttemptCount} preferred=${preferredDamageTypes.join(",")}`
+      `combat decision -> target=${describeAttackTarget(target)} war=${warAttackSpells.length} void=${voidAttackSpells.length} life=${isSkillUsable(skills.get("life")) ? "yes" : "no"} failedVulnAttempts=${vulnerabilityPolicy.failedVulnAttemptCount} preferred=${preferredDamageTypes.join(",")}${avoidDamageTypes.length > 0 ? ` immune=${avoidDamageTypes.join(",")}` : ""}`
     );
     if (warAttackSpells.length > 0 && isSkillUsable(skills.get("war"))) {
       const warSpell = chooseBestSpell(
@@ -1268,7 +1260,8 @@
           targetGuid: target.guid,
           selfGuid: self.guid,
           preferredSpellIds: state2.config.preferredSpellIds,
-          preferredDamageTypes
+          preferredDamageTypes,
+          avoidDamageTypes
         },
         HB.distance
       );
@@ -1276,7 +1269,7 @@
         logMageInfo(
           `war choice -> ${describeSpell(warSpell)} for ${describeAttackTarget(target)}`
         );
-        if (isSkillUsable(skills.get("life")) && warSpell.damageType != null && vulnerabilityPolicy.failedVulnAttemptCount < MAX_VULN_ATTEMPTS_PER_TARGET) {
+        if (!weakness.nonProjectileMagicImmune && isSkillUsable(skills.get("life")) && warSpell.damageType != null && vulnerabilityPolicy.failedVulnAttemptCount < MAX_VULN_ATTEMPTS_PER_TARGET) {
           const vulnSpell = chooseBestSpell(
             spells,
             {
@@ -1321,7 +1314,8 @@
           targetKind: "other",
           targetGuid: target.guid,
           selfGuid: self.guid,
-          preferredSpellIds: state2.config.preferredSpellIds
+          preferredSpellIds: state2.config.preferredSpellIds,
+          avoidDamageTypes
         },
         HB.distance
       );
@@ -1333,6 +1327,17 @@
       }
     }
     return false;
+  }
+  function resolveFallbackCreatureType(data, target) {
+    if (data.weaknesses == null) {
+      return null;
+    }
+    if (target.weenieId != null && data.weaknesses.wcids[String(target.weenieId)] != null) {
+      return null;
+    }
+    const detail = HB.entity(target.guid, true);
+    const raw = detail?.properties?.ints?.CreatureType;
+    return typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : null;
   }
   function describeSpell(spell) {
     return `${spell.school}:${spell.type}:${spell.spellId}${spell.damageType == null ? "" : `:${spell.damageType}`}`;
@@ -1349,7 +1354,7 @@
       return;
     }
     const spellbook = currentSpellbook();
-    const skills = currentSkills(data);
+    const skills = currentSkills();
     const spells = availableSpells(data, spellbook, skills);
     const warAttackSpells = knownAttackSpells(spells, "war");
     const voidAttackSpells = knownAttackSpells(spells, "void");
@@ -1540,52 +1545,152 @@
   }
 
   // src/runtime-data.ts
+  var CREATURE_WEAKNESSES_FILENAME = "creature-weaknesses.json";
+  var CREATURE_WEAKNESSES_SCHEMA_VERSION = 1;
+  var SELF_TARGETED_FLAG = 8;
+  var MAX_SPELL_RANGE_OUTDOORS = 75;
+  var HEAL_CATEGORY_IDS = /* @__PURE__ */ new Set([79]);
+  var REVITALIZE_CATEGORY_IDS = /* @__PURE__ */ new Set([81]);
+  var RESOURCE_TRANSFER_CATEGORY_IDS = /* @__PURE__ */ new Set([87, 88, 89, 90, 91, 92]);
+  var ATTACK_CATEGORY_DAMAGE_TYPES = /* @__PURE__ */ new Map([
+    [117, "acid"],
+    [118, "bludgeon"],
+    [119, "cold"],
+    [120, "lightning"],
+    [121, "fire"],
+    [122, "pierce"],
+    [123, "slash"],
+    [640, "void"]
+  ]);
+  var VULN_CATEGORY_DAMAGE_TYPES = /* @__PURE__ */ new Map([
+    [102, "acid"],
+    [104, "bludgeon"],
+    [106, "cold"],
+    [108, "lightning"],
+    [110, "fire"],
+    [112, "pierce"],
+    [114, "slash"],
+    [286, "acid"],
+    [288, "fire"],
+    [290, "cold"],
+    [292, "lightning"],
+    [402, "bludgeon"],
+    [404, "slash"],
+    [406, "pierce"]
+  ]);
+  var VALID_ELEMENTS = /* @__PURE__ */ new Set([
+    "acid",
+    "bludgeon",
+    "cold",
+    "electric",
+    "fire",
+    "pierce",
+    "slash"
+  ]);
+  var VALID_NETHER = /* @__PURE__ */ new Set(["weak", "resist", "immune"]);
+  var VALID_FLAGS = /* @__PURE__ */ new Set([
+    "ignoreMagicArmor",
+    "ignoreMagicResist",
+    "nonProjectileMagicImmune"
+  ]);
   function loadMageDataWithStatus() {
-    const rawData = HB.loadData();
-    const rawResistData = HB.loadDataBin();
-    const resistBytes = coerceResistBytes(rawResistData);
+    let rawSpells;
+    try {
+      rawSpells = HB.spells();
+    } catch {
+      rawSpells = [];
+    }
+    const spells = buildSpellsFromLiveCatalog(rawSpells);
+    const rawWeaknesses = HB.loadData(CREATURE_WEAKNESSES_FILENAME);
+    const weaknesses = normalizeCreatureWeaknesses(rawWeaknesses);
+    const spellCount = Object.keys(spells).length;
     return {
-      data: normalizeMageData(rawData, resistBytes),
-      hasJson: rawData != null,
-      hasBin: resistBytes != null
+      data: spellCount > 0 ? { spells, weaknesses } : null,
+      spellCount,
+      hasWeaknesses: weaknesses != null
     };
   }
-  function normalizeMageData(rawData, rawResistData) {
-    if (rawData == null || typeof rawData !== "object" || Array.isArray(rawData)) {
+  function buildSpellsFromLiveCatalog(definitions) {
+    const output = {};
+    const usedKeys = /* @__PURE__ */ new Set();
+    const sorted = [...definitions].sort((left, right) => left.id - right.id);
+    for (const definition of sorted) {
+      const classified = classifySpellDefinition(definition);
+      if (classified == null) {
+        continue;
+      }
+      const spellKey = spellKeyFromName(definition.name, definition.id, usedKeys);
+      usedKeys.add(spellKey);
+      output[spellKey] = classified;
+    }
+    return output;
+  }
+  function classifySpellDefinition(spell) {
+    const school = classifySchool(spell.school);
+    if (school == null) {
       return null;
     }
-    if (!isUint8Array(rawResistData)) {
+    const targetKind = classifyTargetKind(spell);
+    const damageType = classifyDamageType(spell.category);
+    const spellType = classifySpellType(
+      spell.category,
+      spell.description,
+      school
+    );
+    if (spellType == null) {
       return null;
     }
-    const data = rawData;
-    if (data.spells == null || data.skills == null || typeof data.spells !== "object" || typeof data.skills !== "object") {
+    if (spellType === "vuln" && targetKind === "self") {
       return null;
     }
-    const spells = {};
-    for (const [school, schoolSpells] of Object.entries(data.spells)) {
-      if (!isMageSpellSchool(school) || !isSpellGroup(schoolSpells)) {
+    const range = targetKind === "self" ? null : finalSpellRange(spell);
+    return {
+      name: spell.name,
+      spellId: spell.id,
+      school,
+      type: spellType,
+      difficulty: spell.power,
+      damageType,
+      range,
+      targetKind
+    };
+  }
+  function normalizeCreatureWeaknesses(raw) {
+    if (!isRecord(raw)) {
+      return null;
+    }
+    if (raw.schemaVersion !== CREATURE_WEAKNESSES_SCHEMA_VERSION || !Array.isArray(raw.profiles) || !isRecord(raw.types) || !isRecord(raw.wcids)) {
+      return null;
+    }
+    const profiles = [];
+    for (const entry of raw.profiles) {
+      const profile = normalizeProfile(entry);
+      if (profile == null) {
         return null;
       }
-      for (const [spellKey, spell] of Object.entries(schoolSpells)) {
-        if (!isMageSpellFileRecord(spell)) {
-          return null;
-        }
-        spells[spellKey] = {
-          name: spell.name,
-          spellId: spell.spellId,
-          school,
-          type: spell.type,
-          difficulty: spell.difficulty,
-          damageType: spell.damageType ?? null,
-          range: spell.range ?? null,
-          targetKind: spell.targetKind
-        };
+      profiles.push(profile);
+    }
+    const types = {};
+    for (const [key, entry] of Object.entries(raw.types)) {
+      const normalized = normalizeTypeFallback(entry, profiles.length);
+      if (normalized == null) {
+        return null;
       }
+      types[key] = normalized;
+    }
+    const wcids = {};
+    for (const [key, entry] of Object.entries(raw.wcids)) {
+      const normalized = normalizeWcidEntry(entry, profiles.length);
+      if (normalized == null) {
+        return null;
+      }
+      wcids[key] = normalized;
     }
     return {
-      spells,
-      skills: data.skills,
-      weenieResists: rawResistData
+      schemaVersion: raw.schemaVersion,
+      profiles,
+      types,
+      wcids
     };
   }
   function filterMageDataSpells(data, bannedSpellIds) {
@@ -1609,36 +1714,170 @@
       spells: filteredSpells
     };
   }
-  function isUint8Array(value) {
-    return value instanceof Uint8Array;
+  function classifySchool(rawSchool) {
+    const normalized = rawSchool.trim().toLowerCase().replace(/\s+/g, "");
+    switch (normalized) {
+      case "war":
+      case "warmagic":
+        return "war";
+      case "life":
+      case "lifemagic":
+        return "life";
+      case "void":
+      case "voidmagic":
+        return "void";
+      default:
+        return null;
+    }
   }
-  function coerceResistBytes(value) {
-    if (value instanceof Uint8Array) {
-      return value;
+  function classifyTargetKind(spell) {
+    if (spell.castingRoute === "self-target" || (spell.bitfield & SELF_TARGETED_FLAG) !== 0 || spell.name.includes(" Self")) {
+      return "self";
     }
-    if (Array.isArray(value) && value.every((entry) => typeof entry === "number")) {
-      return Uint8Array.from(value);
+    return "other";
+  }
+  function classifySpellType(category, description, school) {
+    if (HEAL_CATEGORY_IDS.has(category)) {
+      return "heal";
     }
-    if (value instanceof ArrayBuffer) {
-      return new Uint8Array(value);
+    if (REVITALIZE_CATEGORY_IDS.has(category)) {
+      return "revitalize";
     }
-    if (ArrayBuffer.isView(value)) {
-      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (VULN_CATEGORY_DAMAGE_TYPES.has(category)) {
+      return "vuln";
+    }
+    if (ATTACK_CATEGORY_DAMAGE_TYPES.has(category)) {
+      return "attack";
+    }
+    if (RESOURCE_TRANSFER_CATEGORY_IDS.has(category) && school === "life") {
+      return classifyResourceTransferSpellType(category, description);
     }
     return null;
   }
-  function isMageSpellSchool(value) {
-    return value === "war" || value === "life" || value === "void";
-  }
-  function isSpellGroup(value) {
-    return value != null && typeof value === "object" && !Array.isArray(value);
-  }
-  function isMageSpellFileRecord(value) {
-    if (value == null || typeof value !== "object" || Array.isArray(value)) {
-      return false;
+  function classifyResourceTransferSpellType(category, description) {
+    const source = resourceTransferSourceForCategory(category);
+    if (source == null) {
+      return null;
     }
-    const spell = value;
-    return typeof spell.name === "string" && typeof spell.spellId === "number" && typeof spell.type === "string" && typeof spell.difficulty === "number" && typeof spell.targetKind === "string";
+    const destination = resourceTransferDestinationForDescription(description) ?? source;
+    return `${source}-to-${destination}`;
+  }
+  function resourceTransferSourceForCategory(category) {
+    switch (category) {
+      case 87:
+      case 88:
+        return "health";
+      case 89:
+      case 90:
+        return "stamina";
+      case 91:
+      case 92:
+        return "mana";
+      default:
+        return null;
+    }
+  }
+  function resourceTransferDestinationForDescription(description) {
+    const lower = description.toLowerCase();
+    if (lower.includes("to his/her health")) {
+      return "health";
+    }
+    if (lower.includes("to his/her mana")) {
+      return "mana";
+    }
+    if (lower.includes("to his/her stamina")) {
+      return "stamina";
+    }
+    return null;
+  }
+  function classifyDamageType(category) {
+    return ATTACK_CATEGORY_DAMAGE_TYPES.get(category) ?? VULN_CATEGORY_DAMAGE_TYPES.get(category) ?? null;
+  }
+  function finalSpellRange(spell) {
+    const range = Math.min(
+      spell.baseRangeConstant + spell.power * spell.baseRangeMod,
+      MAX_SPELL_RANGE_OUTDOORS
+    );
+    if (range <= 0) {
+      return null;
+    }
+    return Math.round(range * 100) / 100;
+  }
+  function spellKeyFromName(name, spellId, usedKeys) {
+    const normalizedName = name.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const baseKey = normalizedName || `spell-${spellId}`;
+    return usedKeys.has(baseKey) ? `${baseKey}-${spellId}` : baseKey;
+  }
+  function normalizeProfile(value) {
+    if (!isRecord(value) || !Array.isArray(value.tiers)) {
+      return null;
+    }
+    const tiers = [];
+    for (const tier of value.tiers) {
+      if (!Array.isArray(tier) || !tier.every(isArtifactDamageElement)) {
+        return null;
+      }
+      tiers.push(tier);
+    }
+    let immune;
+    if (value.immune !== void 0) {
+      if (!Array.isArray(value.immune) || !value.immune.every(isArtifactDamageElement)) {
+        return null;
+      }
+      immune = value.immune;
+    }
+    return immune == null ? { tiers } : { tiers, immune };
+  }
+  function normalizeTypeFallback(value, profileCount) {
+    if (!isRecord(value) || typeof value.name !== "string" || !isProfileIndex(value.magic, profileCount)) {
+      return null;
+    }
+    if (value.phys !== void 0 && !isProfileIndex(value.phys, profileCount)) {
+      return null;
+    }
+    return value.phys === void 0 ? { name: value.name, magic: value.magic } : { name: value.name, magic: value.magic, phys: value.phys };
+  }
+  function normalizeWcidEntry(value, profileCount) {
+    if (!isRecord(value) || !isProfileIndex(value.magic, profileCount)) {
+      return null;
+    }
+    if (value.ct !== void 0 && (typeof value.ct !== "number" || !Number.isInteger(value.ct))) {
+      return null;
+    }
+    if (value.phys !== void 0 && !isProfileIndex(value.phys, profileCount)) {
+      return null;
+    }
+    if (value.nether !== void 0 && (typeof value.nether !== "string" || !VALID_NETHER.has(value.nether))) {
+      return null;
+    }
+    if (value.flags !== void 0 && (!Array.isArray(value.flags) || !value.flags.every(
+      (flag) => typeof flag === "string" && VALID_FLAGS.has(flag)
+    ))) {
+      return null;
+    }
+    const entry = { magic: value.magic };
+    if (value.ct !== void 0) {
+      entry.ct = value.ct;
+    }
+    if (value.phys !== void 0) {
+      entry.phys = value.phys;
+    }
+    if (value.nether !== void 0) {
+      entry.nether = value.nether;
+    }
+    if (value.flags !== void 0) {
+      entry.flags = value.flags;
+    }
+    return entry;
+  }
+  function isProfileIndex(value, profileCount) {
+    return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < profileCount;
+  }
+  function isArtifactDamageElement(value) {
+    return typeof value === "string" && VALID_ELEMENTS.has(value);
+  }
+  function isRecord(value) {
+    return value != null && typeof value === "object" && !Array.isArray(value);
   }
 
   // src/state.ts
@@ -1784,13 +2023,14 @@
         logMageInfo("started");
         if (state.data == null) {
           HB.print(
-            `mage script started without usable mage data (json=${loadStatus.hasJson}, bin=${loadStatus.hasBin})`,
+            `mage script started without usable live spell definitions (spells=${loadStatus.spellCount}, weaknesses=${loadStatus.hasWeaknesses})`,
             "warn"
           );
         } else {
+          const weaknessSummary = loadStatus.hasWeaknesses ? `${Object.keys(state.data.weaknesses?.wcids ?? {}).length} creature weaknesses` : "no creature-weaknesses.json (using neutral damage preference)";
           HB.print(
-            `loaded mage data: ${Object.keys(state.data.spells).length} spells, ${Object.keys(state.data.skills).length} skills`,
-            "info"
+            `loaded mage data: ${Object.keys(state.data.spells).length} live spells, ${weaknessSummary}`,
+            loadStatus.hasWeaknesses ? "info" : "warn"
           );
         }
         runMage(state);

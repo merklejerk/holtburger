@@ -5,9 +5,9 @@ import {
 	SELF_STAMINA_THRESHOLD,
 } from "./constants";
 import {
+	assessTargetWeakness,
 	chooseBestSpell,
 	knownAttackSpells,
-	preferredDamageTypesForWeenie,
 } from "./domain/spells";
 import { isMonsterCandidateInCombatRange } from "./domain/targeting";
 import { choosePartyHealTarget, choosePartyRevitalizeTarget } from "./party";
@@ -264,14 +264,14 @@ export function maybeCastAttackSpell(
 ): boolean {
 	const warAttackSpells = knownAttackSpells(spells, "war");
 	const voidAttackSpells = knownAttackSpells(spells, "void");
-	const preferredDamageTypes = preferredDamageTypesForWeenie(
-		data,
-		target.weenieId,
-	);
+	const creatureType = resolveFallbackCreatureType(data, target);
+	const weakness = assessTargetWeakness(data, target.weenieId, creatureType);
+	const preferredDamageTypes = weakness.preferredDamageTypes;
+	const avoidDamageTypes = weakness.immuneDamageTypes;
 	const vulnerabilityPolicy = vulnerabilityPolicyForTarget(state, target.guid);
 
 	logMageInfo(
-		`combat decision -> target=${describeAttackTarget(target)} war=${warAttackSpells.length} void=${voidAttackSpells.length} life=${isSkillUsable(skills.get("life")) ? "yes" : "no"} failedVulnAttempts=${vulnerabilityPolicy.failedVulnAttemptCount} preferred=${preferredDamageTypes.join(",")}`,
+		`combat decision -> target=${describeAttackTarget(target)} war=${warAttackSpells.length} void=${voidAttackSpells.length} life=${isSkillUsable(skills.get("life")) ? "yes" : "no"} failedVulnAttempts=${vulnerabilityPolicy.failedVulnAttemptCount} preferred=${preferredDamageTypes.join(",")}${avoidDamageTypes.length > 0 ? ` immune=${avoidDamageTypes.join(",")}` : ""}`,
 	);
 
 	if (warAttackSpells.length > 0 && isSkillUsable(skills.get("war"))) {
@@ -285,6 +285,7 @@ export function maybeCastAttackSpell(
 				selfGuid: self.guid,
 				preferredSpellIds: state.config.preferredSpellIds,
 				preferredDamageTypes,
+				avoidDamageTypes,
 			},
 			HB.distance,
 		);
@@ -293,6 +294,7 @@ export function maybeCastAttackSpell(
 				`war choice -> ${describeSpell(warSpell)} for ${describeAttackTarget(target)}`,
 			);
 			if (
+				!weakness.nonProjectileMagicImmune &&
 				isSkillUsable(skills.get("life")) &&
 				warSpell.damageType != null &&
 				vulnerabilityPolicy.failedVulnAttemptCount <
@@ -347,6 +349,7 @@ export function maybeCastAttackSpell(
 				targetGuid: target.guid,
 				selfGuid: self.guid,
 				preferredSpellIds: state.config.preferredSpellIds,
+				avoidDamageTypes,
 			},
 			HB.distance,
 		);
@@ -359,6 +362,26 @@ export function maybeCastAttackSpell(
 	}
 
 	return false;
+}
+
+function resolveFallbackCreatureType(
+	data: MageData,
+	target: AttackTarget,
+): number | null {
+	if (data.weaknesses == null) {
+		return null;
+	}
+	if (
+		target.weenieId != null &&
+		data.weaknesses.wcids[String(target.weenieId)] != null
+	) {
+		return null;
+	}
+	const detail = HB.entity(target.guid, true);
+	const raw = detail?.properties?.ints?.CreatureType;
+	return typeof raw === "number" && Number.isInteger(raw) && raw > 0
+		? raw
+		: null;
 }
 
 function describeSpell(spell: MageSpellRecord): string {

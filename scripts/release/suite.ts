@@ -21,6 +21,7 @@ import { distributionKind } from "./version.ts";
 function payload(
   product: "cli" | "3d",
   content: string | undefined,
+  weaknesses: string | undefined,
   archive: string | undefined,
 ) {
   if (content === undefined)
@@ -28,8 +29,16 @@ function payload(
   if (product === "cli") {
     if (archive !== undefined)
       throw new Error("--package is only valid for --product 3d");
-    return { product, content: resolve(content) };
+    if (weaknesses === undefined)
+      throw new Error("--product cli requires --weaknesses");
+    return {
+      product,
+      content: resolve(content),
+      weaknesses: resolve(weaknesses),
+    };
   }
+  if (weaknesses !== undefined)
+    throw new Error("--weaknesses is only valid for --product cli");
   if (archive === undefined) throw new Error("--product 3d requires --package");
   return { product, content: resolve(content), package: resolve(archive) };
 }
@@ -98,6 +107,12 @@ async function main(args: string[]): Promise<void> {
               coerce: nonEmpty,
               describe: "Verified staged content directory",
             })
+            .option("weaknesses", {
+              type: "string",
+              coerce: nonEmpty,
+              describe:
+                "Verified staged creature weaknesses directory (cli only)",
+            })
             .option("notices", {
               ...requiredString,
               describe: "Third-party notice document",
@@ -107,7 +122,12 @@ async function main(args: string[]): Promise<void> {
               describe: "Artifact destination directory",
             }),
         async (args) => {
-          const source = payload(args.product, args.content, args.package);
+          const source = payload(
+            args.product,
+            args.content,
+            args.weaknesses,
+            args.package,
+          );
           await assemble(
             ROOT,
             {

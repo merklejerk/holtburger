@@ -151,6 +151,22 @@ test("manifest admission preserves historical pre-bundling 3D schema 2 releases 
   assert.ok(halfDesktop !== undefined);
   delete halfDesktop.contentFiles;
   assert.throws(() => validateManifest(halfPresent));
+
+  const legacyCli = structuredClone(createManifestFixture()) as Record<
+    string,
+    unknown
+  >;
+  for (const record of [
+    ...(legacyCli.native as Record<string, unknown>[]),
+    ...(legacyCli.flatpaks as Record<string, unknown>[]),
+  ]) {
+    if (record.product === "cli") {
+      delete record.weaknessesSha256;
+      const files = record.contentFiles as Record<string, unknown>;
+      delete files["creature-weaknesses.json"];
+    }
+  }
+  assert.equal(validateManifest(legacyCli).identity.version, "0.2.0");
 });
 
 test("Flatpak family/app identity, installer source digests and asset bytes are bound", () => {
@@ -246,6 +262,7 @@ test("native CLI admission requires exact content/scripts, notices, executable p
   const contents = {
     "bootstrap.hba": Buffer.from("bootstrap"),
     "navigation.hnav": Buffer.from("navigation"),
+    "creature-weaknesses.json": Buffer.from("weaknesses"),
   };
   for (const [name, bytes] of Object.entries(contents))
     writeFileSync(join(bundle, "content", name), bytes);
@@ -259,6 +276,7 @@ test("native CLI admission requires exact content/scripts, notices, executable p
     target: "x86_64-unknown-linux-gnu",
     noticesSha256: sha256(Buffer.from("notices")),
     contentSha256: sha256(Buffer.from("zip")),
+    weaknessesSha256: sha256(Buffer.from("weaknesses zip")),
     contentFiles: Object.fromEntries(
       Object.entries(contents).map(([name, bytes]) => [name, sha256(bytes)]),
     ),

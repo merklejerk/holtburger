@@ -41,8 +41,10 @@ import {
 } from "./contracts.ts";
 import {
   verifyStagedContent,
+  verifyStagedCreatureWeaknessesContent,
   verifyStagedExplorerContent,
   CONTENT_FILES,
+  CREATURE_WEAKNESSES_FILES,
 } from "./content.ts";
 import { cliScripts } from "./cli-scripts.ts";
 import { sourceFacts } from "./source.ts";
@@ -60,7 +62,7 @@ export type AssemblyInput = {
   /** Artifact directory receiving the archive and its inspected receipt. */
   readonly output: string;
 } & (
-  | { readonly product: "cli" }
+  | { readonly product: "cli"; readonly weaknesses: string }
   | { readonly product: "3d"; readonly package: string }
 );
 
@@ -162,10 +164,20 @@ export async function assemble(
     let info: BundleInfo;
     if (input.product === "cli") {
       const content = resolve(input.content),
+        weaknesses = resolve(input.weaknesses),
         expected = z
           .object({ sha256: digestSchema })
-          .parse(readJson(join(root, ".github/cli-content.json"))).sha256;
+          .parse(readJson(join(root, ".github/cli-content.json"))).sha256,
+        expectedWeaknesses = z
+          .object({ sha256: digestSchema })
+          .parse(
+            readJson(join(root, ".github/creature-weaknesses.json")),
+          ).sha256;
       await verifyStagedContent(content, expected);
+      await verifyStagedCreatureWeaknessesContent(
+        weaknesses,
+        expectedWeaknesses,
+      );
       for (const [original, published] of [
         ["tui", "holtburger-cli"],
         ["dat2hba", "dat2hba"],
@@ -184,13 +196,24 @@ export async function assemble(
       mkdirSync(join(bundle, "content"));
       for (const file of CONTENT_FILES)
         cpSync(join(content, file), join(bundle, "content", file));
+      for (const file of CREATURE_WEAKNESSES_FILES)
+        cpSync(join(weaknesses, file), join(bundle, "content", file));
       info = bundleInfo.parse({
         ...common,
         product: "cli",
         contentSha256: expected,
-        contentFiles: Object.fromEntries(
-          CONTENT_FILES.map((file) => [file, digest(join(content, file))]),
-        ),
+        weaknessesSha256: expectedWeaknesses,
+        contentFiles: {
+          ...Object.fromEntries(
+            CONTENT_FILES.map((file) => [file, digest(join(content, file))]),
+          ),
+          ...Object.fromEntries(
+            CREATURE_WEAKNESSES_FILES.map((file) => [
+              file,
+              digest(join(weaknesses, file)),
+            ]),
+          ),
+        },
       });
     } else {
       const content = resolve(input.content),
@@ -326,11 +349,18 @@ export function freezeManifest(
     cliContentDigest = z
       .object({ sha256: digestSchema })
       .parse(readJson(join(root, ".github/cli-content.json"))).sha256,
+    weaknessesDigest = z
+      .object({ sha256: digestSchema })
+      .parse(readJson(join(root, ".github/creature-weaknesses.json"))).sha256,
     explorerContentDigest = z
       .object({ sha256: digestSchema })
       .parse(readJson(join(root, ".github/explorer-content.json"))).sha256;
   for (const item of native) {
-    if (item.product === "cli" && item.contentSha256 !== cliContentDigest)
+    if (
+      item.product === "cli" &&
+      (item.contentSha256 !== cliContentDigest ||
+        item.weaknessesSha256 !== weaknessesDigest)
+    )
       throw new Error(
         "CLI release content differs from the pinned source input",
       );

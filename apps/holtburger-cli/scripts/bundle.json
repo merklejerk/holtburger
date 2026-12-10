@@ -1,6 +1,4 @@
 [
   "fighter.js",
-  "mage.js",
-  "mage.data.json",
-  "mage.data.bin"
+  "mage.js"
 ]

@@ -43,6 +43,8 @@
     "check:changes": "node scripts/checks/build-changes.ts",
     "content:fetch": "node scripts/release/content.ts fetch",
     "content:stage": "node scripts/release/content.ts stage",
+    "content:pin": "node scripts/release/content.ts pin",
+    "content:weaknesses:build": "node scripts/dev.ts tool weenie-resists --release -- --output local/content/creature-weaknesses.json --zip local/content/creature-weaknesses.zip",
     "release:prepare": "node scripts/release/preparation.ts",
     "release": "node scripts/release/suite.ts",
     "release:installers": "node scripts/release/installers.ts",

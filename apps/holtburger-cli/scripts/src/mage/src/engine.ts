@@ -41,7 +41,7 @@ export function runMage(state: MageRuntimeState): void {
 	}
 
 	const spellbook = currentSpellbook();
-	const skills = currentSkills(data);
+	const skills = currentSkills();
 	const spells = availableSpells(data, spellbook, skills);
 	const warAttackSpells = knownAttackSpells(spells, "war");
 	const voidAttackSpells = knownAttackSpells(spells, "void");

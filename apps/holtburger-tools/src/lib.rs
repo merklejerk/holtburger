@@ -1,4 +1,5 @@
 pub mod cli_content;
+pub mod creature_weaknesses;
 pub mod dat2hba;
 pub mod error;
 pub mod spell_export;

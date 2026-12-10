@@ -379,8 +379,7 @@ interface HoltburgerApi {
 	debugLog(message: string): void;
 	loadConfig(): JsonValue | null;
 	writeConfig(value: string | JsonValue): boolean;
-	loadData(): JsonValue | null;
-	loadDataBin(): Uint8Array | null;
+	loadData(filename?: string): JsonValue | null;
 	postJson(request: ScriptPostRequest): Promise<ScriptPostResponse>;
 }
 

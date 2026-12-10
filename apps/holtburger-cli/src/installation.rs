@@ -9,6 +9,8 @@ use holtburger_content::{ContentRepository, NavigationSceneSource, PreparedNavig
 
 /// One frontend selection; bootstrap facts and navigation remain independent inputs.
 pub struct CliContent {
+    /// Selected content installation directory holding companion data files.
+    pub directory: PathBuf,
     /// Reference facts for bootstrap, creation choices, motion, and setup queries.
     pub bootstrap: Arc<ContentRepository>,
     /// Static products passed to core without exposing filenames or archive choices.
@@ -81,6 +83,7 @@ fn open_candidate(directory: &Path) -> Result<Option<CliContent>> {
     Ok(bootstrap
         .zip(navigation)
         .map(|(bootstrap, navigation)| CliContent {
+            directory: directory.to_path_buf(),
             navigation: Arc::new(PreparedNavigationSource::new(
                 Arc::clone(&bootstrap),
                 NavigationSceneSource::new(navigation),

@@ -3,9 +3,9 @@ import test from "node:test";
 
 import { SPELL_SKILL_HEADROOM } from "../constants";
 import {
+	assessTargetWeakness,
 	availableSpells,
 	chooseBestSpell,
-	preferredDamageTypesForWeenie,
 } from "./spells";
 import type { MageData, MageSpellRecord, SkillSnapshot } from "../types";
 
@@ -36,10 +36,7 @@ test("availableSpells filters by spellbook and skill headroom", () => {
 				damageType: "cold",
 			}),
 		},
-		skills: {
-			war: 34,
-		},
-		weenieResists: new Uint8Array(),
+		weaknesses: null,
 	};
 	const spellbook = new Set([100, 200]);
 	const skills = new Map<string, SkillSnapshot>([
@@ -76,6 +73,28 @@ test("chooseBestSpell prefers vulnerability-aligned spells before raw difficulty
 			targetGuid: 222 as Guid,
 			selfGuid: 111 as Guid,
 			preferredDamageTypes: ["cold"],
+		},
+		() => 10,
+	);
+
+	assert.equal(chosen?.spellId, 200);
+});
+
+test("chooseBestSpell skips immune damage types in avoidDamageTypes", () => {
+	const spells = [
+		makeSpell({ spellId: 100, difficulty: 250, damageType: "fire" }),
+		makeSpell({ spellId: 200, difficulty: 150, damageType: "cold" }),
+	];
+
+	const chosen = chooseBestSpell(
+		spells,
+		{
+			school: "war",
+			type: "attack",
+			targetKind: "other",
+			targetGuid: 222 as Guid,
+			selfGuid: 111 as Guid,
+			avoidDamageTypes: ["fire"],
 		},
 		() => 10,
 	);
@@ -167,27 +186,50 @@ test("chooseBestSpell rejects out-of-range spells", () => {
 	assert.equal(chosen, null);
 });
 
-test("preferredDamageTypesForWeenie prefers higher resist values first", () => {
-	const resistWord =
-		123n | (15n << 44n) | (10n << 40n) | (4n << 24n) | (1n << 28n);
-	const weenieResists = new Uint8Array(8);
-	new DataView(weenieResists.buffer).setBigUint64(0, resistWord, true);
-
+test("assessTargetWeakness ranks tiered WCID profiles, maps electric to lightning, and flags immunities", () => {
 	const data: MageData = {
 		spells: {},
-		skills: {},
-		weenieResists,
+		weaknesses: {
+			schemaVersion: 1,
+			profiles: [
+				{
+					tiers: [["electric", "fire"], ["bludgeon"], ["pierce"]],
+					immune: ["cold"],
+				},
+				{
+					tiers: [["bludgeon", "pierce"]],
+				},
+			],
+			types: {
+				"1": { name: "Olthoi", magic: 1 },
+			},
+			wcids: {
+				"123": {
+					ct: 14,
+					magic: 0,
+					nether: "immune",
+					flags: ["nonProjectileMagicImmune"],
+				},
+			},
+		},
 	};
 
-	assert.deepEqual(preferredDamageTypesForWeenie(data, 123), [
+	const known = assessTargetWeakness(data, 123);
+	assert.deepEqual(known.preferredDamageTypes, [
 		"direct",
-		"fire",
-		"cold",
-		"pierce",
-		"bludgeon",
-		"acid",
 		"lightning",
+		"fire",
+		"bludgeon",
+		"pierce",
+		"acid",
 		"slash",
-		"void",
 	]);
+	assert.deepEqual(known.immuneDamageTypes, ["cold", "void"]);
+	assert.equal(known.nonProjectileMagicImmune, true);
+
+	// Unknown/custom WCID falls back to CreatureType profile
+	assert.deepEqual(
+		assessTargetWeakness(data, 999999, 1).preferredDamageTypes.slice(0, 3),
+		["direct", "bludgeon", "pierce"],
+	);
 });

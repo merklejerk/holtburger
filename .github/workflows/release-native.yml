@@ -75,6 +75,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: npm run --silent content:fetch -- .holtburger-local/cli-content
+      - name: Fetch pinned creature weaknesses
+        if: inputs.product != '3d'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: npm run --silent content:fetch -- --product weaknesses .holtburger-local/creature-weaknesses
       - name: Fetch pinned 3D explorer content
         if: inputs.product != 'cli'
         env:
@@ -101,6 +106,7 @@ jobs:
         run: |
           npm run --silent release -- assemble --product cli \
             --target '${{ matrix.triple }}' --content .holtburger-local/cli-content \
+            --weaknesses .holtburger-local/creature-weaknesses \
             --notices .holtburger-local/release-notices/THIRD_PARTY_NOTICES.html \
             --output .holtburger-local/release-artifacts/cli
       - uses: actions/upload-artifact@v7

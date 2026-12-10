@@ -9,6 +9,46 @@ export type MageDamageType =
 	| "slash"
 	| "void";
 
+export type ArtifactDamageElement =
+	"acid" | "bludgeon" | "cold" | "electric" | "fire" | "pierce" | "slash";
+
+export type NetherAffinity = "weak" | "resist" | "immune";
+
+export type CombatFlag =
+	"ignoreMagicArmor" | "ignoreMagicResist" | "nonProjectileMagicImmune";
+
+export type CreatureDamageProfile = {
+	tiers: ArtifactDamageElement[][];
+	immune?: ArtifactDamageElement[];
+};
+
+export type CreatureTypeFallback = {
+	name: string;
+	magic: number;
+	phys?: number;
+};
+
+export type CreatureWcidEntry = {
+	ct?: number;
+	magic: number;
+	phys?: number;
+	nether?: NetherAffinity;
+	flags?: CombatFlag[];
+};
+
+export type CreatureWeaknessesData = {
+	schemaVersion: number;
+	profiles: CreatureDamageProfile[];
+	types: Record<string, CreatureTypeFallback>;
+	wcids: Record<string, CreatureWcidEntry>;
+};
+
+export type TargetWeaknessAssessment = {
+	preferredDamageTypes: MageDamageType[];
+	immuneDamageTypes: MageDamageType[];
+	nonProjectileMagicImmune: boolean;
+};
+
 export type MageSpellSchool = "war" | "life" | "void";
 export type MageSpellType =
 	| "attack"
@@ -39,8 +79,7 @@ export type MageSpellRecord = {
 
 export type MageData = {
 	spells: Record<string, MageSpellRecord>;
-	skills: Record<string, number>;
-	weenieResists: Uint8Array;
+	weaknesses: CreatureWeaknessesData | null;
 };
 
 export type MageConfig = {
@@ -210,6 +249,7 @@ export type ChooseSpellOptions = {
 	selfGuid: Guid;
 	preferredSpellIds?: number[];
 	preferredDamageTypes?: MageDamageType[];
+	avoidDamageTypes?: MageDamageType[];
 	exactDamageType?: MageDamageType | null;
 };
 

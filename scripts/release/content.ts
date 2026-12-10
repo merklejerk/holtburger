@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commandLine, requiredString, runCli, scalarChoice } from "../cli.ts";
 import { z } from "zod";
-import { ROOT, readJson, sha256, digestSchema } from "../io.ts";
+import { ROOT, readJson, sha256, digestSchema, writeJson } from "../io.ts";
 import { github, REPOSITORY, type GitHub } from "../github.ts";
 import { readZip } from "./archives.ts";
 import { PRODUCTS } from "./contracts.ts";
@@ -31,6 +31,27 @@ export type ExplorerContentComponents = Record<
   (typeof EXPLORER_CONTENT_FILES)[number],
   Buffer
 >;
+
+/** The creature weaknesses artifact bundles exactly one JSON lookup table. */
+export const CREATURE_WEAKNESSES_FILES = ["creature-weaknesses.json"] as const;
+/** Current schema version checked during staging; consumers validate detailed entries. */
+export const CREATURE_WEAKNESSES_SCHEMA_VERSION = 1;
+/** Admitted creature weaknesses payload keyed by canonical filename. */
+export type CreatureWeaknessesComponents = Record<
+  (typeof CREATURE_WEAKNESSES_FILES)[number],
+  Buffer
+>;
+/** All pinned content artifact families supported by `content:fetch`, `content:stage`, and `content:pin`. */
+export const CONTENT_FAMILIES = [...PRODUCTS, "weaknesses"] as const;
+export type ContentFamily = (typeof CONTENT_FAMILIES)[number];
+
+/** Descriptor path relative to repository root for each pinned content family. */
+export const CONTENT_DESCRIPTOR_PATHS: Readonly<Record<ContentFamily, string>> =
+  {
+    cli: ".github/cli-content.json",
+    "3d": ".github/explorer-content.json",
+    weaknesses: ".github/creature-weaknesses.json",
+  };
 
 /** Only this repository's pinned GitHub asset endpoints may receive credentials. */
 export const contentDescriptor = z.object({
@@ -80,6 +101,39 @@ export function validateExplorerComponents(
     throw new Error(
       "Explorer weenie catalog reserved header bytes are nonzero",
     );
+}
+
+/** Check creature weaknesses JSON top-level contract without duplicating full runtime validation. */
+export function validateCreatureWeaknessesComponents(
+  parts: CreatureWeaknessesComponents,
+): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(parts["creature-weaknesses.json"].toString("utf8"));
+  } catch (error) {
+    throw new Error(
+      `Creature weaknesses payload is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  const envelope = z
+    .object({
+      schemaVersion: z.number().int(),
+      profiles: z.array(z.unknown()),
+      types: z.record(z.string(), z.unknown()),
+      wcids: z.record(z.string(), z.unknown()),
+    })
+    .safeParse(parsed);
+  if (!envelope.success)
+    throw new Error("Creature weaknesses payload is missing required sections");
+  if (envelope.data.schemaVersion !== CREATURE_WEAKNESSES_SCHEMA_VERSION)
+    throw new Error(
+      `Unsupported creature weaknesses schema version: ${envelope.data.schemaVersion}`,
+    );
+  if (envelope.data.profiles.length === 0)
+    throw new Error("Creature weaknesses payload has no damage profiles");
+  if (Object.keys(envelope.data.wcids).length === 0)
+    throw new Error("Creature weaknesses payload has no WCID entries");
 }
 
 /** Verify pinned ZIP bytes and admit exact regular-file members before format checks. */
@@ -195,6 +249,21 @@ export async function explorerArchiveComponents(
   return components;
 }
 
+/** Verify pinned creature weaknesses bytes before admitting the exact JSON member. */
+export async function creatureWeaknessesArchiveComponents(
+  data: Buffer,
+  expected: string,
+): Promise<CreatureWeaknessesComponents> {
+  const components = await extractExactArchive(
+    "Creature weaknesses",
+    CREATURE_WEAKNESSES_FILES,
+    data,
+    expected,
+  );
+  validateCreatureWeaknessesComponents(components);
+  return components;
+}
+
 /** Stage the CLI pair and original receipt without overwriting files or broken symlinks. */
 export async function unpackContent(
   data: Buffer,
@@ -215,6 +284,20 @@ export async function unpackExplorerContent(
   stageFiles(
     "Explorer",
     { ...components, "explorer-content.zip": data },
+    output,
+  );
+}
+
+/** Stage the creature weaknesses JSON and original receipt without overwriting files or broken symlinks. */
+export async function unpackCreatureWeaknessesContent(
+  data: Buffer,
+  expected: string,
+  output: string,
+): Promise<void> {
+  const components = await creatureWeaknessesArchiveComponents(data, expected);
+  stageFiles(
+    "Creature weaknesses",
+    { ...components, "creature-weaknesses.zip": data },
     output,
   );
 }
@@ -249,6 +332,21 @@ export async function verifyStagedExplorerContent(
   );
 }
 
+/** Bind extracted creature weaknesses JSON bytes to the original pinned ZIP retained during staging. */
+export async function verifyStagedCreatureWeaknessesContent(
+  directory: string,
+  expected: string,
+): Promise<void> {
+  await verifyStagedArchive(
+    "Creature weaknesses",
+    "creature-weaknesses.zip",
+    CREATURE_WEAKNESSES_FILES,
+    creatureWeaknessesArchiveComponents,
+    directory,
+    expected,
+  );
+}
+
 /** Fetch only after admitting the complete CLI descriptor, keeping auth in GitHub CLI. */
 export async function fetchContent(
   descriptor: unknown,
@@ -273,6 +371,85 @@ export async function fetchExplorerContent(
   );
 }
 
+/** Fetch only after admitting the complete creature weaknesses descriptor, keeping auth in GitHub CLI. */
+export async function fetchCreatureWeaknessesContent(
+  descriptor: unknown,
+  output: string,
+  api: GitHub,
+): Promise<void> {
+  await fetchPinnedContent(
+    "Creature weaknesses",
+    unpackCreatureWeaknessesContent,
+    descriptor,
+    output,
+    api,
+  );
+}
+
+/** One dispatch table binds each pinned content family to its descriptor, validator, and stager. */
+const CONTENT_FAMILY_HANDLERS: Readonly<
+  Record<
+    ContentFamily,
+    {
+      readonly label: string;
+      readonly descriptorPath: string;
+      readonly verifyArchive: (
+        data: Buffer,
+        expected: string,
+      ) => Promise<unknown>;
+      readonly unpack: (
+        data: Buffer,
+        expected: string,
+        output: string,
+      ) => Promise<void>;
+      readonly fetch: (
+        descriptor: unknown,
+        output: string,
+        api: GitHub,
+      ) => Promise<void>;
+    }
+  >
+> = {
+  cli: {
+    label: "CLI",
+    descriptorPath: CONTENT_DESCRIPTOR_PATHS.cli,
+    verifyArchive: archiveComponents,
+    unpack: unpackContent,
+    fetch: fetchContent,
+  },
+  "3d": {
+    label: "Explorer",
+    descriptorPath: CONTENT_DESCRIPTOR_PATHS["3d"],
+    verifyArchive: explorerArchiveComponents,
+    unpack: unpackExplorerContent,
+    fetch: fetchExplorerContent,
+  },
+  weaknesses: {
+    label: "Creature weaknesses",
+    descriptorPath: CONTENT_DESCRIPTOR_PATHS.weaknesses,
+    verifyArchive: creatureWeaknessesArchiveComponents,
+    unpack: unpackCreatureWeaknessesContent,
+    fetch: fetchCreatureWeaknessesContent,
+  },
+};
+
+/** Verify a local ZIP archive against its content family contract and update its pinned descriptor. */
+export async function updateContentPin(
+  root: string,
+  family: ContentFamily,
+  archivePath: string,
+  url: string,
+): Promise<{ path: string; url: string; sha256: string }> {
+  const handler = CONTENT_FAMILY_HANDLERS[family];
+  const bytes = readFileSync(archivePath);
+  const digestHex = sha256(bytes);
+  await handler.verifyArchive(bytes, digestHex);
+  const descriptor = contentDescriptor.parse({ url, sha256: digestHex });
+  const descriptorPath = join(root, handler.descriptorPath);
+  writeJson(descriptorPath, descriptor);
+  return { path: descriptorPath, ...descriptor };
+}
+
 if (import.meta.main) {
   await runCli(
     commandLine("node scripts/release/content.ts")
@@ -287,24 +464,17 @@ if (import.meta.main) {
               describe: "New content destination directory",
             })
             .option("product", {
-              ...scalarChoice(PRODUCTS),
+              ...scalarChoice(CONTENT_FAMILIES),
               default: "cli" as const,
-              describe: "Product content descriptor to fetch",
+              describe: "Content descriptor family to fetch",
             }),
         async (args) => {
-          if (args.product === "cli") {
-            await fetchContent(
-              readJson(join(ROOT, ".github/cli-content.json")),
-              args.output,
-              github,
-            );
-          } else {
-            await fetchExplorerContent(
-              readJson(join(ROOT, ".github/explorer-content.json")),
-              args.output,
-              github,
-            );
-          }
+          const handler = CONTENT_FAMILY_HANDLERS[args.product];
+          await handler.fetch(
+            readJson(join(ROOT, handler.descriptorPath)),
+            args.output,
+            github,
+          );
         },
       )
       .command(
@@ -318,9 +488,9 @@ if (import.meta.main) {
               describe: "Input ZIP archive",
             })
             .option("product", {
-              ...scalarChoice(PRODUCTS),
+              ...scalarChoice(CONTENT_FAMILIES),
               default: "cli" as const,
-              describe: "Product content contract to verify",
+              describe: "Content family contract to verify",
             })
             .option("sha256", {
               ...requiredString,
@@ -332,21 +502,46 @@ if (import.meta.main) {
               describe: "New content destination directory",
             }),
         async (args) => {
-          if (args.product === "cli") {
-            await unpackContent(
-              readFileSync(args.archive),
-              args.sha256,
-              args.output,
-            );
-            console.log(`Verified CLI content: ${args.sha256}`);
-          } else {
-            await unpackExplorerContent(
-              readFileSync(args.archive),
-              args.sha256,
-              args.output,
-            );
-            console.log(`Verified Explorer content: ${args.sha256}`);
-          }
+          const handler = CONTENT_FAMILY_HANDLERS[args.product];
+          await handler.unpack(
+            readFileSync(args.archive),
+            args.sha256,
+            args.output,
+          );
+          console.log(`Verified ${handler.label} content: ${args.sha256}`);
+        },
+      )
+      .command(
+        "pin <archive>",
+        "Validate a generated content ZIP and update its pinned GitHub asset descriptor",
+        (builder) =>
+          builder
+            .usage(
+              "npm run content:pin -- --product <family> --url <asset-url> <archive>",
+            )
+            .positional("archive", {
+              ...requiredString,
+              describe: "Generated ZIP archive to verify and hash",
+            })
+            .option("product", {
+              ...scalarChoice(CONTENT_FAMILIES),
+              demandOption: true,
+              describe: "Content family descriptor to update",
+            })
+            .option("url", {
+              ...requiredString,
+              describe: "Approved GitHub release asset API URL",
+            }),
+        async (args) => {
+          const updated = await updateContentPin(
+            ROOT,
+            args.product,
+            args.archive,
+            args.url,
+          );
+          console.log(
+            `Pinned ${args.product} content (${updated.sha256}) in ${CONTENT_DESCRIPTOR_PATHS[args.product]}`,
+          );
         },
       )
       .demandCommand(1),

@@ -2,11 +2,11 @@
 
 The bundled fighter and mage are fully functional combat bots, provided as
 examples to study and adapt when writing your own scripts. This directory contains
-their JavaScript entry points and data sidecars.
+their JavaScript entry points.
 
 [bundle.json](bundle.json) owns the exact filenames shipped by CLI
 releases under the installed `scripts/` directory. Update that manifest when adding
-or retiring a shipped script or sidecar; repository release tooling consumes it.
+or retiring a shipped script; repository release tooling consumes it.
 Mage's TypeScript source and build tools live in [src/mage](src/mage/README.md).
 
 For source development, the TUI development wrapper selects this directory.

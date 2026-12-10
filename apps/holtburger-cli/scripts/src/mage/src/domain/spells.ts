@@ -1,11 +1,14 @@
 import { EMPTY_DAMAGE_TYPES, SPELL_SKILL_HEADROOM } from "../constants";
 import { isSkillUsable } from "../skills";
 import type {
+	ArtifactDamageElement,
 	ChooseSpellOptions,
-	MageData,
+	CreatureDamageProfile,
 	MageDamageType,
+	MageData,
 	MageSpellRecord,
 	SkillSnapshot,
+	TargetWeaknessAssessment,
 } from "../types";
 
 const DAMAGE_TYPES_BY_PREFERENCE: MageDamageType[] = [
@@ -19,6 +22,12 @@ const DAMAGE_TYPES_BY_PREFERENCE: MageDamageType[] = [
 	"slash",
 	"void",
 ];
+
+const EMPTY_ASSESSMENT: TargetWeaknessAssessment = {
+	preferredDamageTypes: EMPTY_DAMAGE_TYPES,
+	immuneDamageTypes: EMPTY_DAMAGE_TYPES,
+	nonProjectileMagicImmune: false,
+};
 
 export function availableSpells(
 	data: MageData,
@@ -71,6 +80,10 @@ export function chooseBestSpell(
 ): MageSpellRecord | null {
 	const preferredDamageTypes =
 		options.preferredDamageTypes ?? EMPTY_DAMAGE_TYPES;
+	const avoided =
+		options.avoidDamageTypes != null && options.avoidDamageTypes.length > 0
+			? new Set(options.avoidDamageTypes)
+			: null;
 	const preferredSpellIds = options.preferredSpellIds ?? [];
 	const candidates = spells.filter((spell) => {
 		if (options.school != null && spell.school !== options.school) {
@@ -85,6 +98,13 @@ export function chooseBestSpell(
 		if (
 			options.exactDamageType != null &&
 			spell.damageType !== options.exactDamageType
+		) {
+			return false;
+		}
+		if (
+			avoided != null &&
+			spell.damageType != null &&
+			avoided.has(spell.damageType)
 		) {
 			return false;
 		}
@@ -137,30 +157,75 @@ export function chooseBestSpell(
 	return candidates[0] ?? null;
 }
 
-export function preferredDamageTypesForWeenie(
+export function assessTargetWeakness(
 	data: MageData,
 	weenieId: number | null,
-): MageDamageType[] {
-	if (weenieId == null) {
-		return EMPTY_DAMAGE_TYPES;
+	creatureType: number | null = null,
+): TargetWeaknessAssessment {
+	const weaknesses = data.weaknesses;
+	if (weaknesses == null) {
+		return EMPTY_ASSESSMENT;
 	}
 
-	const resistWord = findResistWord(data.weenieResists, weenieId);
-	if (resistWord == null) {
-		return EMPTY_DAMAGE_TYPES;
-	}
+	const wcidEntry =
+		weenieId == null ? undefined : weaknesses.wcids[String(weenieId)];
+	let profile: CreatureDamageProfile | undefined;
+	const nether = wcidEntry?.nether;
+	let nonProjectileMagicImmune = false;
 
-	return [...DAMAGE_TYPES_BY_PREFERENCE].sort((left, right) => {
-		const leftScore = resistScoreForDamageType(resistWord, left);
-		const rightScore = resistScoreForDamageType(resistWord, right);
-		if (leftScore !== rightScore) {
-			return rightScore - leftScore;
+	if (wcidEntry != null) {
+		profile = weaknesses.profiles[wcidEntry.magic];
+		nonProjectileMagicImmune =
+			wcidEntry.flags?.includes("nonProjectileMagicImmune") ?? false;
+	} else if (creatureType != null) {
+		const typeEntry = weaknesses.types[String(creatureType)];
+		if (typeEntry != null) {
+			profile = weaknesses.profiles[typeEntry.magic];
 		}
-		return (
-			DAMAGE_TYPES_BY_PREFERENCE.indexOf(left) -
-			DAMAGE_TYPES_BY_PREFERENCE.indexOf(right)
-		);
-	});
+	}
+
+	if (profile == null) {
+		return EMPTY_ASSESSMENT;
+	}
+
+	const immuneDamageTypes: MageDamageType[] = (profile.immune ?? []).map(
+		toMageDamageType,
+	);
+	if (nether === "immune") {
+		immuneDamageTypes.push("void");
+	}
+	const immuneSet = new Set<MageDamageType>(immuneDamageTypes);
+
+	const preferredDamageTypes: MageDamageType[] = ["direct"];
+	const seen = new Set<MageDamageType>(["direct"]);
+
+	for (const tier of profile.tiers) {
+		for (const elem of tier) {
+			const mapped = toMageDamageType(elem);
+			if (!seen.has(mapped) && !immuneSet.has(mapped)) {
+				seen.add(mapped);
+				preferredDamageTypes.push(mapped);
+			}
+		}
+	}
+
+	if (nether === "weak" && !seen.has("void")) {
+		preferredDamageTypes.splice(1, 0, "void");
+		seen.add("void");
+	}
+
+	for (const fallback of DAMAGE_TYPES_BY_PREFERENCE) {
+		if (!seen.has(fallback) && !immuneSet.has(fallback)) {
+			seen.add(fallback);
+			preferredDamageTypes.push(fallback);
+		}
+	}
+
+	return {
+		preferredDamageTypes,
+		immuneDamageTypes,
+		nonProjectileMagicImmune,
+	};
 }
 
 export function knownAttackSpells(
@@ -183,6 +248,10 @@ export function maxSpellRange(spells: MageSpellRecord[]): number | null {
 	return Math.max(...ranged);
 }
 
+function toMageDamageType(element: ArtifactDamageElement): MageDamageType {
+	return element === "electric" ? "lightning" : element;
+}
+
 function preferredDamageTypeIndex(
 	preferredDamageTypes: MageDamageType[],
 	damageType: MageDamageType | null,
@@ -201,67 +270,4 @@ function preferredSpellIdIndex(
 ): number {
 	const index = preferredSpellIds.indexOf(spellId);
 	return index === -1 ? Number.POSITIVE_INFINITY : index;
-}
-
-function findResistWord(
-	weenieResists: Uint8Array,
-	weenieId: number,
-): bigint | null {
-	if (weenieResists.byteLength < 8) {
-		return null;
-	}
-
-	const view = new DataView(
-		weenieResists.buffer,
-		weenieResists.byteOffset,
-		weenieResists.byteLength,
-	);
-	let low = 0;
-	let high = Math.floor(view.byteLength / 8) - 1;
-
-	while (low <= high) {
-		const mid = Math.floor((low + high) / 2);
-		const word = view.getBigUint64(mid * 8, true);
-		const recordWeenieId = Number(word & 0xffffffn);
-
-		if (recordWeenieId === weenieId) {
-			return word;
-		}
-
-		if (recordWeenieId < weenieId) {
-			low = mid + 1;
-		} else {
-			high = mid - 1;
-		}
-	}
-
-	return null;
-}
-
-function resistScoreForDamageType(
-	word: bigint,
-	damageType: MageDamageType,
-): number {
-	switch (damageType) {
-		case "pierce":
-			return Number((word >> 24n) & 0xfn);
-		case "bludgeon":
-			return Number((word >> 28n) & 0xfn);
-		case "slash":
-			return Number((word >> 32n) & 0xfn);
-		case "acid":
-			return Number((word >> 36n) & 0xfn);
-		case "cold":
-			return Number((word >> 40n) & 0xfn);
-		case "fire":
-			return Number((word >> 44n) & 0xfn);
-		case "lightning":
-			return Number((word >> 48n) & 0xfn);
-		case "void":
-			return Number((word >> 52n) & 0xfn);
-		case "direct":
-			return 15;
-	}
-
-	return 15;
 }

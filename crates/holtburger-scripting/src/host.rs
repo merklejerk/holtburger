@@ -221,18 +221,13 @@ fn op_write_config(state: &mut OpState, #[string] contents: String) -> bool {
 
 #[op2]
 #[string]
-fn op_load_data(state: &mut OpState) -> Option<String> {
+fn op_load_data(state: &mut OpState, #[string] filename: Option<String>) -> Option<String> {
     let ctx = state.borrow::<ScriptOpContext>();
-    ctx.storage
-        .load_data()
-        .and_then(|v| serde_json::to_string(&v).ok())
-}
-
-#[op2]
-#[serde]
-fn op_load_data_bin(state: &mut OpState) -> Option<Vec<u8>> {
-    let ctx = state.borrow::<ScriptOpContext>();
-    ctx.storage.load_data_bin()
+    let loaded = match filename {
+        Some(name) => ctx.storage.load_named_data(&name),
+        None => ctx.storage.load_data(),
+    };
+    loaded.and_then(|v| serde_json::to_string(&v).ok())
 }
 
 #[op2(fast)]
@@ -300,7 +295,6 @@ deno_core::extension!(
         op_load_config,
         op_write_config,
         op_load_data,
-        op_load_data_bin,
         op_debug_log,
         op_start_post_json,
     ],
@@ -527,13 +521,9 @@ const BOOTSTRAP_JS: &str = r#"
     },
     writeConfig: (value) =>
       ops.op_write_config(typeof value === "string" ? value : JSON.stringify(value, null, 2)),
-    loadData: () => {
-      const raw = ops.op_load_data();
+    loadData: (filename) => {
+      const raw = ops.op_load_data(filename == null ? null : String(filename));
       return raw == null ? null : JSON.parse(raw);
-    },
-    loadDataBin: () => {
-      const bytes = ops.op_load_data_bin();
-      return bytes == null ? null : new Uint8Array(bytes);
     },
     postJson: (request) =>
       new Promise((resolve, reject) => {
@@ -970,10 +960,15 @@ mod tests {
         );
 
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("creature-weaknesses.json"),
+            r#"{"schemaVersion":1}"#,
+        )
+        .unwrap();
         let storage = ScriptStorage {
             config_path: Some(dir.path().join("bot.json")),
             data_json_paths: vec![],
-            data_bin_paths: vec![],
+            content_data_dirs: vec![dir.path().to_path_buf()],
         };
 
         let host = ScriptHost::spawn(
@@ -983,11 +978,13 @@ mod tests {
                 HB.onEvent((ev) => {
                   if (ev.kind === "started") {
                     const me = HB.self();
-                    HB.writeConfig({ seen: me.name, args: ev.args });
-                    HB.print("hello " + me.name);
+                    const cw = HB.loadData("creature-weaknesses.json");
+                    const blocked = HB.loadData("../bot.json");
+                    HB.writeConfig({ seen: me.name, args: ev.args, v: cw?.schemaVersion, blocked });
+                    HB.print("hello " + me.name + " v" + cw?.schemaVersion);
                   } else if (ev.kind === "tick") {
                     const cfg = HB.loadConfig();
-                    HB.print("tick " + cfg.seen);
+                    HB.print("tick " + cfg.seen + " " + cfg.blocked);
                   }
                 });
                 "#,
@@ -1006,7 +1003,7 @@ mod tests {
         host.stop();
 
         let prints = ui.prints.lock().unwrap().clone();
-        assert_eq!(prints, vec!["hello ScriptBot", "tick ScriptBot"]);
+        assert_eq!(prints, vec!["hello ScriptBot v1", "tick ScriptBot null"]);
 
         let _ = shutdown_tx.send(());
         let _ = rt_task.await;

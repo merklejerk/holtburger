@@ -5,13 +5,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-/// Personal files and shipped scripts have independent roots and write policies.
+/// Personal files, shipped scripts, and optional content dir have independent roots and write policies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptDirectories {
     /// Writable scripts, data overrides, and `.config/` preferences.
     pub personal: PathBuf,
     /// Shipped script and sidecar read root; config writes always use the personal root.
     pub bundled: PathBuf,
+    /// Optional resolved CLI content directory for shared read-only JSON artifacts.
+    pub content: Option<PathBuf>,
 }
 
 impl Default for ScriptDirectories {
@@ -19,6 +21,7 @@ impl Default for ScriptDirectories {
         Self {
             personal: PathBuf::from("scripts"),
             bundled: crate::installation::bundled_resource_path("scripts"),
+            content: None,
         }
     }
 }
@@ -76,7 +79,11 @@ impl ScriptDirectories {
                 // Bare development binaries may have no installed bundle; discovery handles absence.
                 None => invocation.join(defaults.bundled),
             };
-        Ok(Self { personal, bundled })
+        Ok(Self {
+            personal,
+            bundled,
+            content: defaults.content,
+        })
     }
 }
 
@@ -109,6 +116,7 @@ mod tests {
         let defaults = ScriptDirectories {
             personal: "default-personal".into(),
             bundled: "default-bundle".into(),
+            content: None,
         };
         let selected = ScriptDirectories::from_inputs(
             Some("personal 雪".into()),
@@ -131,6 +139,7 @@ mod tests {
         let defaults = ScriptDirectories {
             personal: "scripts".into(),
             bundled: temp.path().join("installed/scripts"),
+            content: None,
         };
         let selected = ScriptDirectories::from_inputs(
             None,

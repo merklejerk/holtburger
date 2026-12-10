@@ -77,14 +77,14 @@ The bundled combat scripts additionally restrict automated attacks to monsters.
 
 For a script named `hello`:
 
-| File                        | Purpose                                                        |
-| --------------------------- | -------------------------------------------------------------- |
-| `hello.js`                  | Runnable script                                                |
-| `hello.data.json`           | Optional data for `HB.loadData()`                              |
-| `hello.data.bin`            | Optional binary data for `HB.loadDataBin()`                    |
-| `.config/hello.config.json` | Local preferences for `HB.loadConfig()` and `HB.writeConfig()` |
+| File                        | Purpose                                                                               |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `hello.js`                  | Runnable script                                                                       |
+| `hello.data.json`           | Optional script-local JSON data for `HB.loadData()`                                   |
+| `<name>.json`               | Optional shared JSON artifact for `HB.loadData("<name>.json")` (e.g. from `content/`) |
+| `.config/hello.config.json` | Local preferences for `HB.loadConfig()` and `HB.writeConfig()`                        |
 
-Local script and data files take precedence over bundled files with the same basename. Config always belongs to the writable local directory. Check the boolean returned by `HB.writeConfig()` before treating a preference as saved.
+Local script and data files take precedence over bundled script files and the resolved client content directory. Config always belongs to the writable local directory. Check the boolean returned by `HB.writeConfig()` before treating a preference as saved.
 
 TypeScript projects must compile and bundle into one plain JavaScript file without runtime module imports.
 
@@ -109,8 +109,8 @@ Requests are JSON-only, with no custom headers. The host sends Holtburger-identi
 The fighter and mage are fully functional combat bots, bundled as examples to study and adapt for your own character and goals:
 
 - [Fighter source](https://github.com/merklejerk/holtburger/blob/main/apps/holtburger-cli/scripts/fighter.js) demonstrates survival priorities, healing, party support and target selection. Try `/run fighter --aggro-dist 15 --max-party-dist 20` to explore its distance controls.
-- [Mage source](https://github.com/merklejerk/holtburger/tree/main/apps/holtburger-cli/scripts/src/mage) demonstrates a larger TypeScript project bundled into one script, including spell selection, restoration and party following. Run it with `/run mage`; keep `mage.js`, `mage.data.json` and `mage.data.bin` together.
+- [Mage source](https://github.com/merklejerk/holtburger/tree/main/apps/holtburger-cli/scripts/src/mage) demonstrates a larger TypeScript project bundled into one script, including live spell classification from `HB.spells()`, elemental weakness lookups from `creature-weaknesses.json` via `HB.loadData("creature-weaknesses.json")`, restoration and party following. Run it with `/run mage`.
 
-Mage preferences live in `SCRIPT_DIR/.config/mage.config.json`. Its `preferredSpells` and `bannedSpells` arrays accept spell IDs or spell key names from the script's data; empty arrays use ordinary selection.
+Mage preferences live in `SCRIPT_DIR/.config/mage.config.json`. Its `preferredSpells` and `bannedSpells` arrays accept spell IDs or normalized spell key names (such as `flame-bolt-i`); empty arrays use ordinary selection.
 
 Copy examples into your writable script directory to change them. Test changes under supervision, watch the feedback and use `/unrun` to stop. Trade services, buffing and specialized routes need scripts tailored to those tasks.

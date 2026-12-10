@@ -181,6 +181,21 @@ npm run --silent content:stage -- --product 3d /path/to/explorer-content.zip \
   --sha256 APPROVED_SHA256 --output .holtburger-local/explorer-content
 ```
 
+`.github/creature-weaknesses.json` pins the approved ACE-World-derived creature weaknesses lookup ZIP (`creature-weaknesses.json`, AGPL-3.0 world data) in the same public, non-latest content prerelease. CLI release builds bundle `creature-weaknesses.json` alongside `bootstrap.hba` and `navigation.hnav` inside `content/` (and external Live API automations can download the standalone ZIP directly).
+
+```sh
+# Regenerate locally into local/content/ (requires ACE_WORLD_SQL_URL or --input <sql|zip>):
+npm run content:weaknesses:build
+# After uploading local/content/creature-weaknesses.zip to the content prerelease, update the pin:
+npm run content:pin -- --product weaknesses \
+  --url https://api.github.com/repos/merklejerk/holtburger/releases/assets/ASSET_ID \
+  local/content/creature-weaknesses.zip
+# Fetch or stage during release assembly:
+npm run --silent content:fetch -- --product weaknesses .holtburger-local/creature-weaknesses
+npm run --silent content:stage -- --product weaknesses /path/to/creature-weaknesses.zip \
+  --sha256 APPROVED_SHA256 --output .holtburger-local/creature-weaknesses
+```
+
 Use a new staging directory. The ZIP digest, exact entry names, and archive headers
 are checked before staging. The assembler compares staged components
 with the retained input ZIP. Runtime uses the content crate's codec validation;
@@ -205,6 +220,7 @@ their native input. Each assembler can run with the other product's inputs absen
 ```sh
 npm run --silent release -- assemble --product cli \
   --target x86_64-unknown-linux-gnu --content .holtburger-local/cli-content \
+  --weaknesses .holtburger-local/creature-weaknesses \
   --notices .github/licenses/THIRD_PARTY_NOTICES.html --output .holtburger-local/release-artifacts
 npm run --silent release -- assemble --product 3d \
   --target x86_64-unknown-linux-gnu --package apps/holtburger-3d/out/holtburger-3d-linux-x64 \

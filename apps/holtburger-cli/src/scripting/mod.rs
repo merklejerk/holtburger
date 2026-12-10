@@ -86,7 +86,7 @@ pub fn load_script_source_from_path(path: &Path) -> Result<ScriptSource> {
     Ok(ScriptSource::new(name, source))
 }
 
-/// Computes per-script config/sidecar paths (`loadConfig`, `writeConfig`, `loadData`, `loadDataBin`).
+/// Computes per-script config/sidecar paths (`loadConfig`, `writeConfig`, `loadData`).
 pub(crate) fn script_storage_for_name(
     directories: &ScriptDirectories,
     script_name: &str,
@@ -105,15 +105,15 @@ pub(crate) fn script_storage_for_name(
         directories.personal.join(format!("{stem}.data.json")),
         directories.bundled.join(format!("{stem}.data.json")),
     ];
-    let data_bin_paths = vec![
-        directories.personal.join(format!("{stem}.data.bin")),
-        directories.bundled.join(format!("{stem}.data.bin")),
-    ];
+    let mut content_data_dirs = vec![directories.personal.clone(), directories.bundled.clone()];
+    if let Some(content) = &directories.content {
+        content_data_dirs.push(content.clone());
+    }
 
     ScriptStorage {
         config_path,
         data_json_paths,
-        data_bin_paths,
+        content_data_dirs,
     }
 }
 

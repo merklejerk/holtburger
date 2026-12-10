@@ -29,6 +29,7 @@ use holtburger_world::RuntimeBodyResetCause;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::fs::File;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -45,6 +46,7 @@ struct BootstrappedClient {
     initial_events: Vec<ClientViewEvent>,
     character_gen_catalog: Arc<CharacterGenCatalog>,
     catalogs: StaticReferenceCatalogs,
+    content_directory: PathBuf,
 }
 
 /// The authority's retained terminal value survives the spawned runtime's destruction.
@@ -767,6 +769,7 @@ async fn finalize_bootstrap_outcome(
     client_task_handle: tokio::task::JoinHandle<ClientTaskResult>,
     character_gen_catalog: Arc<CharacterGenCatalog>,
     catalogs: StaticReferenceCatalogs,
+    content_directory: PathBuf,
 ) -> BootstrapOutcome {
     match outcome {
         BootstrapEventOutcome::Ready { initial_events } => {
@@ -777,6 +780,7 @@ async fn finalize_bootstrap_outcome(
                 initial_events,
                 character_gen_catalog,
                 catalogs,
+                content_directory,
             })
         }
         BootstrapEventOutcome::Failed(failure) => {
@@ -847,6 +851,7 @@ async fn bootstrap_once(
                                 client_task_handle,
                                 Arc::clone(&character_gen_catalog),
                                 catalogs,
+                                content.directory,
                             ).await);
                         }
                     }
@@ -936,7 +941,7 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     let account = resolve_session_account(&args)?;
-    let script_directories =
+    let mut script_directories =
         ScriptDirectories::resolve(args.script_dir.clone(), args.script_bundle_dir.clone())?;
 
     let (host, port) = if let Some(server) = &args.server {
@@ -1007,9 +1012,11 @@ async fn run() -> Result<()> {
         initial_events,
         character_gen_catalog,
         catalogs,
+        content_directory,
     } = bootstrap_client(&args, account, &host, port, &mut local_log_rx)
         .await
         .context("Failed to initialize client")?;
+    script_directories.content = Some(content_directory);
 
     let live_api_port = live_api_server_port_from_args(&args);
     let mut live_api =

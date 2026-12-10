@@ -1,7 +1,8 @@
 //! Script-local configuration, file storage, and outbound fetch policy types.
 
+use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +30,9 @@ pub struct ScriptStorage {
     pub config_path: Option<PathBuf>,
     /// Candidate paths searched in order for `HB.loadData()` (personal override before bundled).
     pub data_json_paths: Vec<PathBuf>,
-    /// Candidate paths searched in order for `HB.loadDataBin()` (personal override before bundled).
-    pub data_bin_paths: Vec<PathBuf>,
+    /// Candidate directories searched in order for `HB.loadData(filename)` (personal override
+    /// before bundled scripts and resolved client content directory).
+    pub content_data_dirs: Vec<PathBuf>,
 }
 
 impl ScriptStorage {
@@ -63,10 +65,25 @@ impl ScriptStorage {
         None
     }
 
-    pub fn load_data_bin(&self) -> Option<Vec<u8>> {
-        for path in &self.data_bin_paths {
-            if let Ok(bytes) = fs::read(path) {
-                return Some(bytes);
+    /// Loads one named JSON artifact from `content_data_dirs`, rejecting path traversal.
+    pub fn load_named_data(&self, filename: &str) -> Option<ScriptJsonValue> {
+        let trimmed = filename.trim();
+        if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+            return None;
+        }
+        if trimmed.contains('/') || trimmed.contains('\\') {
+            return None;
+        }
+        let path = Path::new(trimmed);
+        if path.file_name() != Some(OsStr::new(trimmed)) {
+            return None;
+        }
+        for dir in &self.content_data_dirs {
+            let candidate = dir.join(trimmed);
+            if let Ok(raw) = fs::read_to_string(&candidate)
+                && let Ok(parsed) = serde_json::from_str(&raw)
+            {
+                return Some(parsed);
             }
         }
         None
@@ -179,4 +196,60 @@ impl Default for ScriptFetchPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct ScriptHostConfig {
     pub fetch_policy: ScriptFetchPolicy,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_named_data_respects_precedence_and_rejects_path_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let personal = dir.path().join("personal");
+        let content = dir.path().join("content");
+        fs::create_dir_all(&personal).unwrap();
+        fs::create_dir_all(&content).unwrap();
+        fs::write(dir.path().join("secret.json"), r#"{"secret":true}"#).unwrap();
+        fs::write(
+            content.join("creature-weaknesses.json"),
+            r#"{"source":"content"}"#,
+        )
+        .unwrap();
+
+        let storage = ScriptStorage {
+            content_data_dirs: vec![personal.clone(), content.clone()],
+            ..ScriptStorage::default()
+        };
+
+        // Falls through to content dir when personal override is absent.
+        assert_eq!(
+            storage.load_named_data("creature-weaknesses.json"),
+            Some(serde_json::json!({ "source": "content" }))
+        );
+
+        // Personal override wins over content dir.
+        fs::write(
+            personal.join("creature-weaknesses.json"),
+            r#"{"source":"personal"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            storage.load_named_data("creature-weaknesses.json"),
+            Some(serde_json::json!({ "source": "personal" }))
+        );
+
+        // Reject traversal, absolute paths, and non-basename inputs.
+        for rejected in [
+            "",
+            " ",
+            ".",
+            "..",
+            "../secret.json",
+            "sub/file.json",
+            r"sub\file.json",
+            "/etc/passwd",
+        ] {
+            assert_eq!(storage.load_named_data(rejected), None, "{rejected:?}");
+        }
+    }
 }

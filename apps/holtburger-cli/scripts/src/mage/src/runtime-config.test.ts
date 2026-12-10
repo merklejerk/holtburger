@@ -35,8 +35,7 @@ function makeMageData(): MageData {
 			"flame-bolt-i": makeSpell(27, "war"),
 			"flame-bolt-ii": makeSpell(28, "war"),
 		},
-		skills: {},
-		weenieResists: new Uint8Array(),
+		weaknesses: null,
 	};
 }
 

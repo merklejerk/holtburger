@@ -149,13 +149,16 @@ HB.onEvent((event) => {
 			logMageInfo("started");
 			if (state.data == null) {
 				HB.print(
-					`mage script started without usable mage data (json=${loadStatus.hasJson}, bin=${loadStatus.hasBin})`,
+					`mage script started without usable live spell definitions (spells=${loadStatus.spellCount}, weaknesses=${loadStatus.hasWeaknesses})`,
 					"warn",
 				);
 			} else {
+				const weaknessSummary = loadStatus.hasWeaknesses
+					? `${Object.keys(state.data.weaknesses?.wcids ?? {}).length} creature weaknesses`
+					: "no creature-weaknesses.json (using neutral damage preference)";
 				HB.print(
-					`loaded mage data: ${Object.keys(state.data.spells).length} spells, ${Object.keys(state.data.skills).length} skills`,
-					"info",
+					`loaded mage data: ${Object.keys(state.data.spells).length} live spells, ${weaknessSummary}`,
+					loadStatus.hasWeaknesses ? "info" : "warn",
 				);
 			}
 			runMage(state);

@@ -24,6 +24,7 @@ import {
   NAVIGATION_FORMAT_VERSION,
   NAVIGATION_HEADER_SIZE,
   unpackContent,
+  unpackCreatureWeaknessesContent,
 } from "./content.ts";
 import {
   flatpakManifest,
@@ -42,10 +43,11 @@ async function cliSource(t: TestContext) {
   const root = createSourceFixture(t),
     target = "x86_64-unknown-linux-gnu",
     content = join(root, "staged"),
+    weaknesses = join(root, "staged-weaknesses"),
     output = join(root, "output");
   writeFileSync(
     join(root, ".gitignore"),
-    "target/\nstaged/\noutput/\nextracted/\nflatpak/\nrecipes/\ncontent.zip\n",
+    "target/\nstaged/\nstaged-weaknesses/\noutput/\nextracted/\nflatpak/\nrecipes/\ncontent.zip\nweaknesses.zip\n",
   );
   mkdirSync(join(root, "release/quickstarts/cli"), { recursive: true });
   writeFileSync(
@@ -96,9 +98,36 @@ async function cliSource(t: TestContext) {
     archive,
   );
   await unpackContent(readFileSync(archive), digest(archive), content);
+  const weaknessesArchive = join(root, "weaknesses.zip");
+  await writeZip(
+    [
+      {
+        name: "creature-weaknesses.json",
+        mode: 0o100644,
+        kind: "file",
+        data: Buffer.from(
+          JSON.stringify({
+            schemaVersion: 1,
+            profiles: [{ tiers: [["fire"]] }],
+            types: { "14": { name: "Undead", magic: 0 } },
+            wcids: { "204": { ct: 14, magic: 0 } },
+          }),
+        ),
+      },
+    ],
+    weaknessesArchive,
+  );
+  await unpackCreatureWeaknessesContent(
+    readFileSync(weaknessesArchive),
+    digest(weaknessesArchive),
+    weaknesses,
+  );
   mkdirSync(join(root, ".github/flatpak"), { recursive: true });
   writeJson(join(root, ".github/cli-content.json"), {
     sha256: digest(archive),
+  });
+  writeJson(join(root, ".github/creature-weaknesses.json"), {
+    sha256: digest(weaknessesArchive),
   });
   writeJson(
     join(root, ".github/flatpak/io.github.merklejerk.holtburger-3d.json"),
@@ -118,7 +147,7 @@ async function cliSource(t: TestContext) {
   };
   const bundleArchive = await assemble(
     root,
-    { product: "cli", target, content, notices, output },
+    { product: "cli", target, content, weaknesses, notices, output },
     {},
     command,
   );
@@ -280,6 +309,10 @@ test("release freezing validates actual bytes, source pins and complete receipts
   writeJson(join(root, ".github/cli-content.json"), {
     sha256: document.native.find((record) => record.product === "cli")
       ?.contentSha256,
+  });
+  writeJson(join(root, ".github/creature-weaknesses.json"), {
+    sha256: document.native.find((record) => record.product === "cli")
+      ?.weaknessesSha256,
   });
   writeJson(join(root, ".github/explorer-content.json"), {
     sha256: document.native.find((record) => record.product === "3d")

@@ -24,22 +24,31 @@ import {
   archiveComponents,
   CONTENT_FILES,
   contentDescriptor,
+  CREATURE_WEAKNESSES_FILES,
+  CREATURE_WEAKNESSES_SCHEMA_VERSION,
+  creatureWeaknessesArchiveComponents,
   EXPLORER_CONTENT_FILES,
   explorerArchiveComponents,
   fetchContent,
+  fetchCreatureWeaknessesContent,
   fetchExplorerContent,
   NAVIGATION_FORMAT_VERSION,
   NAVIGATION_HEADER_SIZE,
   unpackContent,
+  unpackCreatureWeaknessesContent,
   unpackExplorerContent,
+  updateContentPin,
   validateComponents,
+  validateCreatureWeaknessesComponents,
   validateExplorerComponents,
   verifyStagedContent,
+  verifyStagedCreatureWeaknessesContent,
   verifyStagedExplorerContent,
   WEENIE_CATALOG_FORMAT_VERSION,
   WEENIE_CATALOG_HEADER_SIZE,
   WEENIE_CATALOG_MAGIC,
   type ContentComponents,
+  type CreatureWeaknessesComponents,
   type ExplorerContentComponents,
 } from "./content.ts";
 
@@ -389,6 +398,155 @@ test("Explorer weenie catalog staging, fetch and header validation bind pinned b
   ] as const) {
     assert.throws(
       () => validateExplorerComponents({ "weenies.hwc": payload }),
+      error,
+    );
+  }
+});
+
+function weaknessesComponents(): CreatureWeaknessesComponents {
+  return {
+    "creature-weaknesses.json": Buffer.from(
+      JSON.stringify({
+        schemaVersion: CREATURE_WEAKNESSES_SCHEMA_VERSION,
+        profiles: [{ tiers: [["fire", "slash"]] }],
+        types: { "14": { name: "Undead", magic: 0 } },
+        wcids: { "204": { ct: 14, magic: 0 } },
+      }),
+    ),
+  };
+}
+
+test("creature weaknesses archive admission validates schema, stages, detects tampering, and updates pins", async (t) => {
+  const root = scratch(t);
+  const archive = join(root, "creature-weaknesses.zip");
+  await writeZip(
+    [
+      {
+        name: "creature-weaknesses.json",
+        data: weaknessesComponents()["creature-weaknesses.json"],
+        kind: "file",
+        mode: 0o100644,
+      },
+    ],
+    archive,
+  );
+  const bytes = readFileSync(archive);
+  const hash = sha256(bytes);
+  const staged = join(root, "weaknesses-staged");
+  await unpackCreatureWeaknessesContent(bytes, hash, staged);
+  await verifyStagedCreatureWeaknessesContent(staged, hash);
+  assert.deepEqual(
+    readFileSync(join(staged, "creature-weaknesses.zip")),
+    bytes,
+  );
+  for (const name of CREATURE_WEAKNESSES_FILES)
+    assert.deepEqual(
+      readFileSync(join(staged, name)),
+      weaknessesComponents()[name],
+    );
+
+  writeFileSync(join(staged, "creature-weaknesses.json"), "substituted");
+  await assert.rejects(
+    verifyStagedCreatureWeaknessesContent(staged, hash),
+    /creature-weaknesses\.json differs/,
+  );
+
+  const descriptor = {
+    url: "https://api.github.com/repos/merklejerk/holtburger/releases/assets/789",
+    sha256: hash,
+  };
+  const fetched = join(root, "weaknesses-fetched");
+  await fetchCreatureWeaknessesContent(descriptor, fetched, (args) => {
+    assert.deepEqual(args, [
+      descriptor.url,
+      "--header",
+      "Accept: application/octet-stream",
+    ]);
+    return bytes;
+  });
+  await verifyStagedCreatureWeaknessesContent(fetched, hash);
+
+  mkdirSync(join(root, ".github"), { recursive: true });
+  const pinned = await updateContentPin(
+    root,
+    "weaknesses",
+    archive,
+    descriptor.url,
+  );
+  assert.equal(pinned.sha256, hash);
+  assert.deepEqual(
+    JSON.parse(
+      readFileSync(join(root, ".github/creature-weaknesses.json"), "utf8"),
+    ),
+    descriptor,
+  );
+
+  const extraArchive = join(root, "weaknesses-extra.zip");
+  await writeZip(
+    [
+      {
+        name: "creature-weaknesses.json",
+        data: weaknessesComponents()["creature-weaknesses.json"],
+        kind: "file",
+        mode: 0o100644,
+      },
+      {
+        name: "extra.json",
+        data: Buffer.from("{}"),
+        kind: "file",
+        mode: 0o100644,
+      },
+    ],
+    extraArchive,
+  );
+  const extraBytes = readFileSync(extraArchive);
+  await assert.rejects(
+    creatureWeaknessesArchiveComponents(extraBytes, sha256(extraBytes)),
+    /must contain exactly creature-weaknesses\.json/,
+  );
+
+  for (const [payload, error] of [
+    [Buffer.from("not json"), /not valid JSON/],
+    [Buffer.from(JSON.stringify({ schemaVersion: 1 })), /missing required/],
+    [
+      Buffer.from(
+        JSON.stringify({
+          schemaVersion: CREATURE_WEAKNESSES_SCHEMA_VERSION + 1,
+          profiles: [{}],
+          types: {},
+          wcids: { "1": {} },
+        }),
+      ),
+      /Unsupported creature weaknesses schema version/,
+    ],
+    [
+      Buffer.from(
+        JSON.stringify({
+          schemaVersion: CREATURE_WEAKNESSES_SCHEMA_VERSION,
+          profiles: [],
+          types: {},
+          wcids: { "1": {} },
+        }),
+      ),
+      /no damage profiles/,
+    ],
+    [
+      Buffer.from(
+        JSON.stringify({
+          schemaVersion: CREATURE_WEAKNESSES_SCHEMA_VERSION,
+          profiles: [{}],
+          types: {},
+          wcids: {},
+        }),
+      ),
+      /no WCID entries/,
+    ],
+  ] as const) {
+    assert.throws(
+      () =>
+        validateCreatureWeaknessesComponents({
+          "creature-weaknesses.json": payload,
+        }),
       error,
     );
   }

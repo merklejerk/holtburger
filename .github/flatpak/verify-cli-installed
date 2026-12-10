@@ -13,5 +13,5 @@ flatpak run --user --filesystem="$bootstrap_root":ro --command="$bootstrap" \
 flatpak run --user --command=dat-tool io.github.merklejerk.holtburger-cli --help
 flatpak run --user --command=dat2hba io.github.merklejerk.holtburger-cli --help
 flatpak run --user --command=sh io.github.merklejerk.holtburger-cli -c \
-  'test -r "$HOLTBURGER_DEFAULT_CONTENT/bootstrap.hba" && test -r "$HOLTBURGER_DEFAULT_CONTENT/navigation.hnav" && test -d "$SCRIPT_BUNDLE_DIR" && test ! -w "$SCRIPT_BUNDLE_DIR" && mkdir -p "$SCRIPT_DIR" && test -w "$SCRIPT_DIR"'
+  'test -r "$HOLTBURGER_DEFAULT_CONTENT/bootstrap.hba" && test -r "$HOLTBURGER_DEFAULT_CONTENT/navigation.hnav" && test -r "$HOLTBURGER_DEFAULT_CONTENT/creature-weaknesses.json" && test -d "$SCRIPT_BUNDLE_DIR" && test ! -w "$SCRIPT_BUNDLE_DIR" && mkdir -p "$SCRIPT_DIR" && test -w "$SCRIPT_DIR"'
 npm --prefix "$repo_root" run --silent probe:flatpak-io -- --product cli

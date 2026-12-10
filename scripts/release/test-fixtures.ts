@@ -26,9 +26,11 @@ export function createManifestFixture(
   } as const;
   const content = {
     contentSha256: sha256(Buffer.from("content zip")),
+    weaknessesSha256: sha256(Buffer.from("creature weaknesses zip")),
     contentFiles: {
       "bootstrap.hba": sha256(Buffer.from("bootstrap")),
       "navigation.hnav": sha256(Buffer.from("navigation")),
+      "creature-weaknesses.json": sha256(Buffer.from("creature weaknesses")),
     },
   };
   const explorerContent = {

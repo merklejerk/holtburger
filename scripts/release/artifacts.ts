@@ -82,6 +82,7 @@ export function validateManifest(document: unknown): ReleaseInventory {
     throw new Error("Release manifest requires CLI content receipts");
   const content = {
     contentSha256: cli[0].contentSha256,
+    weaknessesSha256: cli[0].weaknessesSha256,
     contentFiles: cli[0].contentFiles,
   };
   const desktop = doc.native.filter((record) => record.product === "3d");

@@ -347,6 +347,7 @@ mod tests {
         let directories = crate::scripting::ScriptDirectories {
             personal: "configured-personal".into(),
             bundled: "configured-bundle".into(),
+            content: Some("configured-content".into()),
         };
         app_state.script_directories = directories.clone();
 

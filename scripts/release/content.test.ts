@@ -23,6 +23,7 @@ import {
 import {
   archiveComponents,
   CONTENT_FILES,
+  CONTENT_RELEASE_TAG,
   contentDescriptor,
   CREATURE_WEAKNESSES_FILES,
   CREATURE_WEAKNESSES_SCHEMA_VERSION,
@@ -34,6 +35,7 @@ import {
   fetchExplorerContent,
   NAVIGATION_FORMAT_VERSION,
   NAVIGATION_HEADER_SIZE,
+  publishContent,
   unpackContent,
   unpackCreatureWeaknessesContent,
   unpackExplorerContent,
@@ -550,4 +552,184 @@ test("creature weaknesses archive admission validates schema, stages, detects ta
       error,
     );
   }
+});
+
+test("content publish validates, uploads under a content-hashed name, and reuses identical frozen assets", async (t) => {
+  const root = scratch(t);
+  mkdirSync(join(root, ".github"), { recursive: true });
+  const archive = join(root, "creature-weaknesses.zip");
+  await writeZip(
+    [
+      {
+        name: "creature-weaknesses.json",
+        data: weaknessesComponents()["creature-weaknesses.json"],
+        kind: "file",
+        mode: 0o100644,
+      },
+    ],
+    archive,
+  );
+  const bytes = readFileSync(archive);
+  const hash = sha256(bytes);
+  const expectedName = `creature-weaknesses-${hash.slice(0, 16)}.zip`;
+  const expectedUrl =
+    "https://api.github.com/repos/merklejerk/holtburger/releases/assets/9001";
+
+  const releaseAssets: Array<{
+    name: string;
+    url: string;
+    digest: string | null;
+  }> = [];
+  const uploads: string[][] = [];
+  let stagedFileDuringUpload = "";
+
+  const api = (args: readonly string[]) => {
+    assert.deepEqual(args, [
+      `repos/merklejerk/holtburger/releases/tags/${CONTENT_RELEASE_TAG}`,
+    ]);
+    return Buffer.from(JSON.stringify({ draft: false, assets: releaseAssets }));
+  };
+  const command = (cmd: string, args: readonly string[], cwd: string) => {
+    assert.equal(cmd, "gh");
+    assert.equal(cwd, root);
+    uploads.push([...args]);
+    const stagedPath = args[3];
+    assert.ok(stagedPath !== undefined);
+    stagedFileDuringUpload = stagedPath;
+    assert.equal(stagedPath.endsWith(`/${expectedName}`), true);
+    assert.deepEqual(readFileSync(stagedPath), bytes);
+    assert.deepEqual(args.slice(0, 3), [
+      "release",
+      "upload",
+      CONTENT_RELEASE_TAG,
+    ]);
+    assert.deepEqual(args.slice(4), ["--repo", "merklejerk/holtburger"]);
+    releaseAssets.push({
+      name: expectedName,
+      url: expectedUrl,
+      digest: `sha256:${hash}`,
+    });
+    return "";
+  };
+
+  const first = await publishContent(root, "weaknesses", archive, api, command);
+  assert.equal(first.uploaded, true);
+  assert.equal(first.assetName, expectedName);
+  assert.equal(first.url, expectedUrl);
+  assert.equal(first.sha256, hash);
+  assert.equal(uploads.length, 1);
+  assert.equal(existsSync(stagedFileDuringUpload), false);
+  assert.deepEqual(
+    JSON.parse(
+      readFileSync(join(root, ".github/creature-weaknesses.json"), "utf8"),
+    ),
+    { url: expectedUrl, sha256: hash },
+  );
+
+  // Re-publishing the exact same archive reuses the existing frozen asset without uploading.
+  const second = await publishContent(root, "weaknesses", archive, api, () => {
+    throw new Error("should not upload an already-published identical asset");
+  });
+  assert.equal(second.uploaded, false);
+  assert.equal(second.url, expectedUrl);
+});
+
+test("content publish rejects invalid archives, draft releases, and conflicting frozen assets", async (t) => {
+  const root = scratch(t);
+  mkdirSync(join(root, ".github"), { recursive: true });
+  const badArchive = join(root, "bad.zip");
+  writeFileSync(badArchive, "not a zip");
+  await assert.rejects(
+    publishContent(
+      root,
+      "weaknesses",
+      badArchive,
+      () => {
+        throw new Error("must not query GitHub before validating archive");
+      },
+      () => {
+        throw new Error("must not upload invalid archive");
+      },
+    ),
+  );
+
+  const archive = join(root, "creature-weaknesses.zip");
+  await writeZip(
+    [
+      {
+        name: "creature-weaknesses.json",
+        data: weaknessesComponents()["creature-weaknesses.json"],
+        kind: "file",
+        mode: 0o100644,
+      },
+    ],
+    archive,
+  );
+  const hash = sha256(readFileSync(archive));
+  const expectedName = `creature-weaknesses-${hash.slice(0, 16)}.zip`;
+
+  await assert.rejects(
+    publishContent(
+      root,
+      "weaknesses",
+      archive,
+      () => Buffer.from(JSON.stringify({ draft: true, assets: [] })),
+      () => "",
+    ),
+    /is a draft/,
+  );
+
+  await assert.rejects(
+    publishContent(
+      root,
+      "weaknesses",
+      archive,
+      () =>
+        Buffer.from(
+          JSON.stringify({
+            draft: false,
+            assets: [
+              {
+                name: expectedName,
+                url: "https://api.github.com/repos/merklejerk/holtburger/releases/assets/9002",
+                digest: `sha256:${"0".repeat(64)}`,
+              },
+            ],
+          }),
+        ),
+      () => {
+        throw new Error("must not clobber conflicting asset");
+      },
+    ),
+    /Refusing to overwrite existing content asset/,
+  );
+
+  let calls = 0;
+  await assert.rejects(
+    publishContent(
+      root,
+      "weaknesses",
+      archive,
+      () => {
+        calls += 1;
+        return Buffer.from(
+          JSON.stringify({
+            draft: false,
+            assets:
+              calls === 1
+                ? []
+                : [
+                    {
+                      name: expectedName,
+                      url: "https://api.github.com/repos/merklejerk/holtburger/releases/assets/9003",
+                      digest: `sha256:${"f".repeat(64)}`,
+                    },
+                  ],
+          }),
+        );
+      },
+      () => "",
+    ),
+    /digest mismatch/,
+  );
 });

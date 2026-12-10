@@ -1,8 +1,24 @@
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commandLine, requiredString, runCli, scalarChoice } from "../cli.ts";
 import { z } from "zod";
-import { ROOT, readJson, sha256, digestSchema, writeJson } from "../io.ts";
+import {
+  ROOT,
+  readJson,
+  run,
+  sha256,
+  digestSchema,
+  writeJson,
+  type Runner,
+} from "../io.ts";
 import { github, REPOSITORY, type GitHub } from "../github.ts";
 import { readZip } from "./archives.ts";
 import { PRODUCTS } from "./contracts.ts";
@@ -41,9 +57,12 @@ export type CreatureWeaknessesComponents = Record<
   (typeof CREATURE_WEAKNESSES_FILES)[number],
   Buffer
 >;
-/** All pinned content artifact families supported by `content:fetch`, `content:stage`, and `content:pin`. */
+/** All pinned content artifact families supported by `content:fetch`, `content:stage`, `content:pin`, and `content:publish`. */
 export const CONTENT_FAMILIES = [...PRODUCTS, "weaknesses"] as const;
 export type ContentFamily = (typeof CONTENT_FAMILIES)[number];
+
+/** Public, non-latest GitHub prerelease that stores immutable pinned content assets. */
+export const CONTENT_RELEASE_TAG = "content-alpha-df24573f24e4ca46";
 
 /** Descriptor path relative to repository root for each pinned content family. */
 export const CONTENT_DESCRIPTOR_PATHS: Readonly<Record<ContentFamily, string>> =
@@ -52,6 +71,18 @@ export const CONTENT_DESCRIPTOR_PATHS: Readonly<Record<ContentFamily, string>> =
     "3d": ".github/explorer-content.json",
     weaknesses: ".github/creature-weaknesses.json",
   };
+
+/** Minimal GitHub release metadata needed to upload and verify frozen content assets. */
+const contentReleaseSchema = z.object({
+  draft: z.boolean(),
+  assets: z.array(
+    z.object({
+      name: z.string(),
+      url: z.string(),
+      digest: z.string().nullable(),
+    }),
+  ),
+});
 
 /** Only this repository's pinned GitHub asset endpoints may receive credentials. */
 export const contentDescriptor = z.object({
@@ -392,6 +423,7 @@ const CONTENT_FAMILY_HANDLERS: Readonly<
     ContentFamily,
     {
       readonly label: string;
+      readonly assetPrefix: string;
       readonly descriptorPath: string;
       readonly verifyArchive: (
         data: Buffer,
@@ -412,6 +444,7 @@ const CONTENT_FAMILY_HANDLERS: Readonly<
 > = {
   cli: {
     label: "CLI",
+    assetPrefix: "cli-content",
     descriptorPath: CONTENT_DESCRIPTOR_PATHS.cli,
     verifyArchive: archiveComponents,
     unpack: unpackContent,
@@ -419,6 +452,7 @@ const CONTENT_FAMILY_HANDLERS: Readonly<
   },
   "3d": {
     label: "Explorer",
+    assetPrefix: "explorer-content",
     descriptorPath: CONTENT_DESCRIPTOR_PATHS["3d"],
     verifyArchive: explorerArchiveComponents,
     unpack: unpackExplorerContent,
@@ -426,12 +460,40 @@ const CONTENT_FAMILY_HANDLERS: Readonly<
   },
   weaknesses: {
     label: "Creature weaknesses",
+    assetPrefix: "creature-weaknesses",
     descriptorPath: CONTENT_DESCRIPTOR_PATHS.weaknesses,
     verifyArchive: creatureWeaknessesArchiveComponents,
     unpack: unpackCreatureWeaknessesContent,
     fetch: fetchCreatureWeaknessesContent,
   },
 };
+
+/** Validate and persist a pinned content descriptor for the selected family. */
+function writeContentPin(
+  root: string,
+  family: ContentFamily,
+  url: string,
+  digestHex: string,
+): { path: string; url: string; sha256: string } {
+  const descriptor = contentDescriptor.parse({ url, sha256: digestHex });
+  const descriptorPath = join(root, CONTENT_DESCRIPTOR_PATHS[family]);
+  writeJson(descriptorPath, descriptor);
+  return { path: descriptorPath, ...descriptor };
+}
+
+/** Read the public content prerelease metadata and refuse draft releases unreadable by CI. */
+function readContentRelease(tag: string, api: GitHub) {
+  const release = contentReleaseSchema.parse(
+    JSON.parse(
+      api([`repos/${REPOSITORY}/releases/tags/${tag}`]).toString("utf8"),
+    ),
+  );
+  if (release.draft)
+    throw new Error(
+      `Content release ${tag} is a draft; CI tokens require a published prerelease`,
+    );
+  return release;
+}
 
 /** Verify a local ZIP archive against its content family contract and update its pinned descriptor. */
 export async function updateContentPin(
@@ -444,10 +506,69 @@ export async function updateContentPin(
   const bytes = readFileSync(archivePath);
   const digestHex = sha256(bytes);
   await handler.verifyArchive(bytes, digestHex);
-  const descriptor = contentDescriptor.parse({ url, sha256: digestHex });
-  const descriptorPath = join(root, handler.descriptorPath);
-  writeJson(descriptorPath, descriptor);
-  return { path: descriptorPath, ...descriptor };
+  return writeContentPin(root, family, url, digestHex);
+}
+
+/** Validate a generated content ZIP, upload it under a content-hashed name, and update its pin. */
+export async function publishContent(
+  root: string,
+  family: ContentFamily,
+  archivePath: string,
+  api: GitHub,
+  command: Runner,
+  tag: string = CONTENT_RELEASE_TAG,
+): Promise<{
+  path: string;
+  url: string;
+  sha256: string;
+  assetName: string;
+  uploaded: boolean;
+}> {
+  const handler = CONTENT_FAMILY_HANDLERS[family];
+  const bytes = readFileSync(archivePath);
+  const digestHex = sha256(bytes);
+  await handler.verifyArchive(bytes, digestHex);
+
+  const assetName = `${handler.assetPrefix}-${digestHex.slice(0, 16)}.zip`;
+  const expectedDigest = `sha256:${digestHex}`;
+  const existing = readContentRelease(tag, api).assets.find(
+    (asset) => asset.name === assetName,
+  );
+  if (existing !== undefined) {
+    if (existing.digest !== expectedDigest)
+      throw new Error(
+        `Refusing to overwrite existing content asset with different bytes: ${assetName}`,
+      );
+    const pinned = writeContentPin(root, family, existing.url, digestHex);
+    return { ...pinned, assetName, uploaded: false };
+  }
+
+  const stageDir = mkdtempSync(join(tmpdir(), "holtburger-content-upload-"));
+  try {
+    const stagedArchive = join(stageDir, assetName);
+    writeFileSync(stagedArchive, bytes, { flag: "wx" });
+    command(
+      "gh",
+      ["release", "upload", tag, stagedArchive, "--repo", REPOSITORY],
+      root,
+    );
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+
+  const uploadedAsset = readContentRelease(tag, api).assets.find(
+    (asset) => asset.name === assetName,
+  );
+  if (uploadedAsset === undefined)
+    throw new Error(
+      `Uploaded content asset ${assetName} was not found on release ${tag}`,
+    );
+  if (uploadedAsset.digest !== expectedDigest)
+    throw new Error(
+      `Uploaded content asset ${assetName} digest mismatch: expected ${expectedDigest}, got ${uploadedAsset.digest ?? "none"}`,
+    );
+  const pinned = writeContentPin(root, family, uploadedAsset.url, digestHex);
+  return { ...pinned, assetName, uploaded: true };
 }
 
 if (import.meta.main) {
@@ -541,6 +662,43 @@ if (import.meta.main) {
           );
           console.log(
             `Pinned ${args.product} content (${updated.sha256}) in ${CONTENT_DESCRIPTOR_PATHS[args.product]}`,
+          );
+        },
+      )
+      .command(
+        "publish <archive>",
+        "Validate a generated content ZIP, upload it to the content prerelease, and update its pin",
+        (builder) =>
+          builder
+            .usage("npm run content:publish -- --product <family> <archive>")
+            .positional("archive", {
+              ...requiredString,
+              describe: "Generated ZIP archive to validate, upload, and pin",
+            })
+            .option("product", {
+              ...scalarChoice(CONTENT_FAMILIES),
+              demandOption: true,
+              describe: "Content family to publish and pin",
+            })
+            .option("tag", {
+              ...requiredString,
+              default: CONTENT_RELEASE_TAG,
+              describe: "Published GitHub content prerelease tag",
+            }),
+        async (args) => {
+          const result = await publishContent(
+            ROOT,
+            args.product,
+            args.archive,
+            github,
+            run,
+            args.tag,
+          );
+          const action = result.uploaded
+            ? "Uploaded and pinned"
+            : "Reused and pinned";
+          console.log(
+            `${action} ${result.assetName} (${result.sha256}) in ${CONTENT_DESCRIPTOR_PATHS[args.product]}`,
           );
         },
       )

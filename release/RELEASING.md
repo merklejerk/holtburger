@@ -186,7 +186,10 @@ npm run --silent content:stage -- --product 3d /path/to/explorer-content.zip \
 ```sh
 # Regenerate locally into local/content/ (requires ACE_WORLD_SQL_URL or --input <sql|zip>):
 npm run content:weaknesses:build
-# After uploading local/content/creature-weaknesses.zip to the content prerelease, update the pin:
+# Validate, upload under a content-hashed name to the content prerelease, and update the pin
+# (works for --product cli, 3d, or weaknesses):
+npm run content:publish -- --product weaknesses local/content/creature-weaknesses.zip
+# Or pin an already-uploaded GitHub release asset manually:
 npm run content:pin -- --product weaknesses \
   --url https://api.github.com/repos/merklejerk/holtburger/releases/assets/ASSET_ID \
   local/content/creature-weaknesses.zip

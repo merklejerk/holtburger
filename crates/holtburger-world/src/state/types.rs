@@ -1,8 +1,9 @@
 use crate::motion::MotionRuntimeRegistry;
 use holtburger_common::Guid;
 use holtburger_common::properties::{
-    EnchantmentTypeFlags, EquipMask, PropertyFloat, PropertyInt, PropertyInt64, PropertyString,
-    WorldObjectExt as _, WorldObjectPropertyAccessors, WorldObjectPropertyAccessorsMut,
+    EnchantmentTypeFlags, EquipMask, PropertyBool, PropertyFloat, PropertyInt, PropertyInt64,
+    PropertyString, WorldObjectExt as _, WorldObjectPropertyAccessors,
+    WorldObjectPropertyAccessorsMut,
 };
 use holtburger_content::{CharacterTitleCatalog, MotionSequenceCatalog, SoulEmoteCatalog};
 use holtburger_dat::file_type::{SecondaryAttributeTable, SkillTable, XpTable};
@@ -344,6 +345,20 @@ impl WorldState {
     ) {
         self.player.guid = guid;
         self.add_entity(Entity::new(guid, name.into(), position));
+    }
+
+    pub fn player_bool_property(&self, property: PropertyBool) -> Option<bool> {
+        self.player_properties()
+            .and_then(|properties| properties.get_bool_prop_opt(property))
+    }
+
+    /// Whether the server requires carried spell components for the active character.
+    ///
+    /// Defaults to `true`; becomes `false` when the server replicates
+    /// `PropertyBool::SpellComponentsRequired = false` (via server-wide override or character flag).
+    pub fn spell_components_required(&self) -> bool {
+        self.player_bool_property(PropertyBool::SpellComponentsRequired)
+            .unwrap_or(true)
     }
 
     pub fn player_int_property(&self, property: PropertyInt) -> Option<i32> {

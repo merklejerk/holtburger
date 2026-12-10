@@ -310,19 +310,11 @@
   function ratio(current, max) {
     return max > 0 ? current / max : 0;
   }
-  function entitySummary(entity) {
-    if (entity == null) {
-      return null;
-    }
-    return "summary" in entity ? entity.summary : entity;
-  }
   function isDefeated(entity) {
-    const summary = entitySummary(entity);
-    return summary?.isDead === true;
+    return entity?.isDead === true;
   }
   function isAttackCandidate(entity) {
-    const summary = entitySummary(entity);
-    return summary != null && summary.category === "monster" && summary.isHostile && !summary.isDead;
+    return entity != null && entity.category === "monster" && entity.isHostile && !entity.isDead;
   }
 
   // src/party.ts
@@ -612,7 +604,7 @@
     if (combatTargetGuid == null) {
       return null;
     }
-    const entity = entitySummary(HB.entity(combatTargetGuid));
+    const entity = HB.entity(combatTargetGuid);
     if (entity == null) {
       clearCombatTarget(state2);
       return null;
@@ -670,7 +662,7 @@
     const inventory = HB.inventory();
     for (const container of inventory.containers) {
       for (const itemGuid of container.items) {
-        const item = entitySummary(HB.entity(itemGuid));
+        const item = HB.entity(itemGuid);
         if (item?.category === "healing_kit") {
           return item.guid;
         }
@@ -689,7 +681,7 @@
     if (kitGuid == null) {
       return false;
     }
-    const target = entitySummary(HB.entity(targetGuid));
+    const target = HB.entity(targetGuid);
     state2.healingKitPolicy.pendingUse = {
       targetGuid,
       targetName: normalizeCastName(target?.name?.trim() ?? null),
@@ -770,7 +762,7 @@
   }
   function createSpellcastRequest(state2, spell, targetGuid) {
     const self = HB.self();
-    const target = targetGuid == null ? null : entitySummary(HB.entity(targetGuid));
+    const target = targetGuid == null ? null : HB.entity(targetGuid);
     const targetName = normalizeCastName(target?.name?.trim() ?? null);
     return {
       spellName: normalizeCastName(spell.name ?? null),
@@ -1936,7 +1928,7 @@
   }
   function handleMessageEvent(message, sender, sourceLabel) {
     const spellcastRequest = currentSpellcastRequest(state);
-    const pendingTargetName = spellcastRequest?.targetName ?? (spellcastRequest?.targetGuid == null ? null : entitySummary(HB.entity(spellcastRequest.targetGuid))?.name?.trim() ?? null);
+    const pendingTargetName = spellcastRequest?.targetName ?? (spellcastRequest?.targetGuid == null ? null : HB.entity(spellcastRequest.targetGuid)?.name?.trim() ?? null);
     logMageInfo(
       `${sourceLabel} received: message="${message}" pendingTargetName="${pendingTargetName}"`
     );

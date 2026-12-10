@@ -12,6 +12,7 @@ use holtburger_core::client::inventory::component_targets::ComponentTargetError;
 use holtburger_core::client::inventory_plan::InventoryTarget;
 use holtburger_core::client::item_use::ItemUseRequest;
 use holtburger_core::client::movement_types::{CharacterDrive, PlayerDriveIntent};
+use holtburger_core::client::types::SpellCastAim;
 use holtburger_core::client::vendor_transaction::VendorTradeRequest;
 use holtburger_core::{
     ClientCommand, ClientLifecycleState, CommandRejection, ControlSource, JumpExtent,
@@ -331,7 +332,24 @@ impl LiveApiEngine {
                 ClientCommand::UpdateCombatProfile(into_core_attack_profile(profile)?)
             }
             ApiCommand::StopCombat => ClientCommand::StopCombatEngagement { intent_sequence: 0 },
-            ApiCommand::CastSpell { spell_id, aim } => ClientCommand::CastSpell { spell_id, aim },
+            ApiCommand::CastSpell(crate::types::CastSpellCommand { spell_id, mut aim }) => {
+                if matches!(aim, SpellCastAim::Normal { selection: None })
+                    && let Some(ui) = self.inner.ui.as_ref()
+                {
+                    let selection = ui.get_selection().await.ok().flatten();
+                    aim = SpellCastAim::Normal { selection };
+                }
+                let check_aim = aim;
+                self.read_runtime(move |ctx| -> ApiResult<()> {
+                    if !matches!(ctx.lifecycle(), ClientLifecycleState::InWorld) {
+                        return Ok(());
+                    }
+                    ctx.validate_spell_cast(spell_id, check_aim)
+                        .map_err(ApiError::invalid)
+                })
+                .await??;
+                ClientCommand::CastSpell { spell_id, aim }
+            }
             ApiCommand::SetRestPosture { posture } => ClientCommand::SetRestPosture(posture),
             ApiCommand::CancelRestPosture => ClientCommand::CancelRestPosture,
             ApiCommand::Recall { destination } => ClientCommand::Recall(destination),

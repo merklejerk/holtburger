@@ -199,6 +199,15 @@ impl<'a> ClientReadContext<'a> {
         self.runtime.known_spell_ids()
     }
 
+    /// Validates whether `spell_id` and `aim` satisfy core's local spell-cast preconditions.
+    pub fn validate_spell_cast(
+        &self,
+        spell_id: u32,
+        aim: crate::client::types::SpellCastAim,
+    ) -> Result<(), &'static str> {
+        self.runtime.validate_spell_cast(spell_id, aim)
+    }
+
     pub fn enchantments(&self) -> Option<ResolvedEnchantments> {
         self.runtime
             .character

@@ -283,6 +283,11 @@ pub fn evaluate_component_availability(
     slots: [u32; 8],
     component_wcid: impl Fn(u32) -> Option<u32>,
 ) -> SpellComponentAvailability {
+    if !world.spell_components_required() {
+        return SpellComponentAvailability::Evaluated {
+            missing: Vec::new(),
+        };
+    }
     let Some(required_by_wcid) = collect_required_by_wcid(slots, component_wcid) else {
         return SpellComponentAvailability::Pending;
     };
@@ -455,6 +460,26 @@ mod tests {
         assert_eq!(
             evaluate_component_availability(&world, [999, 0, 0, 0, 0, 0, 0, 0], wcid_of),
             SpellComponentAvailability::Pending
+        );
+
+        // Componentless casting (`SpellComponentsRequired = false`) satisfies all formulas
+        // without requiring carried stock.
+        world
+            .entities
+            .get_mut(player)
+            .unwrap()
+            .properties
+            .bools
+            .insert(
+                holtburger_common::properties::PropertyBool::SpellComponentsRequired,
+                false,
+            );
+        assert!(!world.spell_components_required());
+        assert_eq!(
+            evaluate_component_availability(&world, [999, 0, 0, 0, 0, 0, 0, 0], wcid_of),
+            SpellComponentAvailability::Evaluated {
+                missing: Vec::new()
+            }
         );
     }
 }

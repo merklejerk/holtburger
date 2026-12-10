@@ -81,29 +81,20 @@ function isHealingBusy(self) {
   return self.busy != null && HEALING_BUSY_OPERATIONS.has(self.busy);
 }
 
-function entitySummary(entityOrDetail) {
-  if (entityOrDetail == null) {
-    return null;
-  }
-  return "summary" in entityOrDetail ? entityOrDetail.summary : entityOrDetail;
-}
-
-function isDefeated(entityOrDetail) {
-  const summary = entitySummary(entityOrDetail);
-  if (summary == null) {
+function isDefeated(entity) {
+  if (entity == null) {
     return false;
   }
-  return Boolean(summary.isDead);
+  return Boolean(entity.isDead);
 }
 
 // Automated combat stays PvE-only, using world-owned hostility and observed life.
-function isAttackCandidate(entityOrDetail) {
-  const summary = entitySummary(entityOrDetail);
+function isAttackCandidate(entity) {
   return (
-    summary != null &&
-    summary.category === "monster" &&
-    summary.isHostile &&
-    !summary.isDead
+    entity != null &&
+    entity.category === "monster" &&
+    entity.isHostile &&
+    !entity.isDead
   );
 }
 
@@ -220,7 +211,7 @@ function firstHealingKit() {
 
   for (const container of inventory.containers) {
     for (const itemGuid of container.items) {
-      const item = entitySummary(HB.entity(itemGuid));
+      const item = HB.entity(itemGuid);
       if (item && item.category === "healing_kit") {
         return item.guid;
       }

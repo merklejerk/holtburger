@@ -39,7 +39,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 - **Doors, levers, chests, corpses & portals**:
   - Doors with `facts.useCapability == "unsupported"` require a lever/switch/key (levers may classify as `door`, `item`, `static_object`, or `unknown`; lockpicks are `key`).
   - On doors, `facts.blocksMovement` and `facts.isOpen` (`!blocksMovement`) are authoritative pre-appraisal; `facts.isLocked` stays `null` until appraised or a failed open is observed (`facts.lockDifficulty` exposes `ResistLockpick`). Switches toggle open doors shut — verify live state right before pulling.
-  - Settled `use-entity` on a closed chest/corpse reports `outcome.openedContainer` (`false` + server refusal in `outcome.error` if locked/denied).
+  - Settled `use-entity` on a closed chest/corpse reports `outcome.openedContainer` (`false` + server refusal in `outcome.error` if locked/denied) and drains announced item spawns so `GET /v1/inventory` is populated immediately (`ContainerView.pendingItemCount` tracks any remaining in-flight items).
   - Out-of-range `use-entity` runs server approach without obstacle avoidance — `steer` close first around obstacles/cliffs. Portal summoning right after teleporting may hit `"You have been teleported too recently."` (~4–5 s backoff).
 - **Chat, emotes, fellowship & `h3d.hud`**:
   - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
@@ -51,7 +51,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 - **Targeted jumps**: Preview with `preview` `jump-to` (`landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`.
 - **Indoor pathing**: Call `preview` `indoor-path` and pass `waypoints` to `steer` `follow-path`. With `includeDynamicDoors: true` (default), it routes around PVS-visible solid closed doors; if every route is blocked, it returns `reachable: false`, `blockedByDoor`, and an approach prefix stopping ~1.5 m short of the door. When `maxDropHeight > 1.5` uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down.
 - **Outdoor pathing**: Call `preview` `outdoor-path` (works up to 8.2 km via `content.macro-terrain`) and pass `waypoints` to `steer` `follow-path`. When `reachedGoal: false`, follow the frontier carrot and re-query with the same `to` as landblocks stream in. Use `avoidPositions` to skirt hostiles/hazards and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`).
-- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS; restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
+- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS; restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
 
 ## Endpoints
 
@@ -491,6 +491,9 @@ No additional fields beyond `kind: "stop-combat"`.
 
 Casts `spellId` with `aim` (requires `magic` combat mode and a casting implement; use
  `POST /v1/preview` `spell-inspection` to verify readiness, components, mana, and range).
+ Pass targeted spell recipients via `aim: { "kind": "normal", "selection": <guid> }`; when
+ `aim.selection` is omitted (`null`), falls back to the frontend's active `set-selection`
+ target when `ui.selection` is available.
  With `wait.until = "settled"`, settles when spell invocation completes
  (`busy-operation-finished`); projectile flight, damage, and kill notifications arrive
  asynchronously via `entities_health` and `combat` events.
@@ -2004,6 +2007,7 @@ Carried container and its direct contents.
 | `items` | [`InventoryItemView`](#inventoryitemview)[] | Yes | — |
 | `name` | `string` \| `null` | No | — |
 | `packCapacity` | `integer` (uint32) \| `null` | No | — |
+| `pendingItemCount` | `integer` (uint) | Yes | Number of server-announced items inside this container whose `CreateObject` descriptions have not materialized yet (`0` once all container contents are populated). |
 
 ### ContractContact
 
@@ -2151,15 +2155,36 @@ Qualitative endurance tier shown on the retail character info sheet.
 
 Detailed entity view returned by `GET /v1/entities/{guid}`.
 
+ Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly
+ at the top level alongside appraisal profiles, cached `inspection`, and optional raw
+ `properties`.
+
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `armorProfile` | `any` | No | — |
+| `bodyPosition` | [`WorldPosition`](#worldposition) \| `null` | No | Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped, or without a registered spatial body. |
+| `category` | `string` | Yes | — |
+| `container` | [`Guid`](#guid) \| `null` | No | — |
 | `creatureProfile` | `any` | No | — |
-| `facts` | [`EntityFactsView`](#entityfactsview) \| `null` | No | — |
+| `distanceToSelf` | `number` (float) \| `null` | No | — |
+| `facts` | [`EntityFactsView`](#entityfactsview) \| `null` | No | Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`, and always populated on `GET /v1/entities/{guid}`). |
+| `guid` | [`Guid`](#guid) | Yes | — |
+| `healthFraction` | `number` (float) \| `null` | No | Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). |
+| `inspection` | [`ObjectInspectionView`](#objectinspectionview) \| `null` | No | Full server appraisal inspection view, populated once this entity has received a successful server appraisal (`request-appraisal`); `null` before appraisal. |
+| `isDead` | `boolean` | Yes | — |
+| `isHostile` | `boolean` | Yes | — |
+| `isRare` | `boolean` | Yes | True when server-authored item properties mark this entity as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). |
+| `isTargetingSelf` | `boolean` | Yes | True when this living entity's active motion (`stickyTarget` or `MoveToObject` / `TurnToObject` directive) is currently targeting the local player. |
+| `isVendor` | `boolean` | Yes | — |
+| `name` | `string` | Yes | — |
+| `position` | [`WorldPosition`](#worldposition) | Yes | Last server-authoritative entity position (`Entity::position`). |
 | `properties` | [`EntityPropertiesView`](#entitypropertiesview) \| `null` | No | — |
+| `scale` | `number` (float) \| `null` | No | Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`. |
 | `spellBook` | `integer` (uint32)[] | Yes | — |
-| `summary` | [`EntitySummary`](#entitysummary) | Yes | — |
+| `stackCount` | `integer` (uint32) \| `null` | No | — |
+| `wcid` | `integer` (uint32) \| `null` | No | — |
 | `weaponProfile` | [`WeaponProfileView`](#weaponprofileview) \| `null` | No | — |
+| `wielder` | [`Guid`](#guid) \| `null` | No | — |
 
 ### EntityDetailQuery
 
@@ -2237,7 +2262,7 @@ Compact summary row returned by `GET /v1/entities`.
 | `category` | `string` | Yes | — |
 | `container` | [`Guid`](#guid) \| `null` | No | — |
 | `distanceToSelf` | `number` (float) \| `null` | No | — |
-| `facts` | [`EntityFactsView`](#entityfactsview) \| `null` | No | Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`. |
+| `facts` | [`EntityFactsView`](#entityfactsview) \| `null` | No | Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`, and always populated on `GET /v1/entities/{guid}`). |
 | `guid` | [`Guid`](#guid) | Yes | — |
 | `healthFraction` | `number` (float) \| `null` | No | Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). |
 | `isDead` | `boolean` | Yes | — |
@@ -3218,6 +3243,7 @@ Current local-player vitals, pose, combat stance, busy state, and economy summar
 | `pyreals` | `integer` (uint32) \| `null` | No | — |
 | `serverTime` | `number` (double) \| `null` | No | — |
 | `spellCastTarget` | [`Guid`](#guid) \| `null` | No | — |
+| `spellComponentsRequired` | `boolean` | Yes | Whether the server requires carried spell components for casting (`false` when `PropertyBool::SpellComponentsRequired = false` is replicated for componentless casting). |
 | `stamina` | `integer` (uint32) | Yes | — |
 | `staminaMax` | `integer` (uint32) | Yes | — |
 

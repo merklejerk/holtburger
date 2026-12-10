@@ -7,7 +7,7 @@ import {
 	SPELL_REPEAT_SECONDS,
 	VULN_REPEAT_SECONDS,
 } from "./constants";
-import { entitySummary, isAttackCandidate } from "./runtime-helpers";
+import { isAttackCandidate } from "./runtime-helpers";
 import { isMonsterCandidateInCombatRange } from "./domain/targeting";
 import type {
 	AttackRaySnapshot,
@@ -393,7 +393,7 @@ export function resolveCombatTarget(
 		return null;
 	}
 
-	const entity = entitySummary(HB.entity(combatTargetGuid));
+	const entity = HB.entity(combatTargetGuid);
 	if (entity == null) {
 		clearCombatTarget(state);
 		return null;
@@ -472,7 +472,7 @@ export function firstHealingKit(): Guid | null {
 	const inventory = HB.inventory();
 	for (const container of inventory.containers) {
 		for (const itemGuid of container.items) {
-			const item = entitySummary(HB.entity(itemGuid));
+			const item = HB.entity(itemGuid);
 			if (item?.category === "healing_kit") {
 				return item.guid;
 			}
@@ -499,7 +499,7 @@ export function useHealingKitOnTarget(
 		return false;
 	}
 
-	const target = entitySummary(HB.entity(targetGuid));
+	const target = HB.entity(targetGuid);
 	state.healingKitPolicy.pendingUse = {
 		targetGuid,
 		targetName: normalizeCastName(target?.name?.trim() ?? null),
@@ -606,8 +606,7 @@ function createSpellcastRequest(
 	targetGuid: Guid | null,
 ): MageSpellcastRequest {
 	const self = HB.self();
-	const target =
-		targetGuid == null ? null : entitySummary(HB.entity(targetGuid));
+	const target = targetGuid == null ? null : HB.entity(targetGuid);
 	const targetName = normalizeCastName(target?.name?.trim() ?? null);
 
 	return {

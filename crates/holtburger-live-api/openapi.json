@@ -665,7 +665,8 @@
             "type": "object"
           },
           {
-            "description": "Casts `spellId` with `aim` (requires `magic` combat mode and a casting implement; use\n `POST /v1/preview` `spell-inspection` to verify readiness, components, mana, and range).\n With `wait.until = \"settled\"`, settles when spell invocation completes\n (`busy-operation-finished`); projectile flight, damage, and kill notifications arrive\n asynchronously via `entities_health` and `combat` events.",
+            "additionalProperties": false,
+            "description": "Casts `spellId` with `aim` (requires `magic` combat mode and a casting implement; use\n `POST /v1/preview` `spell-inspection` to verify readiness, components, mana, and range).\n Pass targeted spell recipients via `aim: { \"kind\": \"normal\", \"selection\": <guid> }`; when\n `aim.selection` is omitted (`null`), falls back to the frontend's active `set-selection`\n target when `ui.selection` is available.\n With `wait.until = \"settled\"`, settles when spell invocation completes\n (`busy-operation-finished`); projectile flight, damage, and kill notifications arrive\n asynchronously via `entities_health` and `combat` events.",
             "properties": {
               "aim": {
                 "$ref": "#/components/schemas/SpellCastAim"
@@ -5455,11 +5456,18 @@
               "integer",
               "null"
             ]
+          },
+          "pendingItemCount": {
+            "description": "Number of server-announced items inside this container whose `CreateObject` descriptions\n have not materialized yet (`0` once all container contents are populated).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "guid",
-          "items"
+          "items",
+          "pendingItemCount"
         ],
         "type": "object"
       },
@@ -5981,10 +5989,41 @@
         "type": "string"
       },
       "EntityDetail": {
-        "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.",
+        "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.\n\n Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly\n at the top level alongside appraisal profiles, cached `inspection`, and optional raw\n `properties`.",
         "properties": {
           "armorProfile": true,
+          "bodyPosition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped,\n or without a registered spatial body."
+          },
+          "category": {
+            "type": "string"
+          },
+          "container": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "creatureProfile": true,
+          "distanceToSelf": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "facts": {
             "anyOf": [
               {
@@ -5993,7 +6032,58 @@
               {
                 "type": "null"
               }
+            ],
+            "description": "Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`,\n and always populated on `GET /v1/entities/{guid}`)."
+          },
+          "guid": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "healthFraction": {
+            "description": "Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted\n (retail AC only reports creature health on demand).",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
             ]
+          },
+          "inspection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObjectInspectionView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full server appraisal inspection view, populated once this entity has received a\n successful server appraisal (`request-appraisal`); `null` before appraisal."
+          },
+          "isDead": {
+            "type": "boolean"
+          },
+          "isHostile": {
+            "type": "boolean"
+          },
+          "isRare": {
+            "description": "True when server-authored item properties mark this entity as a rare drop (purple rare\n icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`).",
+            "type": "boolean"
+          },
+          "isTargetingSelf": {
+            "description": "True when this living entity's active motion (`stickyTarget` or `MoveToObject` /\n `TurnToObject` directive) is currently targeting the local player.",
+            "type": "boolean"
+          },
+          "isVendor": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              }
+            ],
+            "description": "Last server-authoritative entity position (`Entity::position`)."
           },
           "properties": {
             "anyOf": [
@@ -6005,6 +6095,14 @@
               }
             ]
           },
+          "scale": {
+            "description": "Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "spellBook": {
             "items": {
               "format": "uint32",
@@ -6013,8 +6111,21 @@
             },
             "type": "array"
           },
-          "summary": {
-            "$ref": "#/components/schemas/EntitySummary"
+          "stackCount": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "wcid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "weaponProfile": {
             "anyOf": [
@@ -6025,11 +6136,29 @@
                 "type": "null"
               }
             ]
+          },
+          "wielder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
-          "spellBook",
-          "summary"
+          "category",
+          "guid",
+          "isDead",
+          "isHostile",
+          "isRare",
+          "isTargetingSelf",
+          "isVendor",
+          "name",
+          "position",
+          "spellBook"
         ],
         "type": "object"
       },
@@ -6344,7 +6473,7 @@
                 "type": "null"
               }
             ],
-            "description": "Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`."
+            "description": "Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`,\n and always populated on `GET /v1/entities/{guid}`)."
           },
           "guid": {
             "$ref": "#/components/schemas/Guid"
@@ -10203,6 +10332,10 @@
               }
             ]
           },
+          "spellComponentsRequired": {
+            "description": "Whether the server requires carried spell components for casting (`false` when\n `PropertyBool::SpellComponentsRequired = false` is replicated for componentless casting).",
+            "type": "boolean"
+          },
           "stamina": {
             "format": "uint32",
             "minimum": 0,
@@ -10223,6 +10356,7 @@
           "healthMax",
           "mana",
           "manaMax",
+          "spellComponentsRequired",
           "stamina",
           "staminaMax"
         ],
@@ -13277,7 +13411,7 @@
                 }
               }
             },
-            "description": "Detailed entity view returned by `GET /v1/entities/{guid}`."
+            "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.\n\n Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly\n at the top level alongside appraisal profiles, cached `inspection`, and optional raw\n `properties`."
           }
         },
         "summary": "Get detailed entity state"

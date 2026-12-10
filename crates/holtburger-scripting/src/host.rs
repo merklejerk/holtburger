@@ -338,7 +338,7 @@ const BOOTSTRAP_JS: &str = r#"
     if (ref == null) return null;
     if (typeof ref === "number") {
       const ent = query({ kind: "entity-detail", guid: ref, includeProperties: false });
-      return ent?.summary?.position ?? null;
+      return ent?.position ?? null;
     }
     if (typeof ref === "object" && ref.position) return ref.position;
     if (typeof ref === "object" && ref.coords) return ref;

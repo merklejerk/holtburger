@@ -121,9 +121,8 @@ interface WeaponProfileView {
 	maxVelocityEstimated: number;
 }
 
-interface EntityDetail {
-	summary: EntitySummary;
-	facts: EntityFactsView | null;
+interface EntityDetail extends EntitySummary {
+	inspection: JsonValue | null;
 	armorProfile: JsonValue | null;
 	creatureProfile: JsonValue | null;
 	weaponProfile: WeaponProfileView | null;
@@ -155,6 +154,7 @@ interface SelfView {
 		text: string;
 	} | null;
 	spellCastTarget: Guid | null;
+	spellComponentsRequired: boolean;
 	navigation: JsonValue | null;
 	serverTime: number | null;
 }
@@ -168,6 +168,7 @@ interface InventoryView {
 		itemCapacity: number | null;
 		packCapacity: number | null;
 		items: Guid[];
+		pendingItemCount: number;
 	}>;
 	openWorldContainer: Guid | null;
 	projectileSupply: JsonValue;

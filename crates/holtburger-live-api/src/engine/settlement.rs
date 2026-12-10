@@ -27,6 +27,7 @@ use crate::types::{
 };
 
 const PENDING_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(750);
+const WORLD_CONTAINER_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(1_500);
 const VENDOR_OPEN_DRAIN_CAP: Duration = Duration::from_millis(2_500);
 const RECALL_LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -287,7 +288,17 @@ impl LiveApiEngine {
                                     })
                                     .await?;
                                 busy.opened_container = Some(opened);
-                                if !opened && busy.succeeded {
+                                if opened {
+                                    latest_seq = self
+                                        .drain_pending_world_container_spawns(
+                                            rx,
+                                            deadline,
+                                            target_guid,
+                                            &mut trace,
+                                            latest_seq,
+                                        )
+                                        .await?;
+                                } else if busy.succeeded {
                                     busy.succeeded = false;
                                     busy.error =
                                         trace.messages.last().cloned().or_else(|| {
@@ -448,14 +459,60 @@ impl LiveApiEngine {
         command_deadline: tokio::time::Instant,
         pre_existing_pending: &HashSet<Guid>,
         trace: &mut SettlementTrace,
-        mut latest_seq: u64,
+        latest_seq: u64,
     ) -> ApiResult<u64> {
+        self.drain_pending_entity_spawns(
+            rx,
+            command_deadline,
+            PENDING_SPAWN_DRAIN_CAP,
+            trace,
+            latest_seq,
+            || self.read_new_pending_carried_guids(pre_existing_pending),
+        )
+        .await
+    }
+
+    /// Waits briefly after `ViewContents`/`UseDone` for newly opened world-container items
+    /// (corpses/chests) whose `CreateObject` packets arrive on `SmartboxQueue` right after the
+    /// container roster.
+    async fn drain_pending_world_container_spawns(
+        &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        container_guid: Guid,
+        trace: &mut SettlementTrace,
+        latest_seq: u64,
+    ) -> ApiResult<u64> {
+        self.drain_pending_entity_spawns(
+            rx,
+            command_deadline,
+            WORLD_CONTAINER_SPAWN_DRAIN_CAP,
+            trace,
+            latest_seq,
+            || {
+                self.read_runtime(move |ctx| {
+                    pending_container_entity_guids(ctx.world(), container_guid)
+                })
+            },
+        )
+        .await
+    }
+
+    async fn drain_pending_entity_spawns<F, Fut>(
+        &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        cap: Duration,
+        trace: &mut SettlementTrace,
+        mut latest_seq: u64,
+        fetch_pending: F,
+    ) -> ApiResult<u64>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ApiResult<HashSet<Guid>>>,
+    {
         drain_buffered_events(rx, trace, &mut latest_seq);
-
-        let mut pending = self
-            .read_new_pending_carried_guids(pre_existing_pending)
-            .await?;
-
+        let mut pending = fetch_pending().await?;
         // Catch any EntitySpawned/Chat emitted while the world read was executing.
         drain_buffered_events(rx, trace, &mut latest_seq);
 
@@ -465,13 +522,11 @@ impl LiveApiEngine {
         for guid in &trace.despawned_guids {
             pending.remove(guid);
         }
-
         if pending.is_empty() {
             return Ok(latest_seq);
         }
 
-        let drain_deadline =
-            command_deadline.min(tokio::time::Instant::now() + PENDING_SPAWN_DRAIN_CAP);
+        let drain_deadline = command_deadline.min(tokio::time::Instant::now() + cap);
         DrainContext {
             rx,
             deadline: drain_deadline,
@@ -488,7 +543,7 @@ impl LiveApiEngine {
                 }
                 pending.is_empty()
             },
-            || self.read_new_pending_carried_guids(pre_existing_pending),
+            fetch_pending,
             |pending, refreshed| {
                 *pending = refreshed;
                 pending.is_empty()
@@ -793,13 +848,19 @@ fn diff_carried_items(
 /// Carried item GUIDs announced in `world.storage` (`InventoryPutObjInContainer`) whose
 /// `CreateObject` entity description has not arrived yet.
 fn pending_carried_entity_guids(world: &holtburger_world::WorldState) -> HashSet<Guid> {
-    let player_guid = world.player.guid;
-    if player_guid.is_null() {
+    pending_container_entity_guids(world, world.player.guid)
+}
+
+fn pending_container_entity_guids(
+    world: &holtburger_world::WorldState,
+    root: Guid,
+) -> HashSet<Guid> {
+    if root.is_null() {
         return HashSet::new();
     }
     let mut pending = HashSet::new();
-    let mut visited = HashSet::from([player_guid]);
-    let mut queue = vec![player_guid];
+    let mut visited = HashSet::from([root]);
+    let mut queue = vec![root];
     while let Some(container) = queue.pop() {
         for (guid, slot) in world.container_contents(container) {
             if world.get_visible_entity(guid).is_none() {
@@ -925,6 +986,18 @@ fn match_settlement(
                     succeeded: *succeeded,
                     error: error.clone(),
                     timed_out: *timed_out,
+                    teleported: None,
+                    opened_container: None,
+                }));
+            }
+            ApiEvent::ErrorNotice { source, message }
+                if expected == BusyOperationKind::SpellCast && source == "client" =>
+            {
+                return Some(CommandOutcome::Busy(BusyOperationOutcome {
+                    operation: expected,
+                    succeeded: false,
+                    error: Some(message.clone()),
+                    timed_out: false,
                     teleported: None,
                     opened_container: None,
                 }));
@@ -1341,5 +1414,85 @@ mod tests {
             capped.effective_timeout_ms(DEFAULT_WAIT_TIMEOUT_MS),
             crate::types::MAX_WAIT_TIMEOUT_MS
         );
+    }
+
+    #[test]
+    fn pending_container_entity_guids_tracks_unmaterialized_world_container_contents() {
+        use holtburger_common::position::WorldPosition;
+        use holtburger_common::properties::InventoryEntryKind;
+        use holtburger_protocol::messages::{
+            GameEvent, GameEventMessage, GameMessage, ViewContentsEventData, ViewContentsEventItem,
+        };
+        use holtburger_world::entity::Entity;
+
+        let mut world = holtburger_world::WorldState::synthetic();
+        let player = Guid(0x5000_0001);
+        let corpse = Guid(0x8008_0001);
+        let ready = Guid(0x8008_0002);
+        let pending = Guid(0x8008_0003);
+        world.player.guid = player;
+        world.entities.insert(Entity::new(
+            corpse,
+            "Corpse".into(),
+            WorldPosition::default(),
+        ));
+        world
+            .entities
+            .insert(Entity::new(ready, "Key".into(), WorldPosition::default()));
+
+        world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player,
+            sequence: 1,
+            event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+                container: corpse,
+                items: vec![
+                    ViewContentsEventItem {
+                        guid: ready,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                    ViewContentsEventItem {
+                        guid: pending,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                ],
+            })),
+        })));
+
+        assert_eq!(
+            pending_container_entity_guids(&world, corpse),
+            HashSet::from([pending])
+        );
+
+        world
+            .entities
+            .insert(Entity::new(pending, "Gem".into(), WorldPosition::default()));
+        assert!(pending_container_entity_guids(&world, corpse).is_empty());
+    }
+
+    #[test]
+    fn cast_spell_settlement_fails_fast_on_client_error_notice() {
+        let mut matcher = SettlementMatcher::Busy(BusyOperationKind::SpellCast);
+        let envelope = ApiEventEnvelope {
+            seq: 1,
+            timestamp_ms: 0,
+            topic: crate::types::ApiEventTopic::Errors,
+            event: ApiEvent::ErrorNotice {
+                source: "client".into(),
+                message: "Select a target before casting this spell.".into(),
+            },
+        };
+        let outcome = match_settlement(&mut matcher, None, &envelope);
+        match outcome {
+            Some(CommandOutcome::Busy(busy)) => {
+                assert_eq!(busy.operation, BusyOperationKind::SpellCast);
+                assert!(!busy.succeeded);
+                assert!(!busy.timed_out);
+                assert_eq!(
+                    busy.error.as_deref(),
+                    Some("Select a target before casting this spell.")
+                );
+            }
+            other => panic!("expected failed SpellCast Busy outcome, got {other:?}"),
+        }
     }
 }

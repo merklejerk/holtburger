@@ -2,7 +2,6 @@ import { runMage } from "./engine";
 import { MAX_PARTY_DISTANCE } from "./constants";
 import { loadMageConfig } from "./runtime-config";
 import { filterMageDataSpells, loadMageDataWithStatus } from "./runtime-data";
-import { entitySummary } from "./runtime-helpers";
 import { createInitialState, resetState } from "./state";
 import {
 	cancelCombatPlanning,
@@ -47,8 +46,7 @@ function handleMessageEvent(
 		spellcastRequest?.targetName ??
 		(spellcastRequest?.targetGuid == null
 			? null
-			: (entitySummary(HB.entity(spellcastRequest.targetGuid))?.name?.trim() ??
-				null));
+			: (HB.entity(spellcastRequest.targetGuid)?.name?.trim() ?? null));
 
 	logMageInfo(
 		`${sourceLabel} received: message="${message}" pendingTargetName="${pendingTargetName}"`,

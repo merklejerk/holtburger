@@ -214,6 +214,9 @@ pub struct SelfView {
     pub busy: Option<BusyOperationKind>,
     pub confirmation: Option<ConfirmationView>,
     pub spell_cast_target: Option<Guid>,
+    /// Whether the server requires carried spell components for casting (`false` when
+    /// `PropertyBool::SpellComponentsRequired = false` is replicated for componentless casting).
+    pub spell_components_required: bool,
     pub navigation: Option<LocalSteeringStatus>,
     /// Active queued or in-flight targeted jump, if any.
     pub jump: Option<TargetedJumpStatus>,
@@ -296,7 +299,8 @@ pub struct EntitySummary {
     /// Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
-    /// Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`.
+    /// Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`,
+    /// and always populated on `GET /v1/entities/{guid}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<EntityFactsView>,
 }
@@ -375,11 +379,18 @@ pub struct WeaponProfileView {
 }
 
 /// Detailed entity view returned by `GET /v1/entities/{guid}`.
+///
+/// Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly
+/// at the top level alongside appraisal profiles, cached `inspection`, and optional raw
+/// `properties`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityDetail {
+    #[serde(flatten)]
     pub summary: EntitySummary,
-    pub facts: Option<EntityFactsView>,
+    /// Full server appraisal inspection view, populated once this entity has received a
+    /// successful server appraisal (`request-appraisal`); `null` before appraisal.
+    pub inspection: Option<ObjectInspectionView>,
     pub armor_profile: Option<Value>,
     pub creature_profile: Option<Value>,
     pub weapon_profile: Option<WeaponProfileView>,
@@ -439,6 +450,9 @@ pub struct ContainerView {
     pub item_capacity: Option<u32>,
     pub pack_capacity: Option<u32>,
     pub items: Vec<InventoryItemView>,
+    /// Number of server-announced items inside this container whose `CreateObject` descriptions
+    /// have not materialized yet (`0` once all container contents are populated).
+    pub pending_item_count: usize,
 }
 
 pub use holtburger_world::projectile_supply::ProjectileSupply as ProjectileSupplyView;
@@ -1668,6 +1682,14 @@ pub enum WaitUntil {
     Settled,
 }
 
+/// Parameters for the `cast-spell` command (`ApiCommand::CastSpell`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CastSpellCommand {
+    pub spell_id: u32,
+    pub aim: SpellCastAim,
+}
+
 /// Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, and TUI V8 scripting.
 ///
 /// Flat commands carry their fields directly alongside `"kind"`. Sub-domain command unions
@@ -1734,11 +1756,13 @@ pub enum ApiCommand {
     StopCombat,
     /// Casts `spellId` with `aim` (requires `magic` combat mode and a casting implement; use
     /// `POST /v1/preview` `spell-inspection` to verify readiness, components, mana, and range).
+    /// Pass targeted spell recipients via `aim: { "kind": "normal", "selection": <guid> }`; when
+    /// `aim.selection` is omitted (`null`), falls back to the frontend's active `set-selection`
+    /// target when `ui.selection` is available.
     /// With `wait.until = "settled"`, settles when spell invocation completes
     /// (`busy-operation-finished`); projectile flight, damage, and kill notifications arrive
     /// asynchronously via `entities_health` and `combat` events.
-    #[serde(rename_all = "camelCase")]
-    CastSpell { spell_id: u32, aim: SpellCastAim },
+    CastSpell(CastSpellCommand),
     /// Changes resting posture (`standing`, `crouching`, `sitting`, `lying`).
     #[serde(rename_all = "camelCase")]
     SetRestPosture { posture: RestPostureSpec },

@@ -12,6 +12,7 @@ use holtburger_core::client::recall::RecallDestination;
 use holtburger_core::client::spell_inspection::SpellFormulaResult;
 use holtburger_core::{ClientLifecycleState, CommandRejection};
 use holtburger_world::entity_facts::{EntityStorageLocation, StorageCoverage};
+use holtburger_world::inspection::{InspectionContext, ObjectInspection};
 use holtburger_world::stats::VitalType;
 use serde_json::Value;
 
@@ -26,7 +27,10 @@ use super::{
     LiveApiEngine, SPELL_COMPONENTS_CAPABILITY, local_player_pose, map_rejection,
     spatial_anchor_and_cell, to_json,
 };
-use crate::event_log::{project_confirmation, project_lifecycle, project_trade, project_vendor};
+use crate::event_log::{
+    project_confirmation, project_lifecycle, project_object_inspection, project_trade,
+    project_vendor,
+};
 use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudScreenshotRequest,
     HudScreenshotResponse,
@@ -170,6 +174,7 @@ impl LiveApiEngine {
                 busy: ctx.busy(),
                 confirmation: ctx.confirmation().map(project_confirmation),
                 spell_cast_target: ctx.spell_cast_target(),
+                spell_components_required: world.spell_components_required(),
                 navigation: ctx.navigation(),
                 jump: ctx.active_targeted_jump(),
                 airborne: ctx.player_is_airborne(),
@@ -330,16 +335,27 @@ impl LiveApiEngine {
                     .flatten();
                 let body_position = entity_body_pose(world, guid);
                 let is_targeting_self = world.entity_is_targeting_player(guid);
-                let summary = build_entity_summary(
+                let mut summary = build_entity_summary(
                     entity,
                     facts.as_ref(),
                     world.local_player_runtime_pose(),
                     body_position,
                     is_targeting_self,
                 );
+                summary.facts = facts.as_ref().map(|f| project_entity_facts(entity, f));
+                let inspection = entity
+                    .inspection_supplement
+                    .is_some()
+                    .then(|| {
+                        let inspection_ctx = InspectionContext::new(&world.character_titles);
+                        ObjectInspection::from_entity(entity, inspection_ctx)
+                            .ok()
+                            .map(|insp| project_object_inspection(&insp))
+                    })
+                    .flatten();
                 Some(EntityDetail {
                     summary,
-                    facts: facts.as_ref().map(|f| project_entity_facts(entity, f)),
+                    inspection,
                     armor_profile: entity.armor_profile.as_ref().and_then(to_camel_json),
                     creature_profile: entity.creature_profile.as_ref().and_then(to_camel_json),
                     weapon_profile: entity.weapon_profile.as_ref().map(project_weapon_profile),
@@ -407,12 +423,17 @@ impl LiveApiEngine {
                         });
                     let mut items = container_items.remove(&guid).unwrap_or_default();
                     items.sort_by_key(|item| item.guid);
+                    let pending_item_count = world
+                        .container_contents(guid)
+                        .filter(|(item_guid, _)| world.get_visible_entity(*item_guid).is_none())
+                        .count();
                     ContainerView {
                         guid,
                         name: entity.map(|e| e.name().to_string()),
                         item_capacity,
                         pack_capacity,
                         items,
+                        pending_item_count,
                     }
                 })
                 .collect();
@@ -686,8 +707,11 @@ impl LiveApiEngine {
                         ctx.known_spells().unwrap_or_default().into_iter().collect();
                     ids.retain(|id| known.contains(id));
                 }
-                let mut formulas = need_formulas.then(|| ctx.spell_formulas(&ids));
-                if filter.has_components {
+                let filter_by_components =
+                    filter.has_components && ctx.world().spell_components_required();
+                let mut formulas =
+                    (include_formula || filter_by_components).then(|| ctx.spell_formulas(&ids));
+                if filter_by_components {
                     let Some(catalog) = component_catalog.as_deref() else {
                         ids.clear();
                         return (ids, formulas);
@@ -732,9 +756,9 @@ impl LiveApiEngine {
                         .has_all()
                             == Some(true)
                     });
-                    if !include_formula {
-                        formulas = None;
-                    }
+                }
+                if !include_formula {
+                    formulas = None;
                 }
                 (ids, formulas)
             })

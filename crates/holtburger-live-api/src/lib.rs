@@ -40,8 +40,8 @@ pub use server::{
 pub use sheet_views::{CharacterSheetView, ContractsView, EnchantmentsView};
 pub use types::{
     ApiCommand, ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest,
-    ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, CellPortalView,
-    CellTopologyView, CommandRequest, CommandResponse, ContactStateView,
+    ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, CastSpellCommand,
+    CellPortalView, CellTopologyView, CommandRequest, CommandResponse, ContactStateView,
     DEFAULT_RECALL_WAIT_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, EntityDetail, EntityFilter,
     EntityPropertiesView, EntitySummary, EquipmentBindingSpec, EquipmentSetOutcome, EquipmentView,
     EventsPage, HudStatusView, IndoorPathFailureReason, IndoorPathPreview, InspectionSubjectKind,

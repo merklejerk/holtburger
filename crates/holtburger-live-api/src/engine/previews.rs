@@ -135,48 +135,51 @@ impl LiveApiEngine {
                             world.player.vitals.get(&VitalType::Mana).map(|v| v.current);
                         let sufficient_mana =
                             base_mana.zip(current_mana).map(|(cost, mana)| mana >= cost);
-                        let (has_components, missing_components) = match (
-                            &outcome,
-                            component_catalog.as_deref(),
-                        ) {
-                            (
-                                SpellInspectionOutcome::Ready {
-                                    formula: SpellFormulaResult::Ready { components },
-                                    ..
-                                },
-                                Some(catalog),
-                            ) => {
-                                match holtburger_world::spell::formula::evaluate_component_availability(
-                                    world,
-                                    *components,
-                                    |id| catalog.get(&id).and_then(|c| c.wcid),
-                                ) {
-                                    holtburger_world::spell::formula::SpellComponentAvailability::Pending => {
-                                        (None, None)
-                                    }
-                                    holtburger_world::spell::formula::SpellComponentAvailability::Evaluated {
-                                        missing,
-                                    } if missing.is_empty() => (Some(true), None),
-                                    holtburger_world::spell::formula::SpellComponentAvailability::Evaluated {
-                                        missing,
-                                    } => {
-                                        let views = missing
-                                            .into_iter()
-                                            .map(|item| MissingSpellComponentView {
-                                                component_id: item.component_id,
-                                                name: catalog
-                                                    .get(&item.component_id)
-                                                    .map(|c| c.name.clone()),
-                                                wcid: item.wcid,
-                                                required: item.required,
-                                                available: item.available,
-                                            })
-                                            .collect();
-                                        (Some(false), Some(views))
+                        let (has_components, missing_components) = if !world
+                            .spell_components_required()
+                        {
+                            (Some(true), None)
+                        } else {
+                            match (&outcome, component_catalog.as_deref()) {
+                                (
+                                    SpellInspectionOutcome::Ready {
+                                        formula: SpellFormulaResult::Ready { components },
+                                        ..
+                                    },
+                                    Some(catalog),
+                                ) => {
+                                    match holtburger_world::spell::formula::evaluate_component_availability(
+                                        world,
+                                        *components,
+                                        |id| catalog.get(&id).and_then(|c| c.wcid),
+                                    ) {
+                                        holtburger_world::spell::formula::SpellComponentAvailability::Pending => {
+                                            (None, None)
+                                        }
+                                        holtburger_world::spell::formula::SpellComponentAvailability::Evaluated {
+                                            missing,
+                                        } if missing.is_empty() => (Some(true), None),
+                                        holtburger_world::spell::formula::SpellComponentAvailability::Evaluated {
+                                            missing,
+                                        } => {
+                                            let views = missing
+                                                .into_iter()
+                                                .map(|item| MissingSpellComponentView {
+                                                    component_id: item.component_id,
+                                                    name: catalog
+                                                        .get(&item.component_id)
+                                                        .map(|c| c.name.clone()),
+                                                    wcid: item.wcid,
+                                                    required: item.required,
+                                                    available: item.available,
+                                                })
+                                                .collect();
+                                            (Some(false), Some(views))
+                                        }
                                     }
                                 }
+                                _ => (None, None),
                             }
-                            _ => (None, None),
                         };
                         (
                             outcome,

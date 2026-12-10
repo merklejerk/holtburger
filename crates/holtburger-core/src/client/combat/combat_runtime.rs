@@ -494,6 +494,14 @@ impl ClientRuntime {
         }
     }
 
+    pub(in crate::client) fn validate_spell_cast(
+        &self,
+        spell_id: u32,
+        aim: SpellCastAim,
+    ) -> Result<(), &'static str> {
+        self.prepare_spell_cast(spell_id, aim).map(|_| ())
+    }
+
     fn prepare_spell_cast(
         &self,
         spell_id: u32,

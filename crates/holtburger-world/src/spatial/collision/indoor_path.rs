@@ -192,9 +192,10 @@ struct CellMeta<'a> {
     min_b: Vector3,
     max_b: Vector3,
     portal_neighbors: Vec<Guid>,
-    /// Portal neighbors directly underneath `volume` across downward horizontal floor portals
-    /// (`outward_normal.z < -0.5`). In AC dungeons, elevated platform decks sitting on a
-    /// horizontal portal seam are often part of the lower cell's `EnvCellShell`.
+    /// Portal neighbors underneath `volume` across downward-facing portals (`outward_normal.z <
+    /// -1e-3`). Covers both horizontal floor portals (elevated decks whose collision belongs to
+    /// the lower cell's shell) and slanted trapezoidal hallway portals that lean over the adjacent
+    /// cell's floor near the seam.
     below_portal_neighbors: Vec<Guid>,
 }
 
@@ -362,7 +363,7 @@ impl<'a> Solver<'a> {
                 if !portal_neighbors.contains(&neighbor) {
                     portal_neighbors.push(neighbor);
                 }
-                if portal_target_direction(volume, portal).z < -0.5
+                if portal_target_direction(volume, portal).z < -1e-3
                     && !below_portal_neighbors.contains(&neighbor)
                 {
                     below_portal_neighbors.push(neighbor);
@@ -1449,6 +1450,47 @@ mod tests {
         .unwrap()
     }
 
+    fn poly_collider(cell_id: Guid, verts: Vec<Vector3>, normal: Vector3) -> PlacedCollider {
+        let mut center = Vector3::zero();
+        for v in &verts {
+            center = center + *v;
+        }
+        center = center * (1.0 / verts.len() as f32);
+        let radius = verts
+            .iter()
+            .map(|v| (*v - center).length())
+            .fold(0.5_f32, f32::max);
+        let sphere = holtburger_common::Sphere { center, radius };
+        PlacedCollider::new(
+            Arc::new(CollisionShape::Bsp(holtburger_content::BspSolid {
+                bsp: holtburger_dat::physics::BspNode::Leaf(holtburger_dat::physics::BspLeaf {
+                    index: 0,
+                    solid: 0,
+                    sphere: Some(sphere),
+                    poly_ids: vec![1],
+                }),
+                bounds: sphere,
+                box_bounds: holtburger_content::CollisionBox::from_points(verts.iter().copied())
+                    .unwrap(),
+                polygons: HashMap::from([(
+                    1,
+                    holtburger_content::CollisionPolygon {
+                        d: -normal.dot(&verts[0]),
+                        vertices: verts,
+                        normal,
+                    },
+                )]),
+            })),
+            LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            ColliderScale::uniform(1.0).unwrap(),
+            StaticColliderPlacement::EnvCellShell { cell_id: cell_id.0 },
+        )
+        .unwrap()
+    }
+
     fn pillar(cell_id: Guid, cx: f32, cy: f32, radius: f32, height: f32) -> PlacedCollider {
         PlacedCollider::new(
             Arc::new(CollisionShape::Cylinder(CollisionCylinder {
@@ -2210,49 +2252,6 @@ mod tests {
         let upper = Guid(0x0117_0103);
         let lower = Guid(0x0117_0101);
 
-        let poly_collider = |cell_id: Guid, verts: Vec<Vector3>, normal: Vector3| {
-            let mut center = Vector3::zero();
-            for v in &verts {
-                center = center + *v;
-            }
-            center = center * (1.0 / verts.len() as f32);
-            let radius = verts
-                .iter()
-                .map(|v| (*v - center).length())
-                .fold(0.5_f32, f32::max);
-            let sphere = holtburger_common::Sphere { center, radius };
-            PlacedCollider::new(
-                Arc::new(CollisionShape::Bsp(holtburger_content::BspSolid {
-                    bsp: holtburger_dat::physics::BspNode::Leaf(holtburger_dat::physics::BspLeaf {
-                        index: 0,
-                        solid: 0,
-                        sphere: Some(sphere),
-                        poly_ids: vec![1],
-                    }),
-                    bounds: sphere,
-                    box_bounds: holtburger_content::CollisionBox::from_points(
-                        verts.iter().copied(),
-                    )
-                    .unwrap(),
-                    polygons: HashMap::from([(
-                        1,
-                        holtburger_content::CollisionPolygon {
-                            d: -normal.dot(&verts[0]),
-                            vertices: verts,
-                            normal,
-                        },
-                    )]),
-                })),
-                LandblockPlacement {
-                    origin: Vector3::zero(),
-                    orientation: Quaternion::identity(),
-                },
-                ColliderScale::uniform(1.0).unwrap(),
-                StaticColliderPlacement::EnvCellShell { cell_id: cell_id.0 },
-            )
-            .unwrap()
-        };
-
         let exact_box = |selector: u16,
                          x_range: (f32, f32),
                          y_range: (f32, f32),
@@ -2493,5 +2492,177 @@ mod tests {
             unreachable.failure_reason,
             Some(IndoorPathFailureReason::GoalUnreachable)
         );
+    }
+
+    #[test]
+    fn indoor_path_walks_across_slanted_trapezoidal_portal_aligned_to_grid_seam() {
+        // Models trapezoidal-section corridor tiles whose shared portal plane tilts by ~11.3 deg
+        // (`outward_normal.z ≈ ±0.1961`, `y = -33.0 + 0.2 * z`), placing the floor seam on an
+        // exact multiple of both default (0.75m) and fallback (0.50m) grid spacings while the
+        // overhanging cell owns `foot_point` (`z + 0.05`) over the neighbor's floor polygon.
+        let owner = Guid(0x0119_ffff);
+        let north = Guid(0x0119_02a4);
+        let south = Guid(0x0119_02a5);
+
+        // Slanted portal plane: y = -33.0 + 0.2 * z.
+        // Normal pointing south into `south`: (0, -0.9805807, +0.19611613).
+        let slant_south = Vector3::new(0.0, -5.0, 1.0).normalize();
+        let slant_north = slant_south * -1.0;
+        let seam_pt = Vector3::new(90.0, -33.0, 0.0);
+        let aperture = vec![
+            Vector3::new(87.0, -33.0, 0.0),
+            Vector3::new(93.0, -33.0, 0.0),
+            Vector3::new(92.0, -32.0, 5.0),
+            Vector3::new(88.0, -32.0, 5.0),
+        ];
+
+        let make_volume =
+            |selector: u16, planes: Vec<Plane>, target: u16, positive_side: bool| CellVolume {
+                visibility: CellVisibility {
+                    visible_cell_selectors: Vec::new(),
+                    seen_outside: false,
+                },
+                cell_selector: selector,
+                placement: LandblockPlacement {
+                    origin: Vector3::zero(),
+                    orientation: Quaternion::identity(),
+                },
+                planes,
+                portals: vec![CellCollisionPortal {
+                    plane: Plane {
+                        normal: slant_south,
+                        d: -slant_south.dot(&seam_pt),
+                    },
+                    aperture_vertices: aperture.clone(),
+                    reciprocal_visibility_vertices: None,
+                    positive_side,
+                    target: CellCollisionPortalTarget::EnvCell(target),
+                    outdoor_building: None,
+                }],
+            };
+
+        let north_vol = make_volume(
+            0x02a4,
+            vec![
+                Plane {
+                    normal: Vector3::new(1.0, 0.0, 0.0),
+                    d: -87.0,
+                },
+                Plane {
+                    normal: Vector3::new(-1.0, 0.0, 0.0),
+                    d: 93.0,
+                },
+                Plane {
+                    normal: slant_north,
+                    d: -slant_north.dot(&seam_pt),
+                },
+                Plane {
+                    normal: Vector3::new(0.0, -1.0, 0.0),
+                    d: -27.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    d: 0.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, -1.0),
+                    d: 5.0,
+                },
+            ],
+            0x02a5,
+            true,
+        );
+        let south_vol = make_volume(
+            0x02a5,
+            vec![
+                Plane {
+                    normal: Vector3::new(1.0, 0.0, 0.0),
+                    d: -87.0,
+                },
+                Plane {
+                    normal: Vector3::new(-1.0, 0.0, 0.0),
+                    d: 93.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 1.0, 0.0),
+                    d: 35.0,
+                },
+                Plane {
+                    normal: slant_south,
+                    d: -slant_south.dot(&seam_pt),
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    d: 0.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, -1.0),
+                    d: 5.0,
+                },
+            ],
+            0x02a4,
+            false,
+        );
+
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        // Mirror the slight non-unit authored quaternion shift (-33.000004) so the exact
+        // `y = -33.0` grid row falls on `north`'s floor polygon beneath `south`'s overhang.
+        let seam_y = -33.000_004_f32;
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        north,
+                        vec![
+                            Vector3::new(87.0, seam_y, 0.0),
+                            Vector3::new(93.0, seam_y, 0.0),
+                            Vector3::new(93.0, -27.0, 0.0),
+                            Vector3::new(87.0, -27.0, 0.0),
+                        ],
+                        up,
+                    ),
+                    poly_collider(
+                        south,
+                        vec![
+                            Vector3::new(87.0, -35.0, 0.0),
+                            Vector3::new(93.0, -35.0, 0.0),
+                            Vector3::new(93.0, seam_y, 0.0),
+                            Vector3::new(87.0, seam_y, 0.0),
+                        ],
+                        up,
+                    ),
+                ],
+                vec![north_vol, south_vol],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let p_north = indoor_pos(north, 90.0, -30.0, 0.0);
+        let p_south = indoor_pos(south, 90.0, -34.0, 0.0);
+        for (label, from, to) in [
+            ("north->south", p_north, p_south),
+            ("south->north", p_south, p_north),
+        ] {
+            let res = scene
+                .find_indoor_path(&IndoorPathRequest {
+                    from,
+                    to,
+                    corridor_cell_ids: None,
+                    avoid_cell_ids: &[],
+                    max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                    spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                    clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    blocking_doors: &[],
+                })
+                .unwrap();
+            assert!(
+                res.reachable,
+                "slanted trapezoidal portal seam ({label}) must be traversable at default spacing: {res:?}"
+            );
+            assert_eq!(res.failure_reason, None);
+        }
     }
 }

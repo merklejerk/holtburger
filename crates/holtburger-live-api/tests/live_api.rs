@@ -570,7 +570,7 @@ async fn spell_browsing_resolves_effective_ingredients_for_target_edits() {
             client_kind: "holtburger-cli",
             port: 0,
             catalogs: Some(StaticReferenceCatalogs {
-                spells,
+                spells: Arc::clone(&spells),
                 skills: Arc::default(),
                 terrain: None,
                 spell_components: Arc::new(
@@ -724,6 +724,7 @@ async fn engine_reads_previews_wait_settled_pause_and_ring_wraparound() {
     assert_eq!(detail.summary.name, "Drudge Skulker");
     assert_eq!(detail.summary.wcid, Some(192));
     let facts = detail
+        .summary
         .facts
         .expect("entity detail should include typed facts");
     assert!(
@@ -1425,12 +1426,20 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
     assert_eq!(contained[0].guid, pack_item_guid);
     let pack_detail = engine.entity_detail(pack_item_guid, false).await.unwrap();
     assert!(
-        !pack_detail.facts.expect("pack item facts").blocks_movement,
+        !pack_detail
+            .summary
+            .facts
+            .expect("pack item facts")
+            .blocks_movement,
         "contained inventory items must not report blocksMovement = true"
     );
     let door_detail = engine.entity_detail(door_guid, false).await.unwrap();
     assert!(
-        door_detail.facts.expect("door facts").blocks_movement,
+        door_detail
+            .summary
+            .facts
+            .expect("door facts")
+            .blocks_movement,
         "placed solid world doors should report blocksMovement = true"
     );
 
@@ -3533,6 +3542,22 @@ async fn spell_inspection_and_content_spells_report_component_readiness() {
             .player
             .spells
             .extend([(WAR_SPELL, 1.0), (READY_SPELL, 1.0)]);
+        world.player.skills.insert(
+            SkillType::WarMagic,
+            Skill {
+                skill_type: SkillType::WarMagic,
+                ranks: 0,
+                init: 100,
+                spent_xp: 0,
+                next_rank_xp: None,
+                base: 100,
+                current: 100,
+                training: TrainingLevel::Trained,
+                trained_cost: 0,
+                specialized_cost: 0,
+                breakdown: Default::default(),
+            },
+        );
         world
             .player_entity_mut()
             .unwrap()
@@ -3600,7 +3625,7 @@ async fn spell_inspection_and_content_spells_report_component_readiness() {
             client_kind: "h3d",
             port: 0,
             catalogs: Some(StaticReferenceCatalogs {
-                spells,
+                spells: Arc::clone(&spells),
                 skills: Arc::default(),
                 terrain: None,
                 spell_components: Arc::new(
@@ -3706,6 +3731,126 @@ async fn spell_inspection_and_content_spells_report_component_readiness() {
     let list = castable.as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["id"], READY_SPELL);
+
+    // Enabling componentless casting (PropertyBool::SpellComponentsRequired = false) updates
+    // GET /v1/self, satisfies spell-inspection readiness, and includes WAR_SPELL in hasComponents.
+    let self_before: Value = http
+        .get(format!("{}/v1/self", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(self_before["spellComponentsRequired"], true);
+
+    let free_fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "+Jorkle", WorldPosition::default());
+        let world = client.world_mut();
+        world.spell_catalog = Arc::clone(&spells);
+        world
+            .player
+            .spells
+            .extend([(WAR_SPELL, 1.0), (READY_SPELL, 1.0)]);
+        world.player.skills.insert(
+            SkillType::WarMagic,
+            Skill {
+                skill_type: SkillType::WarMagic,
+                ranks: 0,
+                init: 100,
+                spent_xp: 0,
+                next_rank_xp: None,
+                base: 100,
+                current: 100,
+                training: TrainingLevel::Trained,
+                trained_cost: 0,
+                specialized_cost: 0,
+                breakdown: Default::default(),
+            },
+        );
+        world.player_entity_mut().unwrap().properties.bools.insert(
+            holtburger_common::properties::PropertyBool::SpellComponentsRequired,
+            false,
+        );
+    });
+    free_fixture
+        .handle
+        .send_user_acknowledged(ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+    let free_server = start_server(
+        free_fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: Some(StaticReferenceCatalogs {
+                spells: Arc::clone(&spells),
+                skills: Arc::default(),
+                terrain: None,
+                spell_components: Arc::default(),
+            }),
+            ui: None,
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    let self_after: Value = http
+        .get(format!("{}/v1/self", free_server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(self_after["spellComponentsRequired"], false);
+
+    let free_preview: Value = http
+        .post(format!("{}/v1/preview", free_server.base_url()))
+        .json(&json!({ "kind": "spell-inspection", "spellId": WAR_SPELL }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(free_preview["outcome"]["readiness"]["hasComponents"], true);
+    assert!(
+        free_preview["outcome"]["readiness"]
+            .get("missingComponents")
+            .is_none()
+    );
+
+    let free_castable: Value = http
+        .get(format!(
+            "{}/v1/content/spells?known=true&hasComponents=true",
+            free_server.base_url()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let free_ids: Vec<u64> = free_castable
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(free_ids, vec![u64::from(WAR_SPELL), u64::from(READY_SPELL)]);
 }
 
 #[tokio::test]
@@ -4669,6 +4814,363 @@ async fn apply_equipment_set_validates_fast_paths_already_equipped_and_settles()
         }
         other => panic!("expected rejected EquipmentSet outcome, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn cast_spell_hydrates_ui_selection_rejects_unknown_fields_and_fails_fast() {
+    use holtburger_common::Quaternion;
+    use holtburger_core::ClientCommand;
+    use holtburger_dat::file_type::spell_table::SpellBase;
+    use holtburger_world::spell::{MagicSchool, SpellCatalog};
+
+    const WEAKEN_LOCK_SPELL: u32 = 4420;
+    let door_guid = Guid(0x7009_0010);
+
+    let mut spells = SpellCatalog::default();
+    spells.spells.insert(
+        WEAKEN_LOCK_SPELL,
+        SpellBase {
+            name: "Incantation of Weaken Lock".into(),
+            school: MagicSchool::ItemEnchantment as u32,
+            // Targeted item-enchantment formula (slot 4 talisman 0x31 -> SelectedTarget).
+            components: [1, 2, 3, 4, 0x31, 0, 0, 0],
+            ..SpellBase::default()
+        }
+        .into(),
+    );
+    let spells = Arc::new(spells);
+
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let pos = WorldPosition {
+            landblock_id: Guid(0x00A4_038B),
+            coords: Vector3::new(10.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        let mut door = Entity::new(door_guid, "Lab Door".into(), pos);
+        door.set_int_prop(PropertyInt::ItemType, ItemType::MISC.bits() as i32);
+        door.flags = ObjectDescriptionFlag::OPENABLE;
+        let world = client.world_mut();
+        world.entities.insert(door);
+        world.spell_catalog = Arc::clone(&spells);
+        world.player.spells.insert(WEAKEN_LOCK_SPELL, 1.0);
+    });
+    fixture
+        .handle
+        .send_user_acknowledged(ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+
+    let ui = Arc::new(TestUiHook::default());
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: Some(ui.clone()),
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let base = server.base_url();
+
+    // 1. Unknown top-level `"target"` field on cast-spell is rejected loudly (HTTP 400)
+    // instead of being silently discarded.
+    let bad_field_resp = http
+        .post(format!("{base}/v1/command"))
+        .json(&json!({
+            "command": {
+                "kind": "cast-spell",
+                "spellId": WEAKEN_LOCK_SPELL,
+                "target": door_guid.0,
+                "aim": { "kind": "normal" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_field_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Targeted spell with neither aim.selection nor active UI selection fails fast (HTTP 400)
+    // instead of hanging until the settlement timeout.
+    let no_target_resp = http
+        .post(format!("{base}/v1/command"))
+        .json(&json!({
+            "command": {
+                "kind": "cast-spell",
+                "spellId": WEAKEN_LOCK_SPELL,
+                "aim": { "kind": "normal" }
+            },
+            "wait": { "until": "settled", "timeoutMs": 5000 }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_target_resp.status(), StatusCode::BAD_REQUEST);
+    let no_target_body: Value = no_target_resp.json().await.unwrap();
+    assert!(
+        no_target_body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Select a target"),
+        "expected missing-target rejection message, got {no_target_body}"
+    );
+
+    // 3. Selecting the door via `set-selection` and casting with `aim: { "kind": "normal" }`
+    // hydrates the door selection and dispatches `CastTargetedSpell` onto the door.
+    http.post(format!("{base}/v1/command"))
+        .json(&json!({
+            "command": { "kind": "set-selection", "guid": door_guid.0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let cast_resp: Value = http
+        .post(format!("{base}/v1/command"))
+        .json(&json!({
+            "command": {
+                "kind": "cast-spell",
+                "spellId": WEAKEN_LOCK_SPELL,
+                "aim": { "kind": "normal" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cast_resp["accepted"], true);
+}
+
+#[tokio::test]
+async fn inventory_exposes_pending_item_count_for_unmaterialized_world_container_contents() {
+    use holtburger_common::Quaternion;
+    use holtburger_common::properties::InventoryEntryKind;
+    use holtburger_core::ClientCommand;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, ViewContentsEventData, ViewContentsEventItem,
+    };
+
+    let corpse_guid = Guid(0x8008_0001);
+    let ready_loot = Guid(0x8008_0002);
+    let pending_loot = Guid(0x8008_0003);
+    let pos = WorldPosition {
+        landblock_id: Guid(0x00A4_0100),
+        coords: Vector3::new(5.0, 5.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let player = client.world_mut().player.guid;
+        let world = client.world_mut();
+        let mut corpse = Entity::new(corpse_guid, "Corpse of Lab Guardian".into(), pos);
+        corpse.flags = ObjectDescriptionFlag::CORPSE;
+        corpse.set_int_prop(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(corpse);
+
+        // Server announces 2 items in the corpse; only `ready_loot` has received CreateObject so far.
+        world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player,
+            sequence: 1,
+            event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+                container: corpse_guid,
+                items: vec![
+                    ViewContentsEventItem {
+                        guid: ready_loot,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                    ViewContentsEventItem {
+                        guid: pending_loot,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                ],
+            })),
+        })));
+        world.confirm_world_container(corpse_guid);
+
+        let mut key = Entity::new(ready_loot, "Lab Key".into(), WorldPosition::default());
+        key.wcid = Some(36601);
+        key.set_iid_prop(PropertyInstanceId::Container, corpse_guid);
+        world.add_entity(key);
+    });
+    fixture
+        .handle
+        .send_user_acknowledged(ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: None,
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+
+    let inv: Value = http
+        .get(format!("{}/v1/inventory", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inv["openWorldContainer"], corpse_guid.0);
+    let corpse_view = inv["containers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["guid"] == corpse_guid.0)
+        .expect("corpse container present");
+    assert_eq!(corpse_view["items"].as_array().unwrap().len(), 1);
+    assert_eq!(corpse_view["items"][0]["guid"], ready_loot.0);
+    assert_eq!(corpse_view["items"][0]["name"], "Lab Key");
+    assert_eq!(corpse_view["pendingItemCount"], 1);
+}
+
+#[tokio::test]
+async fn entity_detail_flattens_summary_and_exposes_cached_inspection_after_appraisal() {
+    use holtburger_common::Quaternion;
+    use holtburger_common::properties::PropertyBool;
+    use holtburger_core::ClientCommand;
+    use holtburger_protocol::messages::object::events::{
+        IdentifyObjectResponseEventData, IdentifyResponseFlags,
+    };
+    use holtburger_protocol::messages::{GameEvent, GameEventMessage, GameMessage};
+
+    let unappraised_door = Guid(0x7009_0098);
+    let appraised_door = Guid(0x7009_0099);
+
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let player = client.world_mut().player.guid;
+        let pos = WorldPosition {
+            landblock_id: Guid(0x00A4_038B),
+            coords: Vector3::new(10.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        let world = client.world_mut();
+        for (guid, name) in [
+            (unappraised_door, "Unappraised Door"),
+            (appraised_door, "Lab Door"),
+        ] {
+            let mut door = Entity::new(guid, name.into(), pos);
+            door.wcid = Some(36602);
+            door.set_int_prop(PropertyInt::ItemType, ItemType::MISC.bits() as i32);
+            door.flags = ObjectDescriptionFlag::OPENABLE;
+            world.entities.insert(door);
+        }
+
+        let mut props = holtburger_common::properties::WorldObjectProperties::default();
+        props.bools.insert(PropertyBool::Locked, true);
+        props.ints.insert(PropertyInt::ResistLockpick, 350);
+        world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player,
+            sequence: 1,
+            event: GameEvent::IdentifyObjectResponse(Box::new(IdentifyObjectResponseEventData {
+                object_guid: appraised_door,
+                flags: IdentifyResponseFlags::empty(),
+                success: true,
+                properties: props,
+                armor_profile: None,
+                creature_profile: None,
+                weapon_profile: None,
+                hook_profile: None,
+                armor_levels: None,
+                spell_book: Vec::new(),
+                armor_highlight: None,
+                armor_color: None,
+                weapon_highlight: None,
+                weapon_color: None,
+                resist_highlight: None,
+                resist_color: None,
+            })),
+        })));
+    });
+    fixture
+        .handle
+        .send_user_acknowledged(ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: None,
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let base = server.base_url();
+
+    // Unappraised entity: summary fields flattened at top level, inspection is null.
+    let before: Value = http
+        .get(format!(
+            "{base}/v1/entities/{}?properties=true",
+            unappraised_door.0
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(before["guid"], unappraised_door.0);
+    assert_eq!(before["name"], "Unappraised Door");
+    assert!(before.get("summary").is_none());
+    assert!(before["facts"].is_object());
+    assert!(before["inspection"].is_null());
+    assert_eq!(before["properties"]["strings"]["Name"], "Unappraised Door");
+
+    // Appraised entity: top-level name, facts, and cached inspection are all populated.
+    let after: Value = http
+        .get(format!(
+            "{base}/v1/entities/{}?properties=true",
+            appraised_door.0
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["guid"], appraised_door.0);
+    assert_eq!(after["name"], "Lab Door");
+    assert!(after.get("summary").is_none());
+    assert_eq!(after["facts"]["isLocked"], true);
+    assert_eq!(after["facts"]["lockDifficulty"], 350);
+    assert_eq!(after["inspection"]["guid"], appraised_door.0);
+    assert_eq!(after["inspection"]["name"], "Lab Door");
 }
 
 #[test]

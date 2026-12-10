@@ -1061,6 +1061,8 @@ export interface ContainerView {
 	items: InventoryItemView[];
 	name?: string | null;
 	packCapacity?: number | null;
+	/** Number of server-announced items inside this container whose `CreateObject` descriptions have not materialized yet (`0` once all container contents are populated). */
+	pendingItemCount: number;
 }
 
 /** Selected contact and destination kept together. */
@@ -1202,15 +1204,40 @@ export interface EnduranceRating {
 /** Qualitative endurance tier shown on the retail character info sheet. */
 export type EnduranceTier = "none" | "poor" | "mediocre" | "hardy" | "resilient" | "indomitable";
 
-/** Detailed entity view returned by `GET /v1/entities/{guid}`. */
+/** Detailed entity view returned by `GET /v1/entities/{guid}`. Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly at the top level alongside appraisal profiles, cached `inspection`, and optional raw `properties`. */
 export interface EntityDetail {
 	armorProfile?: unknown;
+	/** Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped, or without a registered spatial body. */
+	bodyPosition?: WorldPosition | null;
+	category: string;
+	container?: Guid | null;
 	creatureProfile?: unknown;
+	distanceToSelf?: number | null;
+	/** Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`, and always populated on `GET /v1/entities/{guid}`). */
 	facts?: EntityFactsView | null;
+	guid: Guid;
+	/** Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). */
+	healthFraction?: number | null;
+	/** Full server appraisal inspection view, populated once this entity has received a successful server appraisal (`request-appraisal`); `null` before appraisal. */
+	inspection?: ObjectInspectionView | null;
+	isDead: boolean;
+	isHostile: boolean;
+	/** True when server-authored item properties mark this entity as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). */
+	isRare: boolean;
+	/** True when this living entity's active motion (`stickyTarget` or `MoveToObject` / `TurnToObject` directive) is currently targeting the local player. */
+	isTargetingSelf: boolean;
+	isVendor: boolean;
+	name: string;
+	/** Last server-authoritative entity position (`Entity::position`). */
+	position: WorldPosition;
 	properties?: EntityPropertiesView | null;
+	/** Non-default visual scale factor (`DefaultScale`), omitted when equal to `1.0`. */
+	scale?: number | null;
 	spellBook: number[];
-	summary: EntitySummary;
+	stackCount?: number | null;
+	wcid?: number | null;
 	weaponProfile?: WeaponProfileView | null;
+	wielder?: Guid | null;
 }
 
 export interface EntityDetailQuery {
@@ -1287,7 +1314,7 @@ export interface EntitySummary {
 	category: string;
 	container?: Guid | null;
 	distanceToSelf?: number | null;
-	/** Derived client gameplay facts, populated on `GET /v1/entities` when `includeFacts=true`. */
+	/** Derived client gameplay facts (populated on `GET /v1/entities` when `includeFacts=true`, and always populated on `GET /v1/entities/{guid}`). */
 	facts?: EntityFactsView | null;
 	guid: Guid;
 	/** Target health fraction in `[0.0, 1.0]`; `null` on remote creatures until selected/targeted (retail AC only reports creature health on demand). */
@@ -2205,6 +2232,8 @@ export interface SelfView {
 	pyreals?: number | null;
 	serverTime?: number | null;
 	spellCastTarget?: Guid | null;
+	/** Whether the server requires carried spell components for casting (`false` when `PropertyBool::SpellComponentsRequired = false` is replicated for componentless casting). */
+	spellComponentsRequired: boolean;
 	stamina: number;
 	staminaMax: number;
 }

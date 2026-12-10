@@ -165,6 +165,7 @@ function sampleSelf(vitals: Pick<SelfView, "stamina" | "mana">): SelfView {
 		busy: null,
 		confirmation: null,
 		spellCastTarget: null,
+		spellComponentsRequired: true,
 		navigation: null,
 		serverTime: 0,
 		...vitals,
@@ -216,8 +217,8 @@ function sampleEntity(): EntitySummary {
 
 function sampleEntityDetail(summary: EntitySummary): EntityDetail {
 	return {
-		summary,
-		facts: null,
+		...summary,
+		inspection: null,
 		creatureProfile: null,
 		weaponProfile: null,
 		armorProfile: null,

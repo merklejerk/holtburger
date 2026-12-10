@@ -10,6 +10,7 @@ use crate::client::{
 };
 use anyhow::Result;
 use holtburger_common::{Guid, properties::EquipMask};
+use holtburger_protocol::errors::WeenieError;
 use holtburger_protocol::messages::{
     combat::CombatMode,
     game_action::{
@@ -170,15 +171,27 @@ impl ClientRuntime {
         }
     }
 
-    pub(in crate::client) fn reject_equipment_item(&mut self, item: Guid) {
+    /// True means the equipment operation owns this failure's user-facing receipt.
+    pub(in crate::client) fn reject_equipment_item(
+        &mut self,
+        item: Guid,
+        error: WeenieError,
+    ) -> bool {
         if self
             .portal
             .equipment_operation
             .as_ref()
             .is_some_and(|operation| operation.awaiting_item() == item)
         {
-            self.stop_equipment_change("Server rejected the equipment request");
+            let reason = if error == WeenieError::None {
+                "Server rejected the equipment request".into()
+            } else {
+                crate::errors::format_weenie_error(error, None)
+            };
+            self.stop_equipment_change(&reason);
+            return true;
         }
+        false
     }
 
     /// Consumes the admitted plan without discarding its resolved destinations.
@@ -401,9 +414,9 @@ mod tests {
         ));
         let awaiting = pending.awaiting_item();
         client.portal.equipment_operation = Some(pending);
-        client.reject_equipment_item(Guid(99));
+        assert!(!client.reject_equipment_item(Guid(99), WeenieError::SkillTooLow));
         assert!(client.portal.equipment_operation.is_some());
-        client.reject_equipment_item(awaiting);
+        assert!(client.reject_equipment_item(awaiting, WeenieError::SkillTooLow));
         assert!(client.portal.equipment_operation.is_none());
     }
 
@@ -424,13 +437,67 @@ mod tests {
             Ok(EquipmentAdvance::Send(_))
         ));
         let rejected = pending.awaiting_item();
+        let mut events = client.client_view_event_tx.subscribe();
         client.portal.equipment_operation = Some(pending);
-        client.reject_equipment_item(rejected);
+        assert!(client.reject_equipment_item(rejected, WeenieError::None));
         assert!(client.portal.equipment_operation.is_none());
         assert!(matches!(
             client.world.storage_location(first.item),
             Some(StorageLocation::Contained { parent: PLAYER, .. })
         ));
+        let crate::client::types::ClientViewEvent::ActionResult { reason, .. } =
+            events.try_recv().unwrap()
+        else {
+            panic!("expected fallback action result");
+        };
+        assert_eq!(
+            crate::errors::format_action_result_message(&reason),
+            "Equipment change stopped after 1 confirmed unequip(s): Server rejected the equipment request"
+        );
+    }
+
+    #[tokio::test]
+    async fn wire_wield_rejection_preserves_weenie_error_and_avoids_duplicate_receipt() {
+        use crate::client::types::ClientViewEvent;
+        use holtburger_protocol::messages::{
+            GameEventMessage, GameMessage, InventoryServerSaveFailedEventData,
+        };
+        use holtburger_protocol::traits::ProtocolPack;
+
+        let mut client = crate::client::builder::build_test_client(ClientState::InWorld);
+        client.world = outfit(2, 1);
+        let mut pending = operation(&client.world, Instant::now());
+        pending.completed = 1;
+        pending.stage = EquipmentStage::Wield;
+        pending.resume_combat = true;
+        client.portal.equipment_operation = Some(pending);
+
+        let mut events = client.client_view_event_tx.subscribe();
+        let mut bytes = Vec::new();
+        GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: PLAYER,
+            sequence: 1,
+            event: GameEvent::InventoryServerSaveFailed(Box::new(
+                InventoryServerSaveFailedEventData {
+                    item_guid: INCOMING,
+                    error: WeenieError::SkillTooLow,
+                },
+            )),
+        }))
+        .pack(&mut bytes);
+        client.handle_message(&bytes).await.unwrap();
+
+        assert!(client.portal.equipment_operation.is_none());
+        let mut results = Vec::new();
+        while let Ok(ev) = events.try_recv() {
+            if let ClientViewEvent::ActionResult { reason, .. } = ev {
+                results.push(crate::errors::format_action_result_message(&reason));
+            }
+        }
+        assert_eq!(
+            results,
+            vec!["Equipment change stopped after 1 confirmed unequip(s): Skill too low."]
+        );
     }
 
     #[tokio::test]

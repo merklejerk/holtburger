@@ -877,12 +877,12 @@ impl ClientRuntime {
                 }
                 GameEvent::InventoryServerSaveFailed(data) => {
                     self.observe_vendor_failure(data.item_guid, data.error);
-                    self.reject_equipment_item(data.item_guid);
+                    let equipment_owned = self.reject_equipment_item(data.item_guid, data.error);
                     let inventory_owned =
                         self.reject_inventory_operation_item(data.item_guid, data.error);
-                    if !inventory_owned
-                        && !self.reject_equipment_set_item(data.item_guid, data.error)
-                    {
+                    let equipment_set_owned =
+                        self.reject_equipment_set_item(data.item_guid, data.error);
+                    if !equipment_owned && !inventory_owned && !equipment_set_owned {
                         self.emit_action_result(
                             ActionResultSource::Wire,
                             ActionResultReason::InventoryServerSaveFailed {

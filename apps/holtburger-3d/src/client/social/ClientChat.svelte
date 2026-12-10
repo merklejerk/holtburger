@@ -26,7 +26,7 @@
 		resolveChatCompose,
 	} from "./chat-compose";
 	import type { ClientChatDestination } from "../session/host-contract";
-	import { CLIENT_TUNING } from "../settings/tuning";
+	import { ChatBufferFollow } from "./chat-buffer-follow";
 	import { navigateSentChat, type ChatInputRecall } from "./chat-input-history";
 	import {
 		CLIENT_CHAT_CHANNEL_FILTERS,
@@ -216,39 +216,26 @@
 		),
 	);
 	/** Imperative scroll intent; layout observations do not belong in the UI graph. */
-	let following = true;
-	let bufferReady = false;
-	let lastScrollTop = 0;
+	const bufferFollow = new ChatBufferFollow();
 
-	function atBottom(element: HTMLDivElement): boolean {
-		return (
-			element.scrollHeight - element.clientHeight - element.scrollTop <=
-			CLIENT_TUNING.chat.bottomToleranceCssPixels
-		);
-	}
-
-	function scrollToBottom(element: HTMLDivElement): void {
-		following = true;
-		element.scrollTop = element.scrollHeight;
-		lastScrollTop = element.scrollTop;
+	function trackBufferContent(): void {
+		void visibleMessages;
+		void showTimestamps;
+		void clockFormat;
 	}
 
 	$effect(() => {
-		// Ending history interaction immediately returns the HUD to live messages.
-		if (!historyInteractive && bufferElement !== null)
-			scrollToBottom(bufferElement);
+		bufferFollow.setInteractive(historyInteractive);
 	});
 
 	$effect.pre(() => {
-		// A user can reach the bottom before the browser dispatches its queued scroll event.
-		// Capture the old DOM geometry before messages/filtering change its height.
-		void visibleMessages;
-		void showTimestamps;
-		if (bufferReady && bufferElement !== null) {
-			following = !historyInteractive || atBottom(bufferElement);
-			// Its queued scroll notification must not recompute intent against the grown DOM.
-			lastScrollTop = bufferElement.scrollTop;
-		}
+		trackBufferContent();
+		bufferFollow.captureScrollIntent();
+	});
+
+	$effect(() => {
+		trackBufferContent();
+		bufferFollow.syncLayout();
 	});
 
 	/** Native anchoring retains active reading positions; inactive history always follows. */
@@ -256,32 +243,17 @@
 		const content = element.firstElementChild;
 		if (!(content instanceof HTMLElement))
 			throw new Error("Chat scroll content is missing.");
-		lastScrollTop = element.scrollTop;
-		const scroll = () => {
-			if (!historyInteractive) {
-				scrollToBottom(element);
-				return;
-			}
-			// Ignore our own scroll notification, which can arrive after another layout update.
-			if (element.scrollTop === lastScrollTop) return;
-			lastScrollTop = element.scrollTop;
-			following = atBottom(element);
-		};
-		const observer = new ResizeObserver(() => {
-			bufferReady = true;
-			// Filtering/retention can fit every line without changing scrollTop or emitting scroll.
-			following ||= !historyInteractive || atBottom(element);
-			if (!following) return;
-			scrollToBottom(element);
-		});
+		bufferFollow.attach(element);
+		const scroll = () => bufferFollow.handleScroll();
+		const observer = new ResizeObserver(() => bufferFollow.syncLayout());
 		element.addEventListener("scroll", scroll);
 		observer.observe(element);
 		observer.observe(content);
 		return {
 			destroy: () => {
-				bufferReady = false;
 				observer.disconnect();
 				element.removeEventListener("scroll", scroll);
+				bufferFollow.detach();
 			},
 		};
 	}

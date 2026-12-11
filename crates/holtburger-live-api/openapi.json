@@ -1048,7 +1048,7 @@
             "type": "object"
           },
           {
-            "description": "Immediately stops active local steering or drive movement.",
+            "description": "Immediately stops all active movement, including local steering, manual drive pulses,\n server-directed `MoveToObject` / autonomous approaches, sticky targets, and targeted jumps.",
             "properties": {
               "kind": {
                 "const": "stop-movement",
@@ -2194,6 +2194,34 @@
               "text"
             ],
             "type": "object"
+          },
+          {
+            "description": "Server-triggered sound cue bound to an emitting object (keyed by retail `SoundType`,\n e.g. `TriggerActivated = 156` / `0x9C` for pressure plates and switches).",
+            "properties": {
+              "guid": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "kind": {
+                "const": "sound-cue",
+                "type": "string"
+              },
+              "soundId": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "volume": {
+                "format": "float",
+                "type": "number"
+              }
+            },
+            "required": [
+              "guid",
+              "kind",
+              "soundId",
+              "volume"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2251,6 +2279,7 @@
           "movement",
           "selection",
           "hud",
+          "audio",
           "automation"
         ],
         "type": "string"
@@ -2540,6 +2569,15 @@
           {
             "description": "Computes a collision-free, receding-horizon outdoor route from `from` to any outdoor\n destination `to` (10m to 8.2km away), returning `WorldPosition[]` waypoints ready for\n `steer` (`kind: \"follow-path\"`).\n\n - **Near field (resident `CollisionScene`)**: runs 3D sphere-swept A* and string-pulling\n   over exact terrain, bridges/ramps, and static colliders (trees, rocks, fences, walls) so\n   narrow tree trunks and gates can never slip between samples.\n - **Far field (beyond resident landblocks, or peninsula detours leaving the window)**: when\n   capability `\"content.macro-terrain\"` is available, runs native-24m A* directly over static\n   `cell.dat` / navigation heightmaps (zero downsampling aliasing) to pick a verified\n   collision-free carrot near the resident frontier, returning `reachedGoal: false` and\n   `macroRemainingDistance` so the caller simply re-queries as new landblocks stream in.",
             "properties": {
+              "arrivalRadius": {
+                "default": null,
+                "description": "Optional planar arrival tolerance in meters around `to` inside the resident collision\n window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching\n any walkable non-avoid point within `arrivalRadius` of `to` without a closed door\n between that point and `to` — useful for solid outdoor props/POIs.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "avoidPositions": {
                 "default": null,
                 "description": "Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver.",
@@ -3689,6 +3727,13 @@
               "null"
             ]
           },
+          "locked": {
+            "description": "Present and `true` when `use-entity` failed because the target door or container is locked.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "openedContainer": {
             "description": "Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the\n container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused\n or did not open it.",
             "type": [
@@ -3825,6 +3870,17 @@
         "properties": {
           "cellId": {
             "$ref": "#/components/schemas/Guid"
+          },
+          "floorPoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Verified walkable interior floor point inside this cell (`null` for floorless air/shaft\n cells). Prefer this over `origin` when targeting `indoor-path`, since `origin` can sit\n inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways."
           },
           "origin": {
             "$ref": "#/components/schemas/Vector3"
@@ -9395,6 +9451,36 @@
         ],
         "type": "object"
       },
+      "OutdoorPathFailureReason": {
+        "description": "Structured diagnostic reason returned when [`OutdoorPathResult::reachable`] is `false`.",
+        "oneOf": [
+          {
+            "const": "start-unwalkable",
+            "description": "Start position sits on unwalkable terrain, ocean water, or inside a solid static collider\n with no walkable lattice cell within the start-snap radius.",
+            "type": "string"
+          },
+          {
+            "const": "goal-unwalkable",
+            "description": "Target position sits on unwalkable terrain, ocean water, an avoidance zone, or inside a\n solid static collider with no walkable lattice cell within the goal-snap / `arrival_radius`\n window.",
+            "type": "string"
+          },
+          {
+            "const": "blocked-by-door",
+            "description": "All valid routes are blocked by a currently visible/retained solid closed outdoor door or\n fortress gate (`blocked_by_door`).",
+            "type": "string"
+          },
+          {
+            "const": "node-budget-exceeded",
+            "description": "A* exhausted its expansion budget before reaching the goal or frontier carrot.",
+            "type": "string"
+          },
+          {
+            "const": "goal-unreachable",
+            "description": "Search exhausted reachable terrain without finding a valid route under the active\n `min_slope_normal_z`, `clearance_radius`, and `avoid_zones` constraints.",
+            "type": "string"
+          }
+        ]
+      },
       "OutdoorPathPreview": {
         "description": "Result of `ApiPreviewRequest::OutdoorPath`.",
         "properties": {
@@ -9409,6 +9495,17 @@
             ],
             "description": "Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/\n retained solid closed outdoor door or fortress gate."
           },
+          "failureReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutdoorPathFailureReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when `reachable` is `false`, identifying why no route was returned."
+          },
           "macroRemainingDistance": {
             "description": "Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when\n `reachedGoal` is `false` and macro terrain routing ran.",
             "format": "float",
@@ -9422,7 +9519,7 @@
             "type": "boolean"
           },
           "reachedGoal": {
-            "description": "`true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside\n the resident collision window (or requires an out-of-window detour) and `waypoints` advance\n to a receding-horizon carrot near the resident frontier.",
+            "description": "`true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`);\n `false` when `to` lies outside the resident collision window (or requires an out-of-window\n detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier,\n or when `reachable` is `false`.",
             "type": "boolean"
           },
           "totalDistance": {
@@ -9431,7 +9528,7 @@
             "type": "number"
           },
           "waypoints": {
-            "description": "Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer`\n (`kind: \"follow-path\"`), capped at `128`.",
+            "description": "Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer`\n (`kind: \"follow-path\"`), capped at `128`. When `blockedByDoor` is set, contains the\n walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false`\n due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the\n closest reachable frontier prefix if near-field search progressed toward `to`.",
             "items": {
               "$ref": "#/components/schemas/WorldPosition"
             },

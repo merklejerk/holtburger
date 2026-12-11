@@ -39,7 +39,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 - **Doors, levers, chests, corpses & portals**:
   - Doors with `facts.useCapability == "unsupported"` require a lever/switch/key (levers may classify as `door`, `item`, `static_object`, or `unknown`; lockpicks are `key`).
   - On doors, `facts.blocksMovement` and `facts.isOpen` (`!blocksMovement`) are authoritative pre-appraisal; `facts.isLocked` stays `null` until appraised or a failed open is observed (`facts.lockDifficulty` exposes `ResistLockpick`). Switches toggle open doors shut — verify live state right before pulling.
-  - Settled `use-entity` on a closed chest/corpse reports `outcome.openedContainer` (`false` + server refusal in `outcome.error` if locked/denied) and drains announced item spawns so `GET /v1/inventory` is populated immediately (`ContainerView.pendingItemCount` tracks any remaining in-flight items).
+  - Settled `use-entity` on a locked door or chest sets `outcome.locked: true` (`succeeded: false`) directly from the lock refusal, without needing a separate appraisal round-trip; on a closed chest/corpse it also reports `outcome.openedContainer` (`false` + refusal in `outcome.error` if denied) and drains announced item spawns so `GET /v1/inventory` is populated immediately (`ContainerView.pendingItemCount` tracks any remaining in-flight items).
   - Out-of-range `use-entity` runs server approach without obstacle avoidance — `steer` close first around obstacles/cliffs. Portal summoning right after teleporting may hit `"You have been teleported too recently."` (~4–5 s backoff).
 - **Chat, emotes, fellowship & `h3d.hud`**:
   - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
@@ -49,8 +49,8 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 ### Navigation, Jumps & Combat
 
 - **Targeted jumps**: Preview with `preview` `jump-to` (`landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`.
-- **Indoor pathing**: Call `preview` `indoor-path` and pass `waypoints` to `steer` `follow-path`. With `includeDynamicDoors: true` (default), it routes around PVS-visible solid closed doors; if every route is blocked, it returns `reachable: false`, `blockedByDoor`, and an approach prefix stopping ~1.5 m short of the door. When `maxDropHeight > 1.5` uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down.
-- **Outdoor pathing**: Call `preview` `outdoor-path` (works up to 8.2 km via `content.macro-terrain`) and pass `waypoints` to `steer` `follow-path`. When `reachedGoal: false`, follow the frontier carrot and re-query with the same `to` as landblocks stream in. Use `avoidPositions` to skirt hostiles/hazards and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`).
+- **Indoor pathing**: Call `preview` `indoor-path` and pass `waypoints` to `steer` `follow-path` (prefer `CellTopologyView.floorPoint` over `origin` when targeting cells from `GET /v1/world/cells`, since `origin` can sit in solid rock on curved cave elbows or mid-air over pits). With `includeDynamicDoors: true` (default), it routes around PVS-visible solid closed doors; if every route is blocked, it returns `reachable: false`, `blockedByDoor`, and an approach prefix stopping ~1.5 m short of the door. When `maxDropHeight > 1.5` uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down. Subscribe to `audio` on `/v1/events` for server `sound-cue` events (e.g. pressure-plate `TriggerActivated` triggers when doors are out of PVS).
+- **Outdoor pathing**: Call `preview` `outdoor-path` (works up to 8.2 km via `content.macro-terrain`) and pass `waypoints` to `steer` `follow-path`. When `reachedGoal: false` with `reachable: true`, follow the frontier carrot and re-query with the same `to` as landblocks stream in. When `reachable: false`, branch on `failureReason` (`start-unwalkable`, `goal-unwalkable`, `blocked-by-door`, `node-budget-exceeded`, `goal-unreachable`); on resident `goal-unreachable` / `node-budget-exceeded`, non-empty `waypoints` carry the closest reachable frontier prefix (e.g. walk to a cliff lip before `jump-to`). Pass `arrivalRadius` (e.g. `2.5–3.0`) when targeting solid outdoor props/POIs so A* stops on the nearest reachable approach side, `avoidPositions` to skirt hostiles/hazards, and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`).
 - **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS; restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
 
 ## Endpoints
@@ -648,7 +648,8 @@ Starts physics-safe local steering toward a goal (entity, point, or heading).
 
 ### `stop-movement`
 
-Immediately stops active local steering or drive movement.
+Immediately stops all active movement, including local steering, manual drive pulses,
+ server-directed `MoveToObject` / autonomous approaches, sticky targets, and targeted jumps.
 
 No additional fields beyond `kind: "stop-movement"`.
 
@@ -852,6 +853,7 @@ Computes a collision-free, receding-horizon outdoor route from `from` to any out
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `arrivalRadius` | `number` (float) \| `null` | No | Optional planar arrival tolerance in meters around `to` inside the resident collision window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable non-avoid point within `arrivalRadius` of `to` without a closed door between that point and `to` — useful for solid outdoor props/POIs. (default `null`) |
 | `avoidPositions` | [`OutdoorAvoidZoneSpec`](#outdooravoidzonespec)[] \| `null` | No | Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver. (default `null`) |
 | `clearanceRadius` | `number` (float) \| `null` | No | Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and walls (default `0.55`; finite in `[0.25, 1.5]`). (default `null`) |
 | `from` | [`WorldPosition`](#worldposition) \| `null` | No | Start outdoor position (defaults to the local player's position). Must be outdoor. (default `null`) |
@@ -950,7 +952,7 @@ Fields from [`JumpToPreview`](#jumptopreview) alongside `kind: "jump-to"`.
 
 Delivered in order via `GET /v1/events?since=<seq>&waitMs=<ms>` or subscribed over `WS /v1/ws`.
 
-**Event topics (`ApiEventTopic`):** `lifecycle`, `busy`, `confirmations`, `errors`, `vitals`, `enchantments`, `spellbook`, `character_sheet`, `entities_lifecycle`, `entities_facts`, `entities_health`, `appraisal`, `combat`, `magic`, `crafting`, `inventory`, `trade`, `vendor`, `chat`, `social`, `movement`, `selection`, `hud`, `automation`
+**Event topics (`ApiEventTopic`):** `lifecycle`, `busy`, `confirmations`, `errors`, `vitals`, `enchantments`, `spellbook`, `character_sheet`, `entities_lifecycle`, `entities_facts`, `entities_health`, `appraisal`, `combat`, `magic`, `crafting`, `inventory`, `trade`, `vendor`, `chat`, `social`, `movement`, `selection`, `hud`, `audio`, `automation`
 
 ### `lifecycle-changed`
 
@@ -1194,6 +1196,17 @@ Local message sent by the user to Live API clients via `/api say` or `/bot`.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `text` | `string` | Yes | — |
+
+### `sound-cue`
+
+Server-triggered sound cue bound to an emitting object (keyed by retail `SoundType`,
+ e.g. `TriggerActivated = 156` / `0x9C` for pressure plates and switches).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `guid` | [`Guid`](#guid) | Yes | — |
+| `soundId` | `integer` (uint32) | Yes | — |
+| `volume` | `number` (float) | Yes | — |
 
 ## WebSocket protocol
 
@@ -1493,7 +1506,7 @@ Ordered event envelope returned by `GET /v1/events` and pushed on `WS /v1/ws`.
 
 Subscription topics for `GET /v1/events` and `WS /v1/ws`.
 
-**Values:** `"lifecycle"`, `"busy"`, `"confirmations"`, `"errors"`, `"vitals"`, `"enchantments"`, `"spellbook"`, `"character_sheet"`, `"entities_lifecycle"`, `"entities_facts"`, `"entities_health"`, `"appraisal"`, `"combat"`, `"magic"`, `"crafting"`, `"inventory"`, `"trade"`, `"vendor"`, `"chat"`, `"social"`, `"movement"`, `"selection"`, `"hud"`, `"automation"`
+**Values:** `"lifecycle"`, `"busy"`, `"confirmations"`, `"errors"`, `"vitals"`, `"enchantments"`, `"spellbook"`, `"character_sheet"`, `"entities_lifecycle"`, `"entities_facts"`, `"entities_health"`, `"appraisal"`, `"combat"`, `"magic"`, `"crafting"`, `"inventory"`, `"trade"`, `"vendor"`, `"chat"`, `"social"`, `"movement"`, `"selection"`, `"hud"`, `"audio"`, `"automation"`
 
 ### ApiInfo
 
@@ -1608,6 +1621,7 @@ Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `s
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `error` | `string` \| `null` | No | — |
+| `locked` | `boolean` \| `null` | No | Present and `true` when `use-entity` failed because the target door or container is locked. |
 | `openedContainer` | `boolean` \| `null` | No | Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused or did not open it. |
 | `operation` | [`BusyOperationKind`](#busyoperationkind) | Yes | — |
 | `succeeded` | `boolean` | Yes | — |
@@ -1640,6 +1654,7 @@ One indoor EnvCell's origin, visibility links, and doorway portals (`GET /v1/wor
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `cellId` | [`Guid`](#guid) | Yes | — |
+| `floorPoint` | [`Vector3`](#vector3) \| `null` | No | Verified walkable interior floor point inside this cell (`null` for floorless air/shaft cells). Prefer this over `origin` when targeting `indoor-path`, since `origin` can sit inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways. |
 | `origin` | [`Vector3`](#vector3) | Yes | — |
 | `portals` | [`CellPortalView`](#cellportalview)[] | Yes | — |
 | `seenOutside` | `boolean` | Yes | — |
@@ -3005,6 +3020,16 @@ Outdoor AC map coordinates corresponding to an outdoor `WorldPosition`.
 | `lat` | `number` (float) | Yes | Signed unbiased latitude in degrees (North positive, South negative). |
 | `lon` | `number` (float) | Yes | Signed unbiased longitude in degrees (East positive, West negative). |
 
+### OutdoorPathFailureReason
+
+Structured diagnostic reason returned when [`OutdoorPathResult::reachable`] is `false`.
+
+- `"start-unwalkable"` — Start position sits on unwalkable terrain, ocean water, or inside a solid static collider with no walkable lattice cell within the start-snap radius.
+- `"goal-unwalkable"` — Target position sits on unwalkable terrain, ocean water, an avoidance zone, or inside a solid static collider with no walkable lattice cell within the goal-snap / `arrival_radius` window.
+- `"blocked-by-door"` — All valid routes are blocked by a currently visible/retained solid closed outdoor door or fortress gate (`blocked_by_door`).
+- `"node-budget-exceeded"` — A* exhausted its expansion budget before reaching the goal or frontier carrot.
+- `"goal-unreachable"` — Search exhausted reachable terrain without finding a valid route under the active `min_slope_normal_z`, `clearance_radius`, and `avoid_zones` constraints.
+
 ### OutdoorPathPreview
 
 Result of `ApiPreviewRequest::OutdoorPath`.
@@ -3012,11 +3037,12 @@ Result of `ApiPreviewRequest::OutdoorPath`.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `blockedByDoor` | [`Guid`](#guid) \| `null` | No | Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/ retained solid closed outdoor door or fortress gate. |
+| `failureReason` | [`OutdoorPathFailureReason`](#outdoorpathfailurereason) \| `null` | No | Present when `reachable` is `false`, identifying why no route was returned. |
 | `macroRemainingDistance` | `number` (float) \| `null` | No | Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when `reachedGoal` is `false` and macro terrain routing ran. |
 | `reachable` | `boolean` | Yes | `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists. |
-| `reachedGoal` | `boolean` | Yes | `true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier. |
+| `reachedGoal` | `boolean` | Yes | `true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`); `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier, or when `reachable` is `false`. |
 | `totalDistance` | `number` (float) | Yes | Total 3D polyline length of `waypoints` from `from` in meters. |
-| `waypoints` | [`WorldPosition`](#worldposition)[] | Yes | Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. |
+| `waypoints` | [`WorldPosition`](#worldposition)[] | Yes | Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false` due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the closest reachable frontier prefix if near-field search progressed toward `to`. |
 
 ### PortalTraversalKind
 

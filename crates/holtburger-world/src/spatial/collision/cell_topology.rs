@@ -11,9 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CellPortalTopology, CellTopology, CollisionQueryPolicy, CollisionScene,
-    PhysicalCollisionFilter, StaticSurfaceRayRequest, landblock_key,
+    PhysicalCollisionFilter, SpatialMembership, StaticSurfaceRayRequest, landblock_key,
+    volume_reaches,
 };
-use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M};
+use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
 /// Minimum portal aperture height (meters) to classify as a vertical doorway.
 const WALKABLE_PORTAL_MIN_HEIGHT: f32 = 1.8;
@@ -109,6 +110,11 @@ pub struct ClassifiedCellTopology {
     pub cell_id: Guid,
     /// Cell placement origin in landblock-local coordinates.
     pub origin: Vector3,
+    /// Verified walkable interior floor point inside this cell (`None` for floorless air/shaft
+    /// cells or when no collision scene is attached). Guaranteed to sit on a walkable floor inside
+    /// `cell_id` with body clearance (unlike `origin`, which can lie in solid rock on curved cave
+    /// elbows, mid-air over pits, or outside thin doorway archways).
+    pub floor_point: Option<Vector3>,
     /// Whether this indoor cell is flagged as visible from outdoors.
     pub seen_outside: bool,
     /// Directed potentially visible indoor cells in the same landblock.
@@ -234,17 +240,59 @@ pub fn classify_cell_topology(
     cells: Vec<CellTopology>,
     scene: Option<&CollisionScene>,
 ) -> Vec<ClassifiedCellTopology> {
-    classify_cell_topology_with_probe(cells, |cell_id, x, y, start_z| {
-        scene.and_then(|s| probe_scene_floor_z(s, cell_id, x, y, start_z))
-    })
+    classify_cell_topology_with_probe_and_clearance(
+        cells,
+        |cell_id, x, y, start_z| scene.and_then(|s| probe_scene_floor_z(s, cell_id, x, y, start_z)),
+        |cell_id, x, y, z, sample_cell_id| match scene {
+            None => sample_cell_id == Some(cell_id),
+            Some(s) => {
+                let anchor = landblock_key(cell_id);
+                let inside_volume = sample_cell_id == Some(cell_id)
+                    || s.landblock_asset(anchor)
+                        .and_then(|asset| {
+                            asset
+                                .static_geometry
+                                .cell_volume((cell_id.0 & 0xffff) as u16)
+                        })
+                        .is_some_and(|vol| volume_reaches(vol, Vector3::new(x, y, z + 0.05), 0.0));
+                if !inside_volume {
+                    return false;
+                }
+                let membership = SpatialMembership::interior(cell_id);
+                !s.has_static_collider_contact(
+                    anchor,
+                    &membership,
+                    Vector3::new(x, y, z + 0.65),
+                    0.35,
+                )
+            }
+        },
+    )
 }
 
+#[cfg(test)]
 fn classify_cell_topology_with_probe<F>(
     cells: Vec<CellTopology>,
-    mut probe_floor: F,
+    probe_floor: F,
 ) -> Vec<ClassifiedCellTopology>
 where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+{
+    classify_cell_topology_with_probe_and_clearance(
+        cells,
+        probe_floor,
+        |cell_id, _x, _y, _z, sample_cell_id| sample_cell_id == Some(cell_id),
+    )
+}
+
+fn classify_cell_topology_with_probe_and_clearance<F, C>(
+    cells: Vec<CellTopology>,
+    mut probe_floor: F,
+    mut valid_floor_point: C,
+) -> Vec<ClassifiedCellTopology>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+    C: FnMut(Guid, f32, f32, f32, Option<Guid>) -> bool,
 {
     let origins: HashMap<Guid, Vector3> = cells.iter().map(|c| (c.cell_id, c.origin)).collect();
     // Conservative lower Z bound per cell (min of origin Z and all portal vertex Zs) used to
@@ -268,7 +316,18 @@ where
             let from_cell_id = cell.cell_id;
             let from_origin = cell.origin;
             let from_cell_min_z = min_zs.get(&from_cell_id).copied().unwrap_or(from_origin.z);
-            let portals = cell
+            let mut cell_max_z = from_origin.z + 2.5;
+            let mut raw_inward_xy: Vec<Option<(f32, f32)>> = Vec::with_capacity(cell.portals.len());
+            for p in &cell.portals {
+                for v in &p.vertices {
+                    cell_max_z = cell_max_z.max(v.z);
+                }
+                let nx = -p.outward_normal.x;
+                let ny = -p.outward_normal.y;
+                let len = nx.hypot(ny);
+                raw_inward_xy.push((len > 0.1).then_some((nx / len, ny / len)));
+            }
+            let portals: Vec<ClassifiedCellPortal> = cell
                 .portals
                 .into_iter()
                 .map(|portal| {
@@ -289,15 +348,103 @@ where
                     )
                 })
                 .collect();
+            let floor_point = resolve_cell_floor_point(
+                from_cell_id,
+                from_origin,
+                cell_max_z,
+                &portals,
+                &raw_inward_xy,
+                &mut probe_floor,
+                &mut valid_floor_point,
+            );
             ClassifiedCellTopology {
                 cell_id: cell.cell_id,
                 origin: cell.origin,
+                floor_point,
                 seen_outside: cell.seen_outside,
                 visible_cells: cell.visible_cells,
                 portals,
             }
         })
         .collect()
+}
+
+fn resolve_cell_floor_point<F, C>(
+    cell_id: Guid,
+    origin: Vector3,
+    cell_max_z: f32,
+    portals: &[ClassifiedCellPortal],
+    inward_xy: &[Option<(f32, f32)>],
+    probe_floor: &mut F,
+    valid_floor_point: &mut C,
+) -> Option<Vector3>
+where
+    F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+    C: FnMut(Guid, f32, f32, f32, Option<Guid>) -> bool,
+{
+    let mut try_candidate = |x: f32, y: f32, ref_z: f32| -> Option<Vector3> {
+        let start_z = (ref_z + 2.0).min(cell_max_z - 0.1).max(ref_z + 0.5);
+        let sample = probe_floor(cell_id, x, y, start_z)?;
+        if sample.normal_z < RETAIL_WALKABLE_NORMAL_Z {
+            return None;
+        }
+        if !valid_floor_point(cell_id, x, y, sample.z, sample.cell_id) {
+            return None;
+        }
+        Some(Vector3::new(x, y, sample.z))
+    };
+
+    // 1. Fast path: `origin` is already on a clear walkable floor inside `cell_id` (~75% of cells).
+    if let Some(pt) = try_candidate(origin.x, origin.y, origin.z) {
+        return Some(pt);
+    }
+
+    // 2. Average of walkable portal floor centers (lands dead-center inside curved cave elbows).
+    let mut sum_x = 0.0_f32;
+    let mut sum_y = 0.0_f32;
+    let mut sum_z = 0.0_f32;
+    let mut walk_count = 0usize;
+    for p in portals {
+        if p.walkable {
+            sum_x += p.floor_center.x;
+            sum_y += p.floor_center.y;
+            sum_z += p.floor_center.z;
+            walk_count += 1;
+        }
+    }
+    if walk_count >= 2 {
+        let denom = walk_count as f32;
+        if let Some(pt) = try_candidate(sum_x / denom, sum_y / denom, sum_z / denom) {
+            return Some(pt);
+        }
+    }
+
+    // 3. Step inward from walkable (then drop/ledge) portals to handle dead-end alcoves, pit rims,
+    //    and thin doorway archways (e.g. 0.5m vestibule cells whose `origin` sits outside).
+    for walkable_only in [true, false] {
+        for (p, inward) in portals.iter().zip(inward_xy.iter()) {
+            let eligible = if walkable_only {
+                p.walkable
+            } else {
+                !p.walkable && p.traversal != PortalTraversalKind::None
+            };
+            if !eligible {
+                continue;
+            }
+            let Some((ix, iy)) = *inward else {
+                continue;
+            };
+            for dist in [1.0_f32, 0.35, 0.15] {
+                let cx = p.floor_center.x + ix * dist;
+                let cy = p.floor_center.y + iy * dist;
+                if let Some(pt) = try_candidate(cx, cy, p.floor_center.z) {
+                    return Some(pt);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 fn outdoor_inward_xy_normal(portal: &CellPortalTopology) -> Option<Vector3> {
@@ -1702,5 +1849,68 @@ mod tests {
         assert!(!stairs_to_air.walkable && stairs_to_air.traversal == PortalTraversalKind::None);
         let air_to_arch = &projected[1].portals[1];
         assert!(!air_to_arch.walkable);
+        // Floorless upper-air cell must report floor_point = None.
+        assert_eq!(projected[1].floor_point, None);
+    }
+
+    #[test]
+    fn classify_cell_topology_resolves_floor_point_when_origin_is_in_solid_rock() {
+        let elbow = Guid(0x015D_0223);
+        let west = Guid(0x015D_021D);
+        let north = Guid(0x015D_0222);
+        let raw = vec![CellTopology {
+            cell_id: elbow,
+            // Curved elbow origin sits outside the walkable corridor at (170, -20).
+            origin: Vector3::new(170.0, -20.0, 6.0),
+            seen_outside: false,
+            visible_cells: vec![west, north],
+            portals: vec![
+                CellPortalTopology {
+                    other_cell_id: Some(west),
+                    is_outdoor: false,
+                    center: Vector3::new(165.0, -20.0, 7.875),
+                    outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                    vertices: vec![
+                        Vector3::new(165.0, -22.0, 6.0),
+                        Vector3::new(165.0, -18.0, 6.0),
+                        Vector3::new(165.0, -18.0, 9.75),
+                        Vector3::new(165.0, -22.0, 9.75),
+                    ],
+                },
+                CellPortalTopology {
+                    other_cell_id: Some(north),
+                    is_outdoor: false,
+                    center: Vector3::new(170.0, -15.0, 7.875),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: vec![
+                        Vector3::new(168.0, -15.0, 6.0),
+                        Vector3::new(172.0, -15.0, 6.0),
+                        Vector3::new(172.0, -15.0, 9.75),
+                        Vector3::new(168.0, -15.0, 9.75),
+                    ],
+                },
+            ],
+        }];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, x, y, _start_z| {
+            // Origin (170, -20) is inside solid bevel rock (no floor hit); curved interior
+            // diagonal around (167.5, -17.5) and portal sills have flat floor at z = 6.0.
+            if (x - 170.0).abs() < 0.5 && (y + 20.0).abs() < 0.5 {
+                return None;
+            }
+            Some(FloorProbeSample {
+                z: 6.0,
+                normal_z: 1.0,
+                cell_id: Some(cell_id),
+            })
+        });
+
+        let fp = projected[0]
+            .floor_point
+            .expect("curved elbow must resolve a walkable interior floor_point");
+        assert!(
+            (fp.x - 167.5).abs() < 0.1 && (fp.y + 17.5).abs() < 0.1 && (fp.z - 6.0).abs() < 0.01,
+            "expected portal midpoint (167.5, -17.5, 6.0), got {fp:?}"
+        );
     }
 }

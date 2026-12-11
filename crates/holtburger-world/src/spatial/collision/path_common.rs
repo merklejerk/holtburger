@@ -81,6 +81,26 @@ impl<K: Copy + Eq + Hash + Ord, N: Copy, E: Copy> AstarState<K, N, E> {
         }
     }
 
+    pub(super) fn pop_next_unclosed(&mut self) -> Option<OpenEntry<K>> {
+        while let Some(entry) = self.open.pop() {
+            if self.closed.insert(entry.key) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    pub(super) fn peek_next_unclosed_f(&mut self) -> Option<f32> {
+        while let Some(entry) = self.open.peek() {
+            if self.closed.contains(&entry.key) {
+                self.open.pop();
+            } else {
+                return Some(entry.f_cost);
+            }
+        }
+        None
+    }
+
     pub(super) fn reconstruct_path<S>(
         &self,
         goal_key: K,

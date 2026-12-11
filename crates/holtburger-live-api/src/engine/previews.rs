@@ -531,6 +531,7 @@ impl LiveApiEngine {
                 to,
                 avoid_positions,
                 clearance_radius,
+                arrival_radius,
                 spacing,
                 min_slope_normal_z,
                 include_dynamic_doors,
@@ -561,6 +562,12 @@ impl LiveApiEngine {
                     OutdoorPathRequest::MIN_CLEARANCE_RADIUS_M,
                     OutdoorPathRequest::MAX_CLEARANCE_RADIUS_M,
                     "outdoor-path clearanceRadius",
+                )?;
+                let arrival_radius = validate_finite_range(
+                    arrival_radius.unwrap_or(OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M),
+                    0.0,
+                    OutdoorPathRequest::MAX_ARRIVAL_RADIUS_M,
+                    "outdoor-path arrivalRadius",
                 )?;
                 let min_slope_normal_z = validate_finite_half_open_range(
                     min_slope_normal_z.unwrap_or(holtburger_world::RETAIL_WALKABLE_NORMAL_Z),
@@ -651,6 +658,7 @@ impl LiveApiEngine {
                         min_slope_normal_z,
                         spacing,
                         clearance_radius,
+                        arrival_radius,
                         avoid_zones: &avoid_zones,
                         blocking_doors: &blocking_doors,
                         macro_terrain: terrain_source.as_deref(),
@@ -675,6 +683,7 @@ impl LiveApiEngine {
                     total_distance: result.total_distance,
                     macro_remaining_distance: result.macro_remaining_distance,
                     blocked_by_door: result.blocked_by_door,
+                    failure_reason: result.failure_reason,
                 }))
             }
             ApiPreviewRequest::IndoorPath {

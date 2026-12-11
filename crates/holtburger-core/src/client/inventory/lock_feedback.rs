@@ -11,11 +11,18 @@ use holtburger_protocol::errors::WeenieError;
 
 /// ACE/Source/ACE.Entity/Enum/Sound.cs: failed lockpick broadcast on the target.
 const PICKLOCK_FAIL_SOUND: u32 = 0x92;
-/// ACE also uses this sound for housing-storage permission denial; the visual remains target-local.
-pub(in crate::client) const OPEN_FAIL_DUE_TO_LOCK_SOUND: u32 = 0x94;
+/// Server sound ID emitted when opening a locked door or container fails (also reused by retail
+/// housing-storage permission denial; see [`is_pickable_lock_wcid`]).
+pub const OPEN_FAIL_DUE_TO_LOCK_SOUND: u32 = 0x94;
 
 /// Standard housing storage uses the same failure sound for denied access.
 const RETAIL_HOUSING_STORAGE_WCID: u32 = 9687;
+
+/// Returns `true` when `OPEN_FAIL_DUE_TO_LOCK_SOUND` on an entity with `wcid` indicates a pickable
+/// lock rather than retail housing-storage permission denial.
+pub fn is_pickable_lock_wcid(wcid: Option<u32>) -> bool {
+    wcid != Some(RETAIL_HOUSING_STORAGE_WCID)
+}
 
 /// Evidence is joined in core; a completed use no longer owns the busy admission slot.
 #[derive(Debug)]
@@ -161,7 +168,7 @@ impl ClientRuntime {
     fn is_pickable_lock_entity(entity: &holtburger_world::entity::Entity) -> bool {
         // Housing permission failures are not evidence of a pickable lock. Custom/remapped
         // storage templates and another player's same-target sound remain ambiguous.
-        entity.wcid != Some(RETAIL_HOUSING_STORAGE_WCID)
+        is_pickable_lock_wcid(entity.wcid)
     }
 
     fn valid_lock_entity(&self, pending: &LockUse) -> Option<&holtburger_world::entity::Entity> {

@@ -82,6 +82,7 @@ impl LiveApiEngine {
             before_carried,
             split_source_wcid,
             expect_open_world_container,
+            before_entity_locked,
             expect_vendor_guid,
             before_world_generation,
         ) = if needs_carried_diff
@@ -119,6 +120,13 @@ impl LiveApiEngine {
                                         ))
                             })
                 });
+                let before_locked = use_entity_guid.is_some_and(|guid| {
+                    world
+                        .client_entity_facts(guid)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|facts| facts.is_locked == Some(true))
+                });
                 let expect_vendor = vendor_candidate_guid.filter(|&guid| {
                     let by_class = world.get_visible_entity(guid).is_some_and(|entity| {
                         holtburger_world::entity_classification::classify_entity(entity)
@@ -137,13 +145,14 @@ impl LiveApiEngine {
                     carried,
                     wcid,
                     expect_open,
+                    before_locked,
                     expect_vendor,
                     ctx.world_generation(),
                 )
             })
             .await?
         } else {
-            (HashSet::new(), BTreeMap::new(), None, false, None, 0)
+            (HashSet::new(), BTreeMap::new(), None, false, false, None, 0)
         };
 
         // Subscribe BEFORE enqueueing the command so fast synchronous completions cannot race.
@@ -277,39 +286,74 @@ impl LiveApiEngine {
                                 auto_merge.updated_items = updated;
                                 auto_merge.removed_items = removed;
                             }
-                            (SettlementMatcher::UseEntity { guid }, CommandOutcome::Busy(busy))
-                                if expect_open_world_container =>
-                            {
+                            (SettlementMatcher::UseEntity { guid }, CommandOutcome::Busy(busy)) => {
                                 drain_buffered_events(rx, &mut trace, &mut latest_seq);
                                 let target_guid = *guid;
-                                let opened = self
-                                    .read_runtime(move |ctx| {
-                                        ctx.world().world_container().root() == Some(target_guid)
-                                    })
-                                    .await?;
-                                busy.opened_container = Some(opened);
-                                if opened {
-                                    latest_seq = self
-                                        .drain_pending_world_container_spawns(
-                                            rx,
-                                            deadline,
-                                            target_guid,
-                                            &mut trace,
-                                            latest_seq,
-                                        )
+                                if expect_open_world_container {
+                                    let opened = self
+                                        .read_runtime(move |ctx| {
+                                            ctx.world().world_container().root()
+                                                == Some(target_guid)
+                                        })
                                         .await?;
-                                } else if busy.succeeded {
+                                    busy.opened_container = Some(opened);
+                                    if opened {
+                                        latest_seq = self
+                                            .drain_pending_world_container_spawns(
+                                                rx,
+                                                deadline,
+                                                target_guid,
+                                                &mut trace,
+                                                latest_seq,
+                                            )
+                                            .await?;
+                                    }
+                                }
+                                if !busy.timed_out
+                                    && busy.teleported != Some(true)
+                                    && busy.opened_container != Some(true)
+                                {
+                                    let (after_locked, is_pickable_lock) = self
+                                        .read_runtime(move |ctx| {
+                                            let world = ctx.world();
+                                            let locked = world
+                                                .client_entity_facts(target_guid)
+                                                .ok()
+                                                .flatten()
+                                                .and_then(|facts| facts.is_locked);
+                                            let pickable =
+                                                world.get_visible_entity(target_guid).is_none_or(
+                                                    |entity| {
+                                                        holtburger_core::client::lock_feedback::is_pickable_lock_wcid(
+                                                            entity.wcid,
+                                                        )
+                                                    },
+                                                );
+                                            (locked, pickable)
+                                        })
+                                        .await?;
+                                    apply_use_entity_lock_outcome(
+                                        target_guid,
+                                        busy,
+                                        &trace,
+                                        before_entity_locked,
+                                        after_locked,
+                                        is_pickable_lock,
+                                    );
+                                }
+                                if expect_open_world_container
+                                    && busy.opened_container == Some(false)
+                                    && busy.succeeded
+                                {
                                     busy.succeeded = false;
                                     busy.error =
                                         trace.messages.last().cloned().or_else(|| {
                                             Some("world container did not open".into())
                                         });
                                 }
-                            }
-                            (SettlementMatcher::UseEntity { .. }, CommandOutcome::Busy(busy))
-                                if busy.succeeded =>
-                            {
-                                if let Some(vendor_guid) = expect_vendor_guid {
+                                if busy.succeeded
+                                    && let Some(vendor_guid) = expect_vendor_guid
+                                {
                                     latest_seq = self
                                         .drain_vendor_open(
                                             rx,
@@ -745,6 +789,8 @@ impl DrainContext<'_> {
 #[derive(Default)]
 struct SettlementTrace {
     messages: Vec<String>,
+    error_notices: Vec<String>,
+    locked_sound_guids: HashSet<Guid>,
     spawned_guids: Vec<Guid>,
     despawned_guids: Vec<Guid>,
     vendor_updated_guid: Option<Guid>,
@@ -760,6 +806,15 @@ impl SettlementTrace {
             } if matches!(channel.as_str(), "craft" | "salvaging" | "system") => {
                 self.messages.push(message.clone());
             }
+            ApiEvent::ErrorNotice { message, .. } => {
+                self.error_notices.push(message.clone());
+            }
+            ApiEvent::SoundCue { guid, sound_id, .. }
+                if *sound_id
+                    == holtburger_core::client::lock_feedback::OPEN_FAIL_DUE_TO_LOCK_SOUND =>
+            {
+                self.locked_sound_guids.insert(*guid);
+            }
             ApiEvent::EntitySpawned { guid, .. } if !self.spawned_guids.contains(guid) => {
                 self.spawned_guids.push(*guid);
             }
@@ -773,6 +828,54 @@ impl SettlementTrace {
             }
             _ => {}
         }
+    }
+}
+
+fn is_lock_rejection_message(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("is locked")
+}
+
+/// Promotes observed lock rejections (`OpenFailDueToLock` sound cue, newly observed lock fact,
+/// or a server/client `"is locked"` notice) onto `BusyOperationOutcome.locked` for `use-entity`.
+fn apply_use_entity_lock_outcome(
+    target_guid: Guid,
+    busy: &mut BusyOperationOutcome,
+    trace: &SettlementTrace,
+    before_locked: bool,
+    after_locked: Option<bool>,
+    is_pickable_lock: bool,
+) {
+    let lock_notice = busy
+        .error
+        .as_deref()
+        .filter(|msg| is_lock_rejection_message(msg))
+        .or_else(|| {
+            trace
+                .error_notices
+                .iter()
+                .rev()
+                .map(String::as_str)
+                .find(|msg| is_lock_rejection_message(msg))
+        })
+        .or_else(|| {
+            trace
+                .messages
+                .iter()
+                .rev()
+                .map(String::as_str)
+                .find(|msg| is_lock_rejection_message(msg))
+        })
+        .map(str::to_owned);
+    let sound_locked = is_pickable_lock
+        && after_locked != Some(false)
+        && trace.locked_sound_guids.contains(&target_guid);
+    let newly_observed_locked = !before_locked && after_locked == Some(true);
+    if sound_locked || newly_observed_locked || lock_notice.is_some() {
+        busy.locked = Some(true);
+        busy.succeeded = false;
+        busy.error = lock_notice
+            .or_else(|| busy.error.take())
+            .or_else(|| Some("target is locked".into()));
     }
 }
 
@@ -988,6 +1091,7 @@ fn match_settlement(
                     timed_out: *timed_out,
                     teleported: None,
                     opened_container: None,
+                    locked: None,
                 }));
             }
             ApiEvent::ErrorNotice { source, message }
@@ -1000,6 +1104,7 @@ fn match_settlement(
                     timed_out: false,
                     teleported: None,
                     opened_container: None,
+                    locked: None,
                 }));
             }
             ApiEvent::LifecycleChanged {
@@ -1013,6 +1118,7 @@ fn match_settlement(
                     timed_out: false,
                     teleported: Some(true),
                     opened_container: None,
+                    locked: None,
                 }));
             }
             ApiEvent::LifecycleChanged {
@@ -1028,6 +1134,7 @@ fn match_settlement(
                     timed_out: false,
                     teleported: None,
                     opened_container: None,
+                    locked: None,
                 }));
             }
             _ => return None,

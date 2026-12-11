@@ -48,8 +48,8 @@ pub use types::{
     InventoryItemDeltaView, InventoryItemView, InventoryView, ItemUseCompletionView,
     ItemUseOutcome, JumpToPreview, LIVE_API_VERSION, LifecyclePhase, LifecyclePhaseView,
     MAX_DRIVE_PULSE_MS, MAX_WAIT_TIMEOUT_MS, MotionEventFrame, ObjectInspectionView,
-    OutdoorAvoidZoneSpec, OutdoorCoordsView, OutdoorPathPreview, PortalTraversalKind,
-    ProjectileSupplyView, RemovedInventoryItemView, SelfView, SkillDefinitionView, SocialView,
-    SpellDefinitionView, VendorPreviewView, VendorTradeResultView, WaitPolicy, WaitUntil,
-    WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
+    OutdoorAvoidZoneSpec, OutdoorCoordsView, OutdoorPathFailureReason, OutdoorPathPreview,
+    PortalTraversalKind, ProjectileSupplyView, RemovedInventoryItemView, SelfView,
+    SkillDefinitionView, SocialView, SpellDefinitionView, VendorPreviewView, VendorTradeResultView,
+    WaitPolicy, WaitUntil, WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
 };

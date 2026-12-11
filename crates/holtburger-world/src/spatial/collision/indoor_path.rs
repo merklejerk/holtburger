@@ -187,6 +187,28 @@ struct PathStep {
 
 type IndoorAstarState = AstarState<NodeKey, FloorNode, (bool, Option<Guid>)>;
 
+/// Weighted A* heuristic factor applied to indoor search priorities.
+const INDOOR_HEURISTIC_WEIGHT: f32 = 1.2;
+
+/// Small inward offset (meters) applied along a portal plane's inward normal when a downward
+/// floor ray at a lattice coordinate falls into a sub-millimeter floating-point crack between
+/// adjacent rotated EnvCell shells.
+const PORTAL_SEAM_MICRO_PROBE_OFFSET_M: f32 = 0.02;
+/// Maximum planar distance (meters) from a portal plane/aperture within which a missed floor ray
+/// triggers the inward seam micro-probe.
+const PORTAL_SEAM_PROXIMITY_M: f32 = 0.06;
+
+#[derive(Debug, Clone, Copy)]
+struct PortalSeamPlane {
+    /// Unit horizontal XY vector pointing inward from the portal plane into the owning cell.
+    inward_xy: (f32, f32),
+    /// Reference point on the portal plane in landblock-local XY.
+    point_xy: (f32, f32),
+    /// Padded planar AABB of the portal aperture in landblock-local XY.
+    min_xy: (f32, f32),
+    max_xy: (f32, f32),
+}
+
 struct CellMeta<'a> {
     volume: &'a CellVolume,
     min_b: Vector3,
@@ -197,6 +219,9 @@ struct CellMeta<'a> {
     /// the lower cell's shell) and slanted trapezoidal hallway portals that lean over the adjacent
     /// cell's floor near the seam.
     below_portal_neighbors: Vec<Guid>,
+    /// Vertical / sloped portal boundary planes for seam-crack micro-probing when a lattice row
+    /// lands dead on an exact portal boundary.
+    seam_planes: Vec<PortalSeamPlane>,
 }
 
 struct Solver<'a> {
@@ -354,19 +379,48 @@ impl<'a> Solver<'a> {
         }
         let mut portal_neighbors = Vec::new();
         let mut below_portal_neighbors = Vec::new();
+        let mut seam_planes = Vec::new();
         for portal in &volume.portals {
+            let mut p_min_x = f32::INFINITY;
+            let mut p_min_y = f32::INFINITY;
+            let mut p_max_x = f32::NEG_INFINITY;
+            let mut p_max_y = f32::NEG_INFINITY;
+            let mut sum_x = 0.0_f32;
+            let mut sum_y = 0.0_f32;
             for &v in &portal.aperture_vertices {
-                expand(volume.placement.origin + volume.placement.orientation.rotate_vector(v));
+                let w = volume.placement.origin + volume.placement.orientation.rotate_vector(v);
+                expand(w);
+                p_min_x = p_min_x.min(w.x);
+                p_min_y = p_min_y.min(w.y);
+                p_max_x = p_max_x.max(w.x);
+                p_max_y = p_max_y.max(w.y);
+                sum_x += w.x;
+                sum_y += w.y;
             }
             if let CellCollisionPortalTarget::EnvCell(selector) = portal.target {
                 let neighbor = Guid(self.prefix | u32::from(selector));
                 if !portal_neighbors.contains(&neighbor) {
                     portal_neighbors.push(neighbor);
                 }
-                if portal_target_direction(volume, portal).z < -1e-3
-                    && !below_portal_neighbors.contains(&neighbor)
-                {
+                let dir = portal_target_direction(volume, portal);
+                if dir.z < -1e-3 && !below_portal_neighbors.contains(&neighbor) {
                     below_portal_neighbors.push(neighbor);
+                }
+                let xy_len = dir.x.hypot(dir.y);
+                if xy_len > 0.1 && !portal.aperture_vertices.is_empty() {
+                    let count = portal.aperture_vertices.len() as f32;
+                    seam_planes.push(PortalSeamPlane {
+                        inward_xy: (-dir.x / xy_len, -dir.y / xy_len),
+                        point_xy: (sum_x / count, sum_y / count),
+                        min_xy: (
+                            p_min_x - PORTAL_SEAM_PROXIMITY_M,
+                            p_min_y - PORTAL_SEAM_PROXIMITY_M,
+                        ),
+                        max_xy: (
+                            p_max_x + PORTAL_SEAM_PROXIMITY_M,
+                            p_max_y + PORTAL_SEAM_PROXIMITY_M,
+                        ),
+                    });
                 }
             }
         }
@@ -380,6 +434,7 @@ impl<'a> Solver<'a> {
             max_b,
             portal_neighbors,
             below_portal_neighbors,
+            seam_planes,
         })
     }
 
@@ -462,6 +517,56 @@ impl<'a> Solver<'a> {
     }
 
     fn sample_cell_point(
+        &mut self,
+        cell_id: Guid,
+        gx: i32,
+        gy: i32,
+        x: f32,
+        y: f32,
+    ) -> Vec<FloorNode> {
+        let out = self.sample_cell_floors_at(cell_id, gx, gy, x, y);
+        if !out.is_empty() {
+            return out;
+        }
+        // When a lattice line lands dead on a rotated EnvCell portal plane (e.g. `y = -15.0` at
+        // `spacing = 0.75`), 32-bit float cell rotations can leave a ~50-micron crack between the
+        // two cell shells that a zero-width downward ray slips through. Retry 2cm strictly inward
+        // along any portal plane within `PORTAL_SEAM_PROXIMITY_M` of `(x, y)`.
+        let seam_probes: Vec<(f32, f32)> = {
+            let Some(meta) = self.cell_meta(cell_id) else {
+                return Vec::new();
+            };
+            meta.seam_planes
+                .iter()
+                .filter_map(|seam| {
+                    if x < seam.min_xy.0
+                        || x > seam.max_xy.0
+                        || y < seam.min_xy.1
+                        || y > seam.max_xy.1
+                    {
+                        return None;
+                    }
+                    let signed_inward = (x - seam.point_xy.0) * seam.inward_xy.0
+                        + (y - seam.point_xy.1) * seam.inward_xy.1;
+                    if signed_inward.abs() > PORTAL_SEAM_PROXIMITY_M {
+                        return None;
+                    }
+                    let shift = (PORTAL_SEAM_MICRO_PROBE_OFFSET_M - signed_inward).max(0.0);
+                    (shift > 1e-4)
+                        .then_some((x + seam.inward_xy.0 * shift, y + seam.inward_xy.1 * shift))
+                })
+                .collect()
+        };
+        for (px, py) in seam_probes {
+            let recovered = self.sample_cell_floors_at(cell_id, gx, gy, px, py);
+            if !recovered.is_empty() {
+                return recovered;
+            }
+        }
+        Vec::new()
+    }
+
+    fn sample_cell_floors_at(
         &mut self,
         cell_id: Guid,
         gx: i32,
@@ -804,23 +909,79 @@ impl<'a> Solver<'a> {
         )
     }
 
-    /// Runs a fast backward Dijkstra pass over the dungeon's cell-portal graph (< 0.1ms) to
-    /// produce an admissible corridor-distance lower bound `cell_id -> meters_to_goal`.
-    /// Prevents A* from flood-filling dead-end rooms that are close in 3D straight-line distance
-    /// through solid dungeon rock while 200m away along the real winding corridor.
-    fn compute_cell_heuristic(&self, goal: FloorNode) -> HashMap<Guid, f32> {
+    /// Returns `true` when closed doors in `self.doors` completely span `portal`'s walkable width
+    /// (left-quarter, center, and right-quarter crossing segments all hit a closed door).
+    fn portal_is_sealed_by_closed_door(
+        &self,
+        volume: &CellVolume,
+        portal: &holtburger_content::CellCollisionPortal,
+    ) -> bool {
+        if self.doors.is_empty() || portal.aperture_vertices.len() < 3 {
+            return false;
+        }
+        let dir = portal_target_direction(volume, portal);
+        let dir_xy = dir.x.hypot(dir.y);
+        if dir_xy <= 0.1 {
+            return false;
+        }
+        let nx = dir.x / dir_xy;
+        let ny = dir.y / dir_xy;
+        // Tangent across the doorway width.
+        let tx = -ny;
+        let ty = nx;
+
+        let mut min_t = f32::INFINITY;
+        let mut max_t = f32::NEG_INFINITY;
+        let mut min_z = f32::INFINITY;
+        let mut center = Vector3::zero();
+        for &v in &portal.aperture_vertices {
+            let w = volume.placement.origin + volume.placement.orientation.rotate_vector(v);
+            center = center + w;
+            let proj = w.x * tx + w.y * ty;
+            min_t = min_t.min(proj);
+            max_t = max_t.max(proj);
+            min_z = min_z.min(w.z);
+        }
+        center = center * (1.0 / portal.aperture_vertices.len() as f32);
+        let span = max_t - min_t;
+        let center_t = center.x * tx + center.y * ty;
+        let probe_z = min_z + 0.5;
+
+        // Require all 3 lateral probes across the doorway width to hit a closed door so a small
+        // door inside a wide archway never falsely marks the whole portal sealed.
+        for frac in [-0.25_f32, 0.0, 0.25] {
+            let dt = (min_t + span * (0.5 + frac)) - center_t;
+            let px = center.x + tx * dt;
+            let py = center.y + ty * dt;
+            let a = Vector3::new(px - nx * 0.45, py - ny * 0.45, probe_z);
+            let b = Vector3::new(px + nx * 0.45, py + ny * 0.45, probe_z);
+            if self.blocking_door_on_segment(a, b).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Runs a fast Dijkstra pass over the dungeon's cell-portal graph (< 0.1ms) from `anchor` to
+    /// produce an admissible corridor-distance lower bound `cell_id -> meters_to_anchor`.
+    /// When `skip_door_blocked` is `true`, omits portals sealed by known closed doors.
+    fn compute_cell_heuristic(
+        &self,
+        anchor: FloorNode,
+        skip_door_blocked: bool,
+    ) -> HashMap<Guid, f32> {
         let mut dist: HashMap<Guid, f32> = HashMap::new();
         let Some(asset) = self.scene.landblock_asset(self.owner) else {
             return dist;
         };
         let mut entry_pts: HashMap<Guid, Vector3> = HashMap::new();
         let mut heap: BinaryHeap<OpenEntry<Guid>> = BinaryHeap::new();
-        dist.insert(goal.key.cell_id, 0.0);
-        entry_pts.insert(goal.key.cell_id, goal.pos());
+        dist.insert(anchor.key.cell_id, 0.0);
+        entry_pts.insert(anchor.key.cell_id, anchor.pos());
         heap.push(OpenEntry {
             f_cost: 0.0,
             g_cost: 0.0,
-            key: goal.key.cell_id,
+            key: anchor.key.cell_id,
         });
 
         while let Some(cur) = heap.pop() {
@@ -845,6 +1006,9 @@ impl<'a> Solver<'a> {
                 if !self.cell_allowed(neighbor) {
                     continue;
                 }
+                if skip_door_blocked && self.portal_is_sealed_by_closed_door(volume, portal) {
+                    continue;
+                }
                 let portal_center = portal_centroid(volume, portal);
                 // Subtract a conservative 2m doorway half-width cushion so wide portals never
                 // overestimate true path length.
@@ -867,9 +1031,11 @@ impl<'a> Solver<'a> {
         dist
     }
 
-    /// Runs door-strict Pass 1 first so open detours never compete with door-crossing edges for
-    /// expansion budget. If Pass 1 fails after encountering at least one closed door, runs a fast
-    /// Pass 2 (reusing the warm `floor_cache`) to locate the minimal-door path and prefix approach.
+    /// Runs door-strict Pass 1 first (unless a `< 0.1ms` cell-portal pre-check proves every route
+    /// crosses a sealed closed door, in which case Pass 2 runs immediately). Pass 1 uses
+    /// bidirectional A* (advancing the smaller open frontier) so dead-end rooms behind static
+    /// barricades or closed doors prove unreachable in O(dead_end_size) instead of flood-filling
+    /// the entire dungeon.
     fn run_astar(&mut self, start: FloorNode, goal: FloorNode) -> IndoorAstarOutcome {
         if start.key == goal.key {
             return IndoorAstarOutcome::Found(vec![PathStep {
@@ -879,19 +1045,152 @@ impl<'a> Solver<'a> {
             }]);
         }
 
-        let cell_heuristic = self.compute_cell_heuristic(goal);
-        let (pass1, touched_door) = self.run_astar_pass(start, goal, &cell_heuristic, false);
+        let cell_heuristic_to_goal = self.compute_cell_heuristic(goal, false);
+        if !cell_heuristic_to_goal.contains_key(&start.key.cell_id) {
+            return IndoorAstarOutcome::Exhausted;
+        }
+
+        // Fast cell-graph door-cut pre-check: when closed doors seal every topological corridor
+        // between `start` and `goal`, skip Pass 1 completely and jump straight to Pass 2.
+        let door_free_to_goal = if self.doors.is_empty() {
+            None
+        } else {
+            let map = self.compute_cell_heuristic(goal, true);
+            if !map.contains_key(&start.key.cell_id) {
+                let (pass2, _) = self.run_astar_pass(start, goal, &cell_heuristic_to_goal, true);
+                return pass2;
+            }
+            Some(map)
+        };
+
+        let fwd_heuristic_map = door_free_to_goal
+            .as_ref()
+            .unwrap_or(&cell_heuristic_to_goal);
+        let bwd_heuristic_map = self.compute_cell_heuristic(start, !self.doors.is_empty());
+
+        let (pass1, touched_door) =
+            self.run_bidirectional_pass1(start, goal, fwd_heuristic_map, &bwd_heuristic_map);
         match pass1 {
             IndoorAstarOutcome::Found(_) => pass1,
             other if !touched_door => other,
             other => {
-                let (pass2, _) = self.run_astar_pass(start, goal, &cell_heuristic, true);
+                let (pass2, _) = self.run_astar_pass(start, goal, &cell_heuristic_to_goal, true);
                 match pass2 {
                     IndoorAstarOutcome::Found(_) => pass2,
                     _ => other,
                 }
             }
         }
+    }
+
+    fn run_bidirectional_pass1(
+        &mut self,
+        start: FloorNode,
+        goal: FloorNode,
+        to_goal_cells: &HashMap<Guid, f32>,
+        to_start_cells: &HashMap<Guid, f32>,
+    ) -> (IndoorAstarOutcome, bool) {
+        let fwd_h = |n: FloorNode| indoor_heuristic(n, goal, to_goal_cells);
+        let bwd_h = |n: FloorNode| indoor_heuristic(n, start, to_start_cells);
+
+        let mut fwd =
+            IndoorAstarState::new(start.key, start, fwd_h(start) * INDOOR_HEURISTIC_WEIGHT);
+        let mut bwd = IndoorAstarState::new(goal.key, goal, bwd_h(goal) * INDOOR_HEURISTIC_WEIGHT);
+        let mut expansions = 0usize;
+        let mut best_meeting: Option<(f32, NodeKey)> = None;
+
+        while let (Some(min_f_fwd), Some(min_f_bwd)) =
+            (fwd.peek_next_unclosed_f(), bwd.peek_next_unclosed_f())
+        {
+            if let Some((best_cost, _)) = best_meeting
+                && (min_f_fwd >= best_cost * INDOOR_HEURISTIC_WEIGHT - 1e-4
+                    || min_f_bwd >= best_cost * INDOOR_HEURISTIC_WEIGHT - 1e-4)
+            {
+                break;
+            }
+
+            let expand_fwd = fwd.open.len() <= bwd.open.len();
+            let popped = if expand_fwd {
+                fwd.pop_next_unclosed()
+            } else {
+                bwd.pop_next_unclosed()
+            };
+            let Some(current_entry) = popped else {
+                continue;
+            };
+
+            let other_g = if expand_fwd {
+                bwd.g_scores.get(&current_entry.key).copied()
+            } else {
+                fwd.g_scores.get(&current_entry.key).copied()
+            };
+            if let Some(other_g) = other_g {
+                let total_cost = current_entry.g_cost + other_g;
+                if best_meeting.is_none_or(|(best, _)| total_cost < best) {
+                    best_meeting = Some((total_cost, current_entry.key));
+                }
+            }
+
+            expansions += 1;
+            if expansions > MAX_ASTAR_EXPANSIONS {
+                if let Some((_, meet_key)) = best_meeting {
+                    return (
+                        IndoorAstarOutcome::Found(reconstruct_bidirectional_path(
+                            &fwd, &bwd, meet_key,
+                        )),
+                        fwd.touched_door || bwd.touched_door,
+                    );
+                }
+                return (
+                    IndoorAstarOutcome::BudgetExceeded,
+                    fwd.touched_door || bwd.touched_door,
+                );
+            }
+
+            if expand_fwd {
+                let cur_node = fwd.nodes_by_key[&current_entry.key];
+                expand_8_connected(|delta| {
+                    self.expand_neighbor(
+                        ExpandStep {
+                            cur: cur_node,
+                            cur_g: current_entry.g_cost,
+                            delta,
+                            allow_doors: false,
+                            reverse: false,
+                        },
+                        &fwd_h,
+                        &mut fwd,
+                    )
+                });
+            } else {
+                let cur_node = bwd.nodes_by_key[&current_entry.key];
+                expand_8_connected(|delta| {
+                    self.expand_neighbor(
+                        ExpandStep {
+                            cur: cur_node,
+                            cur_g: current_entry.g_cost,
+                            delta,
+                            allow_doors: false,
+                            reverse: true,
+                        },
+                        &bwd_h,
+                        &mut bwd,
+                    )
+                });
+            }
+        }
+
+        if let Some((_, meet_key)) = best_meeting {
+            return (
+                IndoorAstarOutcome::Found(reconstruct_bidirectional_path(&fwd, &bwd, meet_key)),
+                fwd.touched_door || bwd.touched_door,
+            );
+        }
+
+        (
+            IndoorAstarOutcome::Exhausted,
+            fwd.touched_door || bwd.touched_door,
+        )
     }
 
     fn run_astar_pass(
@@ -901,22 +1200,13 @@ impl<'a> Solver<'a> {
         cell_heuristic: &HashMap<Guid, f32>,
         allow_doors: bool,
     ) -> (IndoorAstarOutcome, bool) {
-        let heuristic = |n: FloorNode| -> f32 {
-            let dx = goal.x - n.x;
-            let dy = goal.y - n.y;
-            let dz = goal.z - n.z;
-            let euclid = (dx * dx + dy * dy + dz * dz).sqrt();
-            let cell_lb = cell_heuristic.get(&n.key.cell_id).copied().unwrap_or(0.0);
-            euclid.max(cell_lb)
-        };
+        let heuristic = |n: FloorNode| indoor_heuristic(n, goal, cell_heuristic);
 
-        let mut state = IndoorAstarState::new(start.key, start, heuristic(start));
+        let mut state =
+            IndoorAstarState::new(start.key, start, heuristic(start) * INDOOR_HEURISTIC_WEIGHT);
         let mut expansions = 0usize;
 
-        while let Some(current_entry) = state.open.pop() {
-            if !state.closed.insert(current_entry.key) {
-                continue;
-            }
+        while let Some(current_entry) = state.pop_next_unclosed() {
             if current_entry.key == goal.key {
                 let path = state.reconstruct_path(goal.key, |node, edge| {
                     let (entered_via_drop, crossed_door) = edge.unwrap_or((false, None));
@@ -937,10 +1227,13 @@ impl<'a> Solver<'a> {
             let cur_node = state.nodes_by_key[&current_entry.key];
             expand_8_connected(|delta| {
                 self.expand_neighbor(
-                    cur_node,
-                    current_entry.g_cost,
-                    delta,
-                    allow_doors,
+                    ExpandStep {
+                        cur: cur_node,
+                        cur_g: current_entry.g_cost,
+                        delta,
+                        allow_doors,
+                        reverse: false,
+                    },
                     &heuristic,
                     &mut state,
                 )
@@ -951,17 +1244,20 @@ impl<'a> Solver<'a> {
 
     fn expand_neighbor<H>(
         &mut self,
-        cur: FloorNode,
-        cur_g: f32,
-        delta: (i32, i32),
-        allow_doors: bool,
+        step: ExpandStep,
         heuristic: &H,
         state: &mut IndoorAstarState,
     ) -> bool
     where
         H: Fn(FloorNode) -> f32,
     {
-        let (dx, dy) = delta;
+        let ExpandStep {
+            cur,
+            cur_g,
+            delta: (dx, dy),
+            allow_doors,
+            reverse,
+        } = step;
         let ngx = cur.key.gx + dx;
         let ngy = cur.key.gy + dy;
         let nx = (ngx as f32) * self.spacing;
@@ -973,20 +1269,21 @@ impl<'a> Solver<'a> {
         for cell_id in cand_cells {
             let candidates: Vec<FloorNode> = self.sample_cell_column(cell_id, ngx, ngy).to_vec();
             for next in candidates {
-                let door_hit = self.blocking_door_on_segment(cur.pos(), next.pos());
+                let (step_from, step_to) = if reverse { (next, cur) } else { (cur, next) };
+                let door_hit = self.blocking_door_on_segment(step_from.pos(), step_to.pos());
                 if door_hit.is_some() {
                     state.touched_door = true;
                     if !allow_doors {
                         continue;
                     }
                 }
-                let step_len = (next.pos() - cur.pos()).length();
+                let step_len = (step_to.pos() - step_from.pos()).length();
                 let door_cost = if door_hit.is_some() {
                     PASS2_DOOR_TIEBREAK_M
                 } else {
                     0.0
                 };
-                let wall_cost = if next.near_wall {
+                let wall_cost = if step_to.near_wall {
                     NEAR_WALL_STEP_PENALTY_M
                 } else {
                     0.0
@@ -1001,7 +1298,7 @@ impl<'a> Solver<'a> {
                 if (is_diagonal || any_valid) && (already_closed || worse_than_best) {
                     continue;
                 }
-                let Some(is_drop) = self.check_step_traversable(cur, next) else {
+                let Some(is_drop) = self.check_step_traversable(step_from, step_to) else {
                     continue;
                 };
                 any_valid = true;
@@ -1025,7 +1322,7 @@ impl<'a> Solver<'a> {
                     .insert(next.key, (cur.key, (is_drop, door_hit)));
                 state.nodes_by_key.insert(next.key, next);
                 state.open.push(OpenEntry {
-                    f_cost: tentative_g + heuristic(next) * 1.2,
+                    f_cost: tentative_g + heuristic(next) * INDOOR_HEURISTIC_WEIGHT,
                     g_cost: tentative_g,
                     key: next.key,
                 });
@@ -1267,6 +1564,49 @@ enum IndoorAstarOutcome {
     Exhausted,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ExpandStep {
+    cur: FloorNode,
+    cur_g: f32,
+    delta: (i32, i32),
+    allow_doors: bool,
+    reverse: bool,
+}
+
+fn indoor_heuristic(node: FloorNode, anchor: FloorNode, cell_lb: &HashMap<Guid, f32>) -> f32 {
+    let dx = anchor.x - node.x;
+    let dy = anchor.y - node.y;
+    let dz = anchor.z - node.z;
+    let euclid = (dx * dx + dy * dy + dz * dz).sqrt();
+    let lb = cell_lb.get(&node.key.cell_id).copied().unwrap_or(0.0);
+    euclid.max(lb)
+}
+
+fn reconstruct_bidirectional_path(
+    fwd: &IndoorAstarState,
+    bwd: &IndoorAstarState,
+    meet_key: NodeKey,
+) -> Vec<PathStep> {
+    let mut path = fwd.reconstruct_path(meet_key, |node, edge| {
+        let (entered_via_drop, crossed_door) = edge.unwrap_or((false, None));
+        PathStep {
+            node,
+            entered_via_drop,
+            crossed_door,
+        }
+    });
+    let mut cur = meet_key;
+    while let Some(&(next_key, (entered_via_drop, crossed_door))) = bwd.came_from.get(&cur) {
+        path.push(PathStep {
+            node: bwd.nodes_by_key[&next_key],
+            entered_via_drop,
+            crossed_door,
+        });
+        cur = next_key;
+    }
+    path
+}
+
 fn failed_indoor_result(
     reason: IndoorPathFailureReason,
     blocked_by_door: Option<Guid>,
@@ -1294,7 +1634,10 @@ impl CollisionScene {
     /// when `from` and `to` belong to different landblocks.
     pub fn find_indoor_path(&self, request: &IndoorPathRequest<'_>) -> Option<IndoorPathResult> {
         let primary = self.find_indoor_path_once(request)?;
-        if primary.reachable || primary.blocked_by_door.is_some() {
+        if primary.reachable
+            || primary.blocked_by_door.is_some()
+            || primary.failure_reason == Some(IndoorPathFailureReason::NodeBudgetExceeded)
+        {
             return Some(primary);
         }
         if request.spacing > NARROW_FALLBACK_SPACING_M
@@ -2048,45 +2391,6 @@ mod tests {
         // `max_drop_height = 4.0` must prefer the walkable descent over the 3.0m drop.
         let owner = Guid(0x0116_ffff);
         let room = Guid(0x0116_0100);
-        let poly_collider = |verts: Vec<Vector3>, normal: Vector3| {
-            let center =
-                verts.iter().copied().fold(Vector3::zero(), |s, v| s + v) / verts.len() as f32;
-            let radius = verts
-                .iter()
-                .map(|v| v.distance(&center))
-                .fold(0.0_f32, f32::max);
-            let sphere = holtburger_common::Sphere { center, radius };
-            PlacedCollider::new(
-                Arc::new(CollisionShape::Bsp(holtburger_content::BspSolid {
-                    bsp: holtburger_dat::physics::BspNode::Leaf(holtburger_dat::physics::BspLeaf {
-                        index: 0,
-                        solid: 0,
-                        sphere: Some(sphere),
-                        poly_ids: vec![1],
-                    }),
-                    bounds: sphere,
-                    box_bounds: holtburger_content::CollisionBox::from_points(
-                        verts.iter().copied(),
-                    )
-                    .unwrap(),
-                    polygons: HashMap::from([(
-                        1,
-                        holtburger_content::CollisionPolygon {
-                            d: -normal.dot(&verts[0]),
-                            vertices: verts,
-                            normal,
-                        },
-                    )]),
-                })),
-                LandblockPlacement {
-                    origin: Vector3::zero(),
-                    orientation: Quaternion::identity(),
-                },
-                ColliderScale::uniform(1.0).unwrap(),
-                StaticColliderPlacement::EnvCellShell { cell_id: room.0 },
-            )
-            .unwrap()
-        };
 
         let up = Vector3::new(0.0, 0.0, 1.0);
         let asset = LandblockCollisionAsset {
@@ -2096,6 +2400,7 @@ mod tests {
                 vec![
                     // Upper balcony at z = 3.0 along x in [3.0, 11.0], y in [0.5, 2.25].
                     poly_collider(
+                        room,
                         vec![
                             Vector3::new(3.0, 0.5, 3.0),
                             Vector3::new(11.0, 0.5, 3.0),
@@ -2106,6 +2411,7 @@ mod tests {
                     ),
                     // Continuous walkable ramp along x in [8.0, 11.0], y in [2.25, 6.75].
                     poly_collider(
+                        room,
                         vec![
                             Vector3::new(8.0, 2.25, 3.0),
                             Vector3::new(11.0, 2.25, 3.0),
@@ -2116,6 +2422,7 @@ mod tests {
                     ),
                     // Lower floor at z = 0.0 across north landing x in [3.0, 11.0], y in [6.75, 9.5].
                     poly_collider(
+                        room,
                         vec![
                             Vector3::new(3.0, 6.75, 0.0),
                             Vector3::new(11.0, 6.75, 0.0),
@@ -2127,6 +2434,7 @@ mod tests {
                     // Lower floor right under the west balcony edge (x in [3.0, 7.5], y in [2.25, 6.75])
                     // so jumping straight north off the 3m balcony at x = 5.0 is also valid!
                     poly_collider(
+                        room,
                         vec![
                             Vector3::new(3.0, 2.25, 0.0),
                             Vector3::new(7.5, 2.25, 0.0),
@@ -2664,5 +2972,300 @@ mod tests {
             );
             assert_eq!(res.failure_reason, None);
         }
+    }
+
+    #[test]
+    fn indoor_path_bridges_submillimeter_portal_seam_crack_aligned_to_grid_row() {
+        // Two adjacent indoor cells meeting at `y = -15.0` (an exact multiple of both `0.75m` and
+        // `0.50m` grid spacing) whose rotated floor shells leave a 60-micron floating-point crack
+        // (`-15.00003` vs `-14.99997`), mirroring rotated cave-elbow EnvCells. Both crossing the
+        // portal and targeting the seam `floorCenter` directly must succeed.
+        let owner = Guid(0x015D_FFFF);
+        let south = Guid(0x015D_0223);
+        let north = Guid(0x015D_0222);
+
+        let portal_plane = Plane {
+            normal: Vector3::new(0.0, 1.0, 0.0),
+            d: 15.0,
+        };
+        let aperture = vec![
+            Vector3::new(167.5, -15.0, 6.0),
+            Vector3::new(172.5, -15.0, 6.0),
+            Vector3::new(172.5, -15.0, 9.75),
+            Vector3::new(167.5, -15.0, 9.75),
+        ];
+
+        let mk_vol = |sel: u16, y_min: f32, y_max: f32, target: u16, pos_side: bool| CellVolume {
+            visibility: CellVisibility {
+                visible_cell_selectors: Vec::new(),
+                seen_outside: false,
+            },
+            cell_selector: sel,
+            placement: LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            planes: vec![
+                Plane {
+                    normal: Vector3::new(1.0, 0.0, 0.0),
+                    d: -167.0,
+                },
+                Plane {
+                    normal: Vector3::new(-1.0, 0.0, 0.0),
+                    d: 173.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 1.0, 0.0),
+                    d: -y_min,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, -1.0, 0.0),
+                    d: y_max,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    d: -6.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, -1.0),
+                    d: 9.75,
+                },
+            ],
+            portals: vec![CellCollisionPortal {
+                plane: portal_plane,
+                aperture_vertices: aperture.clone(),
+                reciprocal_visibility_vertices: None,
+                positive_side: pos_side,
+                target: CellCollisionPortalTarget::EnvCell(target),
+                outdoor_building: None,
+            }],
+        };
+
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        south,
+                        vec![
+                            Vector3::new(167.0, -21.0, 6.0),
+                            Vector3::new(173.0, -21.0, 6.0),
+                            Vector3::new(173.0, -15.000_03, 6.0),
+                            Vector3::new(167.0, -15.000_03, 6.0),
+                        ],
+                        up,
+                    ),
+                    poly_collider(
+                        north,
+                        vec![
+                            Vector3::new(167.0, -14.999_97, 6.0),
+                            Vector3::new(173.0, -14.999_97, 6.0),
+                            Vector3::new(173.0, -9.0, 6.0),
+                            Vector3::new(167.0, -9.0, 6.0),
+                        ],
+                        up,
+                    ),
+                ],
+                vec![
+                    mk_vol(0x0223, -21.0, -15.0, 0x0222, true),
+                    mk_vol(0x0222, -15.0, -9.0, 0x0223, false),
+                ],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        for spacing in [IndoorPathRequest::DEFAULT_SPACING_M, 0.50_f32] {
+            for (label, to) in [
+                ("across seam", indoor_pos(north, 170.0, -12.0, 6.0)),
+                ("portal floorCenter", indoor_pos(north, 170.0, -15.0, 6.15)),
+            ] {
+                let res = scene
+                    .find_indoor_path(&IndoorPathRequest {
+                        from: indoor_pos(south, 170.0, -18.0, 6.0),
+                        to,
+                        corridor_cell_ids: None,
+                        avoid_cell_ids: &[],
+                        max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                        spacing,
+                        clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                        blocking_doors: &[],
+                    })
+                    .unwrap();
+                assert!(
+                    res.reachable && res.failure_reason.is_none(),
+                    "portal seam crack ({label}, spacing={spacing}) must be traversable: {res:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn indoor_path_cell_door_cut_blocks_sealed_portal_and_routes_around_partial_door() {
+        // 3-cell dungeon: side wing (0x0101) <-> vestibule (0x0102) <-> locked vault (0x0103).
+        // A solid closed door spanning the sole portal between 0x0102 and 0x0103 must be caught
+        // immediately via the cell-graph door-cut pre-check and return `BlockedByDoor` + approach
+        // prefix without expanding the unblocked side wing; a narrow closed door leaving half of a
+        // wide archway open must still allow routing around it.
+        let owner = Guid(0x015d_ffff);
+        let wing = Guid(0x015d_0101);
+        let vestibule = Guid(0x015d_0102);
+        let vault = Guid(0x015d_0103);
+        let door_guid = Guid(0x7015_d00d);
+
+        let mk_portal = |y: f32, target: u16, pos_side: bool| CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 1.0, 0.0),
+                d: -y,
+            },
+            aperture_vertices: vec![
+                Vector3::new(0.0, y, 0.0),
+                Vector3::new(6.0, y, 0.0),
+                Vector3::new(6.0, y, 4.0),
+                Vector3::new(0.0, y, 4.0),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: pos_side,
+            target: CellCollisionPortalTarget::EnvCell(target),
+            outdoor_building: None,
+        };
+
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        wing,
+                        vec![
+                            Vector3::new(0.0, -12.0, 0.0),
+                            Vector3::new(6.0, -12.0, 0.0),
+                            Vector3::new(6.0, 0.0, 0.0),
+                            Vector3::new(0.0, 0.0, 0.0),
+                        ],
+                        up,
+                    ),
+                    poly_collider(
+                        vestibule,
+                        vec![
+                            Vector3::new(0.0, 0.0, 0.0),
+                            Vector3::new(6.0, 0.0, 0.0),
+                            Vector3::new(6.0, 8.0, 0.0),
+                            Vector3::new(0.0, 8.0, 0.0),
+                        ],
+                        up,
+                    ),
+                    poly_collider(
+                        vault,
+                        vec![
+                            Vector3::new(0.0, 8.0, 0.0),
+                            Vector3::new(6.0, 8.0, 0.0),
+                            Vector3::new(6.0, 16.0, 0.0),
+                            Vector3::new(0.0, 16.0, 0.0),
+                        ],
+                        up,
+                    ),
+                ],
+                vec![
+                    box_volume(
+                        0x0101,
+                        (0.0, 6.0),
+                        (-12.0, 0.0),
+                        (0.0, 4.0),
+                        vec![mk_portal(0.0, 0x0102, true)],
+                    ),
+                    box_volume(
+                        0x0102,
+                        (0.0, 6.0),
+                        (0.0, 8.0),
+                        (0.0, 4.0),
+                        vec![mk_portal(0.0, 0x0101, false), mk_portal(8.0, 0x0103, true)],
+                    ),
+                    box_volume(
+                        0x0103,
+                        (0.0, 6.0),
+                        (8.0, 16.0),
+                        (0.0, 4.0),
+                        vec![mk_portal(8.0, 0x0102, false)],
+                    ),
+                ],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        // 1. Full-width closed door sealing the y=8.0 portal: fast door-cut skips straight to
+        //    Pass 2 and returns `BlockedByDoor` + an approach prefix stopping ~1.5m before y=8.0.
+        let sealing_door = PathDoorObstacle {
+            guid: door_guid,
+            position: indoor_pos(vestibule, 3.0, 8.0, 0.0),
+            radius: 1.35,
+            height: 3.6,
+            bounds: Some((
+                owner,
+                Vector3::new(0.0, 7.8, 0.0),
+                Vector3::new(6.0, 8.2, 3.6),
+            )),
+        };
+        let blocked = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(vestibule, 3.0, 2.0, 0.0),
+                to: indoor_pos(vault, 3.0, 12.0, 0.0),
+                corridor_cell_ids: None,
+                avoid_cell_ids: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                blocking_doors: &[sealing_door],
+            })
+            .unwrap();
+        assert!(!blocked.reachable);
+        assert_eq!(
+            blocked.failure_reason,
+            Some(IndoorPathFailureReason::BlockedByDoor)
+        );
+        assert_eq!(blocked.blocked_by_door, Some(door_guid));
+        assert!(
+            !blocked.waypoints.is_empty(),
+            "approach prefix before sealed door should be non-empty"
+        );
+        assert!(
+            blocked.waypoints.last().unwrap().coords.y <= 6.6,
+            "approach prefix should stop ~1.5m south of door at y=8.0, got {:?}",
+            blocked.waypoints.last()
+        );
+
+        // 2. Partial door occupying only the west half of the 6m archway: portal is NOT sealed,
+        //    so Pass 1 routes cleanly through the open east half.
+        let partial_door = PathDoorObstacle {
+            guid: door_guid,
+            position: indoor_pos(vestibule, 1.0, 8.0, 0.0),
+            radius: 0.9,
+            height: 3.6,
+            bounds: Some((
+                owner,
+                Vector3::new(0.0, 7.8, 0.0),
+                Vector3::new(2.0, 8.2, 3.6),
+            )),
+        };
+        let detour = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(vestibule, 3.0, 2.0, 0.0),
+                to: indoor_pos(vault, 3.0, 12.0, 0.0),
+                corridor_cell_ids: None,
+                avoid_cell_ids: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                blocking_doors: &[partial_door],
+            })
+            .unwrap();
+        assert!(
+            detour.reachable && detour.blocked_by_door.is_none(),
+            "partial archway obstruction must still find open detour: {detour:?}"
+        );
     }
 }

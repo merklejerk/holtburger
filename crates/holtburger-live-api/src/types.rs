@@ -787,6 +787,11 @@ pub struct CellPortalView {
 pub struct CellTopologyView {
     pub cell_id: Guid,
     pub origin: Vector3,
+    /// Verified walkable interior floor point inside this cell (`null` for floorless air/shaft
+    /// cells). Prefer this over `origin` when targeting `indoor-path`, since `origin` can sit
+    /// inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_point: Option<Vector3>,
     pub seen_outside: bool,
     pub visible_cells: Vec<Guid>,
     pub portals: Vec<CellPortalView>,
@@ -1229,6 +1234,12 @@ pub enum ApiPreviewRequest {
         /// walls (default `0.55`; finite in `[0.25, 1.5]`).
         #[serde(default)]
         clearance_radius: Option<f32>,
+        /// Optional planar arrival tolerance in meters around `to` inside the resident collision
+        /// window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching
+        /// any walkable non-avoid point within `arrivalRadius` of `to` without a closed door
+        /// between that point and `to` — useful for solid outdoor props/POIs.
+        #[serde(default)]
+        arrival_radius: Option<f32>,
         /// Planar A* lattice spacing in meters inside the resident window (default `2.0`; finite
         /// in `[1.0, 4.0]`). Every step and chord runs 3D sphere sweeps regardless of spacing.
         #[serde(default)]
@@ -1569,18 +1580,24 @@ pub struct JumpToPreview {
     pub trajectory: Option<Vec<WorldPosition>>,
 }
 
+pub use holtburger_world::OutdoorPathFailureReason;
+
 /// Result of `ApiPreviewRequest::OutdoorPath`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OutdoorPathPreview {
     /// `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists.
     pub reachable: bool,
-    /// `true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside
-    /// the resident collision window (or requires an out-of-window detour) and `waypoints` advance
-    /// to a receding-horizon carrot near the resident frontier.
+    /// `true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`);
+    /// `false` when `to` lies outside the resident collision window (or requires an out-of-window
+    /// detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier,
+    /// or when `reachable` is `false`.
     pub reached_goal: bool,
     /// Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer`
-    /// (`kind: "follow-path"`), capped at `128`.
+    /// (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the
+    /// walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false`
+    /// due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the
+    /// closest reachable frontier prefix if near-field search progressed toward `to`.
     pub waypoints: Vec<WorldPosition>,
     /// Total 3D polyline length of `waypoints` from `from` in meters.
     pub total_distance: f32,
@@ -1592,6 +1609,9 @@ pub struct OutdoorPathPreview {
     /// retained solid closed outdoor door or fortress gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by_door: Option<Guid>,
+    /// Present when `reachable` is `false`, identifying why no route was returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<OutdoorPathFailureReason>,
 }
 
 pub use holtburger_world::IndoorPathFailureReason;
@@ -1856,7 +1876,8 @@ pub enum ApiCommand {
         #[serde(flatten)]
         request: LocalSteeringRequest,
     },
-    /// Immediately stops active local steering or drive movement.
+    /// Immediately stops all active movement, including local steering, manual drive pulses,
+    /// server-directed `MoveToObject` / autonomous approaches, sticky targets, and targeted jumps.
     StopMovement,
     /// Applies a bounded manual movement pulse that auto-expires after `durationMs`.
     #[serde(rename_all = "camelCase")]
@@ -1979,6 +2000,9 @@ pub struct BusyOperationOutcome {
     /// or did not open it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_container: Option<bool>,
+    /// Present and `true` when `use-entity` failed because the target door or container is locked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
 }
 
 /// Subject classification of a flattened `ObjectInspectionView`.
@@ -2310,6 +2334,7 @@ pub enum ApiEventTopic {
     Movement,
     Selection,
     Hud,
+    Audio,
     Automation,
 }
 
@@ -2562,6 +2587,14 @@ pub enum ApiEvent {
     #[serde(rename_all = "camelCase")]
     UserMessage {
         text: String,
+    },
+    /// Server-triggered sound cue bound to an emitting object (keyed by retail `SoundType`,
+    /// e.g. `TriggerActivated = 156` / `0x9C` for pressure plates and switches).
+    #[serde(rename_all = "camelCase")]
+    SoundCue {
+        guid: Guid,
+        sound_id: u32,
+        volume: f32,
     },
 }
 

@@ -1181,6 +1181,16 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEvent::AutomationPausedChanged { paused: *paused },
             );
         }
+        ClientViewEvent::DynamicSoundCue(cue) => {
+            log.push(
+                ApiEventTopic::Audio,
+                ApiEvent::SoundCue {
+                    guid: cue.guid,
+                    sound_id: cue.sound_id,
+                    volume: cue.volume,
+                },
+            );
+        }
         _ => {}
     }
 }
@@ -1281,6 +1291,34 @@ mod tests {
                 .events
                 .is_empty(),
             "delayed cache eviction after semantic removal must be suppressed"
+        );
+    }
+
+    #[test]
+    fn dynamic_sound_cue_ingests_on_audio_topic() {
+        let log = EventLog::new();
+        let emitter = Guid(0x8000_5555);
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::DynamicSoundCue(holtburger_core::ClientDynamicSoundCue {
+                guid: emitter,
+                generation: 1,
+                world_generation: 3,
+                sound_id: 0x9C,
+                volume: 1.0,
+            }),
+        );
+        let audio_topics = std::collections::HashSet::from([ApiEventTopic::Audio]);
+        let page = log.read_since(0, Some(&audio_topics), 10);
+        assert_eq!(page.events.len(), 1);
+        assert_eq!(page.events[0].topic, ApiEventTopic::Audio);
+        assert_eq!(
+            page.events[0].event,
+            ApiEvent::SoundCue {
+                guid: emitter,
+                sound_id: 0x9C,
+                volume: 1.0,
+            }
         );
     }
 }

@@ -382,6 +382,10 @@ pub(in crate::client) struct LocalSteeringRuntime {
     last_heading: Option<f32>,
     last_progress_at: Instant,
     last_distance: Option<f32>,
+    /// True while an anti-orbit re-pivot is turning back toward the current leg's target.
+    /// Prevents repeated ledge/wall edge-slides + re-pivots from resetting `best_distance` and
+    /// `last_progress_at` and dragging out stuck detection.
+    repivoting: bool,
 }
 
 impl LocalSteeringRuntime {
@@ -475,6 +479,7 @@ impl LocalSteeringRuntime {
             last_heading: Some(current_pose.rotation.to_heading()),
             last_progress_at: now,
             last_distance: initial_distance,
+            repivoting: false,
         })
     }
 
@@ -707,6 +712,7 @@ impl LocalSteeringRuntime {
         self.best_distance = distance;
         self.last_heading = Some(current_pose.rotation.to_heading());
         self.last_progress_at = now;
+        self.repivoting = false;
         Ok(distance)
     }
 
@@ -752,13 +758,16 @@ impl LocalSteeringRuntime {
     }
 
     /// Phase-aware stuck detector: tracks angular progress while turning in place and linear
-    /// remaining-distance progress while translating. Returns `true` when stuck.
+    /// remaining-distance progress while translating. Anti-orbit re-pivots mid-leg preserve
+    /// `best_distance` and `last_progress_at` so repeated ledge/wall edge-slides trigger `Stuck`
+    /// promptly on `stuck_timeout`. Returns `true` when stuck.
     fn update_stuck_progress(
         &mut self,
         now: Instant,
         current_pose: WorldPosition,
         distance: Option<f32>,
         translating: bool,
+        repivoted: bool,
     ) -> bool {
         if !matches!(
             self.goal,
@@ -771,7 +780,9 @@ impl LocalSteeringRuntime {
         }
         let heading = current_pose.rotation.to_heading();
         if translating {
-            if self.travel.is_none() {
+            let resuming_from_repivot = self.repivoting;
+            self.repivoting = false;
+            if self.travel.is_none() && !resuming_from_repivot {
                 self.best_distance = distance;
                 self.last_progress_at = now;
             } else if let Some(dist) = distance {
@@ -786,6 +797,14 @@ impl LocalSteeringRuntime {
                 }
             }
             self.last_heading = Some(heading);
+        } else if repivoted || self.repivoting {
+            // Re-entering `InitialTurn` mid-leg due to anti-orbit drift must NOT reset linear
+            // stuck progress; otherwise ledge/wall edge-sliding can loop for many seconds.
+            self.repivoting = true;
+            self.last_heading = Some(heading);
+            if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
+                return true;
+            }
         } else if self.travel.is_some() {
             // Entering FinalTurn from Moving gets a fresh angular stuck window.
             self.last_heading = Some(heading);
@@ -918,6 +937,7 @@ impl LocalSteeringRuntime {
                         current_pose,
                         distance,
                         step.travel.is_some(),
+                        repivoted,
                     ) {
                         self.travel = None;
                         return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);

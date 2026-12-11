@@ -1024,15 +1024,26 @@ impl MovementSystem {
                     origin,
                     intent: command,
                 } => {
+                    let is_stop = matches!(command, PlayerDriveIntent::Stop);
                     let supersedes_local_command = command.supersedes_local_motion();
+                    let had_sticky_target = is_stop
+                        && world
+                            .motion_runtimes
+                            .get(world.player.guid)
+                            .and_then(|rt| rt.sticky_target())
+                            .is_some();
                     if supersedes_local_command {
                         world.admit_entity_sticky_target(world.player.guid, None);
                     }
-                    explicit_stop_requested |= matches!(command, PlayerDriveIntent::Stop);
-                    if matches!(command, PlayerDriveIntent::Stop)
-                        && world.has_local_authored_motion(world.player.guid)
-                    {
-                        self.pending_manual_playback_stop = true;
+                    explicit_stop_requested |= is_stop;
+                    if is_stop {
+                        world.motion_runtimes.clear_locomotion(world.player.guid);
+                        if had_sticky_target {
+                            self.movement_publication_required = true;
+                        }
+                        if had_sticky_target || world.has_local_authored_motion(world.player.guid) {
+                            self.pending_manual_playback_stop = true;
+                        }
                     }
                     // Passive updates and scoped releases cannot displace a newer emote owner.
                     if supersedes_local_command {

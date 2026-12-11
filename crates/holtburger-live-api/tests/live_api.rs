@@ -3995,6 +3995,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
                 radius: Some(0.1),
             }]),
             clearance_radius: None,
+            arrival_radius: None,
             spacing: None,
             min_slope_normal_z: None,
             include_dynamic_doors: true,
@@ -4047,6 +4048,30 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
         );
     }
 
+    for payload in [
+        json!({
+            "kind": "outdoor-path",
+            "to": {
+                "landblockId": 0x0101_ffffu32,
+                "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "arrivalRadius": -0.5
+        }),
+        json!({
+            "kind": "outdoor-path",
+            "to": {
+                "landblockId": 0x0101_ffffu32,
+                "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "arrivalRadius": 32.0
+        }),
+    ] {
+        let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");
+    }
+
     // Valid outdoor-path (including 0xFFFF owner frame) and indoor-path pass validation and reach
     // 501 `world.spatial` without a scene.
     for payload in [
@@ -4058,6 +4083,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             },
             "clearanceRadius": 0.6,
+            "arrivalRadius": 2.5,
             "avoidPositions": [
                 {
                     "position": {
@@ -5171,6 +5197,313 @@ async fn entity_detail_flattens_summary_and_exposes_cached_inspection_after_appr
     assert_eq!(after["facts"]["lockDifficulty"], 350);
     assert_eq!(after["inspection"]["guid"], appraised_door.0);
     assert_eq!(after["inspection"]["name"], "Lab Door");
+}
+
+#[tokio::test]
+async fn stop_movement_cancels_active_drive_pulse_and_steering_through_full_drive_stop() {
+    let fixture = spawn_synthetic_client();
+    let engine = engine_default(&fixture.handle);
+
+    // 1. Start local steering, then cancel via `ApiCommand::StopMovement` (routed through
+    //    `PlayerDriveIntent::Stop`), verifying the steering finishes with `Cancelled`.
+    let seq_before = engine.event_log().latest_seq();
+    let steer_resp = engine
+        .execute(
+            ApiCommand::Steer {
+                request: LocalSteeringRequest {
+                    goal: LocalSteeringGoal::MoveTo {
+                        destination: WorldPosition {
+                            landblock_id: Guid(0),
+                            coords: Vector3::new(15.0, 0.0, 0.0),
+                            rotation: Default::default(),
+                        },
+                        arrival_distance: 1.0,
+                        gait: holtburger_core::client::movement_types::Gait::Run,
+                        final_heading: None,
+                    },
+                    stuck_timeout_ms: 1_500,
+                    max_duration_ms: Some(5_000),
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect("steer accepted");
+    assert!(steer_resp.accepted);
+
+    let stop_resp = engine
+        .execute(ApiCommand::StopMovement, WaitPolicy::default())
+        .await
+        .expect("stop-movement accepted");
+    assert!(stop_resp.accepted);
+
+    let movement_topics = std::collections::HashSet::from([ApiEventTopic::Movement]);
+    let nav_events = engine
+        .event_log()
+        .poll(seq_before, Some(&movement_topics), 16, 500)
+        .await;
+    assert!(
+        nav_events.events.iter().any(|env| matches!(
+            &env.event,
+            ApiEvent::NavigationFinished { finished }
+                if finished.outcome == LocalNavigationOutcome::Cancelled
+        )),
+        "stop-movement must cancel active steering: {:?}",
+        nav_events.events
+    );
+
+    // 2. Start a bounded manual drive pulse and cancel it cleanly via `ApiCommand::StopMovement`.
+    let drive_resp = engine
+        .execute(
+            ApiCommand::DrivePulse {
+                pulse: holtburger_live_api::types::DrivePulseSpec {
+                    gait: holtburger_core::client::movement_types::Gait::Run,
+                    longitudinal: Some(
+                        holtburger_core::client::movement_types::LongitudinalMotion::Forward,
+                    ),
+                    lateral: None,
+                    turning: None,
+                    duration_ms: 1500,
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect("drive-pulse accepted");
+    assert!(drive_resp.accepted);
+
+    let stop_drive_resp = engine
+        .execute(ApiCommand::StopMovement, WaitPolicy::default())
+        .await
+        .expect("stop-movement after drive-pulse accepted");
+    assert!(stop_drive_resp.accepted);
+}
+
+#[tokio::test]
+async fn entities_world_only_filters_stale_dungeon_and_preserves_distance_while_runtime_pose_suspended()
+ {
+    let frore_mob = Guid(0x8820_0001);
+    let stale_cavern_mob = Guid(0x8820_0002);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        // Player arrived in Frore (0x0138) and runtime bodies are still suspended right after
+        // the portal transition while authoritative pose holds the Frore arrival position.
+        client.seed_synthetic_player(
+            player,
+            "PortalRunner",
+            world_pos(0x0138_0100, 10.0, 10.0, 0.0),
+        );
+        let world = client.world_mut();
+        world.suspend_runtime_bodies(holtburger_world::RuntimeBodyResetCause::TeleportOrWorldReset);
+
+        let mut current = Entity::new(
+            frore_mob,
+            "Frost Golem".into(),
+            world_pos(0x0138_0102, 14.0, 13.0, 0.0),
+        );
+        current.flags = ObjectDescriptionFlag::ATTACKABLE;
+        current.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        world.add_entity(current);
+
+        let mut stale = Entity::new(
+            stale_cavern_mob,
+            "Stale Cavern Shadow".into(),
+            world_pos(0x015d_0105, 11.0, 10.0, 0.0),
+        );
+        stale.flags = ObjectDescriptionFlag::ATTACKABLE;
+        stale.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        world.add_entity(stale);
+    });
+
+    let engine = engine_default(&fixture.handle);
+
+    let world_only = engine
+        .entities(EntityFilter {
+            world_only: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let guids: Vec<Guid> = world_only.iter().map(|e| e.guid).collect();
+    assert!(
+        guids.contains(&frore_mob),
+        "current dungeon entity must be listed: {guids:?}"
+    );
+    assert!(
+        !guids.contains(&stale_cavern_mob),
+        "stale prior-dungeon entity must be filtered out of worldOnly: {guids:?}"
+    );
+    let golem = world_only.iter().find(|e| e.guid == frore_mob).unwrap();
+    let dist = golem.distance_to_self.expect(
+        "distance must fall back to authoritative player pose while runtime body suspended",
+    );
+    assert!(
+        (dist - 5.0).abs() < 1e-3,
+        "expected 5.0m distance from (10,10,0) to (14,13,0), got {dist}"
+    );
+
+    let detail = engine.entity_detail(frore_mob, false).await.unwrap();
+    assert!(
+        detail
+            .summary
+            .distance_to_self
+            .is_some_and(|d| (d - 5.0).abs() < 1e-3),
+        "entity_detail must also preserve distance while runtime body suspended: {detail:?}"
+    );
+}
+
+#[tokio::test]
+async fn use_entity_settled_on_locked_door_reports_typed_locked_outcome() {
+    use holtburger_core::client::lock_feedback::OPEN_FAIL_DUE_TO_LOCK_SOUND;
+    use holtburger_core::client::types::{
+        BusyOperationKind, BusyOperationResult, ClientDynamicSoundCue,
+    };
+    use holtburger_protocol::errors::WeenieError;
+
+    let locked_door = Guid(0x8830_0001);
+    let unlocked_door = Guid(0x8830_0002);
+
+    let spawn_door_fixture = || {
+        spawn_synthetic_client_with(|client| {
+            let player = client.world_mut().player.guid;
+            let origin = world_pos(0x0138_0100, 10.0, 10.0, 0.0);
+            client.seed_synthetic_player(player, "LockTester", origin);
+            let world = client.world_mut();
+            for (guid, name) in [(locked_door, "Crypt Door"), (unlocked_door, "Hallway Door")] {
+                let mut door = Entity::new(guid, name.into(), origin);
+                door.flags = ObjectDescriptionFlag::DOOR;
+                world.add_entity(door);
+            }
+        })
+    };
+
+    // 1. Standard lock rejection: OpenFailDueToLock sound + BusyOperationFinished::Failed.
+    let fixture = spawn_door_fixture();
+    let engine = engine_default(&fixture.handle);
+    let event_tx = fixture.event_tx.clone();
+    let emit_locked = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = event_tx.send(ClientViewEvent::DynamicSoundCue(ClientDynamicSoundCue {
+            guid: locked_door,
+            generation: 0,
+            world_generation: 0,
+            sound_id: OPEN_FAIL_DUE_TO_LOCK_SOUND,
+            volume: 1.0,
+        }));
+        let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Failed {
+                message: "The Crypt Door is locked".into(),
+            },
+        });
+    });
+    let resp = engine
+        .execute(
+            ApiCommand::UseEntity {
+                guid: locked_door,
+                unrestricted: false,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit_locked.await.unwrap();
+    assert!(resp.settled);
+    match resp.outcome {
+        Some(CommandOutcome::Busy(busy)) => {
+            assert!(!busy.succeeded);
+            assert_eq!(busy.locked, Some(true));
+            assert_eq!(busy.error.as_deref(), Some("The Crypt Door is locked"));
+        }
+        other => panic!("expected busy outcome with locked=true, got {other:?}"),
+    }
+
+    // 2. Trailing lock signal (UseDone(None) followed immediately by buffered OpenFailDueToLock).
+    let fixture = spawn_door_fixture();
+    let engine = engine_default(&fixture.handle);
+    let event_tx = fixture.event_tx.clone();
+    let emit_trailing = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Completed {
+                error: WeenieError::None,
+                parameter: None,
+            },
+        });
+        let _ = event_tx.send(ClientViewEvent::DynamicSoundCue(ClientDynamicSoundCue {
+            guid: locked_door,
+            generation: 0,
+            world_generation: 0,
+            sound_id: OPEN_FAIL_DUE_TO_LOCK_SOUND,
+            volume: 1.0,
+        }));
+    });
+    let resp = engine
+        .execute(
+            ApiCommand::UseEntity {
+                guid: locked_door,
+                unrestricted: false,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit_trailing.await.unwrap();
+    assert!(resp.settled);
+    match resp.outcome {
+        Some(CommandOutcome::Busy(busy)) => {
+            assert!(!busy.succeeded);
+            assert_eq!(busy.locked, Some(true));
+            assert!(busy.error.is_some());
+        }
+        other => panic!("expected trailing lock rejection to set locked=true, got {other:?}"),
+    }
+
+    // 3. Unlocked door succeeds cleanly with `locked: None`.
+    let fixture = spawn_door_fixture();
+    let engine = engine_default(&fixture.handle);
+    let event_tx = fixture.event_tx.clone();
+    let emit_unlocked = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Completed {
+                error: WeenieError::None,
+                parameter: None,
+            },
+        });
+    });
+    let resp = engine
+        .execute(
+            ApiCommand::UseEntity {
+                guid: unlocked_door,
+                unrestricted: false,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit_unlocked.await.unwrap();
+    assert!(resp.settled);
+    match resp.outcome {
+        Some(CommandOutcome::Busy(busy)) => {
+            assert!(busy.succeeded);
+            assert_eq!(busy.locked, None);
+            assert_eq!(busy.error, None);
+        }
+        other => panic!("expected unlocked door to succeed without locked flag, got {other:?}"),
+    }
 }
 
 #[test]

@@ -245,7 +245,15 @@ impl LiveApiEngine {
     pub async fn entities(&self, filter: EntityFilter) -> ApiResult<Vec<EntitySummary>> {
         self.read_runtime(move |ctx| {
             let world = ctx.world();
-            let self_pos = world.local_player_runtime_pose();
+            let self_pos = local_player_pose(world);
+            let self_seen_outside = self_pos.is_some_and(|pos| {
+                pos.is_indoors()
+                    && ctx.collision_scene().is_some_and(|scene| {
+                        scene
+                            .cell_visibility(pos.landblock_id)
+                            .is_some_and(|vis| vis.seen_outside)
+                    })
+            });
             let allowed_categories: Option<HashSet<String>> = filter.category.as_ref().map(|s| {
                 s.split(',')
                     .map(|part| part.trim().to_ascii_lowercase())
@@ -271,7 +279,10 @@ impl LiveApiEngine {
                         || summary.wielder.is_some()
                         || entity.placement_intent
                             != holtburger_world::EntityPlacementIntent::Independent
-                        || entity.physics.is_authoritative_projectile())
+                        || entity.physics.is_authoritative_projectile()
+                        || self_pos.is_some_and(|pos| {
+                            !entity_in_player_world_scope(pos, entity.position, self_seen_outside)
+                        }))
                 {
                     continue;
                 }
@@ -338,7 +349,7 @@ impl LiveApiEngine {
                 let mut summary = build_entity_summary(
                     entity,
                     facts.as_ref(),
-                    world.local_player_runtime_pose(),
+                    local_player_pose(world),
                     body_position,
                     is_targeting_self,
                 );
@@ -631,6 +642,7 @@ impl LiveApiEngine {
                 .map(|cell| CellTopologyView {
                     cell_id: cell.cell_id,
                     origin: cell.origin,
+                    floor_point: cell.floor_point,
                     seen_outside: cell.seen_outside,
                     visible_cells: cell.visible_cells,
                     portals: cell
@@ -850,4 +862,27 @@ impl LiveApiEngine {
         out.sort_by_key(|s| s.id);
         Ok(out)
     }
+}
+
+/// Returns `true` when `entity_pos` belongs to the same reachable coordinate space as `self_pos`,
+/// excluding stale entities retained in `WorldState`'s 25-second wire cache from a previous
+/// dungeon or distant town immediately after a portal transition.
+fn entity_in_player_world_scope(
+    self_pos: WorldPosition,
+    entity_pos: WorldPosition,
+    self_seen_outside: bool,
+) -> bool {
+    if self_pos.landblock_id.is_null() {
+        return true;
+    }
+    if entity_pos.landblock_id.is_null() {
+        return false;
+    }
+    if self_pos.is_indoors() && !self_seen_outside {
+        return entity_pos.is_indoors()
+            && entity_pos.landblock_coords() == self_pos.landblock_coords();
+    }
+    self_pos
+        .landblock_chebyshev_distance_to(&entity_pos)
+        .is_some_and(|d| d <= 1)
 }

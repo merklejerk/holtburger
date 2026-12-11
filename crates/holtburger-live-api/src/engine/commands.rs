@@ -566,7 +566,7 @@ impl LiveApiEngine {
                 draft: trade.into(),
             }),
             ApiCommand::Steer { request } => ClientCommand::StartLocalSteering(request),
-            ApiCommand::StopMovement => ClientCommand::StopLocalSteering,
+            ApiCommand::StopMovement => ClientCommand::DriveSelf(PlayerDriveIntent::Stop),
             ApiCommand::DrivePulse { pulse } => {
                 let duration_ms = pulse.duration_ms.clamp(50, MAX_DRIVE_PULSE_MS);
                 ClientCommand::DriveSelf(PlayerDriveIntent::ManualPulse {

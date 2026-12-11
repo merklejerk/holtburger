@@ -12,7 +12,7 @@
 //!   with zero downsampling aliasing, selects a verified collision-free resident frontier carrot,
 //!   and runs the near-field solver to that carrot (`reached_goal = false`).
 
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::HashMap;
 
 use holtburger_common::position::WorldPosition;
 use holtburger_common::{Guid, Quaternion, Vector3};
@@ -94,6 +94,11 @@ pub struct OutdoorPathRequest<'a> {
     pub spacing: f32,
     /// Horizontal capsule clearance radius (meters) from tree trunks, rocks, fences, and walls.
     pub clearance_radius: f32,
+    /// Optional planar arrival tolerance (meters) around `to` when `to` is inside the resident
+    /// collision window (default `0.0`, range `[0.0, 16.0]`). When `> 0.0`, A* succeeds as soon
+    /// as it reaches any walkable, non-avoid node within `arrival_radius` of `to` without a closed
+    /// door blocking `node -> to`.
+    pub arrival_radius: f32,
     /// Optional circular hazard/mob avoidance zones honored in the resident solver.
     pub avoid_zones: &'a [OutdoorAvoidZone],
     /// Currently visible/retained solid closed outdoor doors/gates to treat as obstacles.
@@ -116,10 +121,36 @@ impl OutdoorPathRequest<'_> {
     pub const MIN_CLEARANCE_RADIUS_M: f32 = 0.25;
     /// Maximum horizontal capsule clearance radius (meters) admitted by `find_outdoor_path`.
     pub const MAX_CLEARANCE_RADIUS_M: f32 = 1.5;
+    /// Default goal arrival radius (meters) when exact destination snapping is desired.
+    pub const DEFAULT_ARRIVAL_RADIUS_M: f32 = 0.0;
+    /// Maximum planar goal arrival radius (meters) admitted by `find_outdoor_path`.
+    pub const MAX_ARRIVAL_RADIUS_M: f32 = 16.0;
     /// Maximum number of `avoid_zones` admitted in one request.
     pub const MAX_AVOID_ZONES: usize = 64;
     /// Maximum planar distance (meters) admitted for far-field native-24m macro routing.
     pub const MAX_MACRO_RANGE_M: f32 = 8192.0;
+}
+
+/// Structured diagnostic reason returned when [`OutdoorPathResult::reachable`] is `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum OutdoorPathFailureReason {
+    /// Start position sits on unwalkable terrain, ocean water, or inside a solid static collider
+    /// with no walkable lattice cell within the start-snap radius.
+    StartUnwalkable,
+    /// Target position sits on unwalkable terrain, ocean water, an avoidance zone, or inside a
+    /// solid static collider with no walkable lattice cell within the goal-snap / `arrival_radius`
+    /// window.
+    GoalUnwalkable,
+    /// All valid routes are blocked by a currently visible/retained solid closed outdoor door or
+    /// fortress gate (`blocked_by_door`).
+    BlockedByDoor,
+    /// A* exhausted its expansion budget before reaching the goal or frontier carrot.
+    NodeBudgetExceeded,
+    /// Search exhausted reachable terrain without finding a valid route under the active
+    /// `min_slope_normal_z`, `clearance_radius`, and `avoid_zones` constraints.
+    GoalUnreachable,
 }
 
 /// Result of [`CollisionScene::find_outdoor_path`].
@@ -128,12 +159,16 @@ pub struct OutdoorPathResult {
     /// `true` when a collision-free route (to `to`, or a receding-horizon leg toward `to`) exists
     /// without hitting a currently visible/retained solid closed door/gate.
     pub reachable: bool,
-    /// `true` when `waypoints` reach `to`; `false` when `to` lies outside the resident collision
-    /// window (or requires an out-of-window detour), or when blocked by a closed door.
+    /// `true` when `waypoints` reach `to` (or within `arrival_radius` of `to`); `false` when `to`
+    /// lies outside the resident collision window (or requires an out-of-window detour), when
+    /// blocked by a closed door, or when unreachable.
     pub reached_goal: bool,
     /// Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`follow-path`),
     /// capped at [`MAX_PATH_WAYPOINTS`]. When `blocked_by_door` is set, contains the walkable
-    /// prefix stopping ~1.5m in front of that door (empty if already within ~1.5m).
+    /// prefix stopping ~1.5m in front of that door (empty if already within ~1.5m). When
+    /// `reachable` is `false` due to `GoalUnreachable` or `NodeBudgetExceeded` for a resident
+    /// target, contains the string-pulled closest reachable frontier path if A* made progress
+    /// toward `to` (empty otherwise).
     pub waypoints: Vec<WorldPosition>,
     /// Total 3D polyline length of `waypoints` from `from` in meters.
     pub total_distance: f32,
@@ -143,6 +178,8 @@ pub struct OutdoorPathResult {
     /// Present when all routes to `to` (or to the resident frontier carrot) are blocked by a
     /// currently visible/retained solid closed door/gate.
     pub blocked_by_door: Option<Guid>,
+    /// Structured reason when `reachable` is `false`; `None` when `reachable` is `true`.
+    pub failure_reason: Option<OutdoorPathFailureReason>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -472,96 +509,72 @@ impl<'a> MacroTerrainGraph<'a> {
         best.map(|(_, key, centroid)| (key, centroid))
     }
 
-    fn solve_corridor(&mut self, from_global: Vector3, to_global: Vector3) -> Option<Vec<Vector3>> {
-        let (start, start_pos) = self.snap_walkable_triangle(from_global)?;
-        let (goal, goal_pos) = self.snap_walkable_triangle(to_global)?;
+    /// Runs bidirectional weighted A* over the native-24m terrain triangle dual graph, always
+    /// advancing the smaller open frontier. Proves disconnected islands or isolated mountain peaks
+    /// unreachable in O(island_size) expansions (~2 triangles) instead of exhausting the mainland
+    /// expansion budget.
+    fn solve_corridor(&mut self, from_global: Vector3, to_global: Vector3) -> MacroCorridorOutcome {
+        let Some((start, start_pos)) = self.snap_walkable_triangle(from_global) else {
+            return MacroCorridorOutcome::StartUnwalkable;
+        };
+        let Some((goal, goal_pos)) = self.snap_walkable_triangle(to_global) else {
+            return MacroCorridorOutcome::GoalUnwalkable;
+        };
         if start == goal {
-            return Some(vec![from_global, to_global]);
+            return MacroCorridorOutcome::Found(vec![from_global, to_global]);
         }
 
-        let heuristic = |pos: Vector3| -> f32 {
-            (goal_pos.x - pos.x).hypot(goal_pos.y - pos.y) * MACRO_HEURISTIC_WEIGHT
-        };
-
-        let mut open: BinaryHeap<OpenEntry<MacroTriKey>> = BinaryHeap::new();
-        let mut g_scores: HashMap<MacroTriKey, f32> = HashMap::new();
-        let mut came_from: HashMap<MacroTriKey, MacroTriKey> = HashMap::new();
-        let mut closed: HashSet<MacroTriKey> = HashSet::new();
-
-        g_scores.insert(start, 0.0);
-        open.push(OpenEntry {
-            f_cost: heuristic(start_pos),
-            g_cost: 0.0,
-            key: start,
-        });
+        let mut fwd = MacroFrontier::new(start, start_pos, goal_pos);
+        let mut bwd = MacroFrontier::new(goal, goal_pos, start_pos);
 
         let mut expansions = 0usize;
-        let mut found = false;
-        while let Some(entry) = open.pop() {
-            if !closed.insert(entry.key) {
-                continue;
-            }
-            if entry.key == goal {
-                found = true;
-                break;
-            }
-            expansions += 1;
-            if expansions > MAX_MACRO_EXPANSIONS {
-                break;
-            }
-            let Some(cur_info) = self.tri_info(entry.key) else {
-                continue;
+        let mut meeting: Option<MacroTriKey> = None;
+        let mut budget_exceeded = false;
+
+        while fwd.state.peek_next_unclosed_f().is_some()
+            && bwd.state.peek_next_unclosed_f().is_some()
+        {
+            // Always expand the smaller frontier (tie-breaking toward `bwd` so isolated peaks
+            // empty in ~2 expansions without touching mainland landblocks).
+            let expand_fwd = fwd.state.open.len() < bwd.state.open.len();
+            let popped = if expand_fwd {
+                self.expand_macro_frontier(&mut fwd, &bwd.state.g_scores, &mut expansions)
+            } else {
+                self.expand_macro_frontier(&mut bwd, &fwd.state.g_scores, &mut expansions)
             };
-            for next in self
-                .edge_neighbors(entry.key, cur_info.sw_ne)
-                .into_iter()
-                .flatten()
-            {
-                if closed.contains(&next) {
-                    continue;
+            match popped {
+                MacroStepOutcome::Met(key) => {
+                    meeting = Some(key);
+                    break;
                 }
-                let Some(next_info) = self.tri_info(next) else {
-                    continue;
-                };
-                if !next_info.walkable {
-                    continue;
+                MacroStepOutcome::BudgetExceeded => {
+                    budget_exceeded = true;
+                    break;
                 }
-                let base_step = (next_info.centroid.x - cur_info.centroid.x)
-                    .hypot(next_info.centroid.y - cur_info.centroid.y);
-                let step = base_step
-                    * if next_info.is_water {
-                        WATER_STEP_COST_MULTIPLIER
-                    } else {
-                        1.0
-                    };
-                let tentative_g = entry.g_cost + step;
-                if g_scores
-                    .get(&next)
-                    .is_some_and(|&best| tentative_g >= best - 1e-3)
-                {
-                    continue;
-                }
-                g_scores.insert(next, tentative_g);
-                came_from.insert(next, entry.key);
-                open.push(OpenEntry {
-                    f_cost: tentative_g + heuristic(next_info.centroid),
-                    g_cost: tentative_g,
-                    key: next,
-                });
+                MacroStepOutcome::Continue => {}
             }
         }
 
-        if !found {
-            return None;
-        }
+        let Some(meet) = meeting else {
+            return if budget_exceeded {
+                MacroCorridorOutcome::NodeBudgetExceeded
+            } else {
+                MacroCorridorOutcome::GoalUnreachable
+            };
+        };
 
-        let mut tris = vec![goal];
-        let mut cur = goal;
-        while let Some(&prev) = came_from.get(&cur) {
+        let mut tris = vec![meet];
+        let mut cur = meet;
+        while let Some(&(prev, ())) = fwd.state.came_from.get(&cur) {
             tris.push(prev);
             cur = prev;
         }
         tris.reverse();
+        cur = meet;
+        while let Some(&(next, ())) = bwd.state.came_from.get(&cur) {
+            tris.push(next);
+            cur = next;
+        }
 
         let mut points = Vec::with_capacity(tris.len() + 1);
         for key in tris {
@@ -570,8 +583,143 @@ impl<'a> MacroTerrainGraph<'a> {
             }
         }
         points.push(to_global);
-        Some(points)
+        MacroCorridorOutcome::Found(points)
     }
+
+    fn expand_macro_frontier(
+        &mut self,
+        frontier: &mut MacroFrontier,
+        other_g_scores: &HashMap<MacroTriKey, f32>,
+        expansions: &mut usize,
+    ) -> MacroStepOutcome {
+        let Some(entry) = frontier.state.pop_next_unclosed() else {
+            return MacroStepOutcome::Continue;
+        };
+        if other_g_scores.contains_key(&entry.key) {
+            return MacroStepOutcome::Met(entry.key);
+        }
+        *expansions += 1;
+        if *expansions > MAX_MACRO_EXPANSIONS {
+            return MacroStepOutcome::BudgetExceeded;
+        }
+        let Some(cur_info) = self.tri_info(entry.key) else {
+            return MacroStepOutcome::Continue;
+        };
+        for next in self
+            .edge_neighbors(entry.key, cur_info.sw_ne)
+            .into_iter()
+            .flatten()
+        {
+            if frontier.state.closed.contains(&next) {
+                continue;
+            }
+            let Some(next_info) = self.tri_info(next) else {
+                continue;
+            };
+            if !next_info.walkable {
+                continue;
+            }
+            let base_step = (next_info.centroid.x - cur_info.centroid.x)
+                .hypot(next_info.centroid.y - cur_info.centroid.y);
+            // Symmetric edge multiplier so forward and backward frontiers evaluate identical costs.
+            let water_mult = if cur_info.is_water || next_info.is_water {
+                WATER_STEP_COST_MULTIPLIER
+            } else {
+                1.0
+            };
+            let tentative_g = entry.g_cost + base_step * water_mult;
+            if frontier
+                .state
+                .g_scores
+                .get(&next)
+                .is_some_and(|&best| tentative_g >= best - 1e-3)
+            {
+                continue;
+            }
+            frontier.state.g_scores.insert(next, tentative_g);
+            frontier.state.came_from.insert(next, (entry.key, ()));
+            let h = (frontier.target_pos.x - next_info.centroid.x)
+                .hypot(frontier.target_pos.y - next_info.centroid.y)
+                * MACRO_HEURISTIC_WEIGHT;
+            frontier.state.open.push(OpenEntry {
+                f_cost: tentative_g + h,
+                g_cost: tentative_g,
+                key: next,
+            });
+        }
+        MacroStepOutcome::Continue
+    }
+}
+
+struct MacroFrontier {
+    target_pos: Vector3,
+    state: AstarState<MacroTriKey, (), ()>,
+}
+
+impl MacroFrontier {
+    fn new(seed: MacroTriKey, seed_pos: Vector3, target_pos: Vector3) -> Self {
+        let h =
+            (target_pos.x - seed_pos.x).hypot(target_pos.y - seed_pos.y) * MACRO_HEURISTIC_WEIGHT;
+        Self {
+            target_pos,
+            state: AstarState::new(seed, (), h),
+        }
+    }
+}
+
+enum MacroStepOutcome {
+    Continue,
+    Met(MacroTriKey),
+    BudgetExceeded,
+}
+
+enum MacroCorridorOutcome {
+    Found(Vec<Vector3>),
+    StartUnwalkable,
+    GoalUnwalkable,
+    NodeBudgetExceeded,
+    GoalUnreachable,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum NearGoalTarget {
+    /// Exact snapped lattice node (used for exact-goal mode and far-field frontier carrots).
+    Node(OutdoorNode),
+    /// Any walkable, non-avoid node within `radius` (planar XY) of `center` with no closed door
+    /// blocking `node -> center`.
+    Ring { center: Vector3, radius: f32 },
+}
+
+impl NearGoalTarget {
+    fn xy(self) -> (f32, f32) {
+        match self {
+            Self::Node(node) => (node.x, node.y),
+            Self::Ring { center, .. } => (center.x, center.y),
+        }
+    }
+
+    fn heuristic(self, node: OutdoorNode) -> f32 {
+        match self {
+            Self::Node(goal) => (goal.x - node.x).hypot(goal.y - node.y) * NEAR_HEURISTIC_WEIGHT,
+            Self::Ring { center, radius } => {
+                ((center.x - node.x).hypot(center.y - node.y) - radius).max(0.0)
+                    * NEAR_HEURISTIC_WEIGHT
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RingMatch {
+    Miss,
+    BlockedByDoor,
+    Reached(Option<OutdoorNode>),
+}
+
+struct AstarOutcome {
+    full_path: Option<Vec<OutdoorStep>>,
+    partial_path: Option<Vec<OutdoorStep>>,
+    budget_exceeded: bool,
 }
 
 struct AvoidCircleLocal {
@@ -890,9 +1038,12 @@ impl<'a> NearSolver<'a> {
         let base_gy = (from_local.y / self.spacing).round() as i32;
         let mut best_aligned: Option<(f32, OutdoorNode)> = None;
         let mut best_downhill: Option<(f32, OutdoorNode)> = None;
-        let mut max_ring = 6_i32;
+        // Widen steep-start downhill search up to 9 rings (~18m at default 2m spacing) so a
+        // player starting near the center of a 24m steep terrain triangle can still escape downhill.
+        const MAX_STEEP_START_RINGS: i32 = 9;
+        let mut max_ring = MAX_STEEP_START_RINGS;
 
-        for ring in 0..=6_i32 {
+        for ring in 0..=MAX_STEEP_START_RINGS {
             if ring > max_ring {
                 break;
             }
@@ -952,6 +1103,23 @@ impl<'a> NearSolver<'a> {
         self.snap_endpoint(from_local, true).map(|n| (n, false))
     }
 
+    fn sample_endpoint_cell(&mut self, gx: i32, gy: i32, ref_z: f32) -> Option<OutdoorNode> {
+        self.sample_ground_cell(gx, gy).or_else(|| {
+            let terrain_z = self
+                .scene
+                .sample_outdoor_terrain_point(
+                    self.anchor,
+                    Vector3::new(gx as f32 * self.spacing, gy as f32 * self.spacing, 0.0),
+                )
+                .map(|t| t.z);
+            if terrain_z.is_some_and(|tz| ref_z > tz + 0.8) {
+                self.sample_elevated_bridge_cell(gx, gy, ref_z)
+            } else {
+                None
+            }
+        })
+    }
+
     fn snap_endpoint(&mut self, local: Vector3, allow_avoid: bool) -> Option<OutdoorNode> {
         let base_gx = (local.x / self.spacing).round() as i32;
         let base_gy = (local.y / self.spacing).round() as i32;
@@ -961,21 +1129,7 @@ impl<'a> NearSolver<'a> {
             for (dx, dy) in chebyshev_ring(ring) {
                 let gx = base_gx + dx;
                 let gy = base_gy + dy;
-                let cand = self.sample_ground_cell(gx, gy).or_else(|| {
-                    let terrain_z = self
-                        .scene
-                        .sample_outdoor_terrain_point(
-                            self.anchor,
-                            Vector3::new(gx as f32 * self.spacing, gy as f32 * self.spacing, 0.0),
-                        )
-                        .map(|t| t.z);
-                    if terrain_z.is_some_and(|tz| local.z > tz + 0.8) {
-                        self.sample_elevated_bridge_cell(gx, gy, local.z)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(node) = cand {
+                if let Some(node) = self.sample_endpoint_cell(gx, gy, local.z) {
                     if !allow_avoid && self.is_inside_avoid_zone(node.x, node.y) {
                         continue;
                     }
@@ -998,6 +1152,69 @@ impl<'a> NearSolver<'a> {
             }
         }
         best_clear.or(best_fallback).map(|(_, node)| node)
+    }
+
+    fn ring_landing_for_node(&self, node: OutdoorNode, center: Vector3, radius: f32) -> RingMatch {
+        if self.is_inside_avoid_zone(node.x, node.y) {
+            return RingMatch::Miss;
+        }
+        let d = (center.x - node.x).hypot(center.y - node.y);
+        if d <= radius {
+            return if self.blocking_door_on_segment(node.pos(), center).is_some() {
+                RingMatch::BlockedByDoor
+            } else {
+                RingMatch::Reached(None)
+            };
+        }
+        // When a lattice vertex straddles the outer edge of `radius` (e.g. small `arrival_radius`
+        // relative to `spacing`, or a prop whose collider leaves clear space inside `radius`),
+        // project onto the continuous ring perimeter and verify walkability.
+        if d <= radius + self.spacing * 0.75 {
+            let target_d = (radius - 0.05).max(0.0);
+            let t = (d - target_d) / d;
+            let px = node.x + (center.x - node.x) * t;
+            let py = node.y + (center.y - node.y) * t;
+            if self.is_inside_avoid_zone(px, py) {
+                return RingMatch::Miss;
+            }
+            let Some(landing) = self.sample_continuous_point(px, py, node.z, node.key.layer) else {
+                return RingMatch::Miss;
+            };
+            if self
+                .blocking_door_on_segment(node.pos(), landing.pos())
+                .is_some()
+                || self
+                    .blocking_door_on_segment(landing.pos(), center)
+                    .is_some()
+            {
+                return RingMatch::BlockedByDoor;
+            }
+            if self.is_direct_walkable_chord(node, landing) {
+                return RingMatch::Reached(Some(landing));
+            }
+        }
+        RingMatch::Miss
+    }
+
+    fn has_reachable_ring_candidate(&mut self, center: Vector3, radius: f32) -> bool {
+        let base_gx = (center.x / self.spacing).round() as i32;
+        let base_gy = (center.y / self.spacing).round() as i32;
+        let max_ring = ((radius + self.spacing * 0.75) / self.spacing).ceil() as i32;
+        for ring in 0..=max_ring {
+            for (dx, dy) in chebyshev_ring(ring) {
+                let gx = base_gx + dx;
+                let gy = base_gy + dy;
+                if let Some(node) = self.sample_endpoint_cell(gx, gy, center.z)
+                    && matches!(
+                        self.ring_landing_for_node(node, center, radius),
+                        RingMatch::Reached(_)
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn is_resident_interior(&self, local: Vector3, inset: f32) -> bool {
@@ -1104,58 +1321,99 @@ impl<'a> NearSolver<'a> {
     /// Unlike bounded indoor dungeons, outdoor yards have tens of thousands of open tiles outside a
     /// walled keep, so a high single-pass penalty (10,000m) would exhaust `MAX_NEAR_EXPANSIONS` in
     /// the open yard before ever popping the closed gate edge.
-    fn run_astar(
-        &mut self,
-        start: OutdoorNode,
-        goal: OutdoorNode,
-    ) -> (Option<Vec<OutdoorStep>>, Option<Vec<OutdoorStep>>) {
-        let (full, partial, touched_door) = self.run_astar_pass(start, goal, false);
+    fn run_astar(&mut self, start: OutdoorNode, goal: NearGoalTarget) -> AstarOutcome {
+        let (full, partial, touched_door, budget_exceeded) =
+            self.run_astar_pass(start, goal, false);
         if full.is_some() || !touched_door {
-            return (full, partial);
+            return AstarOutcome {
+                full_path: full,
+                partial_path: partial,
+                budget_exceeded,
+            };
         }
-        let (door_path, _, _) = self.run_astar_pass(start, goal, true);
+        let (door_path, _, _, _) = self.run_astar_pass(start, goal, true);
         if door_path.is_some() {
-            return (door_path, None);
+            return AstarOutcome {
+                full_path: door_path,
+                partial_path: None,
+                budget_exceeded: false,
+            };
         }
-        (None, partial)
+        AstarOutcome {
+            full_path: None,
+            partial_path: partial,
+            budget_exceeded,
+        }
     }
 
     fn run_astar_pass(
         &mut self,
         start: OutdoorNode,
-        goal: OutdoorNode,
+        goal: NearGoalTarget,
         allow_doors: bool,
-    ) -> (Option<Vec<OutdoorStep>>, Option<Vec<OutdoorStep>>, bool) {
-        let heuristic = |node: OutdoorNode| -> f32 {
-            (goal.x - node.x).hypot(goal.y - node.y) * NEAR_HEURISTIC_WEIGHT
-        };
+    ) -> (
+        Option<Vec<OutdoorStep>>,
+        Option<Vec<OutdoorStep>>,
+        bool,
+        bool,
+    ) {
+        let (goal_x, goal_y) = goal.xy();
+        let heuristic = |node: OutdoorNode| -> f32 { goal.heuristic(node) };
 
         let mut state = NearAstarState::new(start.key, start, heuristic(start));
         let mut best_partial_key = start.key;
-        let mut best_partial_dist = (goal.x - start.x).hypot(goal.y - start.y);
+        let mut best_partial_dist = (goal_x - start.x).hypot(goal_y - start.y);
         let mut expansions = 0usize;
+        let mut budget_exceeded = false;
 
-        while let Some(current_entry) = state.open.pop() {
-            if !state.closed.insert(current_entry.key) {
-                continue;
-            }
+        while let Some(current_entry) = state.pop_next_unclosed() {
             let cur_node = state.nodes_by_key[&current_entry.key];
-            let d_goal = (goal.x - cur_node.x).hypot(goal.y - cur_node.y);
+            let d_goal = (goal_x - cur_node.x).hypot(goal_y - cur_node.y);
             if d_goal < best_partial_dist {
                 best_partial_dist = d_goal;
                 best_partial_key = current_entry.key;
             }
-            if current_entry.key == goal.key
-                || (d_goal <= self.spacing * 0.75 && (cur_node.z - goal.z).abs() <= 1.2)
-            {
-                let path = state.reconstruct_path(current_entry.key, |node, edge| OutdoorStep {
-                    node,
-                    crossed_door: edge.flatten(),
-                });
-                return (Some(path), None, state.touched_door);
+
+            let reached = match goal {
+                NearGoalTarget::Node(goal_node) => {
+                    if current_entry.key == goal_node.key
+                        || (d_goal <= self.spacing * 0.75
+                            && (cur_node.z - goal_node.z).abs() <= 1.2)
+                    {
+                        Some(None)
+                    } else {
+                        None
+                    }
+                }
+                NearGoalTarget::Ring { center, radius } => {
+                    match self.ring_landing_for_node(cur_node, center, radius) {
+                        RingMatch::Reached(landing) => Some(landing),
+                        RingMatch::BlockedByDoor => {
+                            state.touched_door = true;
+                            None
+                        }
+                        RingMatch::Miss => None,
+                    }
+                }
+            };
+
+            if let Some(ring_landing) = reached {
+                let mut path =
+                    state.reconstruct_path(current_entry.key, |node, edge| OutdoorStep {
+                        node,
+                        crossed_door: edge.flatten(),
+                    });
+                if let Some(landing) = ring_landing {
+                    path.push(OutdoorStep {
+                        node: landing,
+                        crossed_door: None,
+                    });
+                }
+                return (Some(path), None, state.touched_door, false);
             }
             expansions += 1;
             if expansions > MAX_NEAR_EXPANSIONS {
+                budget_exceeded = true;
                 break;
             }
 
@@ -1177,7 +1435,7 @@ impl<'a> NearSolver<'a> {
                 crossed_door: edge.flatten(),
             })
         });
-        (None, partial, state.touched_door)
+        (None, partial, state.touched_door, budget_exceeded)
     }
 
     fn expand_neighbor<H>(
@@ -1532,7 +1790,7 @@ impl<'a> NearSolver<'a> {
             ) {
                 DoorApproachPrefix::Clear => (
                     steps,
-                    true,
+                    options.reachable_if_clear,
                     options.reached_goal_if_clear,
                     exact_goal_local,
                     None,
@@ -1545,6 +1803,7 @@ impl<'a> NearSolver<'a> {
                         total_distance: 0.0,
                         macro_remaining_distance: options.macro_remaining_distance,
                         blocked_by_door: Some(door_guid),
+                        failure_reason: Some(OutdoorPathFailureReason::BlockedByDoor),
                     };
                 }
                 DoorApproachPrefix::BlockedPrefix { door, prefix_end } => {
@@ -1609,6 +1868,17 @@ impl<'a> NearSolver<'a> {
                         self.anchor,
                         goal_snap.unwrap_or_else(Vector3::zero),
                     )) <= 0.5));
+        let failure_reason = if reachable {
+            None
+        } else if blocked_by_door.is_some() {
+            Some(OutdoorPathFailureReason::BlockedByDoor)
+        } else {
+            Some(
+                options
+                    .failure_reason_if_unreachable
+                    .unwrap_or(OutdoorPathFailureReason::GoalUnreachable),
+            )
+        };
 
         OutdoorPathResult {
             reachable,
@@ -1617,6 +1887,7 @@ impl<'a> NearSolver<'a> {
             total_distance,
             macro_remaining_distance: options.macro_remaining_distance,
             blocked_by_door,
+            failure_reason,
         }
     }
 
@@ -1624,7 +1895,7 @@ impl<'a> NearSolver<'a> {
         &mut self,
         request: &OutdoorPathRequest<'_>,
         endpoints: FarFieldEndpoints,
-    ) -> OutdoorPathResult {
+    ) -> Result<OutdoorPathResult, OutdoorPathFailureReason> {
         let spacing = self.spacing;
         let start_node = endpoints.start_node;
         let progressed = |steps: &[OutdoorStep]| {
@@ -1637,47 +1908,65 @@ impl<'a> NearSolver<'a> {
         if let Some(macro_source) = request.macro_terrain {
             let mut graph =
                 MacroTerrainGraph::new(self.scene, macro_source, self.min_slope_normal_z);
-            let Some(macro_corridor) =
-                graph.solve_corridor(endpoints.macro_start_global, endpoints.to_global)
-            else {
-                return unreachable_result();
-            };
+            let macro_corridor =
+                match graph.solve_corridor(endpoints.macro_start_global, endpoints.to_global) {
+                    MacroCorridorOutcome::Found(corridor) => corridor,
+                    MacroCorridorOutcome::StartUnwalkable => {
+                        return Err(OutdoorPathFailureReason::StartUnwalkable);
+                    }
+                    MacroCorridorOutcome::GoalUnwalkable => {
+                        return Err(OutdoorPathFailureReason::GoalUnwalkable);
+                    }
+                    MacroCorridorOutcome::NodeBudgetExceeded => {
+                        return Err(OutdoorPathFailureReason::NodeBudgetExceeded);
+                    }
+                    MacroCorridorOutcome::GoalUnreachable => {
+                        return Err(OutdoorPathFailureReason::GoalUnreachable);
+                    }
+                };
             if let Some((carrot_node, remaining_dist)) =
                 self.pick_resident_carrot_from_macro(&macro_corridor, endpoints.to_is_resident)
             {
-                let (full_leg, partial_leg) = self.run_astar(start_node, carrot_node);
-                if let Some(steps) = full_leg {
-                    return self.finalize_steps(
+                let leg = self.run_astar(start_node, NearGoalTarget::Node(carrot_node));
+                if let Some(steps) = leg.full_path {
+                    return Ok(self.finalize_steps(
                         request.from,
                         endpoints.from_local,
                         None,
                         &steps,
                         FinalizeOptions {
+                            reachable_if_clear: true,
                             reached_goal_if_clear: false,
                             keep_start_waypoint: endpoints.escaped_steep_start,
                             macro_remaining_distance: Some(remaining_dist),
+                            failure_reason_if_unreachable: None,
                         },
-                    );
+                    ));
                 }
-                if let Some(steps) = partial_leg
+                if let Some(steps) = leg.partial_path
                     && progressed(&steps)
                 {
                     let last = steps.last().expect("progressed guarantees non-empty steps");
                     let extra = (last.node.x - carrot_node.x).hypot(last.node.y - carrot_node.y);
-                    return self.finalize_steps(
+                    return Ok(self.finalize_steps(
                         request.from,
                         endpoints.from_local,
                         None,
                         &steps,
                         FinalizeOptions {
+                            reachable_if_clear: true,
                             reached_goal_if_clear: false,
                             keep_start_waypoint: endpoints.escaped_steep_start,
                             macro_remaining_distance: Some(remaining_dist + extra),
+                            failure_reason_if_unreachable: None,
                         },
-                    );
+                    ));
+                }
+                if leg.budget_exceeded {
+                    return Err(OutdoorPathFailureReason::NodeBudgetExceeded);
                 }
             }
-            return unreachable_result();
+            return Err(OutdoorPathFailureReason::GoalUnreachable);
         }
 
         // Graceful resident-boundary fallback when `macro_terrain` is unmounted and `to` lies
@@ -1686,25 +1975,30 @@ impl<'a> NearSolver<'a> {
             && let Some(carrot_node) =
                 self.pick_greedy_resident_carrot(endpoints.from_local, endpoints.to_local)
         {
-            let (full_leg, partial_leg) = self.run_astar(start_node, carrot_node);
-            if let Some(steps) = full_leg.or(partial_leg)
+            let leg = self.run_astar(start_node, NearGoalTarget::Node(carrot_node));
+            if let Some(steps) = leg.full_path.or(leg.partial_path)
                 && progressed(&steps)
             {
-                return self.finalize_steps(
+                return Ok(self.finalize_steps(
                     request.from,
                     endpoints.from_local,
                     None,
                     &steps,
                     FinalizeOptions {
+                        reachable_if_clear: true,
                         reached_goal_if_clear: false,
                         keep_start_waypoint: endpoints.escaped_steep_start,
                         macro_remaining_distance: None,
+                        failure_reason_if_unreachable: None,
                     },
-                );
+                ));
+            }
+            if leg.budget_exceeded {
+                return Err(OutdoorPathFailureReason::NodeBudgetExceeded);
             }
         }
 
-        unreachable_result()
+        Err(OutdoorPathFailureReason::GoalUnreachable)
     }
 }
 
@@ -1721,9 +2015,11 @@ struct FarFieldEndpoints {
 
 #[derive(Debug, Clone, Copy)]
 struct FinalizeOptions {
+    reachable_if_clear: bool,
     reached_goal_if_clear: bool,
     keep_start_waypoint: bool,
     macro_remaining_distance: Option<f32>,
+    failure_reason_if_unreachable: Option<OutdoorPathFailureReason>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1753,7 +2049,7 @@ fn polyline_length_2d(points: &[Vector3]) -> f32 {
         .sum()
 }
 
-fn unreachable_result() -> OutdoorPathResult {
+fn unreachable_result(reason: OutdoorPathFailureReason) -> OutdoorPathResult {
     OutdoorPathResult {
         reachable: false,
         reached_goal: false,
@@ -1761,6 +2057,7 @@ fn unreachable_result() -> OutdoorPathResult {
         total_distance: 0.0,
         macro_remaining_distance: None,
         blocked_by_door: None,
+        failure_reason: Some(reason),
     }
 }
 
@@ -1775,16 +2072,27 @@ impl CollisionScene {
         let to_global = request.to.global_coords();
         let from_local = solver.global_to_anchor(from_global);
         let to_local = solver.global_to_anchor(to_global);
+        let arrival_radius = if request.arrival_radius.is_finite() {
+            request
+                .arrival_radius
+                .clamp(0.0, OutdoorPathRequest::MAX_ARRIVAL_RADIUS_M)
+        } else {
+            0.0
+        };
 
         let planar_dist = (to_global.x - from_global.x).hypot(to_global.y - from_global.y);
         if planar_dist > OutdoorPathRequest::MAX_MACRO_RANGE_M {
-            return Some(unreachable_result());
+            return Some(unreachable_result(
+                OutdoorPathFailureReason::GoalUnreachable,
+            ));
         }
 
         // Allow starting inside an avoid zone or on a steep slope so the solver can route cleanly
         // onto walkable ground (downhill along the surface normal when on an unwalkable slope).
         let Some((start_node, escaped_steep_start)) = solver.snap_start_endpoint(from_local) else {
-            return Some(unreachable_result());
+            return Some(unreachable_result(
+                OutdoorPathFailureReason::StartUnwalkable,
+            ));
         };
         let macro_start_global = if escaped_steep_start {
             start_node.pos() + solver.anchor_origin_global
@@ -1792,9 +2100,20 @@ impl CollisionScene {
             from_global
         };
 
-        // Already standing at the destination.
-        if !escaped_steep_start && planar_dist <= 0.5 && solver.is_resident_interior(to_local, 0.0)
-        {
+        let to_is_resident = solver.is_resident_interior(to_local, 0.0);
+
+        // Already standing at the destination (or within `arrival_radius` outside avoid zones and
+        // on the open side of any closed doors).
+        let already_at_goal = !escaped_steep_start
+            && to_is_resident
+            && (planar_dist <= 0.5
+                || (arrival_radius > 0.0
+                    && planar_dist <= arrival_radius
+                    && !solver.is_inside_avoid_zone(start_node.x, start_node.y)
+                    && solver
+                        .blocking_door_on_segment(start_node.pos(), to_local)
+                        .is_none()));
+        if already_at_goal {
             return Some(OutdoorPathResult {
                 reachable: true,
                 reached_goal: true,
@@ -1802,32 +2121,61 @@ impl CollisionScene {
                 total_distance: 0.0,
                 macro_remaining_distance: None,
                 blocked_by_door: None,
+                failure_reason: None,
             });
         }
 
         // 1. Direct near-field solve when `to` is inside the resident collision window.
-        let to_is_resident = solver.is_resident_interior(to_local, 0.0);
-        if to_is_resident && let Some(goal_node) = solver.snap_endpoint(to_local, false) {
-            let (full_path, _partial) = solver.run_astar(start_node, goal_node);
-            if let Some(steps) = full_path {
-                return Some(solver.finalize_steps(
-                    request.from,
-                    from_local,
-                    Some(to_local),
-                    &steps,
-                    FinalizeOptions {
-                        reached_goal_if_clear: true,
-                        keep_start_waypoint: escaped_steep_start,
-                        macro_remaining_distance: None,
-                    },
-                ));
+        let mut near_goal_unwalkable = false;
+        let mut near_failure: Option<OutdoorPathFailureReason> = None;
+        let mut near_partial: Option<Vec<OutdoorStep>> = None;
+        if to_is_resident {
+            let near_target = if arrival_radius > 0.0 {
+                solver
+                    .has_reachable_ring_candidate(to_local, arrival_radius)
+                    .then_some(NearGoalTarget::Ring {
+                        center: to_local,
+                        radius: arrival_radius,
+                    })
+            } else {
+                solver
+                    .snap_endpoint(to_local, false)
+                    .map(NearGoalTarget::Node)
+            };
+            if let Some(target) = near_target {
+                let near = solver.run_astar(start_node, target);
+                if let Some(steps) = near.full_path {
+                    let exact_goal_local =
+                        matches!(target, NearGoalTarget::Node(_)).then_some(to_local);
+                    return Some(solver.finalize_steps(
+                        request.from,
+                        from_local,
+                        exact_goal_local,
+                        &steps,
+                        FinalizeOptions {
+                            reachable_if_clear: true,
+                            reached_goal_if_clear: true,
+                            keep_start_waypoint: escaped_steep_start,
+                            macro_remaining_distance: None,
+                            failure_reason_if_unreachable: None,
+                        },
+                    ));
+                }
+                near_failure = Some(if near.budget_exceeded {
+                    OutdoorPathFailureReason::NodeBudgetExceeded
+                } else {
+                    OutdoorPathFailureReason::GoalUnreachable
+                });
+                near_partial = near.partial_path;
+            } else {
+                near_goal_unwalkable = true;
             }
             // Fall through: a peninsula/fjord/ridge cul-de-sac may require detouring outside the
             // resident window before circling back to `to`.
         }
 
         // 2. Far-field native-24m macro corridor or resident-boundary fallback.
-        Some(solver.solve_far_field_leg(
+        let far_reason = match solver.solve_far_field_leg(
             request,
             FarFieldEndpoints {
                 from_local,
@@ -1838,7 +2186,58 @@ impl CollisionScene {
                 to_is_resident,
                 escaped_steep_start,
             },
-        ))
+        ) {
+            Ok(result) => return Some(result),
+            Err(reason) => reason,
+        };
+
+        if to_is_resident {
+            if near_goal_unwalkable {
+                return Some(unreachable_result(OutdoorPathFailureReason::GoalUnwalkable));
+            }
+            let reason = if request.macro_terrain.is_some()
+                && far_reason == OutdoorPathFailureReason::GoalUnreachable
+            {
+                // Bidirectional macro search proved globally disconnected, superseding near-field's
+                // local 8k-node expansion cap on open mainland approaches.
+                OutdoorPathFailureReason::GoalUnreachable
+            } else if near_failure == Some(OutdoorPathFailureReason::NodeBudgetExceeded)
+                || far_reason == OutdoorPathFailureReason::NodeBudgetExceeded
+            {
+                OutdoorPathFailureReason::NodeBudgetExceeded
+            } else {
+                near_failure.unwrap_or(OutdoorPathFailureReason::GoalUnreachable)
+            };
+
+            // Surface the closest reachable frontier path in `waypoints` when near-field A* made
+            // meaningful progress toward `to` (e.g. walking up to a cliff pinch before jumping).
+            if let Some(steps) = near_partial
+                && let Some(last) = steps.last()
+            {
+                let start_to_goal = (to_local.x - start_node.x).hypot(to_local.y - start_node.y);
+                let last_to_goal = (to_local.x - last.node.x).hypot(to_local.y - last.node.y);
+                let moved = (last.node.x - start_node.x).hypot(last.node.y - start_node.y);
+                if moved >= solver.spacing && (start_to_goal - last_to_goal) >= solver.spacing * 0.5
+                {
+                    return Some(solver.finalize_steps(
+                        request.from,
+                        from_local,
+                        None,
+                        &steps,
+                        FinalizeOptions {
+                            reachable_if_clear: false,
+                            reached_goal_if_clear: false,
+                            keep_start_waypoint: escaped_steep_start,
+                            macro_remaining_distance: None,
+                            failure_reason_if_unreachable: Some(reason),
+                        },
+                    ));
+                }
+            }
+            return Some(unreachable_result(reason));
+        }
+
+        Some(unreachable_result(far_reason))
     }
 }
 
@@ -1923,6 +2322,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
                 macro_terrain: None,
@@ -1981,6 +2381,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[hazard],
                 blocking_doors: &[],
                 macro_terrain: None,
@@ -2000,6 +2401,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[hazard],
                 blocking_doors: &[],
                 macro_terrain: None,
@@ -2084,6 +2486,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
                 macro_terrain: Some(&source),
@@ -2141,6 +2544,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
                 macro_terrain: None,
@@ -2184,6 +2588,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
                 macro_terrain: None,
@@ -2192,7 +2597,8 @@ mod tests {
         assert!(
             !blocked.reachable
                 && !blocked.reached_goal
-                && blocked.blocked_by_door == Some(gate_guid),
+                && blocked.blocked_by_door == Some(gate_guid)
+                && blocked.failure_reason == Some(OutdoorPathFailureReason::BlockedByDoor),
             "walled keep closed gate must report blocked_by_door: {blocked:?}"
         );
         let last = blocked
@@ -2212,6 +2618,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
                 macro_terrain: None,
@@ -2263,6 +2670,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
                 macro_terrain: None,
@@ -2369,6 +2777,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
                 macro_terrain: None,
@@ -2493,6 +2902,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
                 macro_terrain: Some(&macro_src),
@@ -2546,6 +2956,7 @@ mod tests {
                 min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
                 spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
                 macro_terrain: None,
@@ -2567,6 +2978,405 @@ mod tests {
             max_x > 130.0,
             "path cut across the bare-terrain trench instead of detouring east: max_x={max_x}, wps={:?}",
             res.waypoints
+        );
+    }
+
+    #[test]
+    fn outdoor_path_reports_structured_failure_reasons_and_partial_frontier_prefix() {
+        let owner = 0x5050_ffff_u32;
+        // Build two flat plateaus (y <= 96m at z=0 and y >= 120m at z=60) separated by a
+        // full-width sheer steep wall across row 4 (y in (96, 120)), with no crossing anywhere.
+        let mut heights = vec![0.0_f32; 81];
+        for gy in 5..9usize {
+            for gx in 0..9usize {
+                heights[gy * 9 + gx] = 60.0;
+            }
+        }
+        let samples = vec![0_u16; 81];
+        let diagonals = TerrainCellDiagonals::for_landblock(owner);
+        let terrain = TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
+            grid_size: 9,
+            tile_size: 24.0,
+            heights: &heights,
+            terrain_samples: &samples,
+            cell_diagonals: &diagonals,
+        })
+        .unwrap();
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain,
+                static_geometry: LandblockColliders::new(vec![], vec![]),
+            })
+            .unwrap();
+
+        // 1. Disconnected plateau: reachable=false, failure_reason=GoalUnreachable, AND `waypoints`
+        //    contains the closest reachable frontier path walking up to the cliff lip (~y=94..96m).
+        let from = outdoor_pos(0x50, 0x50, 96.0, 24.0, 0.0);
+        let to = outdoor_pos(0x50, 0x50, 96.0, 150.0, 60.0);
+        let disconnected = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from,
+                to,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !disconnected.reachable
+                && !disconnected.reached_goal
+                && disconnected.failure_reason == Some(OutdoorPathFailureReason::GoalUnreachable),
+            "expected GoalUnreachable for split plateau: {disconnected:?}"
+        );
+        let lip = disconnected
+            .waypoints
+            .last()
+            .expect("expected closest-frontier approach waypoints up to the cliff lip");
+        assert!(
+            lip.coords.y >= 92.0 && lip.coords.y <= 96.5,
+            "frontier waypoint should stop near the cliff lip (~y=96m), got {lip:?}"
+        );
+        assert!(disconnected.total_distance > 65.0);
+
+        // 2. Starting already at the cliff lip returns GoalUnreachable with empty waypoints.
+        let at_lip = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x50, 0x50, 96.0, 94.0, 0.0),
+                to,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !at_lip.reachable
+                && at_lip.failure_reason == Some(OutdoorPathFailureReason::GoalUnreachable)
+                && at_lip.waypoints.is_empty(),
+            "already at lip should emit empty waypoints: {at_lip:?}"
+        );
+
+        // 3. Goal buried inside a wide solid obstacle / avoid zone -> GoalUnwalkable.
+        let flat_owner = 0x5150_ffff_u32;
+        let mut flat_scene = CollisionScene::new();
+        flat_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: flat_owner,
+                terrain: flat_terrain_surface(flat_owner, 0.0),
+                static_geometry: LandblockColliders::new(
+                    vec![tree_trunk(100.0, 100.0, 14.0, 6.0)],
+                    vec![],
+                ),
+            })
+            .unwrap();
+        let goal_blocked = flat_scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x51, 0x50, 40.0, 100.0, 0.0),
+                to: outdoor_pos(0x51, 0x50, 100.0, 100.0, 0.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 3.0,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !goal_blocked.reachable
+                && goal_blocked.failure_reason == Some(OutdoorPathFailureReason::GoalUnwalkable)
+                && goal_blocked.waypoints.is_empty(),
+            "goal buried inside 10m solid obstacle with arrival_radius=3m must report GoalUnwalkable: {goal_blocked:?}"
+        );
+
+        // 4. Start buried inside a wide solid obstacle -> StartUnwalkable.
+        let start_blocked = flat_scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x51, 0x50, 100.0, 100.0, 0.0),
+                to: outdoor_pos(0x51, 0x50, 40.0, 100.0, 0.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !start_blocked.reachable
+                && start_blocked.failure_reason == Some(OutdoorPathFailureReason::StartUnwalkable)
+                && start_blocked.waypoints.is_empty(),
+            "start buried inside 10m solid obstacle must report StartUnwalkable: {start_blocked:?}"
+        );
+    }
+
+    #[test]
+    fn outdoor_path_arrival_radius_lands_on_approach_side_and_respects_closed_gates() {
+        let owner = Guid(0x5050_ffff);
+        // Solid 1.8m-radius Standing Stone / boulder at (80, 50) backed by a solid wall at x=82.5
+        // so only the western (approach) side of the prop is reachable from x=50.
+        let mut colliders = vec![tree_trunk(80.0, 50.0, 1.8, 6.0)];
+        for y in [42.0, 44.0, 46.0, 48.0, 50.0, 52.0, 54.0, 56.0, 58.0] {
+            colliders.push(tree_trunk(83.0, y, 1.0, 6.0));
+        }
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain_surface(owner.0, 0.0),
+                static_geometry: LandblockColliders::new(colliders, vec![]),
+            })
+            .unwrap();
+
+        let to = outdoor_pos(0x50, 0x50, 80.0, 50.0, 0.0);
+        let res = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x50, 0x50, 50.0, 50.0, 0.0),
+                to,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 3.0,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            res.reachable && res.reached_goal && res.failure_reason.is_none(),
+            "arrival_radius=3.0m should reach the open approach side of the solid prop: {res:?}"
+        );
+        let last = res.waypoints.last().expect("expected non-empty waypoints");
+        let dist_to_prop = (last.coords.x - to.coords.x).hypot(last.coords.y - to.coords.y);
+        assert!(
+            dist_to_prop <= 3.05 && last.coords.x < 80.0,
+            "final waypoint must stop within 3.0m on approach side, got {last:?} (dist={dist_to_prop:.2}m)"
+        );
+
+        // Already standing within arrival_radius on the open side succeeds immediately.
+        let already = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x50, 0x50, 77.2, 50.0, 0.0),
+                to,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 3.0,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            already.reachable
+                && already.reached_goal
+                && already.failure_reason.is_none()
+                && already.total_distance == 0.0,
+            "starting inside arrival_radius should succeed immediately: {already:?}"
+        );
+
+        // Closed gate inside a walled enclosure: even if `to` sits just 1.5m behind the gate
+        // (inside arrival_radius=3.0m from the outside), A* must NOT falsely "arrive" from
+        // outside the closed gate — it must report BlockedByDoor!
+        let gate_guid = Guid(0x8000_3030);
+        let gate = PathDoorObstacle {
+            guid: gate_guid,
+            position: outdoor_pos(0x50, 0x50, 50.0, 50.0, 0.0),
+            radius: 1.35,
+            height: 4.0,
+            bounds: Some((
+                owner,
+                Vector3::new(47.8, 49.8, 0.0),
+                Vector3::new(52.2, 50.2, 4.0),
+            )),
+        };
+        let mut walls = Vec::new();
+        for x in [44.0, 45.5, 47.0, 53.0, 54.5, 56.0] {
+            walls.push(tree_trunk(x, 50.0, 1.0, 6.0));
+        }
+        for y in [52.0, 54.0, 56.0, 58.0, 60.0] {
+            walls.push(tree_trunk(44.0, y, 1.0, 6.0));
+            walls.push(tree_trunk(56.0, y, 1.0, 6.0));
+        }
+        for x in [46.0, 48.0, 50.0, 52.0, 54.0] {
+            walls.push(tree_trunk(x, 60.0, 1.0, 6.0));
+        }
+        let mut fort_scene = CollisionScene::new();
+        fort_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain_surface(owner.0, 0.0),
+                static_geometry: LandblockColliders::new(walls, vec![]),
+            })
+            .unwrap();
+
+        let behind_gate = fort_scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x50, 0x50, 50.0, 40.0, 0.0),
+                to: outdoor_pos(0x50, 0x50, 50.0, 51.5, 0.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 3.0,
+                avoid_zones: &[],
+                blocking_doors: &[gate],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !behind_gate.reachable
+                && behind_gate.blocked_by_door == Some(gate_guid)
+                && behind_gate.failure_reason == Some(OutdoorPathFailureReason::BlockedByDoor),
+            "arrival_radius must not count standing outside a closed gate as arrived: {behind_gate:?}"
+        );
+    }
+
+    #[test]
+    fn outdoor_path_escapes_steep_start_beyond_12m_downhill() {
+        let owner = 0x5050_ffff_u32;
+        // Flat floor on gy <= 3 (y <= 72), flat plateau on gy >= 4 (y >= 96), creating a 24m-wide
+        // steep south-facing slope across y in (72, 96) with normal pointing -Y.
+        let mut heights = vec![0.0_f32; 81];
+        for gy in 4..9usize {
+            for gx in 0..9usize {
+                heights[gy * 9 + gx] = 36.0;
+            }
+        }
+        let samples = vec![0_u16; 81];
+        let diagonals = TerrainCellDiagonals::for_landblock(owner);
+        let terrain = TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
+            grid_size: 9,
+            tile_size: 24.0,
+            heights: &heights,
+            terrain_samples: &samples,
+            cell_diagonals: &diagonals,
+        })
+        .unwrap();
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain,
+                static_geometry: LandblockColliders::new(vec![], vec![]),
+            })
+            .unwrap();
+
+        // Start 15m uphill from the y=72 flat floor (beyond old 12m cap, within new 18m cap).
+        let start_xy = Vector3::new(96.0, 87.0, 0.0);
+        let st = scene
+            .sample_outdoor_terrain_point(Guid(owner), start_xy)
+            .unwrap();
+        assert!(st.normal.z < RETAIL_WALKABLE_NORMAL_Z);
+
+        let res = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x50, 0x50, start_xy.x, start_xy.y, st.z),
+                to: outdoor_pos(0x50, 0x50, 96.0, 40.0, 0.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            res.reachable && res.reached_goal && res.failure_reason.is_none(),
+            "steep start 15m from downhill flat ground must escape cleanly: {res:?}"
+        );
+        assert!(
+            res.waypoints[0].coords.y <= 72.5,
+            "first escape waypoint must land downhill on walkable floor, got {:?}",
+            res.waypoints[0]
+        );
+    }
+
+    #[test]
+    fn outdoor_path_bidirectional_macro_proves_isolated_peak_goal_unreachable() {
+        // Infinite flat mainland terrain everywhere except one isolated raised plateau at
+        // 0x5050 cell (4, 4) surrounded on all sides by sheer 60m cliffs. Forward-only macro A*
+        // would exhaust all 240k mainland expansions (NodeBudgetExceeded); bidirectional macro A*
+        // exhausts the tiny 2-triangle peak immediately and proves GoalUnreachable!
+        let owner = 0x5050_ffff_u32;
+        let mut heights = vec![0.0_f32; 81];
+        for gy in 4..=5usize {
+            for gx in 4..=5usize {
+                heights[gy * 9 + gx] = 60.0;
+            }
+        }
+        let samples = vec![0_u16; 81];
+        let diagonals = TerrainCellDiagonals::for_landblock(owner);
+        let peak_surface = TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
+            grid_size: 9,
+            tile_size: 24.0,
+            heights: &heights,
+            terrain_samples: &samples,
+            cell_diagonals: &diagonals,
+        })
+        .unwrap();
+
+        struct InfiniteMainlandWithPeak {
+            peak_owner: u32,
+            peak: TerrainCollisionSurface,
+        }
+        impl StaticTerrainSource for InfiniteMainlandWithPeak {
+            fn load_terrain_surface(&self, id: u32) -> Result<Option<TerrainCollisionSurface>> {
+                if id == self.peak_owner {
+                    Ok(Some(self.peak.clone()))
+                } else {
+                    Ok(Some(flat_terrain_surface(id, 0.0)))
+                }
+            }
+        }
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain: peak_surface.clone(),
+                static_geometry: LandblockColliders::new(vec![], vec![]),
+            })
+            .unwrap();
+        let macro_src = InfiniteMainlandWithPeak {
+            peak_owner: owner,
+            peak: peak_surface,
+        };
+
+        let res = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x50, 0x50, 24.0, 24.0, 0.0),
+                to: outdoor_pos(0x50, 0x50, 108.0, 108.0, 60.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                macro_terrain: Some(&macro_src),
+            })
+            .unwrap();
+        assert!(
+            !res.reachable
+                && !res.reached_goal
+                && res.failure_reason == Some(OutdoorPathFailureReason::GoalUnreachable),
+            "isolated peak on infinite mainland must prove GoalUnreachable (not NodeBudgetExceeded): {res:?}"
+        );
+        assert!(
+            !res.waypoints.is_empty(),
+            "isolated resident peak should still emit closest-frontier approach waypoints: {res:?}"
         );
     }
 }

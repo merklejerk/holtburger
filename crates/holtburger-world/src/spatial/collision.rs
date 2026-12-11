@@ -28,7 +28,9 @@ pub use obstruction::{
     ForwardObstructionKind, SolidDoorPartition, diagnose_forward_obstruction,
     ray_intersects_vertical_cylinder,
 };
-pub use outdoor_path::{OutdoorAvoidZone, OutdoorPathRequest, OutdoorPathResult};
+pub use outdoor_path::{
+    OutdoorAvoidZone, OutdoorPathFailureReason, OutdoorPathRequest, OutdoorPathResult,
+};
 pub use path_common::MAX_PATH_WAYPOINTS;
 pub use point_placement::PointPlacement;
 pub use selection_ray::{

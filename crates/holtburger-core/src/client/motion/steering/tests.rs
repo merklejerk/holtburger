@@ -521,3 +521,75 @@ fn follow_path_advances_across_passthrough_plane_and_repivots_instead_of_orbitin
         0.7,
     ));
 }
+
+#[test]
+fn mid_leg_anti_orbit_repivots_do_not_reset_stuck_timeout() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 10.0);
+    let landblock_id = Guid(0x0101_0100);
+    let pos = |x: f32, y: f32, yaw_rad: f32| WorldPosition {
+        landblock_id,
+        coords: Vector3::new(x, y, 0.0),
+        rotation: Quaternion::from_axis_angle(Vector3::new(0.0, 0.0, 1.0), yaw_rad)
+            .expect("unit Z axis"),
+    };
+    let _ = world.set_local_player_runtime_pose(pos(0.0, 0.0, 0.0));
+    let now = Instant::now();
+
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: pos(0.0, 10.0, 0.0),
+            arrival_distance: 0.7,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 1_000,
+        max_duration_ms: Some(10_000),
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(22, ControlSource::Automation, req, now, &world).unwrap();
+    let support = DirectedMotionSupport::PositionOnly;
+
+    // Make initial forward progress to y = 4.0 (distance = 6.0m) at t = 200ms.
+    let _ = world.set_local_player_runtime_pose(pos(0.0, 4.0, 0.0));
+    assert!(matches!(
+        runtime.advance(
+            now + Duration::from_millis(200),
+            &world,
+            MotionOrder::default(),
+            support
+        ),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+
+    // Simulate edge-sliding along a drop ledge / diagonal wall at fixed distance ~6.0m while
+    // oscillating yaw > 45 deg off-axis so `Moving -> InitialTurn` anti-orbit re-pivots fire
+    // repeatedly. Without the re-pivot guard, each re-pivot would reset `last_progress_at` and
+    // drag stuck detection out for many seconds.
+    let mut stuck_at_ms = None;
+    for step in 1..=25 {
+        let elapsed_ms = 200 + step * 100;
+        let yaw = if step % 2 == 1 { 1.1 } else { 0.05 };
+        let _ = world.set_local_player_runtime_pose(pos(0.0, 4.0, yaw));
+        let tick = runtime.advance(
+            now + Duration::from_millis(elapsed_ms),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        if matches!(
+            tick,
+            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+        ) {
+            stuck_at_ms = Some(elapsed_ms);
+            break;
+        }
+    }
+    assert_eq!(
+        stuck_at_ms,
+        Some(1_200),
+        "anti-orbit re-pivots without distance progress must trip Stuck right at stuck_timeout (200ms + 1000ms)"
+    );
+}

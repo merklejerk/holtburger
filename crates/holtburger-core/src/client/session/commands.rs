@@ -1447,6 +1447,16 @@ impl ClientRuntime {
     ) -> Result<()> {
         match cmd {
             ClientCommand::DriveSelf(intent) => {
+                if matches!(
+                    intent,
+                    crate::client::movement_types::PlayerDriveIntent::Stop
+                ) {
+                    self.retire_targeted_jump(if origin == ControlSource::User {
+                        crate::client::targeted_jump::TargetedJumpOutcome::InterruptedByUser
+                    } else {
+                        crate::client::targeted_jump::TargetedJumpOutcome::Cancelled
+                    });
+                }
                 if self.portal.activation.is_some()
                     || !matches!(self.conn.state, ClientState::InWorld)
                 {

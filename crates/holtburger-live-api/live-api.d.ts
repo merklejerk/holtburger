@@ -392,6 +392,11 @@ export type ApiEvent = {
 } | {
 	kind: "user-message";
 	text: string;
+} | {
+	guid: Guid;
+	kind: "sound-cue";
+	soundId: number;
+	volume: number;
 };
 
 /** Ordered event envelope returned by `GET /v1/events` and pushed on `WS /v1/ws`. */
@@ -403,7 +408,7 @@ export interface ApiEventEnvelope {
 }
 
 /** Subscription topics for `GET /v1/events` and `WS /v1/ws`. */
-export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "chat" | "social" | "movement" | "selection" | "hud" | "automation";
+export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "chat" | "social" | "movement" | "selection" | "hud" | "audio" | "automation";
 
 /** Top-level metadata returned by `GET /v1/info`. */
 export interface ApiInfo {
@@ -461,6 +466,8 @@ export type ApiPreviewRequest = {
 	/** Sweep target position. */
 	to: WorldPosition;
 } | {
+	/** Optional planar arrival tolerance in meters around `to` inside the resident collision window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable non-avoid point within `arrivalRadius` of `to` without a closed door between that point and `to` — useful for solid outdoor props/POIs. */
+	arrivalRadius?: number | null;
 	/** Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver. */
 	avoidPositions?: OutdoorAvoidZoneSpec[] | null;
 	/** Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and walls (default `0.55`; finite in `[0.25, 1.5]`). */
@@ -680,6 +687,8 @@ export type BusyOperationKind = "use" | "use-with-target" | "spell-cast" | "buy"
 /** Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `salvage`, etc.). */
 export interface BusyOperationOutcome {
 	error?: string | null;
+	/** Present and `true` when `use-entity` failed because the target door or container is locked. */
+	locked?: boolean | null;
 	/** Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused or did not open it. */
 	openedContainer?: boolean | null;
 	operation: BusyOperationKind;
@@ -719,6 +728,8 @@ export interface CellPortalView {
 /** One indoor EnvCell's origin, visibility links, and doorway portals (`GET /v1/world/cells`). */
 export interface CellTopologyView {
 	cellId: Guid;
+	/** Verified walkable interior floor point inside this cell (`null` for floorless air/shaft cells). Prefer this over `origin` when targeting `indoor-path`, since `origin` can sit inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways. */
+	floorPoint?: Vector3 | null;
 	origin: Vector3;
 	portals: CellPortalView[];
 	seenOutside: boolean;
@@ -2022,19 +2033,24 @@ export interface OutdoorCoordsView {
 	lon: number;
 }
 
+/** Structured diagnostic reason returned when [`OutdoorPathResult::reachable`] is `false`. */
+export type OutdoorPathFailureReason = "start-unwalkable" | "goal-unwalkable" | "blocked-by-door" | "node-budget-exceeded" | "goal-unreachable";
+
 /** Result of `ApiPreviewRequest::OutdoorPath`. */
 export interface OutdoorPathPreview {
 	/** Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/ retained solid closed outdoor door or fortress gate. */
 	blockedByDoor?: Guid | null;
+	/** Present when `reachable` is `false`, identifying why no route was returned. */
+	failureReason?: OutdoorPathFailureReason | null;
 	/** Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when `reachedGoal` is `false` and macro terrain routing ran. */
 	macroRemainingDistance?: number | null;
 	/** `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists. */
 	reachable: boolean;
-	/** `true` when `waypoints` reach the requested `to` destination; `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier. */
+	/** `true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`); `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier, or when `reachable` is `false`. */
 	reachedGoal: boolean;
 	/** Total 3D polyline length of `waypoints` from `from` in meters. */
 	totalDistance: number;
-	/** Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. */
+	/** Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false` due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the closest reachable frontier prefix if near-field search progressed toward `to`. */
 	waypoints: WorldPosition[];
 }
 

@@ -10,8 +10,9 @@ use holtburger_common::{Guid, Vector3, position::WorldPosition};
 use holtburger_content::{CellCollisionPortalTarget, CellVolume};
 
 use super::door_obstacle::{
-    AnchoredDoorObstacle, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M, PathDoorObstacle,
-    blocking_door_on_segment, door_approach_prefix, segment_enters_circle_2d,
+    AnchoredDoorObstacle, AnchoredObstacleVolume, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M,
+    PathDoorObstacle, PathSolidObstacle, blocking_door_on_segment, door_approach_prefix,
+    point_hits_solid_obstacle, segment_enters_circle_2d, solid_obstacle_blocks_segment,
 };
 use super::path_common::{
     AstarState, MAX_PATH_WAYPOINTS, OpenEntry, chebyshev_ring, downsample_waypoints,
@@ -86,8 +87,16 @@ pub struct IndoorPathRequest<'a> {
     pub spacing: f32,
     /// Horizontal capsule clearance radius (meters) from walls, pillars, and balustrades.
     pub clearance_radius: f32,
+    /// Optional planar arrival tolerance (meters) around `to` (default `0.0`, range `[0.0, 16.0]`).
+    /// When `> 0.0`, succeeds upon reaching any walkable, non-avoid floor node on the same level
+    /// within `arrival_radius` of `to` without a closed door between that node and `to` — useful
+    /// for targeting solid indoor props, chests, pedestals, or NPCs.
+    pub arrival_radius: f32,
     /// Currently visible/retained solid closed doors to treat as obstacles.
     pub blocking_doors: &'a [PathDoorObstacle],
+    /// Currently visible/retained solid non-door indoor entities (chests, statues, pedestals,
+    /// levers, NPCs/vendors) to treat as impassable obstacles.
+    pub solid_obstacles: &'a [PathSolidObstacle],
 }
 
 impl IndoorPathRequest<'_> {
@@ -103,6 +112,10 @@ impl IndoorPathRequest<'_> {
     pub const MIN_CLEARANCE_RADIUS_M: f32 = 0.25;
     /// Maximum admitted horizontal clearance radius (meters).
     pub const MAX_CLEARANCE_RADIUS_M: f32 = 1.0;
+    /// Default goal arrival radius (meters) when exact destination snapping is desired.
+    pub const DEFAULT_ARRIVAL_RADIUS_M: f32 = 0.0;
+    /// Maximum admitted planar goal arrival radius (meters).
+    pub const MAX_ARRIVAL_RADIUS_M: f32 = 16.0;
     /// Minimum admitted `max_drop_height` (meters).
     pub const MIN_DROP_HEIGHT_M: f32 = 0.5;
     /// Maximum admitted `max_drop_height` (meters). Matches `cell_topology`'s vertical drop-shaft
@@ -252,6 +265,7 @@ struct Solver<'a> {
     /// Reanchored `(center, radius)` hazard circles (e.g. non-target portals) in `owner` space.
     avoid_zones: Vec<(Vector3, f32)>,
     doors: Vec<AnchoredDoorObstacle>,
+    solid_obstacles: Vec<AnchoredObstacleVolume>,
     cell_meta: HashMap<Guid, Option<CellMeta<'a>>>,
     floor_cache: HashMap<(Guid, i32, i32), Vec<FloorNode>>,
 }
@@ -321,6 +335,12 @@ impl<'a> Solver<'a> {
             .filter_map(|door| AnchoredDoorObstacle::from_door(door, owner, true))
             .collect();
 
+        let solid_obstacles = req
+            .solid_obstacles
+            .iter()
+            .filter_map(|obs| AnchoredObstacleVolume::from_solid(obs, owner, true))
+            .collect();
+
         let mut solver = Self {
             scene,
             owner,
@@ -332,6 +352,7 @@ impl<'a> Solver<'a> {
             avoid_cells,
             avoid_zones,
             doors,
+            solid_obstacles,
             cell_meta: HashMap::new(),
             floor_cache: HashMap::new(),
         };
@@ -699,27 +720,31 @@ impl<'a> Solver<'a> {
             }
             let waist_membership = SpatialMembership::interior(waist_cell);
             let chest_membership = SpatialMembership::interior(chest_cell);
-            let clear = !self.scene.has_static_collider_contact(
-                self.owner,
-                &waist_membership,
-                waist_point,
-                self.clearance_radius,
-            ) && !self.scene.has_static_collider_contact(
-                self.owner,
-                &chest_membership,
-                chest_point,
-                chest_radius,
-            );
+            let node_base = Vector3::new(x, y, hit_z);
+            let clear = !self.point_hits_solid_obstacle(node_base, self.clearance_radius)
+                && !self.scene.has_static_collider_contact(
+                    self.owner,
+                    &waist_membership,
+                    waist_point,
+                    self.clearance_radius,
+                )
+                && !self.scene.has_static_collider_contact(
+                    self.owner,
+                    &chest_membership,
+                    chest_point,
+                    chest_radius,
+                );
             if !clear {
                 continue;
             }
-            let near_wall = soft_radius > chest_radius
+            let near_wall = (soft_radius > chest_radius
                 && self.scene.has_static_collider_contact(
                     self.owner,
                     &chest_membership,
                     chest_point,
                     soft_radius,
-                );
+                ))
+                || self.point_hits_solid_obstacle(node_base, soft_radius);
             let layer = out.len() as u8;
             out.push(FloorNode {
                 key: NodeKey {
@@ -780,6 +805,7 @@ impl<'a> Solver<'a> {
                         let target_slot = if self
                             .blocking_door_on_segment(pos.coords, node.pos())
                             .is_none()
+                            && !self.solid_obstacle_blocks_segment(pos.coords, node.pos())
                             && !self.segment_enters_avoid_zone(pos.coords, node.pos())
                         {
                             &mut best_clear
@@ -1023,6 +1049,145 @@ impl<'a> Solver<'a> {
         )
     }
 
+    fn point_hits_solid_obstacle(&self, p: Vector3, radius: f32) -> bool {
+        point_hits_solid_obstacle(&self.solid_obstacles, p, radius, STANDING_HEADROOM_M)
+    }
+
+    fn solid_obstacle_blocks_segment(&self, a: Vector3, b: Vector3) -> bool {
+        solid_obstacle_blocks_segment(
+            &self.solid_obstacles,
+            a,
+            b,
+            self.clearance_radius,
+            STANDING_HEADROOM_M,
+        )
+    }
+
+    fn point_inside_avoid_zone(&self, p: Vector3) -> bool {
+        let min_z = p.z - 2.0;
+        let max_z = p.z + STANDING_HEADROOM_M + 1.0;
+        self.avoid_zones.iter().any(|&(center, radius)| {
+            center.z >= min_z
+                && center.z <= max_z
+                && (p.x - center.x).powi(2) + (p.y - center.y).powi(2) <= radius * radius
+        })
+    }
+
+    fn is_valid_arrival_node(
+        &self,
+        node: FloorNode,
+        to: WorldPosition,
+        arrival_radius: f32,
+    ) -> bool {
+        (node.x - to.coords.x).hypot(node.y - to.coords.y) <= arrival_radius
+            && (node.z - to.coords.z).abs() <= 2.2
+            && !self.point_inside_avoid_zone(node.pos())
+            && self
+                .blocking_door_on_segment(node.pos(), to.coords)
+                .is_none()
+    }
+
+    /// Collects all walkable, non-avoid, door-clear floor nodes within `arrival_radius` of `to`
+    /// on the same level (`|z - to.z| <= 2.2m`) across `to`'s cell and open-portal-connected
+    /// neighbor cells overlapping the arrival disk.
+    fn collect_arrival_ring_goals(
+        &mut self,
+        to: WorldPosition,
+        arrival_radius: f32,
+    ) -> (Vec<FloorNode>, HashSet<Guid>) {
+        let mut ring_cells = HashSet::new();
+        if !self.cell_allowed(to.landblock_id) {
+            return (Vec::new(), ring_cells);
+        }
+        let mut queue = std::collections::VecDeque::new();
+        ring_cells.insert(to.landblock_id);
+        queue.push_back(to.landblock_id);
+        let aabb_pad = arrival_radius + self.spacing;
+        let max_portal_dist = arrival_radius + 2.0;
+        while let Some(cell_id) = queue.pop_front() {
+            let neighbors: Vec<Guid> = {
+                let Some(asset) = self.scene.landblock_asset(self.owner) else {
+                    break;
+                };
+                let Some(volume) = asset
+                    .static_geometry
+                    .cell_volume((cell_id.0 & 0xffff) as u16)
+                else {
+                    continue;
+                };
+                volume
+                    .portals
+                    .iter()
+                    .filter_map(|portal| {
+                        let CellCollisionPortalTarget::EnvCell(selector) = portal.target else {
+                            return None;
+                        };
+                        let neighbor = Guid(self.prefix | u32::from(selector));
+                        if !self.cell_allowed(neighbor)
+                            || ring_cells.contains(&neighbor)
+                            || self.portal_is_sealed_by_closed_door(volume, portal)
+                            || portal_centroid(volume, portal).distance(&to.coords)
+                                > max_portal_dist
+                        {
+                            return None;
+                        }
+                        Some(neighbor)
+                    })
+                    .collect()
+            };
+            for neighbor in neighbors {
+                if self.cell_aabb_overlaps_xy(neighbor, to.coords.x, to.coords.y, aabb_pad)
+                    && ring_cells.insert(neighbor)
+                {
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+
+        let min_gx = ((to.coords.x - arrival_radius) / self.spacing).floor() as i32;
+        let max_gx = ((to.coords.x + arrival_radius) / self.spacing).ceil() as i32;
+        let min_gy = ((to.coords.y - arrival_radius) / self.spacing).floor() as i32;
+        let max_gy = ((to.coords.y + arrival_radius) / self.spacing).ceil() as i32;
+        let r_sq = arrival_radius * arrival_radius;
+        let mut candidate_cells: Vec<Guid> = ring_cells.iter().copied().collect();
+        candidate_cells.sort_unstable();
+
+        let mut goals = Vec::new();
+        for &cell_id in &candidate_cells {
+            for gx in min_gx..=max_gx {
+                let x = (gx as f32) * self.spacing;
+                let dx = x - to.coords.x;
+                if dx * dx > r_sq {
+                    continue;
+                }
+                for gy in min_gy..=max_gy {
+                    let y = (gy as f32) * self.spacing;
+                    let dy = y - to.coords.y;
+                    if dx * dx + dy * dy > r_sq {
+                        continue;
+                    }
+                    let nodes = self.sample_cell_column(cell_id, gx, gy).to_vec();
+                    for node in nodes {
+                        if self.is_valid_arrival_node(node, to, arrival_radius) {
+                            goals.push(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        // If `arrival_radius` is smaller than grid spacing so no lattice vertex landed inside the
+        // disk, fall back to a snapped goal node when it sits within `arrival_radius`.
+        if goals.is_empty()
+            && let Some(snapped) = self.snap_endpoint(to)
+            && self.is_valid_arrival_node(snapped, to, arrival_radius)
+        {
+            goals.push(snapped);
+        }
+
+        (goals, ring_cells)
+    }
+
     fn segment_enters_avoid_zone(&self, a: Vector3, b: Vector3) -> bool {
         let seg_min_z = a.z.min(b.z) - 2.0;
         let seg_max_z = a.z.max(b.z) + STANDING_HEADROOM_M + 1.0;
@@ -1086,12 +1251,12 @@ impl<'a> Solver<'a> {
         true
     }
 
-    /// Runs a fast Dijkstra pass over the dungeon's cell-portal graph (< 0.1ms) from `anchor` to
-    /// produce an admissible corridor-distance lower bound `cell_id -> meters_to_anchor`.
+    /// Runs a fast Dijkstra pass over the dungeon's cell-portal graph (< 0.1ms) from one or more
+    /// `anchors` to produce an admissible corridor-distance lower bound `cell_id -> meters`.
     /// When `skip_door_blocked` is `true`, omits portals sealed by known closed doors.
-    fn compute_cell_heuristic(
+    fn compute_cell_heuristic_multi(
         &self,
-        anchor: FloorNode,
+        anchors: &[FloorNode],
         skip_door_blocked: bool,
     ) -> HashMap<Guid, f32> {
         let mut dist: HashMap<Guid, f32> = HashMap::new();
@@ -1100,13 +1265,18 @@ impl<'a> Solver<'a> {
         };
         let mut entry_pts: HashMap<Guid, Vector3> = HashMap::new();
         let mut heap: BinaryHeap<OpenEntry<Guid>> = BinaryHeap::new();
-        dist.insert(anchor.key.cell_id, 0.0);
-        entry_pts.insert(anchor.key.cell_id, anchor.pos());
-        heap.push(OpenEntry {
-            f_cost: 0.0,
-            g_cost: 0.0,
-            key: anchor.key.cell_id,
-        });
+        for anchor in anchors {
+            if dist.contains_key(&anchor.key.cell_id) {
+                continue;
+            }
+            dist.insert(anchor.key.cell_id, 0.0);
+            entry_pts.insert(anchor.key.cell_id, anchor.pos());
+            heap.push(OpenEntry {
+                f_cost: 0.0,
+                g_cost: 0.0,
+                key: anchor.key.cell_id,
+            });
+        }
 
         while let Some(cur) = heap.pop() {
             if dist
@@ -1160,8 +1330,8 @@ impl<'a> Solver<'a> {
     /// Pass 2 use bidirectional weighted A* (advancing the smaller open frontier) so dead-end
     /// rooms prove unreachable in O(dead_end_size) and multi-door/avoid-zone Pass 2 routes stay
     /// fast without masking `BudgetExceeded` as `GoalUnreachable`.
-    fn run_astar(&mut self, start: FloorNode, goal: FloorNode) -> IndoorAstarOutcome {
-        if start.key == goal.key {
+    fn run_astar(&mut self, start: FloorNode, goal: IndoorGoalTarget<'_>) -> IndoorAstarOutcome {
+        if goal.nodes.iter().any(|g| g.key == start.key) {
             return IndoorAstarOutcome::Found(vec![PathStep {
                 node: start,
                 entered_via_drop: false,
@@ -1169,7 +1339,7 @@ impl<'a> Solver<'a> {
             }]);
         }
 
-        let cell_heuristic_to_goal = self.compute_cell_heuristic(goal, false);
+        let cell_heuristic_to_goal = self.compute_cell_heuristic_multi(goal.nodes, false);
         if !cell_heuristic_to_goal.contains_key(&start.key.cell_id) {
             return IndoorAstarOutcome::Exhausted;
         }
@@ -1179,9 +1349,9 @@ impl<'a> Solver<'a> {
         let door_free_to_goal = if self.doors.is_empty() {
             None
         } else {
-            let map = self.compute_cell_heuristic(goal, true);
+            let map = self.compute_cell_heuristic_multi(goal.nodes, true);
             if !map.contains_key(&start.key.cell_id) {
-                let cell_heuristic_to_start = self.compute_cell_heuristic(start, false);
+                let cell_heuristic_to_start = self.compute_cell_heuristic_multi(&[start], false);
                 let (pass2, _) = self.run_bidirectional_astar(
                     start,
                     goal,
@@ -1197,7 +1367,7 @@ impl<'a> Solver<'a> {
         let fwd_heuristic_map = door_free_to_goal
             .as_ref()
             .unwrap_or(&cell_heuristic_to_goal);
-        let bwd_heuristic_map = self.compute_cell_heuristic(start, !self.doors.is_empty());
+        let bwd_heuristic_map = self.compute_cell_heuristic_multi(&[start], !self.doors.is_empty());
 
         let (pass1, touched_door) =
             self.run_bidirectional_astar(start, goal, fwd_heuristic_map, &bwd_heuristic_map, false);
@@ -1208,7 +1378,7 @@ impl<'a> Solver<'a> {
                 let cell_heuristic_to_start = if self.doors.is_empty() {
                     bwd_heuristic_map
                 } else {
-                    self.compute_cell_heuristic(start, false)
+                    self.compute_cell_heuristic_multi(&[start], false)
                 };
                 let (pass2, _) = self.run_bidirectional_astar(
                     start,
@@ -1225,17 +1395,23 @@ impl<'a> Solver<'a> {
     fn run_bidirectional_astar(
         &mut self,
         start: FloorNode,
-        goal: FloorNode,
+        goal: IndoorGoalTarget<'_>,
         to_goal_cells: &HashMap<Guid, f32>,
         to_start_cells: &HashMap<Guid, f32>,
         allow_doors: bool,
     ) -> (IndoorAstarOutcome, bool) {
-        let fwd_h = |n: FloorNode| indoor_heuristic(n, goal, to_goal_cells);
-        let bwd_h = |n: FloorNode| indoor_heuristic(n, start, to_start_cells);
+        let fwd_h = |n: FloorNode| {
+            indoor_heuristic_to_target(n, goal.center, goal.arrival_radius, to_goal_cells)
+        };
+        let bwd_h = |n: FloorNode| indoor_heuristic_to_target(n, start.pos(), 0.0, to_start_cells);
 
         let mut fwd =
             IndoorAstarState::new(start.key, start, fwd_h(start) * INDOOR_HEURISTIC_WEIGHT);
-        let mut bwd = IndoorAstarState::new(goal.key, goal, bwd_h(goal) * INDOOR_HEURISTIC_WEIGHT);
+        let mut bwd = IndoorAstarState::new_multi(
+            goal.nodes
+                .iter()
+                .map(|&g| (g.key, g, bwd_h(g) * INDOOR_HEURISTIC_WEIGHT)),
+        );
         let mut expansions = 0usize;
         // In Pass 1, a zero-drop meeting stops immediately (standard weighted bidirectional A*
         // for fast corridor searches). Drop-penalized meetings and Pass 2 (`allow_doors = true`,
@@ -1383,6 +1559,9 @@ impl<'a> Solver<'a> {
             let candidates: Vec<FloorNode> = self.sample_cell_column(cell_id, ngx, ngy).to_vec();
             for next in candidates {
                 let (step_from, step_to) = if reverse { (next, cur) } else { (cur, next) };
+                if self.solid_obstacle_blocks_segment(step_from.pos(), step_to.pos()) {
+                    continue;
+                }
                 let door_hit = self.blocking_door_on_segment(step_from.pos(), step_to.pos());
                 let enters_avoid = self.segment_enters_avoid_zone(step_from.pos(), step_to.pos());
                 if door_hit.is_some() || enters_avoid {
@@ -1492,6 +1671,7 @@ impl<'a> Solver<'a> {
             if self
                 .blocking_door_on_segment(prev.pos(), next.pos())
                 .is_some()
+                || self.solid_obstacle_blocks_segment(prev.pos(), next.pos())
                 || self.segment_enters_avoid_zone(prev.pos(), next.pos())
             {
                 return false;
@@ -1681,6 +1861,13 @@ enum IndoorAstarOutcome {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct IndoorGoalTarget<'a> {
+    nodes: &'a [FloorNode],
+    center: Vector3,
+    arrival_radius: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct ExpandStep {
     cur: FloorNode,
     cur_g: f32,
@@ -1707,11 +1894,16 @@ fn max_indoor_step_up(a_normal_z: f32, b_normal_z: f32, horiz: f32) -> f32 {
     RETAIL_GROUNDED_STEP_UP_M + horiz * slope
 }
 
-fn indoor_heuristic(node: FloorNode, anchor: FloorNode, cell_lb: &HashMap<Guid, f32>) -> f32 {
-    let dx = anchor.x - node.x;
-    let dy = anchor.y - node.y;
-    let dz = anchor.z - node.z;
-    let euclid = (dx * dx + dy * dy + dz * dz).sqrt();
+fn indoor_heuristic_to_target(
+    node: FloorNode,
+    target: Vector3,
+    arrival_radius: f32,
+    cell_lb: &HashMap<Guid, f32>,
+) -> f32 {
+    let dx = target.x - node.x;
+    let dy = target.y - node.y;
+    let dz = target.z - node.z;
+    let euclid = ((dx * dx + dy * dy + dz * dz).sqrt() - arrival_radius).max(0.0);
     let lb = cell_lb.get(&node.key.cell_id).copied().unwrap_or(0.0);
     euclid.max(lb)
 }
@@ -1815,20 +2007,61 @@ impl CollisionScene {
 
     fn find_indoor_path_once(&self, request: &IndoorPathRequest<'_>) -> Option<IndoorPathResult> {
         let mut solver = Solver::new(self, request)?;
+        let arrival_radius = if request.arrival_radius.is_finite() {
+            request
+                .arrival_radius
+                .clamp(0.0, IndoorPathRequest::MAX_ARRIVAL_RADIUS_M)
+        } else {
+            0.0
+        };
         let Some(start) = solver.snap_endpoint(request.from) else {
             return Some(failed_indoor_result(
                 IndoorPathFailureReason::StartOffMesh,
                 None,
             ));
         };
-        let Some(goal) = solver.snap_endpoint(request.to) else {
-            return Some(failed_indoor_result(
-                IndoorPathFailureReason::GoalOffMesh,
-                None,
-            ));
+
+        let (goals, goal_center, exact_goal) = if arrival_radius > 0.0 {
+            let (ring_goals, ring_cells) =
+                solver.collect_arrival_ring_goals(request.to, arrival_radius);
+            if ring_cells.contains(&start.key.cell_id)
+                && solver.is_valid_arrival_node(start, request.to, arrival_radius)
+            {
+                return Some(IndoorPathResult {
+                    reachable: true,
+                    waypoints: vec![start.world_position()],
+                    visited_cell_ids: vec![start.key.cell_id],
+                    total_distance: 0.0,
+                    blocked_by_door: None,
+                    drop_waypoint_indices: Vec::new(),
+                    failure_reason: None,
+                });
+            }
+            if ring_goals.is_empty() {
+                return Some(failed_indoor_result(
+                    IndoorPathFailureReason::GoalOffMesh,
+                    None,
+                ));
+            }
+            (ring_goals, request.to.coords, None)
+        } else {
+            let Some(goal) = solver.snap_endpoint(request.to) else {
+                return Some(failed_indoor_result(
+                    IndoorPathFailureReason::GoalOffMesh,
+                    None,
+                ));
+            };
+            (vec![goal], goal.pos(), Some(request.to))
         };
 
-        let steps = match solver.run_astar(start, goal) {
+        let steps = match solver.run_astar(
+            start,
+            IndoorGoalTarget {
+                nodes: &goals,
+                center: goal_center,
+                arrival_radius,
+            },
+        ) {
             IndoorAstarOutcome::Found(steps) => steps,
             IndoorAstarOutcome::BudgetExceeded => {
                 return Some(failed_indoor_result(
@@ -1852,7 +2085,7 @@ impl CollisionScene {
             |s| (s.node.x, s.node.y),
         ) {
             DoorApproachPrefix::Clear => {
-                Some(solver.finalize_result(request.from, Some(request.to), &steps, true, None))
+                Some(solver.finalize_result(request.from, exact_goal, &steps, true, None))
             }
             DoorApproachPrefix::BlockedAlreadyClose(door_guid) => Some(failed_indoor_result(
                 IndoorPathFailureReason::BlockedByDoor,
@@ -2067,7 +2300,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .expect("resident dungeon landblock");
 
@@ -2134,7 +2369,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
 
@@ -2162,7 +2399,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!already_close.reachable);
@@ -2245,7 +2484,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!grounded_only.reachable);
@@ -2261,7 +2502,9 @@ mod tests {
                 max_drop_height: 8.0,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2361,7 +2604,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
 
@@ -2420,7 +2665,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2439,7 +2686,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!through.reachable);
@@ -2496,7 +2745,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2523,7 +2774,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2542,7 +2795,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!flush_blocked.reachable);
@@ -2634,7 +2889,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2653,7 +2910,9 @@ mod tests {
                 max_drop_height: 4.0,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2711,7 +2970,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -2879,7 +3140,9 @@ mod tests {
                     max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                     spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                     clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    arrival_radius: 0.0,
                     blocking_doors: &[],
+                    solid_obstacles: &[],
                 })
                 .unwrap();
             assert!(
@@ -2926,7 +3189,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!start_off.reachable);
@@ -2946,7 +3211,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!goal_off.reachable);
@@ -2966,7 +3233,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!unreachable.reachable);
@@ -3138,7 +3407,9 @@ mod tests {
                     max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                     spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                     clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    arrival_radius: 0.0,
                     blocking_doors: &[],
+                    solid_obstacles: &[],
                 })
                 .unwrap();
             assert!(
@@ -3267,7 +3538,9 @@ mod tests {
                         max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                         spacing,
                         clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                        arrival_radius: 0.0,
                         blocking_doors: &[],
+                        solid_obstacles: &[],
                     })
                     .unwrap();
                 assert!(
@@ -3396,7 +3669,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[sealing_door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(!blocked.reachable);
@@ -3438,7 +3713,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[partial_door],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -3566,7 +3843,9 @@ mod tests {
                 max_drop_height: 15.0,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -3680,7 +3959,9 @@ mod tests {
             max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
             spacing: IndoorPathRequest::DEFAULT_SPACING_M,
             clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+            arrival_radius: 0.0,
             blocking_doors: &[],
+            solid_obstacles: &[],
         };
         // Call `find_indoor_path_once` directly to guarantee the primary 0.75m pass succeeds
         // without relying on the 0.50m fallback.
@@ -3739,7 +4020,9 @@ mod tests {
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
                 blocking_doors: &[],
+                solid_obstacles: &[],
             })
             .unwrap();
         assert!(
@@ -3772,5 +4055,182 @@ mod tests {
                 non_target_portal.coords
             );
         }
+    }
+
+    #[test]
+    fn indoor_path_routes_around_solid_prop_and_supports_arrival_radius() {
+        let owner = Guid(0x00a5_ffff);
+        let hall = Guid(0x00a5_010d);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![poly_collider(
+                    hall,
+                    vec![
+                        Vector3::new(0.0, 0.0, 0.0),
+                        Vector3::new(24.0, 0.0, 0.0),
+                        Vector3::new(24.0, 12.0, 0.0),
+                        Vector3::new(0.0, 12.0, 0.0),
+                    ],
+                    up,
+                )],
+                vec![box_volume(
+                    0x010d,
+                    (0.0, 24.0),
+                    (0.0, 12.0),
+                    (-0.5, 6.0),
+                    vec![],
+                )],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let statue_pos = indoor_pos(hall, 12.0, 6.0, 0.0);
+        let statue = PathSolidObstacle {
+            position: statue_pos,
+            radius: 0.7,
+            height: 2.2,
+            bounds: Some((
+                owner,
+                Vector3::new(11.3, 5.3, 0.0),
+                Vector3::new(12.7, 6.7, 2.2),
+            )),
+        };
+        // An overhead solid obstacle at z=6.0 must not block the z=0.0 hallway below it.
+        let upper_floor_prop = PathSolidObstacle {
+            position: indoor_pos(hall, 6.0, 6.0, 6.0),
+            radius: 1.5,
+            height: 2.0,
+            bounds: Some((
+                owner,
+                Vector3::new(4.5, 4.5, 6.0),
+                Vector3::new(7.5, 7.5, 8.0),
+            )),
+        };
+
+        let res = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(hall, 3.0, 6.0, 0.0),
+                to: indoor_pos(hall, 21.0, 6.0, 0.0),
+                corridor_cell_ids: Some(&[hall]),
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[statue, upper_floor_prop],
+            })
+            .unwrap();
+        assert!(
+            res.reachable,
+            "route should detour around solid statue: {res:?}"
+        );
+        assert!(res.blocked_by_door.is_none());
+        assert!(
+            res.waypoints.len() >= 2,
+            "string-pulling must not collapse across solid statue: {:?}",
+            res.waypoints
+        );
+
+        let anchored = AnchoredObstacleVolume::from_solid(&statue, owner, true).unwrap();
+        let mut pts = vec![Vector3::new(3.0, 6.0, 0.0)];
+        pts.extend(res.waypoints.iter().map(|w| w.coords));
+        for pair in pts.windows(2) {
+            assert!(
+                !solid_obstacle_blocks_segment(
+                    &[anchored],
+                    pair[0],
+                    pair[1],
+                    IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    STANDING_HEADROOM_M,
+                ),
+                "indoor segment {:?} -> {:?} clipped solid statue AABB",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Targeting the center of the solid statue with `arrival_radius = 2.5` should land on the
+        // approach side (x < 12.0) outside the statue's clearance without reporting `GoalOffMesh`.
+        let approach = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(hall, 3.0, 6.0, 0.0),
+                to: statue_pos,
+                corridor_cell_ids: Some(&[hall]),
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 2.5,
+                blocking_doors: &[],
+                solid_obstacles: &[statue],
+            })
+            .unwrap();
+        assert!(
+            approach.reachable,
+            "indoor arrival_radius should reach solid statue cleanly: {approach:?}"
+        );
+        let final_wp = approach.waypoints.last().unwrap().coords;
+        let dist = (final_wp.x - statue_pos.coords.x).hypot(final_wp.y - statue_pos.coords.y);
+        assert!(
+            dist <= 2.55,
+            "final indoor waypoint {final_wp:?} should lie within arrival_radius=2.5 (dist={dist:.2})"
+        );
+        assert!(
+            final_wp.x < statue_pos.coords.x,
+            "arrival_radius should stop on the approach side (x < 12.0), got {final_wp:?}"
+        );
+        assert!(
+            !point_hits_solid_obstacle(
+                &[anchored],
+                final_wp,
+                IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                STANDING_HEADROOM_M,
+            ),
+            "final indoor approach waypoint {final_wp:?} must not overlap statue clearance"
+        );
+
+        // When a closed door separates `start` from `statue_pos` within `arrival_radius`,
+        // `indoor-path` must NOT falsely succeed on the near side of the door — it must report
+        // `BlockedByDoor` with the blocking door GUID.
+        let door_guid = Guid(0x7000_0099);
+        let door = PathDoorObstacle {
+            guid: door_guid,
+            position: indoor_pos(hall, 10.5, 6.0, 0.0),
+            radius: 1.35,
+            height: 3.6,
+            bounds: Some((
+                owner,
+                Vector3::new(10.3, 0.0, 0.0),
+                Vector3::new(10.7, 12.0, 3.6),
+            )),
+        };
+        let blocked = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(hall, 3.0, 6.0, 0.0),
+                to: statue_pos,
+                corridor_cell_ids: Some(&[hall]),
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 2.5,
+                blocking_doors: &[door],
+                solid_obstacles: &[statue],
+            })
+            .unwrap();
+        assert!(
+            !blocked.reachable
+                && blocked.blocked_by_door == Some(door_guid)
+                && blocked.failure_reason == Some(IndoorPathFailureReason::BlockedByDoor),
+            "closed door inside indoor arrival_radius must report BlockedByDoor: {blocked:?}"
+        );
     }
 }

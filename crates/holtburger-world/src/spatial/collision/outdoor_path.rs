@@ -21,8 +21,9 @@ use holtburger_content::{
 };
 
 use super::door_obstacle::{
-    AnchoredDoorObstacle, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M, PathDoorObstacle,
-    blocking_door_on_segment, door_approach_prefix, segment_enters_circle_2d,
+    AnchoredDoorObstacle, AnchoredObstacleVolume, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M,
+    PathDoorObstacle, PathSolidObstacle, blocking_door_on_segment, door_approach_prefix,
+    point_hits_solid_obstacle, segment_enters_circle_2d, solid_obstacle_blocks_segment,
 };
 use super::path_common::{
     AstarState, MAX_PATH_WAYPOINTS, OpenEntry, chebyshev_ring, downsample_waypoints,
@@ -107,6 +108,9 @@ pub struct OutdoorPathRequest<'a> {
     pub avoid_zones: &'a [OutdoorAvoidZone],
     /// Currently visible/retained solid closed outdoor doors/gates to treat as obstacles.
     pub blocking_doors: &'a [PathDoorObstacle],
+    /// Currently visible/retained solid non-door outdoor entities (signposts, lifestones,
+    /// standing stones, chests, NPCs/vendors) to treat as impassable obstacles.
+    pub solid_obstacles: &'a [PathSolidObstacle],
     /// Optional static outdoor terrain source (`cell.dat` / `navigation.hnav`) for native-24m
     /// far-field macro routing beyond the resident collision window.
     pub macro_terrain: Option<&'a dyn StaticTerrainSource>,
@@ -749,6 +753,7 @@ struct NearSolver<'a> {
     chest_lift: f32,
     avoid_circles: Vec<AvoidCircleLocal>,
     doors: Vec<AnchoredDoorObstacle>,
+    solid_obstacles: Vec<AnchoredObstacleVolume>,
     ground_cache: HashMap<(i32, i32), Option<OutdoorNode>>,
 }
 
@@ -801,6 +806,12 @@ impl<'a> NearSolver<'a> {
             .filter_map(|door| AnchoredDoorObstacle::from_door(door, anchor, false))
             .collect();
 
+        let solid_obstacles = req
+            .solid_obstacles
+            .iter()
+            .filter_map(|obs| AnchoredObstacleVolume::from_solid(obs, anchor, false))
+            .collect();
+
         Some(Self {
             scene,
             anchor,
@@ -817,6 +828,7 @@ impl<'a> NearSolver<'a> {
             chest_lift,
             avoid_circles,
             doors,
+            solid_obstacles,
             ground_cache: HashMap::new(),
         })
     }
@@ -826,6 +838,9 @@ impl<'a> NearSolver<'a> {
     }
 
     fn body_clear(&self, x: f32, y: f32, base_z: f32, radius: f32) -> bool {
+        if self.point_hits_solid_obstacle(Vector3::new(x, y, base_z), radius) {
+            return false;
+        }
         let placement = SpatialMembership::outdoor();
         !self.scene.has_static_collider_contact(
             self.anchor,
@@ -837,6 +852,20 @@ impl<'a> NearSolver<'a> {
             &placement,
             Vector3::new(x, y, base_z + self.chest_lift),
             radius,
+        )
+    }
+
+    fn point_hits_solid_obstacle(&self, p: Vector3, radius: f32) -> bool {
+        point_hits_solid_obstacle(&self.solid_obstacles, p, radius, STANDING_HEADROOM_M)
+    }
+
+    fn solid_obstacle_blocks_segment(&self, a: Vector3, b: Vector3) -> bool {
+        solid_obstacle_blocks_segment(
+            &self.solid_obstacles,
+            a,
+            b,
+            self.clearance_radius,
+            STANDING_HEADROOM_M,
         )
     }
 
@@ -1097,6 +1126,7 @@ impl<'a> NearSolver<'a> {
                 if self
                     .blocking_door_on_segment(from_local, node.pos())
                     .is_some()
+                    || self.solid_obstacle_blocks_segment(from_local, node.pos())
                 {
                     continue;
                 }
@@ -1177,9 +1207,10 @@ impl<'a> NearSolver<'a> {
                         continue;
                     }
                     let d = (node.x - local.x).hypot(node.y - local.y);
-                    // Avoid snapping an endpoint standing flush in front of a closed door onto
-                    // a grid vertex inside or across that door's blocking volume.
+                    // Avoid snapping an endpoint standing flush in front of a closed door or solid
+                    // prop onto a grid vertex inside or across its blocking volume.
                     let target_slot = if self.blocking_door_on_segment(local, node.pos()).is_none()
+                        && !self.solid_obstacle_blocks_segment(local, node.pos())
                     {
                         &mut best_clear
                     } else {
@@ -1223,6 +1254,9 @@ impl<'a> NearSolver<'a> {
             let Some(landing) = self.sample_continuous_point(px, py, node.z, node.key.layer) else {
                 return RingMatch::Miss;
             };
+            if self.solid_obstacle_blocks_segment(node.pos(), landing.pos()) {
+                return RingMatch::Miss;
+            }
             if self
                 .blocking_door_on_segment(node.pos(), landing.pos())
                 .is_some()
@@ -1292,7 +1326,9 @@ impl<'a> NearSolver<'a> {
     }
 
     fn check_step_traversable(&self, a: OutdoorNode, b: OutdoorNode) -> bool {
-        if self.avoid_zone_blocks_segment(a.pos(), b.pos()) {
+        if self.avoid_zone_blocks_segment(a.pos(), b.pos())
+            || self.solid_obstacle_blocks_segment(a.pos(), b.pos())
+        {
             return false;
         }
         let horiz = (b.x - a.x).hypot(b.y - a.y);
@@ -1576,6 +1612,7 @@ impl<'a> NearSolver<'a> {
     /// trunks).
     fn is_direct_walkable_chord(&self, a: OutdoorNode, b: OutdoorNode) -> bool {
         if self.avoid_zone_blocks_segment(a.pos(), b.pos())
+            || self.solid_obstacle_blocks_segment(a.pos(), b.pos())
             || self.blocking_door_on_segment(a.pos(), b.pos()).is_some()
         {
             return false;
@@ -2389,6 +2426,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2448,6 +2486,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[hazard],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2468,6 +2507,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[hazard],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2553,6 +2593,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: Some(&source),
             })
             .unwrap();
@@ -2611,6 +2652,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2655,6 +2697,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2685,6 +2728,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2737,6 +2781,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2844,6 +2889,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -2969,6 +3015,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: Some(&macro_src),
             })
             .unwrap();
@@ -3023,6 +3070,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3090,6 +3138,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3120,6 +3169,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3153,6 +3203,7 @@ mod tests {
                 arrival_radius: 3.0,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3174,6 +3225,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3214,6 +3266,7 @@ mod tests {
                 arrival_radius: 3.0,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3239,6 +3292,7 @@ mod tests {
                 arrival_radius: 3.0,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3295,6 +3349,7 @@ mod tests {
                 arrival_radius: 3.0,
                 avoid_zones: &[],
                 blocking_doors: &[gate],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3354,6 +3409,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: None,
             })
             .unwrap();
@@ -3429,6 +3485,7 @@ mod tests {
                 arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
                 avoid_zones: &[],
                 blocking_doors: &[],
+                solid_obstacles: &[],
                 macro_terrain: Some(&macro_src),
             })
             .unwrap();
@@ -3441,6 +3498,111 @@ mod tests {
         assert!(
             !res.waypoints.is_empty(),
             "isolated resident peak should still emit closest-frontier approach waypoints: {res:?}"
+        );
+    }
+
+    #[test]
+    fn outdoor_path_routes_around_solid_world_signpost_and_supports_arrival_ring() {
+        let owner = Guid(0x8090_ffff);
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain_surface(owner.0, 0.0),
+                static_geometry: LandblockColliders::new(vec![], vec![]),
+            })
+            .unwrap();
+
+        // Reproduce Zaikhal signpost sitting directly along the straight chord from (60, 60) -> (36, 84).
+        let signpost_pos = outdoor_pos(0x80, 0x90, 54.0, 66.0, 0.0);
+        let signpost = PathSolidObstacle {
+            position: signpost_pos,
+            radius: 0.5,
+            height: 2.5,
+            bounds: Some((
+                owner,
+                Vector3::new(53.6, 65.6, 0.0),
+                Vector3::new(54.4, 66.4, 2.5),
+            )),
+        };
+
+        let res = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x80, 0x90, 60.0, 60.0, 0.0),
+                to: outdoor_pos(0x80, 0x90, 36.0, 84.0, 0.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                solid_obstacles: &[signpost],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            res.reachable && res.reached_goal,
+            "route should detour around signpost: {res:?}"
+        );
+        assert!(res.blocked_by_door.is_none());
+        assert!(
+            res.waypoints.len() >= 2,
+            "string-pulling must preserve detour around solid signpost: {:?}",
+            res.waypoints
+        );
+
+        let anchored = AnchoredObstacleVolume::from_solid(&signpost, owner, false).unwrap();
+        let mut pts = vec![Vector3::new(60.0, 60.0, 0.0)];
+        pts.extend(res.waypoints.iter().map(|w| w.coords));
+        for pair in pts.windows(2) {
+            assert!(
+                !solid_obstacle_blocks_segment(
+                    &[anchored],
+                    pair[0],
+                    pair[1],
+                    OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    STANDING_HEADROOM_M,
+                ),
+                "outdoor chord {:?} -> {:?} clipped solid signpost AABB",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Targeting the signpost center with `arrival_radius = 2.5` should land cleanly on the
+        // approach side without overlapping its solid footprint.
+        let approach = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x80, 0x90, 64.0, 56.0, 0.0),
+                to: signpost_pos,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 2.5,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                solid_obstacles: &[signpost],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            approach.reachable && approach.reached_goal,
+            "arrival_radius should approach solid signpost cleanly: {approach:?}"
+        );
+        let final_wp = approach.waypoints.last().unwrap().coords;
+        let dist = (final_wp.x - signpost_pos.coords.x).hypot(final_wp.y - signpost_pos.coords.y);
+        assert!(
+            dist <= 2.55,
+            "final waypoint {final_wp:?} should lie within arrival_radius=2.5 (dist={dist:.2})"
+        );
+        assert!(
+            !point_hits_solid_obstacle(
+                &[anchored],
+                final_wp,
+                OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                STANDING_HEADROOM_M,
+            ),
+            "final approach waypoint {final_wp:?} must not overlap signpost clearance"
         );
     }
 }

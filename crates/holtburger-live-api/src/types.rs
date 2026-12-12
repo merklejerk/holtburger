@@ -1292,6 +1292,13 @@ pub enum ApiPreviewRequest {
         /// (default `0.45`; finite in `[0.25, 1.0]`).
         #[serde(default)]
         clearance_radius: Option<f32>,
+        /// Optional planar arrival tolerance in meters around `to` (default `0.0`; finite in
+        /// `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable, non-avoid floor
+        /// node on the same level within `arrivalRadius` of `to` without a closed door between
+        /// that node and `to` — useful for targeting solid indoor props, chests, pedestals, or
+        /// NPCs.
+        #[serde(default)]
+        arrival_radius: Option<f32>,
         /// When `true` (default), treats currently visible/retained solid closed dynamic door
         /// entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on
         /// approach).

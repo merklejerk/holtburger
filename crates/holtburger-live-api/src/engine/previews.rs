@@ -608,7 +608,7 @@ impl LiveApiEngine {
                     .as_ref()
                     .and_then(|catalogs| catalogs.terrain.as_ref())
                     .map(Arc::clone);
-                let (scene, from_pos, blocking_doors) = self
+                let (scene, from_pos, blocking_doors, solid_obstacles) = self
                     .read_runtime(move |ctx| -> ApiResult<_> {
                         let Some(scene) = ctx.collision_scene() else {
                             return Err(ApiError::unsupported("world.spatial"));
@@ -626,7 +626,10 @@ impl LiveApiEngine {
                         } else {
                             Vec::new()
                         };
-                        Ok((scene, resolved_from, doors))
+                        let solids = ctx
+                            .world()
+                            .collect_path_solid_obstacles(|pos| pos.is_outdoor_frame());
+                        Ok((scene, resolved_from, doors, solids))
                     })
                     .await??;
                 if !from_pos.coords.x.is_finite()
@@ -661,6 +664,7 @@ impl LiveApiEngine {
                         arrival_radius,
                         avoid_zones: &avoid_zones,
                         blocking_doors: &blocking_doors,
+                        solid_obstacles: &solid_obstacles,
                         macro_terrain: terrain_source.as_deref(),
                     })
                 })
@@ -694,6 +698,7 @@ impl LiveApiEngine {
                 max_drop_height,
                 spacing,
                 clearance_radius,
+                arrival_radius,
                 include_dynamic_doors,
                 avoid_portals,
             } => {
@@ -716,6 +721,12 @@ impl LiveApiEngine {
                     IndoorPathRequest::MIN_CLEARANCE_RADIUS_M,
                     IndoorPathRequest::MAX_CLEARANCE_RADIUS_M,
                     "indoor-path clearanceRadius",
+                )?;
+                let arrival_radius = validate_finite_range(
+                    arrival_radius.unwrap_or(IndoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M),
+                    0.0,
+                    IndoorPathRequest::MAX_ARRIVAL_RADIUS_M,
+                    "indoor-path arrivalRadius",
                 )?;
                 if !to.coords.x.is_finite()
                     || !to.coords.y.is_finite()
@@ -754,7 +765,7 @@ impl LiveApiEngine {
                         "indoor-path `avoidCellIds` must all be indoor EnvCell GUIDs in the same landblock as `to`",
                     ));
                 }
-                let (scene, from_pos, blocking_doors, avoid_positions) = self
+                let (scene, from_pos, blocking_doors, solid_obstacles, avoid_positions) = self
                     .read_runtime(move |ctx| -> ApiResult<_> {
                         let Some(scene) = ctx.collision_scene() else {
                             return Err(ApiError::unsupported("world.spatial"));
@@ -773,6 +784,9 @@ impl LiveApiEngine {
                         } else {
                             Vec::new()
                         };
+                        let solids = ctx.world().collect_path_solid_obstacles(|pos| {
+                            (pos.landblock_id.0 & 0xffff_0000) == to_prefix
+                        });
                         let portal_hazards = if avoid_portals {
                             ctx.world().collect_path_portal_hazards(|pos| {
                                 (pos.landblock_id.0 & 0xffff_0000) == to_prefix
@@ -780,7 +794,7 @@ impl LiveApiEngine {
                         } else {
                             Vec::new()
                         };
-                        Ok((scene, resolved_from, doors, portal_hazards))
+                        Ok((scene, resolved_from, doors, solids, portal_hazards))
                     })
                     .await??;
                 if !from_pos.coords.x.is_finite()
@@ -807,7 +821,9 @@ impl LiveApiEngine {
                         max_drop_height,
                         spacing,
                         clearance_radius,
+                        arrival_radius,
                         blocking_doors: &blocking_doors,
+                        solid_obstacles: &solid_obstacles,
                     })
                 })
                 .await

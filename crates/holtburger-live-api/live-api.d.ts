@@ -484,6 +484,8 @@ export type ApiPreviewRequest = {
 	/** Target outdoor position anywhere on Dereth within `8192m`. Must be outdoor. */
 	to: WorldPosition;
 } | {
+	/** Optional planar arrival tolerance in meters around `to` (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable, non-avoid floor node on the same level within `arrivalRadius` of `to` without a closed door between that node and `to` — useful for targeting solid indoor props, chests, pedestals, or NPCs. */
+	arrivalRadius?: number | null;
 	/** Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing. */
 	avoidCellIds?: Guid[] | null;
 	/** When `true` (default), avoids currently visible/retained non-target world portal trigger zones in the same dungeon landblock (portals containing `to` are automatically exempted so routing into an intended portal alcove still succeeds). */

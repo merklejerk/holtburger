@@ -4067,6 +4067,24 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             },
             "arrivalRadius": 32.0
         }),
+        json!({
+            "kind": "indoor-path",
+            "to": {
+                "landblockId": 0x0116_0101u32,
+                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "arrivalRadius": -0.5
+        }),
+        json!({
+            "kind": "indoor-path",
+            "to": {
+                "landblockId": 0x0116_0101u32,
+                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "arrivalRadius": 32.0
+        }),
     ] {
         let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");

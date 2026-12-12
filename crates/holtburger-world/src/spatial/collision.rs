@@ -20,7 +20,7 @@ mod terrain_placement;
 pub use cell_topology::{
     ClassifiedCellPortal, ClassifiedCellTopology, PortalTraversalKind, classify_cell_topology,
 };
-pub use door_obstacle::PathDoorObstacle;
+pub use door_obstacle::{PathDoorObstacle, PathSolidObstacle};
 pub use entity_surface_ray::{CollisionSurfaceRayHit, EntitySurfaceRayHit};
 pub use indoor_path::{IndoorPathFailureReason, IndoorPathRequest, IndoorPathResult};
 pub use obstruction::{

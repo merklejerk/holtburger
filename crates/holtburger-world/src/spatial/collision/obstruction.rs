@@ -10,8 +10,8 @@ use holtburger_common::properties::{
 use holtburger_common::{Guid, Quaternion, Vector3};
 
 use super::{
-    CollisionQueryPolicy, CollisionScene, PathDoorObstacle, PhysicalCollisionFilter,
-    StaticSphereSweepRequest, StaticSurfaceRayRequest, landblock_key,
+    CollisionQueryPolicy, CollisionScene, PathDoorObstacle, PathSolidObstacle,
+    PhysicalCollisionFilter, StaticSphereSweepRequest, StaticSurfaceRayRequest, landblock_key,
 };
 use crate::entity::Entity;
 use crate::entity_classification::{EntityClass, classify_entity};
@@ -36,6 +36,11 @@ pub const DYNAMIC_DOOR_RAY_RADIUS: f32 = 1.35;
 /// Vertical occlusion cylinder height (meters) approximated for a closed dynamic door at scale
 /// `1.0`.
 pub const DYNAMIC_DOOR_RAY_HEIGHT: f32 = 3.6;
+/// Fallback horizontal cylinder radius (meters) for a non-door solid entity at scale `1.0` when
+/// posed collision AABB bounds are unavailable in `EntityCollisionSnapshot`.
+const SOLID_ENTITY_FALLBACK_RADIUS_M: f32 = 0.5;
+/// Fallback vertical cylinder height (meters) for a non-door solid entity at scale `1.0`.
+const SOLID_ENTITY_FALLBACK_HEIGHT_M: f32 = 2.2;
 
 /// Solid closed door lacking exact BSP geometry in the current `EntityCollisionSnapshot`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,6 +92,13 @@ pub struct ForwardObstruction {
     pub normal: Option<Vector3>,
     /// Solid entity obstructing forward travel (e.g. closed door or blocking creature), when any.
     pub blocking_entity: Option<Guid>,
+}
+
+fn clamped_entity_scale(entity: &Entity) -> f32 {
+    entity
+        .get_float_prop(PropertyFloat::DefaultScale)
+        .unwrap_or(1.0)
+        .clamp(0.5, 4.0) as f32
 }
 
 impl Entity {
@@ -146,14 +158,10 @@ impl WorldState {
             if in_snapshot {
                 partition.snapshot_guids.insert(entity.guid);
             } else {
-                let scale = entity
-                    .get_float_prop(PropertyFloat::DefaultScale)
-                    .unwrap_or(1.0)
-                    .clamp(0.5, 4.0) as f32;
                 partition.fallback.push(FallbackDoorObstacle {
                     guid: entity.guid,
                     position: entity.position,
-                    scale,
+                    scale: clamped_entity_scale(entity),
                 });
             }
         }
@@ -188,6 +196,47 @@ impl WorldState {
             .collect()
     }
 
+    /// Collects currently visible/retained solid non-door world entities matching `predicate` into
+    /// [`PathSolidObstacle`] records, attaching exact posed collision AABBs from
+    /// [`EntityCollisionSnapshot`] when available.
+    ///
+    /// Includes immobile solid props (signposts, lifestones, standing stones, chests, statues,
+    /// pedestals) and stationary town creatures (`Npc`, `Vendor`), while excluding closed doors
+    /// (handled by [`Self::collect_path_door_obstacles`]) and mobile creatures (`Monster`,
+    /// `Player`).
+    pub fn collect_path_solid_obstacles(
+        &self,
+        predicate: impl Fn(WorldPosition) -> bool,
+    ) -> Vec<PathSolidObstacle> {
+        let entity_snapshot = self.scene.entity_collision_snapshot().ok();
+        let mut obstacles = Vec::new();
+        for entity in self.entities.iter() {
+            if entity.guid == self.player.guid
+                || !self.entity_blocks_movement(entity)
+                || !predicate(entity.position)
+            {
+                continue;
+            }
+            if matches!(
+                classify_entity(entity),
+                EntityClass::Door | EntityClass::Monster | EntityClass::Player
+            ) {
+                continue;
+            }
+            let scale = clamped_entity_scale(entity);
+            let bounds = entity_snapshot
+                .as_deref()
+                .and_then(|snap| snap.target_bounds(SpatialBodyId::Entity(entity.guid)));
+            obstacles.push(PathSolidObstacle {
+                position: entity.position,
+                radius: SOLID_ENTITY_FALLBACK_RADIUS_M * scale,
+                height: SOLID_ENTITY_FALLBACK_HEIGHT_M * scale,
+                bounds,
+            });
+        }
+        obstacles
+    }
+
     /// Collects world-placed collision-reporting portals matching `predicate` as `(position, radius)`
     /// avoidance hazards for pathfinding so hallway routes stay clear of adjacent portal triggers.
     pub fn collect_path_portal_hazards(
@@ -204,10 +253,7 @@ impl WorldState {
             {
                 continue;
             }
-            let scale = entity
-                .get_float_prop(PropertyFloat::DefaultScale)
-                .unwrap_or(1.0)
-                .clamp(0.5, 4.0) as f32;
+            let scale = clamped_entity_scale(entity);
             let raw_radius = entity_snapshot
                 .as_deref()
                 .and_then(|snap| snap.target_bounds(SpatialBodyId::Entity(entity.guid)))
@@ -307,10 +353,7 @@ pub fn diagnose_forward_obstruction(
         if entity.guid == world.player.guid || !world.entity_blocks_movement(entity) {
             continue;
         }
-        let scale = entity
-            .get_float_prop(PropertyFloat::DefaultScale)
-            .unwrap_or(1.0)
-            .clamp(0.5, 4.0) as f32;
+        let scale = clamped_entity_scale(entity);
         let max_probe_dist = 2.2 * scale.max(1.0);
         let hit = if let Some((bounds_anchor, bmin, bmax)) = entity_snapshot
             .as_deref()
@@ -815,5 +858,65 @@ mod tests {
         assert_eq!(hazards.len(), 1);
         assert_eq!(hazards[0].0.coords, portal_pos.coords);
         assert!((hazards[0].1 - PORTAL_HAZARD_DEFAULT_RADIUS_M).abs() < 1e-4);
+    }
+
+    #[test]
+    fn collect_path_solid_obstacles_includes_solid_props_and_npcs_but_excludes_doors_and_mobs() {
+        use holtburger_common::properties::{
+            ItemType, PropertyInt, WorldObjectPropertyAccessorsMut,
+        };
+
+        let mut world = WorldState::synthetic();
+        let pos = WorldPosition {
+            landblock_id: Guid(0x8090_0013),
+            coords: Vector3::new(60.16, 60.71, 124.0),
+            rotation: Quaternion::identity(),
+        };
+        let solid_physics = crate::EntityPhysicsRuntimeState::reconciled(
+            crate::resolve_effective_entity_physics_state(PhysicsState::empty()),
+        );
+        let ethereal_physics = crate::EntityPhysicsRuntimeState::reconciled(
+            crate::resolve_effective_entity_physics_state(PhysicsState::ETHEREAL),
+        );
+
+        // Included: solid signpost (`StaticObject`).
+        let mut signpost = Entity::new(Guid(0x7809_001c), "Zaikhal".into(), pos);
+        signpost.flags = ObjectDescriptionFlag::STUCK;
+        signpost.physics = solid_physics;
+        world.add_entity(signpost);
+
+        // Included: stationary solid vendor (`Vendor`).
+        let mut vendor = Entity::new(Guid(0x7809_001d), "Merchant".into(), pos);
+        vendor.flags = ObjectDescriptionFlag::VENDOR;
+        vendor.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        vendor.physics = solid_physics;
+        world.add_entity(vendor);
+
+        // Excluded: closed door (`Door` — handled by `collect_path_door_obstacles`).
+        let mut door = Entity::new(Guid(0x7809_001e), "Gate".into(), pos);
+        door.flags = ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::DOOR;
+        door.physics = solid_physics;
+        world.add_entity(door);
+
+        // Excluded: mobile monster (`Monster`).
+        let mut monster = Entity::new(Guid(0x7809_001f), "Drudge".into(), pos);
+        monster.flags = ObjectDescriptionFlag::ATTACKABLE;
+        monster.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        monster.physics = solid_physics;
+        world.add_entity(monster);
+
+        // Excluded: ethereal non-solid prop.
+        let mut ethereal = Entity::new(Guid(0x7809_0020), "Ghost Sign".into(), pos);
+        ethereal.flags = ObjectDescriptionFlag::STUCK;
+        ethereal.physics = ethereal_physics;
+        world.add_entity(ethereal);
+
+        let obstacles = world.collect_path_solid_obstacles(|p| p.is_outdoor_frame());
+        assert_eq!(obstacles.len(), 2);
+        assert!(
+            obstacles
+                .iter()
+                .all(|obs| (obs.radius - SOLID_ENTITY_FALLBACK_RADIUS_M).abs() < 1e-4)
+        );
     }
 }

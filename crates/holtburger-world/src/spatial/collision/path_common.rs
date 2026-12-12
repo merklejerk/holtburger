@@ -61,16 +61,27 @@ pub(super) struct AstarState<K, N, E> {
 
 impl<K: Copy + Eq + Hash + Ord, N: Copy, E: Copy> AstarState<K, N, E> {
     pub(super) fn new(start_key: K, start_node: N, initial_f: f32) -> Self {
+        Self::new_multi([(start_key, start_node, initial_f)])
+    }
+
+    /// Initializes an A* frontier with one or more zero-cost root nodes (used for multi-goal
+    /// backward seeding when `arrival_radius > 0.0`).
+    pub(super) fn new_multi(seeds: impl IntoIterator<Item = (K, N, f32)>) -> Self {
         let mut g_scores = HashMap::new();
         let mut nodes_by_key = HashMap::new();
         let mut open = BinaryHeap::new();
-        g_scores.insert(start_key, 0.0);
-        nodes_by_key.insert(start_key, start_node);
-        open.push(OpenEntry {
-            f_cost: initial_f,
-            g_cost: 0.0,
-            key: start_key,
-        });
+        for (key, node, initial_f) in seeds {
+            if g_scores.contains_key(&key) {
+                continue;
+            }
+            g_scores.insert(key, 0.0);
+            nodes_by_key.insert(key, node);
+            open.push(OpenEntry {
+                f_cost: initial_f,
+                g_cost: 0.0,
+                key,
+            });
+        }
         Self {
             open,
             g_scores,

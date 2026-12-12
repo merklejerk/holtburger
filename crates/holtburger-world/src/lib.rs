@@ -101,7 +101,7 @@ pub use spatial::{
     MovementObstructionRequest, MovementRestrictionRequest, OutdoorAvoidZone,
     OutdoorPathFailureReason, OutdoorPathRequest, OutdoorPathResult, OutdoorTerrainSample,
     PASSIVE_MOTOR_ACCELERATION, PASSIVE_MOTOR_BRAKING, PHYSICAL_RETURN_GAIN, PathDoorObstacle,
-    PhysicalBodyActuation, PhysicalBodyActuationError, PhysicalBodyDefinition,
+    PathSolidObstacle, PhysicalBodyActuation, PhysicalBodyActuationError, PhysicalBodyDefinition,
     PhysicalBodyDefinitionError, PhysicalBodyInput, PhysicalBodyMotion, PhysicalBodyParticipation,
     PhysicalBodyReconfiguration, PhysicalBodyReconfigurationOutcome, PhysicalBodyResponsePolicy,
     PhysicalBodyResponsePolicyError, PhysicalBodyResponseState, PhysicalBodySceneResidency,

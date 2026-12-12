@@ -1,5 +1,6 @@
-//! Shared closed dynamic door obstacle representation and segment-intersection helpers used by
-//! both [`super::indoor_path`] and [`super::outdoor_path`].
+//! Shared live dynamic obstacle representations (closed doors and solid non-door entities) and
+//! segment/point intersection helpers used by both [`super::indoor_path`] and
+//! [`super::outdoor_path`].
 
 use holtburger_common::position::WorldPosition;
 use holtburger_common::{Guid, Vector3};
@@ -11,6 +12,11 @@ use super::{anchor_to_landblock, landblock_key};
 pub(super) const PASS2_DOOR_TIEBREAK_M: f32 = 2.0;
 /// Distance (meters) before a blocking closed door where prefix waypoints stop for interaction.
 pub(super) const DOOR_APPROACH_STOP_DISTANCE_M: f32 = 1.5;
+/// Vertical padding (meters) around closed door Z extents to tolerate doorway threshold steps.
+const DOOR_Z_MARGIN_M: f32 = 0.5;
+/// Tighter vertical padding (meters) around non-door solid entity Z extents so props on one
+/// dungeon floor do not bleed onto stacked floors above or below.
+const SOLID_OBSTACLE_Z_MARGIN_M: f32 = 0.25;
 
 /// Closed dynamic door obstacle supplied from live `WorldState` (PVS-visible/retained doors).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,36 +37,57 @@ pub struct PathDoorObstacle {
     pub bounds: Option<(Guid, Vector3, Vector3)>,
 }
 
-/// Pre-reanchored door obstacle in a solver's local `anchor` coordinate frame.
+/// Live world-placed solid non-door obstacle (signpost, lifestone, chest, statue, NPC/vendor)
+/// supplied from `WorldState`. Always blocks pathfinding in both Pass 1 and Pass 2 without
+/// triggering `blocked_by_door`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathSolidObstacle {
+    /// Entity world position.
+    pub position: WorldPosition,
+    /// Horizontal blocking cylinder radius (meters), used when `bounds` is absent.
+    pub radius: f32,
+    /// Vertical blocking cylinder height (meters) above `position.coords.z`, used when `bounds`
+    /// is absent.
+    pub height: f32,
+    /// Optional posed landblock-local `(anchor, min, max)` AABB from
+    /// [`crate::EntityCollisionSnapshot::target_bounds`], capturing oblong props accurately.
+    /// Falls back to the `(radius, height)` cylinder centered at `position` when `None`.
+    pub bounds: Option<(Guid, Vector3, Vector3)>,
+}
+
+/// Pre-reanchored 3D obstacle volume (posed AABB with cylinder fallback) in a solver's local
+/// `anchor` coordinate frame.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct AnchoredDoorObstacle {
-    pub(super) guid: Guid,
+pub(super) struct AnchoredObstacleVolume {
     pub(super) pos: Vector3,
     pub(super) radius: f32,
     pub(super) height: f32,
     pub(super) bounds: Option<(Vector3, Vector3)>,
 }
 
-impl AnchoredDoorObstacle {
-    /// Projects `door` into `anchor`-local coordinates.
+impl AnchoredObstacleVolume {
+    /// Projects a world-space obstacle volume into `anchor`-local coordinates.
     ///
-    /// When `same_landblock_only` is `true` (indoor dungeon queries), doors outside `anchor`'s
-    /// landblock are ignored. Outdoor queries reanchor neighboring resident landblock doors into
-    /// `anchor` space.
-    pub(super) fn from_door(
-        door: &PathDoorObstacle,
+    /// When `same_landblock_only` is `true` (indoor dungeon queries), obstacles outside `anchor`'s
+    /// landblock are ignored. Outdoor queries reanchor neighboring resident landblock obstacles
+    /// into `anchor` space.
+    pub(super) fn from_raw(
+        position: WorldPosition,
+        radius: f32,
+        height: f32,
+        bounds: Option<(Guid, Vector3, Vector3)>,
         anchor: Guid,
         same_landblock_only: bool,
     ) -> Option<Self> {
-        if door.position.landblock_id.is_null() {
+        if position.landblock_id.is_null() {
             return None;
         }
-        let door_owner = landblock_key(door.position.landblock_id);
-        if same_landblock_only && door_owner != anchor {
+        let owner = landblock_key(position.landblock_id);
+        if same_landblock_only && owner != anchor {
             return None;
         }
-        let pos = anchor_to_landblock(door.position.coords, door_owner, anchor);
-        let bounds = door.bounds.and_then(|(bounds_anchor, bmin, bmax)| {
+        let pos = anchor_to_landblock(position.coords, owner, anchor);
+        let bounds = bounds.and_then(|(bounds_anchor, bmin, bmax)| {
             let bounds_owner = landblock_key(bounds_anchor);
             if same_landblock_only && bounds_owner != anchor {
                 return None;
@@ -71,16 +98,30 @@ impl AnchoredDoorObstacle {
             ))
         });
         Some(Self {
-            guid: door.guid,
             pos,
-            radius: door.radius,
-            height: door.height,
+            radius,
+            height,
             bounds,
         })
     }
 
-    /// Horizontal distance from `(x, y)` (in `anchor` space) to the closest point on the door's
-    /// posed AABB when available, or to its origin position otherwise.
+    pub(super) fn from_solid(
+        obstacle: &PathSolidObstacle,
+        anchor: Guid,
+        same_landblock_only: bool,
+    ) -> Option<Self> {
+        Self::from_raw(
+            obstacle.position,
+            obstacle.radius,
+            obstacle.height,
+            obstacle.bounds,
+            anchor,
+            same_landblock_only,
+        )
+    }
+
+    /// Horizontal distance from `(x, y)` (in `anchor` space) to the closest point on this
+    /// volume's posed AABB when available, or to its origin position otherwise.
     pub(super) fn horizontal_distance_2d(&self, x: f32, y: f32) -> f32 {
         if let Some((bmin, bmax)) = self.bounds {
             let cx = x.clamp(bmin.x, bmax.x);
@@ -89,6 +130,138 @@ impl AnchoredDoorObstacle {
         } else {
             (x - self.pos.x).hypot(y - self.pos.y)
         }
+    }
+
+    /// Returns `true` when a standing body at `p` (`[p.z, p.z + headroom]`) overlaps this volume's
+    /// padded AABB or fallback cylinder.
+    pub(super) fn contains_point(
+        &self,
+        p: Vector3,
+        aabb_pad: f32,
+        cyl_pad: f32,
+        headroom: f32,
+        z_margin: f32,
+    ) -> bool {
+        let min_z = p.z;
+        let max_z = p.z + headroom;
+        if let Some((bmin, bmax)) = self.bounds {
+            if max_z < bmin.z - z_margin || min_z > bmax.z + z_margin {
+                return false;
+            }
+            p.x >= bmin.x - aabb_pad
+                && p.x <= bmax.x + aabb_pad
+                && p.y >= bmin.y - aabb_pad
+                && p.y <= bmax.y + aabb_pad
+        } else {
+            if max_z < self.pos.z - z_margin || min_z > self.pos.z + self.height + z_margin {
+                return false;
+            }
+            let r = self.radius + cyl_pad;
+            let dx = p.x - self.pos.x;
+            let dy = p.y - self.pos.y;
+            dx * dx + dy * dy <= r * r
+        }
+    }
+
+    /// Returns `true` when segment `a -> b` (with body headroom) enters or crosses this obstacle's
+    /// padded volume.
+    ///
+    /// If `a` is already inside the padded margin and `a -> b` moves strictly outward away from
+    /// the obstacle, returns `false` so actors standing flush against a prop or door can always
+    /// step cleanly away.
+    pub(super) fn blocks_segment(
+        &self,
+        a: Vector3,
+        b: Vector3,
+        aabb_pad: f32,
+        cyl_pad: f32,
+        headroom: f32,
+        z_margin: f32,
+    ) -> bool {
+        let seg_min_z = a.z.min(b.z);
+        let seg_max_z = a.z.max(b.z) + headroom;
+        if let Some((bmin, bmax)) = self.bounds {
+            if seg_max_z < bmin.z - z_margin || seg_min_z > bmax.z + z_margin {
+                return false;
+            }
+            let ex_min_x = bmin.x - aabb_pad;
+            let ex_max_x = bmax.x + aabb_pad;
+            let ex_min_y = bmin.y - aabb_pad;
+            let ex_max_y = bmax.y + aabb_pad;
+            if a.x >= ex_min_x && a.x <= ex_max_x && a.y >= ex_min_y && a.y <= ex_max_y {
+                let cx_a = a.x.clamp(bmin.x, bmax.x);
+                let cy_a = a.y.clamp(bmin.y, bmax.y);
+                let dist_a_sq = (a.x - cx_a).powi(2) + (a.y - cy_a).powi(2);
+                if dist_a_sq > 1e-6 {
+                    let cx_b = b.x.clamp(bmin.x, bmax.x);
+                    let cy_b = b.y.clamp(bmin.y, bmax.y);
+                    let dist_b_sq = (b.x - cx_b).powi(2) + (b.y - cy_b).powi(2);
+                    let dot_toward = (cx_a - a.x) * (b.x - a.x) + (cy_a - a.y) * (b.y - a.y);
+                    // Because `[bmin, bmax]` is convex and `a` lies strictly outside it,
+                    // `dot_toward <= 0` guarantees `a -> b` stays in the exterior half-space and
+                    // can never pass through the obstacle interior.
+                    if dot_toward <= 0.0 && dist_b_sq > dist_a_sq + 1e-4 {
+                        return false;
+                    }
+                }
+            }
+            return segment_intersects_aabb_2d(
+                (a.x, a.y),
+                (b.x, b.y),
+                (ex_min_x, ex_min_y),
+                (ex_max_x, ex_max_y),
+            );
+        }
+
+        let obs_min_z = self.pos.z - z_margin;
+        let obs_max_z = self.pos.z + self.height + z_margin;
+        if seg_max_z < obs_min_z || seg_min_z > obs_max_z {
+            return false;
+        }
+        segment_enters_circle_2d(
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            self.pos.x,
+            self.pos.y,
+            self.radius + cyl_pad,
+        )
+    }
+}
+
+/// Pre-reanchored door obstacle in a solver's local `anchor` coordinate frame.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AnchoredDoorObstacle {
+    pub(super) guid: Guid,
+    pub(super) volume: AnchoredObstacleVolume,
+}
+
+impl AnchoredDoorObstacle {
+    /// Projects `door` into `anchor`-local coordinates.
+    pub(super) fn from_door(
+        door: &PathDoorObstacle,
+        anchor: Guid,
+        same_landblock_only: bool,
+    ) -> Option<Self> {
+        let volume = AnchoredObstacleVolume::from_raw(
+            door.position,
+            door.radius,
+            door.height,
+            door.bounds,
+            anchor,
+            same_landblock_only,
+        )?;
+        Some(Self {
+            guid: door.guid,
+            volume,
+        })
+    }
+
+    /// Horizontal distance from `(x, y)` (in `anchor` space) to the closest point on the door's
+    /// posed AABB when available, or to its origin position otherwise.
+    pub(super) fn horizontal_distance_2d(&self, x: f32, y: f32) -> f32 {
+        self.volume.horizontal_distance_2d(x, y)
     }
 }
 
@@ -189,69 +362,58 @@ pub(super) fn blocking_door_on_segment(
     clearance_radius: f32,
     headroom: f32,
 ) -> Option<Guid> {
-    let seg_min_z = a.z.min(b.z);
-    let seg_max_z = a.z.max(b.z) + headroom;
     let cyl_pad = clearance_radius * 0.5;
     // Pad posed door AABBs by slightly more than retail's 0.30m player capsule radius while
     // staying strictly under `clearance_radius` (0.45m+ default) so valid nodes hugging a side
     // wall never clip a flush closed door in that wall.
     let aabb_pad = (clearance_radius * 0.75).max(0.25);
 
-    for door in doors {
-        if let Some((bmin, bmax)) = door.bounds {
-            if seg_max_z < bmin.z - 0.5 || seg_min_z > bmax.z + 0.5 {
-                continue;
-            }
-            let ex_min_x = bmin.x - aabb_pad;
-            let ex_max_x = bmax.x + aabb_pad;
-            let ex_min_y = bmin.y - aabb_pad;
-            let ex_max_y = bmax.y + aabb_pad;
-            if a.x >= ex_min_x && a.x <= ex_max_x && a.y >= ex_min_y && a.y <= ex_max_y {
-                let cx_a = a.x.clamp(bmin.x, bmax.x);
-                let cy_a = a.y.clamp(bmin.y, bmax.y);
-                let dist_a_sq = (a.x - cx_a).powi(2) + (a.y - cy_a).powi(2);
-                if dist_a_sq > 1e-6 {
-                    let cx_b = b.x.clamp(bmin.x, bmax.x);
-                    let cy_b = b.y.clamp(bmin.y, bmax.y);
-                    let dist_b_sq = (b.x - cx_b).powi(2) + (b.y - cy_b).powi(2);
-                    let dot_toward = (cx_a - a.x) * (b.x - a.x) + (cy_a - a.y) * (b.y - a.y);
-                    // Because `[bmin, bmax]` is convex and `a` lies strictly outside it,
-                    // `dot_toward <= 0` guarantees `a -> b` stays in the exterior half-space and
-                    // can never pass through the door leaf.
-                    if dot_toward <= 0.0 && dist_b_sq > dist_a_sq + 1e-4 {
-                        continue;
-                    }
-                }
-            }
-            if segment_intersects_aabb_2d(
-                (a.x, a.y),
-                (b.x, b.y),
-                (ex_min_x, ex_min_y),
-                (ex_max_x, ex_max_y),
-            ) {
-                return Some(door.guid);
-            }
-            continue;
-        }
+    doors.iter().find_map(|door| {
+        door.volume
+            .blocks_segment(a, b, aabb_pad, cyl_pad, headroom, DOOR_Z_MARGIN_M)
+            .then_some(door.guid)
+    })
+}
 
-        let door_min_z = door.pos.z - 0.5;
-        let door_max_z = door.pos.z + door.height + 0.5;
-        if seg_max_z < door_min_z || seg_min_z > door_max_z {
-            continue;
-        }
-        if segment_enters_circle_2d(
-            a.x,
-            a.y,
-            b.x,
-            b.y,
-            door.pos.x,
-            door.pos.y,
-            door.radius + cyl_pad,
-        ) {
-            return Some(door.guid);
-        }
-    }
-    None
+/// Returns `true` when a standing body at `p` overlaps any live solid non-door obstacle's padded
+/// AABB or fallback cylinder.
+pub(super) fn point_hits_solid_obstacle(
+    obstacles: &[AnchoredObstacleVolume],
+    p: Vector3,
+    clearance_radius: f32,
+    headroom: f32,
+) -> bool {
+    obstacles.iter().any(|obstacle| {
+        obstacle.contains_point(
+            p,
+            clearance_radius,
+            clearance_radius,
+            headroom,
+            SOLID_OBSTACLE_Z_MARGIN_M,
+        )
+    })
+}
+
+/// Returns `true` when segment `a -> b` enters or crosses any live solid non-door obstacle.
+///
+/// Permits stepping strictly outward when `a` starts inside an obstacle's padded margin.
+pub(super) fn solid_obstacle_blocks_segment(
+    obstacles: &[AnchoredObstacleVolume],
+    a: Vector3,
+    b: Vector3,
+    clearance_radius: f32,
+    headroom: f32,
+) -> bool {
+    obstacles.iter().any(|obstacle| {
+        obstacle.blocks_segment(
+            a,
+            b,
+            clearance_radius,
+            clearance_radius,
+            headroom,
+            SOLID_OBSTACLE_Z_MARGIN_M,
+        )
+    })
 }
 
 pub(super) fn segment_point_distance_2d_sq(

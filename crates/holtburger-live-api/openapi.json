@@ -2655,6 +2655,15 @@
           {
             "description": "Computes a collision-free, drop-preserving, string-pulled indoor route between two indoor\n positions in the same dungeon landblock over the resident BSP collision scene.\n\n Handles multi-cell indoor geometry (T-staircases, curved spiral stairwells, central\n pillars, stacked bridges over pits, and thin doorway vestibules) without 2.5D heightmap\n overlap. Returns `WorldPosition[]` waypoints ready for `steer` (`kind: \"follow-path\"`).\n\n When `includeDynamicDoors` is `true` (default), blocks on currently visible/retained solid\n closed door entities in `WorldState` (unseen doors beyond PVS are discovered on approach):\n if all routes are blocked by a known closed door, returns `reachable: false`,\n `blockedByDoor`, and prefix `waypoints` stopping ~1.5m in front of that door.",
             "properties": {
+              "arrivalRadius": {
+                "default": null,
+                "description": "Optional planar arrival tolerance in meters around `to` (default `0.0`; finite in\n `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable, non-avoid floor\n node on the same level within `arrivalRadius` of `to` without a closed door between\n that node and `to` — useful for targeting solid indoor props, chests, pedestals, or\n NPCs.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "avoidCellIds": {
                 "default": null,
                 "description": "Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing.",

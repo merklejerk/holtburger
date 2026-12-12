@@ -4177,15 +4177,24 @@ async fn recall_command_settles_on_portal_roundtrip_and_on_error_notice() {
         Some(holtburger_core::BusyOperationKind::Recall)
     );
 
-    // 2. Recall interrupted/refused by server WeenieError settles immediately with rejection.
+    // 2. Unrelated portal/wire errors must not prematurely settle an active recall; genuine
+    //    recall rejection settles via `BusyOperationFinished { Recall, Completed { error } }`.
     let fixture2 = spawn_synthetic_client();
     let engine2 = engine_default(&fixture2.handle);
     let event_tx = fixture2.event_tx.clone();
     let err_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
         let _ = event_tx.send(ClientViewEvent::WeenieError {
-            error: WeenieError::YouHaveMovedTooFar,
+            error: WeenieError::YouMustCompleteQuestToUsePortal,
             parameter: None,
+        });
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: holtburger_core::BusyOperationKind::Recall,
+            result: holtburger_core::BusyOperationResult::Completed {
+                error: WeenieError::YouHaveMovedTooFar,
+                parameter: None,
+            },
         });
     });
     let interrupted = engine2
@@ -4207,7 +4216,14 @@ async fn recall_command_settles_on_portal_roundtrip_and_on_error_notice() {
     match interrupted.outcome {
         Some(holtburger_live_api::types::CommandOutcome::Lifecycle(outcome)) => {
             assert_eq!(outcome.lifecycle, LifecyclePhase::InWorld);
-            assert!(outcome.rejection.is_some());
+            assert!(
+                outcome
+                    .rejection
+                    .as_deref()
+                    .is_some_and(|r| r.to_ascii_lowercase().contains("moved too far")),
+                "expected recall-specific rejection, got {:?}",
+                outcome.rejection
+            );
         }
         other => panic!("expected Lifecycle rejection outcome, got {other:?}"),
     }
@@ -5554,6 +5570,47 @@ async fn use_entity_settled_on_locked_door_reports_typed_locked_outcome() {
         }
         other => panic!("expected unlocked door to succeed without locked flag, got {other:?}"),
     }
+
+    // 4. Open world door mirrors live `!blocks_movement` in both `facts.isOpen` and cached
+    //    `inspection.item.status.isOpen` even when appraised `PropertyBool::Open` is stale `false`.
+    let open_door = Guid(0x8830_0003);
+    let fixture = spawn_synthetic_client_with(|client| {
+        use holtburger_common::properties::{
+            PhysicsState, PropertyBool, WorldObjectPropertyAccessorsMut as _,
+        };
+        let player = client.world_mut().player.guid;
+        let origin = world_pos(0x0138_0100, 10.0, 10.0, 0.0);
+        client.seed_synthetic_player(player, "DoorInspector", origin);
+        let world = client.world_mut();
+        let mut door = Entity::new(open_door, "Aetherium Vault".into(), origin);
+        door.flags = ObjectDescriptionFlag::DOOR | ObjectDescriptionFlag::STUCK;
+        door.set_bool_prop(PropertyBool::Open, false);
+        door.physics = holtburger_world::EntityPhysicsRuntimeState::reconciled(
+            holtburger_world::resolve_effective_entity_physics_state(
+                PhysicsState::ETHEREAL
+                    | PhysicsState::REPORT_COLLISIONS
+                    | PhysicsState::IGNORE_COLLISIONS,
+            ),
+        );
+        door.inspection_supplement =
+            Some(holtburger_world::inspection::InspectionSupplement::default());
+        world.add_entity(door);
+    });
+    let engine = engine_default(&fixture.handle);
+    let detail = engine.entity_detail(open_door, false).await.unwrap();
+    let facts = detail.summary.facts.expect("door facts present");
+    assert_eq!(facts.is_open, Some(true));
+    assert!(!facts.blocks_movement);
+    let inspection = detail.inspection.expect("cached inspection present");
+    assert_eq!(
+        inspection
+            .details
+            .get("status")
+            .and_then(|status| status.get("isOpen"))
+            .and_then(|v| v.as_bool()),
+        Some(true),
+        "inspection.details.status.isOpen must mirror live world-door !blocksMovement: {inspection:?}"
+    );
 }
 
 #[test]

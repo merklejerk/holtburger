@@ -56,6 +56,9 @@ pub struct InspectionSource<'a> {
     pub supplement: Option<&'a InspectionSupplement>,
     /// Live public-description flags used for semantics that retail does not read from appraisal properties.
     pub public_flags: ObjectDescriptionFlag,
+    /// Authoritative live open/closed state for world-placed doors (`!blocks_movement`), overriding
+    /// absent or stale `PropertyBool::Open` on inspection views.
+    pub live_door_open: Option<bool>,
     /// Display average resolved from appraised totals or separately retained public evidence.
     pub display_workmanship: Option<f64>,
     /// Hooked-item classification supplied by appraisal, including healing-kit semantics.
@@ -102,6 +105,7 @@ impl<'a> InspectionSource<'a> {
             properties: &entity.properties,
             supplement: entity.inspection_supplement.as_ref(),
             public_flags: entity.flags,
+            live_door_open: entity.live_world_door_is_open(),
             display_workmanship: entity.display_workmanship(),
             hook_profile: entity.hook_profile.as_ref(),
             armor_profile: entity.armor_profile.as_ref(),
@@ -124,6 +128,7 @@ impl<'a> InspectionSource<'a> {
             properties: &item.properties,
             supplement: item.inspection_supplement.as_ref(),
             public_flags: item.public_flags,
+            live_door_open: None,
             display_workmanship: item
                 .effective_workmanship()
                 .or(item.public_workmanship.map(f64::from)),

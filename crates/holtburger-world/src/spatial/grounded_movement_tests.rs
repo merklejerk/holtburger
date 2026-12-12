@@ -875,3 +875,83 @@ fn precipice_slide_glides_along_open_ledge_from_surface_footing() {
     );
     assert!(movement_ground(&body).walkable_support().is_some());
 }
+
+#[test]
+fn uphill_wall_slide_under_overhang_falls_back_to_ramp_footing_near_landing_crest() {
+    let spheres = crate::spatial::differential_fixtures::retail_creature_pair();
+    let mut settings = config();
+    settings.step_down_height = 1.5;
+    settings.edge_protection = EdgeProtection::Creature;
+    let bounds = Sphere {
+        center: Vector3::new(69.0, -135.0, -6.0),
+        radius: 25.0,
+    };
+
+    // Mirrors 0x015E0137: a 31-degree uphill ramp (+Y goes up, slope = 0.6) meeting a flat top
+    // landing at y = -135.0, z = -6.0, bounded on the -X side by an overhanging wall
+    // (normal.z < 0) touching the upper sphere.
+    let ramp_normal = Vector3::new(0.0, -0.6, 1.0).normalize();
+    let overhang_normal = Vector3::new(0.974, 0.117, -0.195).normalize();
+    // Place the overhanging wall plane so it touches the upper sphere at x = 67.78, y = -135.48,
+    // z_upper = -6.204 + 1.35 = -4.854 with radius 0.48.
+    let wall_ref = Vector3::new(67.78, -135.48, -4.854) - overhang_normal * 0.481;
+    let wall_t1 = Vector3::new(0.0, 1.0, 0.6).normalize();
+    let wall_t2 = overhang_normal.cross(&wall_t1).normalize();
+    let wall_quad = vec![
+        wall_ref - wall_t1 * 8.0 - wall_t2 * 8.0,
+        wall_ref + wall_t1 * 8.0 - wall_t2 * 8.0,
+        wall_ref + wall_t1 * 8.0 + wall_t2 * 8.0,
+        wall_ref - wall_t1 * 8.0 + wall_t2 * 8.0,
+    ];
+    let geometry = vec![
+        polygon(
+            1,
+            vec![
+                Vector3::new(66.0, -140.0, -9.0),
+                Vector3::new(73.0, -140.0, -9.0),
+                Vector3::new(73.0, -135.0, -6.0),
+                Vector3::new(66.0, -135.0, -6.0),
+            ],
+            ramp_normal,
+            bounds,
+        ),
+        polygon(
+            2,
+            vec![
+                Vector3::new(66.0, -135.0, -6.0),
+                Vector3::new(73.0, -135.0, -6.0),
+                Vector3::new(73.0, -130.0, -6.0),
+                Vector3::new(66.0, -130.0, -6.0),
+            ],
+            Vector3::new(0.0, 0.0, 1.0),
+            bounds,
+        ),
+        polygon(3, wall_quad, overhang_normal, bounds),
+    ];
+    let collision = scene(geometry);
+    let start = Vector3::new(67.78, -135.481, -6.204);
+    let body = grounded_movement_body(
+        pose(start),
+        spheres,
+        settings,
+        Vector3::zero(),
+        GroundState::Airborne,
+    );
+    let body = drive(&collision, body, Vector3::zero(), 5);
+    assert!(movement_ground(&body).walkable_support().is_some());
+
+    // Driving uphill slightly into the overhanging left wall must slide smoothly up the ramp
+    // onto the flat landing instead of rolling back to zero velocity when the upper landing's
+    // +Z settle sweep hits the overhang.
+    let before = body.pose.coords;
+    let body = drive(&collision, body, Vector3::new(-1.4, 7.35, 0.0), 10);
+    assert!(
+        body.pose.coords.y > before.y + 0.8,
+        "uphill wall slide under overhang must advance up ramp instead of freezing: before={before:?} after={:?}",
+        body.pose.coords
+    );
+    assert!(
+        movement_ground(&body).walkable_support().is_some(),
+        "uphill wall slide must stay grounded across ramp crest"
+    );
+}

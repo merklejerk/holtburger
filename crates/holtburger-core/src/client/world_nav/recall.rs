@@ -316,5 +316,46 @@ mod tests {
         );
         rt.complete_recall_on_teleport();
         assert_eq!(rt.active_busy_operation(), None);
+
+        // 3. Unrelated WeenieErrors (e.g. a portal-touch quest denial) must not abort an active
+        //    recall, whereas genuine recall errors complete it immediately.
+        let mut rt = client();
+        let mut events = rt.subscribe_client_view_events();
+        rt.handle_command(ClientCommand::Recall(RecallDestination::Lifestone))
+            .await
+            .unwrap();
+        rt.note_busy_error(
+            holtburger_protocol::errors::WeenieError::YouMustCompleteQuestToUsePortal,
+            None,
+        );
+        assert_eq!(
+            rt.active_busy_operation(),
+            Some(crate::BusyOperationKind::Recall),
+            "unrelated portal WeenieError must not prematurely clear an active recall"
+        );
+        rt.note_busy_error(
+            holtburger_protocol::errors::WeenieError::YouHaveMovedTooFar,
+            None,
+        );
+        assert_eq!(rt.active_busy_operation(), None);
+        let mut saw_moved_too_far = false;
+        while let Ok(event) = events.try_recv() {
+            if matches!(
+                event,
+                ClientViewEvent::BusyOperationFinished {
+                    operation: crate::BusyOperationKind::Recall,
+                    result: crate::BusyOperationResult::Completed {
+                        error: holtburger_protocol::errors::WeenieError::YouHaveMovedTooFar,
+                        ..
+                    },
+                }
+            ) {
+                saw_moved_too_far = true;
+            }
+        }
+        assert!(
+            saw_moved_too_far,
+            "genuine recall WeenieError must complete BusyOperationKind::Recall"
+        );
     }
 }

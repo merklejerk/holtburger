@@ -677,4 +677,154 @@ fn hillside_crab_walk_creep_and_steep_sliding_trip_stuck_within_single_timeout()
         Some(3_000),
         "sustained ContactState::Sliding must trip Stuck at 3000ms without resetting progress"
     );
+
+    // 3. Oblique doorframe/wall grinding at 0.50 m/s (< STUCK_MIN_CLOSING_SPEED_RUN_MPS = 0.85 m/s)
+    //    must also trip Stuck cleanly at 1x stuck_timeout_ms instead of resetting every cycle.
+    let _ = world.set_local_player_runtime_pose(pos(0.0));
+    let grind_req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: pos(40.0),
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 2_000,
+        max_duration_ms: Some(30_000),
+    };
+    let mut grind_runtime =
+        LocalSteeringRuntime::start(25, ControlSource::Automation, grind_req, now, &world).unwrap();
+    let _ = grind_runtime.advance(now, &world, MotionOrder::default(), grounded);
+    let mut grind_stuck_at_ms = None;
+    for step in 1..=30 {
+        let elapsed_ms = step * 200;
+        let _ = world.set_local_player_runtime_pose(pos(elapsed_ms as f32 * 0.0005));
+        if matches!(
+            grind_runtime.advance(
+                now + Duration::from_millis(elapsed_ms),
+                &world,
+                MotionOrder::default(),
+                grounded
+            ),
+            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+        ) {
+            grind_stuck_at_ms = Some(elapsed_ms);
+            break;
+        }
+    }
+    assert_eq!(
+        grind_stuck_at_ms,
+        Some(2_000),
+        "slow 0.50 m/s wall/doorframe grinding must trip Stuck in a single timeout window"
+    );
+}
+
+#[test]
+fn indoor_follow_path_tightens_sharp_corners_and_passthrough_corridor() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 10.0);
+    let indoor_cell = Guid(0x01AE_01DC);
+    let at = |x: f32, y: f32, rot: Quaternion| WorldPosition {
+        landblock_id: indoor_cell,
+        coords: Vector3::new(x, y, 0.0),
+        rotation: rot,
+    };
+    let east_heading =
+        at(0.0, 0.0, Quaternion::identity()).heading_to(&at(5.0, 0.0, Quaternion::identity()));
+    let north_heading =
+        at(5.0, 0.0, Quaternion::identity()).heading_to(&at(5.0, 5.0, Quaternion::identity()));
+    let facing_east = Quaternion::from_heading(east_heading);
+    let facing_north = Quaternion::from_heading(north_heading);
+    let pos = |x: f32, y: f32| at(x, y, facing_east);
+    let _ = world.set_local_player_runtime_pose(pos(0.0, 0.0));
+    let now = Instant::now();
+
+    // 90-degree indoor doorway turn at (5.0, 0.0) -> (5.0, 5.0), followed by a straight segment
+    // to (5.0, 10.0), using default 1.2m waypoint_radius.
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![pos(5.0, 0.0), pos(5.0, 5.0), pos(5.0, 10.0)],
+            waypoint_radius: DEFAULT_PATH_WAYPOINT_RADIUS_M,
+            arrival_distance: 0.7,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 2_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(30, ControlSource::Automation, req, now, &world).unwrap();
+    let support = DirectedMotionSupport::PositionOnly;
+    let _ = runtime.advance(now, &world, MotionOrder::default(), support);
+
+    // At 1.0m and 0.6m before the 90-degree doorway apex, must NOT advance early and clip the jamb.
+    for (ms, x) in [(200_u64, 4.0_f32), (300, 4.4)] {
+        let _ = world.set_local_player_runtime_pose(pos(x, 0.0));
+        let _ = runtime.advance(
+            now + Duration::from_millis(ms),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert_eq!(
+            runtime.status().waypoint_index,
+            Some(0),
+            "indoor 90-deg doorway turn must not cut corner at x={x}"
+        );
+    }
+
+    // Even crossing the incoming plane slightly wide (y = -0.6m, x = 5.1m) must not plane-skip a
+    // sharp (> 35 deg) indoor corner before reaching the apex.
+    let _ = world.set_local_player_runtime_pose(pos(5.1, -0.6));
+    let _ = runtime.advance(
+        now + Duration::from_millis(350),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert_eq!(
+        runtime.status().waypoint_index,
+        Some(0),
+        "sharp indoor corner must not early-skip via pass-through plane"
+    );
+
+    // Once within INDOOR_SHARP_CORNER_RADIUS_M (0.45m) of the doorway apex, advances and pivots.
+    let _ = world.set_local_player_runtime_pose(pos(4.65, 0.0));
+    let pivot = runtime.advance(
+        now + Duration::from_millis(400),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(pivot, LocalSteeringTick::Active { travel: None, .. }),
+        "arriving at 90-deg indoor doorway apex should advance and pivot cleanly: {pivot:?}"
+    );
+    assert_eq!(runtime.status().waypoint_index, Some(1));
+
+    // Straight indoor leg (0-deg bend at (5, 5) -> (5, 10)) keeps smooth running within 0.85m cap.
+    let _ = world.set_local_player_runtime_pose(at(5.0, 4.3, facing_north));
+    let straight = runtime.advance(
+        now + Duration::from_millis(600),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(
+            straight,
+            LocalSteeringTick::Active {
+                travel: Some(_),
+                ..
+            }
+        ),
+        "straight indoor waypoint within 0.85m should advance smoothly without braking: {straight:?}"
+    );
+    assert_eq!(runtime.status().waypoint_index, Some(2));
+
+    // Indoor pass-through plane corridor stays tight (<= 0.95m), rejecting wide 1.5m lateral slips.
+    assert!(!crossed_waypoint_plane(
+        pos(0.0, 0.0),
+        pos(5.1, 1.5),
+        pos(5.0, 0.0),
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    ));
 }

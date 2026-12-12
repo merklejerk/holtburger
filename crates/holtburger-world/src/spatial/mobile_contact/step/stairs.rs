@@ -347,21 +347,20 @@ pub(super) fn support_at(
     )
 }
 
-/// Select the highest admissible standing target before testing confirmation tolerance.
-/// A near lower plane cannot hide a higher overlapping surface. Clearance belongs to
-/// the caller that commits movement; this query alone never authorizes a correction.
-/// Velocity admission also belongs to the caller: walking transfers between support
-/// normals, while airborne acquisition must reject motion leaving the selected surface.
-fn standing_support_candidate(
+/// Select admissible standing targets in descending `height_delta` order before testing clearance
+/// or confirmation tolerance. A near lower plane cannot hide a higher unobstructed surface, while
+/// callers that attempt vertical settlement can fall back to lower proved footing when an
+/// overhanging wall or ceiling blocks a rising step-up candidate.
+fn standing_support_candidates(
     collision: &CollisionScene,
     hard: &HardTargets,
     anchor: Guid,
     mobile: MobileContactBody,
     contact: &ContactParticipant,
     config: GroundedConfig,
-) -> std::result::Result<Option<SupportContact>, CollisionQueryError> {
+) -> std::result::Result<Vec<SupportContact>, CollisionQueryError> {
     let primary = mobile.spheres.primary();
-    Ok(support_candidates(
+    let mut supports: Vec<SupportContact> = support_candidates(
         collision,
         hard,
         contact,
@@ -386,7 +385,24 @@ fn standing_support_candidate(
                 config.landing_normal_z
             }
     })
-    .max_by(|a, b| a.height_delta.total_cmp(&b.height_delta)))
+    .collect();
+    supports.sort_by(|a, b| b.height_delta.total_cmp(&a.height_delta));
+    Ok(supports)
+}
+
+fn standing_support_candidate(
+    collision: &CollisionScene,
+    hard: &HardTargets,
+    anchor: Guid,
+    mobile: MobileContactBody,
+    contact: &ContactParticipant,
+    config: GroundedConfig,
+) -> std::result::Result<Option<SupportContact>, CollisionQueryError> {
+    Ok(
+        standing_support_candidates(collision, hard, anchor, mobile, contact, config)?
+            .into_iter()
+            .next(),
+    )
 }
 
 /// Checks whether a walkable surface exists directly beneath the body within `maximum_drop`.
@@ -441,39 +457,39 @@ pub(super) fn prepare_support(
     config: GroundedConfig,
 ) -> Result<GroundState> {
     super::terrain::recover(collision, hard, anchor, body)?;
-    let Some(support) =
-        standing_support_candidate(collision, hard, anchor, body.mobile, &body.contact, config)?
-    else {
-        return Ok(GroundState::Airborne);
-    };
-    if body.mobile.velocity.dot(&support.normal) > CONTACT_EPSILON {
-        return Ok(GroundState::Airborne);
+    let candidates =
+        standing_support_candidates(collision, hard, anchor, body.mobile, &body.contact, config)?;
+    for support in candidates {
+        if body.mobile.velocity.dot(&support.normal) > CONTACT_EPSILON {
+            continue;
+        }
+        if support.height_delta.abs() <= CONTACT_EPSILON {
+            return Ok(classify_support(ground_support(support), config));
+        }
+        let mut cursor = StairCursor {
+            contact: body.contact.clone(),
+            spheres: body.mobile.spheres,
+        };
+        let SettleOutcome::Supported(settled) =
+            settle_support_candidate(collision, hard, anchor, &mut cursor, support)?
+        else {
+            continue;
+        };
+        body.root =
+            body.root + (cursor.spheres.primary().center - body.mobile.spheres.primary().center);
+        body.mobile.spheres = cursor.spheres;
+        body.contact.membership = cursor.contact.membership;
+        body.mobile.velocity =
+            body.mobile.velocity - support.normal * body.mobile.velocity.dot(&support.normal);
+        if let Some(path) = settled.path {
+            body.motion.push(ContactMotionSegment::Adjustment {
+                path: *path,
+                fraction: 0.0,
+            });
+        }
+        return Ok(classify_support(settled.support, config));
     }
-    if support.height_delta.abs() <= CONTACT_EPSILON {
-        return Ok(classify_support(ground_support(support), config));
-    }
-    let mut cursor = StairCursor {
-        contact: body.contact.clone(),
-        spheres: body.mobile.spheres,
-    };
-    let SettleOutcome::Supported(settled) =
-        settle_support_candidate(collision, hard, anchor, &mut cursor, support)?
-    else {
-        return Ok(GroundState::Airborne);
-    };
-    body.root =
-        body.root + (cursor.spheres.primary().center - body.mobile.spheres.primary().center);
-    body.mobile.spheres = cursor.spheres;
-    body.contact.membership = cursor.contact.membership;
-    body.mobile.velocity =
-        body.mobile.velocity - support.normal * body.mobile.velocity.dot(&support.normal);
-    if let Some(path) = settled.path {
-        body.motion.push(ContactMotionSegment::Adjustment {
-            path: *path,
-            fraction: 0.0,
-        });
-    }
-    Ok(classify_support(settled.support, config))
+    Ok(GroundState::Airborne)
 }
 
 fn ground_support(support: SupportContact) -> GroundSupport {
@@ -518,74 +534,29 @@ pub(super) fn settle_after_movement(
     // World-Z ascent is not departure from an uphill surface. Candidate admission
     // and the final normal check below own separation, including genuine launches.
     let config = grounded.config;
-    let maximum_drop = if walking {
-        config.step_down_height
-    } else {
-        config.airborne_step_down_height
-    };
     let mut cursor = StairCursor {
         contact: body.contact.clone(),
         spheres: body.mobile.spheres,
     };
-    let mut rejected_steep: Option<Vector3> = None;
-    let candidate = match standing_support_candidate(
-        collision,
-        hard,
-        anchor,
-        body.mobile,
-        &body.contact,
-        config,
-    ) {
-        Ok(support) => {
-            if let Some(s) = support
-                && walking
-                && s.normal.z < config.walkable_normal_z
-            {
-                rejected_steep = Some(s.normal);
+    let settled =
+        match try_settle_standing_or_down(collision, hard, anchor, body, grounded, &mut cursor) {
+            Ok((SettleOutcome::Supported(settled), _)) => settled,
+            Ok((SettleOutcome::Unsupported { steep_normal }, rejected_steep)) => {
+                return Ok(NavigationFooting::Unsupported {
+                    steep_normal: steep_normal.or(rejected_steep),
+                });
             }
-            support.filter(|support| !walking || support.normal.z >= config.walkable_normal_z)
-        }
-        Err(CollisionQueryError::UnavailableOwner { .. }) => {
-            return Ok(NavigationFooting::Unsupported { steep_normal: None });
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let settled = if let Some(support) = candidate {
-        settle_support_candidate(collision, hard, anchor, &mut cursor, support)
-    } else {
-        settle_down(
-            collision,
-            hard,
-            anchor,
-            &mut cursor,
-            DescentProbe {
-                maximum_drop,
-                normal_threshold: if walking {
-                    config.walkable_normal_z
-                } else {
-                    config.landing_normal_z
-                },
-            },
-        )
-    };
-    let settled = match settled {
-        Ok(SettleOutcome::Supported(settled)) => settled,
-        Ok(SettleOutcome::Unsupported { steep_normal }) => {
-            return Ok(NavigationFooting::Unsupported {
-                steep_normal: steep_normal.or(rejected_steep),
-            });
-        }
-        // An optional settle outside coverage does not invalidate already accepted movement.
-        Err(error)
-            if matches!(
-                error.downcast_ref::<CollisionQueryError>(),
-                Some(CollisionQueryError::UnavailableOwner { .. })
-            ) =>
-        {
-            return Ok(NavigationFooting::Unsupported { steep_normal: None });
-        }
-        Err(error) => return Err(error),
-    };
+            // An optional settle outside coverage does not invalidate already accepted movement.
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<CollisionQueryError>(),
+                    Some(CollisionQueryError::UnavailableOwner { .. })
+                ) =>
+            {
+                return Ok(NavigationFooting::Unsupported { steep_normal: None });
+            }
+            Err(error) => return Err(error),
+        };
     let normal = settled.support.normal;
     let upward_recovery =
         cursor.spheres.primary().center.z > body.mobile.spheres.primary().center.z;
@@ -636,6 +607,54 @@ pub(super) fn settle_after_movement(
     Ok(NavigationFooting::Settled(ground))
 }
 
+/// Tries admissible standing support candidates from highest to lowest before falling back to
+/// downward settlement, so an overhanging wall blocking an optional step-up candidate cannot
+/// discard valid footing directly beneath the body.
+fn try_settle_standing_or_down(
+    collision: &CollisionScene,
+    hard: &HardTargets,
+    anchor: Guid,
+    body: &WorkingBody<'_>,
+    grounded: super::GroundedContactState,
+    cursor: &mut StairCursor,
+) -> Result<(SettleOutcome, Option<Vector3>)> {
+    let config = grounded.config;
+    let walking = grounded.ground.walkable_support().is_some();
+    let candidates =
+        standing_support_candidates(collision, hard, anchor, body.mobile, &body.contact, config)?;
+    let mut rejected_steep: Option<Vector3> = None;
+    for support in candidates {
+        if walking && support.normal.z < config.walkable_normal_z {
+            rejected_steep.get_or_insert(support.normal);
+            continue;
+        }
+        let mut attempt_cursor = StairCursor {
+            contact: body.contact.clone(),
+            spheres: body.mobile.spheres,
+        };
+        if let SettleOutcome::Supported(settled) =
+            settle_support_candidate(collision, hard, anchor, &mut attempt_cursor, support)?
+        {
+            *cursor = attempt_cursor;
+            return Ok((SettleOutcome::Supported(settled), rejected_steep));
+        }
+    }
+    let descent = DescentProbe {
+        maximum_drop: if walking {
+            config.step_down_height
+        } else {
+            config.airborne_step_down_height
+        },
+        normal_threshold: if walking {
+            config.walkable_normal_z
+        } else {
+            config.landing_normal_z
+        },
+    };
+    let outcome = settle_down(collision, hard, anchor, cursor, descent)?;
+    Ok((outcome, rejected_steep))
+}
+
 /// Restore nominal resting height without bypassing other hard obstacles. Exact represented
 /// rest needs no movement query; a nearby support proof alone does not authorize a snap.
 fn settle_support_candidate(
@@ -663,10 +682,17 @@ fn settle_support_candidate(
             .hit
             .is_some_and(|hit| hit.contact().time_of_impact < 1.0)
         {
-            return Ok(SettleOutcome::Unsupported { steep_normal: None });
+            // Already within the contact band of this surface; an overhanging wall blocking a
+            // sub-epsilon vertical micro-adjustment must not discard valid footing.
+            if displacement.z.abs() <= CONTACT_EPSILON {
+                None
+            } else {
+                return Ok(SettleOutcome::Unsupported { steep_normal: None });
+            }
+        } else {
+            cursor.accept(&swept.path)?;
+            Some(Box::new(swept.path))
         }
-        cursor.accept(&swept.path)?;
-        Some(Box::new(swept.path))
     };
     Ok(SettleOutcome::Supported(SettledSupport {
         support: ground_support(support),

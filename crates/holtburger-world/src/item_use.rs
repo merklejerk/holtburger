@@ -560,6 +560,59 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn wildcard_target_type_with_unassigned_bits_supports_targeted_crafting() {
+        // Reproduces Smelting Pot (TargetType = 0x7FFFFFFF, which sets unassigned bit 0x01000000)
+        // used on Iron Ore (ItemType = CRAFT_ALCHEMY_INTERMEDIATE = 0x04000000).
+        let mut world = WorldState::synthetic();
+        world.player.guid = Guid(1);
+        world.add_entity(item(1, ItemType::CREATURE, Usable::NO));
+
+        let contained_targeted = Usable::from_raw(0x0008_0008);
+        let mut smelting_pot = item(2, ItemType::CRAFT_ALCHEMY_INTERMEDIATE, contained_targeted);
+        smelting_pot
+            .properties
+            .ints
+            .insert(PropertyInt::TargetType, i32::MAX);
+        let mut iron_ore = item(3, ItemType::CRAFT_ALCHEMY_INTERMEDIATE, contained_targeted);
+        iron_ore
+            .properties
+            .ints
+            .insert(PropertyInt::TargetType, 0x002D_FBEF);
+
+        assert_eq!(
+            item_use_capability(&smelting_pot),
+            ItemUseCapability::Targeted
+        );
+        assert_eq!(item_use_capability(&iron_ore), ItemUseCapability::Targeted);
+
+        world.add_entity(smelting_pot);
+        world.add_entity(iron_ore);
+        world.storage.announce_container(Guid(2), Guid(1));
+        world.storage.announce_container(Guid(3), Guid(1));
+
+        assert_eq!(
+            evaluate_item_use(
+                &world,
+                &ItemUseIntent::Targeted {
+                    source: Guid(2),
+                    target: Guid(3),
+                },
+            ),
+            Ok(ItemUseEvaluation::Ordinary)
+        );
+        assert!(
+            evaluate_item_use(
+                &world,
+                &ItemUseIntent::Targeted {
+                    source: Guid(3),
+                    target: Guid(2),
+                },
+            )
+            .is_err()
+        );
+    }
 }
 
 #[cfg(test)]

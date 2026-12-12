@@ -32,11 +32,24 @@ pub const MAX_FOLLOW_PATH_WAYPOINTS: usize = holtburger_world::MAX_PATH_WAYPOINT
 /// turns (`MoveToPhase::Moving`) without braking to pivot in place. Keeping this at 35 deg caps
 /// full-speed radial drift to < 0.55m on curved stairwells and doorway exits.
 const FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD: f32 = 35.0_f32.to_radians();
-/// Multiplier on `waypoint_radius` for the pass-through plane lateral corridor gate.
+/// Multiplier on `waypoint_radius` for outdoor pass-through plane lateral corridor gating.
 const FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 2.0;
-/// Minimum corridor half-width (meters) for pass-through plane advancement when `waypoint_radius`
-/// is tighter than the body's full-speed turning radius.
+/// Minimum corridor half-width (meters) for outdoor pass-through plane advancement when
+/// `waypoint_radius` is tighter than the body's full-speed turning radius.
 const FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M: f32 = 1.8;
+/// Maximum intermediate advance radius (meters) on straight indoor `FollowPath` segments.
+const INDOOR_WAYPOINT_MAX_RADIUS_M: f32 = 0.85;
+/// Tight intermediate advance radius (meters) on sharp indoor bends (`>= 45 deg`) so runners reach
+/// doorway, stairwell, and portal-avoidance apexes before pivoting.
+const INDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.45;
+/// Indoor bend angle (radians, 20 deg) below which intermediate advance uses the full indoor cap.
+const INDOOR_GENTLE_BEND_RAD: f32 = 20.0_f32.to_radians();
+/// Indoor bend angle (radians, 45 deg) at or above which intermediate advance tightens fully to
+/// `INDOOR_SHARP_CORNER_RADIUS_M`.
+const INDOOR_SHARP_BEND_RAD: f32 = 45.0_f32.to_radians();
+/// Multiplier and half-width ceiling (meters) for indoor pass-through plane advancement.
+const INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 1.25;
+const INDOOR_PASSTHROUGH_MAX_CORRIDOR_M: f32 = 0.95;
 /// Maximum vertical separation (meters) admitted by indoor pass-through plane advancement so
 /// multi-story waypoints directly above/below the runner are never skipped prematurely.
 const FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M: f32 = 1.5;
@@ -53,10 +66,10 @@ pub const MAX_STEERING_TARGET_DISTANCE_M: f32 = 384.0;
 /// Floor on minimum reduction in remaining distance counted as forward progress for stuck detection.
 const STUCK_PROGRESS_EPSILON_M: f32 = 0.15;
 /// Minimum average closing speed (m/s) required over `stuck_timeout` while running so slow
-/// hillside/wall crab-walking (~0.05–0.15 m/s) cannot reset the stuck timer indefinitely.
-const STUCK_MIN_CLOSING_SPEED_RUN_MPS: f32 = 0.35;
+/// oblique wall/doorframe grinding (~0.3–0.7 m/s) cannot reset the stuck timer repeatedly.
+const STUCK_MIN_CLOSING_SPEED_RUN_MPS: f32 = 0.85;
 /// Minimum average closing speed (m/s) required over `stuck_timeout` while walking.
-const STUCK_MIN_CLOSING_SPEED_WALK_MPS: f32 = 0.18;
+const STUCK_MIN_CLOSING_SPEED_WALK_MPS: f32 = 0.35;
 /// Minimum heading change (radians, ~1.15 deg) counted as angular progress while turning in place.
 const STUCK_TURN_PROGRESS_EPSILON_RAD: f32 = 0.02;
 /// Default stuck window for `MoveTo` and `Approach` goals.
@@ -457,16 +470,25 @@ impl LocalSteeringRuntime {
             ..
         } = &request.goal
         {
-            while waypoint_index + 1 < waypoints.len()
-                && position_distance(current_pose, waypoints[waypoint_index]) <= *waypoint_radius
-            {
-                waypoint_index += 1;
+            while waypoint_index + 1 < waypoints.len() {
+                let (_, effective_radius) = intermediate_waypoint_clearance(
+                    current_pose,
+                    waypoints,
+                    waypoint_index,
+                    *waypoint_radius,
+                );
+                if position_distance(current_pose, waypoints[waypoint_index]) <= effective_radius {
+                    waypoint_index += 1;
+                } else {
+                    break;
+                }
             }
         }
 
         let directed = Self::build_directed_state(
             &request.goal,
             waypoint_index,
+            current_pose,
             current_pose,
             run_rate,
             world,
@@ -568,6 +590,7 @@ impl LocalSteeringRuntime {
     fn resolved_arrival_distance(
         goal: &LocalSteeringGoal,
         waypoint_index: usize,
+        leg_start_pose: WorldPosition,
         world: &WorldState,
     ) -> f32 {
         match goal {
@@ -581,7 +604,13 @@ impl LocalSteeringRuntime {
                 ..
             } => {
                 if waypoint_index + 1 < waypoints.len() {
-                    *waypoint_radius
+                    intermediate_waypoint_clearance(
+                        leg_start_pose,
+                        waypoints,
+                        waypoint_index,
+                        *waypoint_radius,
+                    )
+                    .1
                 } else {
                     *arrival_distance
                 }
@@ -609,11 +638,12 @@ impl LocalSteeringRuntime {
         goal: &LocalSteeringGoal,
         waypoint_index: usize,
         current_pose: WorldPosition,
+        leg_start_pose: WorldPosition,
         run_rate: f32,
         world: &WorldState,
         continuing_path_leg: bool,
     ) -> Result<ServerDirectedMotionState, &'static str> {
-        let arrival = Self::resolved_arrival_distance(goal, waypoint_index, world);
+        let arrival = Self::resolved_arrival_distance(goal, waypoint_index, leg_start_pose, world);
         match goal {
             LocalSteeringGoal::MoveTo {
                 destination,
@@ -717,6 +747,7 @@ impl LocalSteeringRuntime {
             &self.goal,
             self.waypoint_index,
             current_pose,
+            self.leg_start_pose,
             run_rate,
             world,
             continuing_path_leg,
@@ -751,13 +782,22 @@ impl LocalSteeringRuntime {
         let mut advanced = false;
         while self.waypoint_index + 1 < waypoints.len() {
             let waypoint = waypoints[self.waypoint_index];
-            let within_radius = position_distance(current_pose, waypoint) <= *waypoint_radius;
+            let (bend_rad, effective_radius) = intermediate_waypoint_clearance(
+                self.leg_start_pose,
+                waypoints,
+                self.waypoint_index,
+                *waypoint_radius,
+            );
+            let within_radius = position_distance(current_pose, waypoint) <= effective_radius;
+            let allow_plane_skip =
+                waypoint.is_outdoor_frame() || bend_rad <= FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD;
             let crossed_plane = !advanced
+                && allow_plane_skip
                 && crossed_waypoint_plane(
                     self.leg_start_pose,
                     current_pose,
                     waypoint,
-                    *waypoint_radius,
+                    effective_radius,
                 );
             if within_radius || crossed_plane {
                 self.waypoint_index += 1;
@@ -949,6 +989,7 @@ impl LocalSteeringRuntime {
                                 &self.goal,
                                 self.waypoint_index,
                                 current_pose,
+                                self.leg_start_pose,
                                 run_rate,
                                 world,
                                 false,
@@ -1037,6 +1078,49 @@ impl LocalSteeringRuntime {
     }
 }
 
+/// Computes the planar heading bend angle (radians, `0..=pi`) at `waypoint` between the incoming
+/// segment `leg_start -> waypoint` and outgoing segment `waypoint -> next_waypoint`.
+fn waypoint_bend_angle_rad(
+    leg_start: WorldPosition,
+    waypoint: WorldPosition,
+    next_waypoint: WorldPosition,
+) -> f32 {
+    let incoming = leg_start.delta_to(&waypoint);
+    let outgoing = waypoint.delta_to(&next_waypoint);
+    let in_len = incoming.x.hypot(incoming.y);
+    let out_len = outgoing.x.hypot(outgoing.y);
+    if in_len <= 1e-3 || out_len <= 1e-3 {
+        return 0.0;
+    }
+    let cos_theta =
+        ((incoming.x * outgoing.x + incoming.y * outgoing.y) / (in_len * out_len)).clamp(-1.0, 1.0);
+    cos_theta.acos()
+}
+
+/// Computes `(bend_rad, effective_radius)` for intermediate waypoint `waypoints[waypoint_index]`.
+///
+/// Outdoor routes keep the caller's full `requested_radius` for smooth open-terrain rounding.
+/// Indoor routes cap and smoothly tighten the radius as bend angle increases so sharp doorway
+/// turns, stair switchbacks, and portal-avoidance arcs reach their apex before pivoting.
+fn intermediate_waypoint_clearance(
+    leg_start: WorldPosition,
+    waypoints: &[WorldPosition],
+    waypoint_index: usize,
+    requested_radius: f32,
+) -> (f32, f32) {
+    let waypoint = waypoints[waypoint_index];
+    let bend_rad = waypoint_bend_angle_rad(leg_start, waypoint, waypoints[waypoint_index + 1]);
+    if waypoint.is_outdoor_frame() {
+        return (bend_rad, requested_radius);
+    }
+    let t = ((bend_rad - INDOOR_GENTLE_BEND_RAD)
+        / (INDOOR_SHARP_BEND_RAD - INDOOR_GENTLE_BEND_RAD))
+        .clamp(0.0, 1.0);
+    let cap = INDOOR_WAYPOINT_MAX_RADIUS_M
+        + (INDOOR_SHARP_CORNER_RADIUS_M - INDOOR_WAYPOINT_MAX_RADIUS_M) * t;
+    (bend_rad, requested_radius.min(cap))
+}
+
 fn crossed_waypoint_plane(
     leg_start: WorldPosition,
     current: WorldPosition,
@@ -1052,8 +1136,13 @@ fn crossed_waypoint_plane(
     if !waypoint.is_outdoor_frame() && offset.z.abs() > FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M {
         return false;
     }
-    let corridor = (waypoint_radius * FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER)
-        .max(FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M);
+    let corridor = if waypoint.is_outdoor_frame() {
+        (waypoint_radius * FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER)
+            .max(FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M)
+    } else {
+        (waypoint_radius * INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER)
+            .min(INDOOR_PASSTHROUGH_MAX_CORRIDOR_M)
+    };
     if offset.x.hypot(offset.y) > corridor {
         return false;
     }

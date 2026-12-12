@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 
 use holtburger_common::position::WorldPosition;
-use holtburger_common::properties::{PropertyFloat, WorldObjectPropertyAccessors as _};
+use holtburger_common::properties::{
+    PropertyFloat, WorldObjectExt as _, WorldObjectPropertyAccessors as _,
+};
 use holtburger_common::{Guid, Quaternion, Vector3};
 
 use super::{
@@ -16,6 +18,17 @@ use crate::entity_classification::{EntityClass, classify_entity};
 use crate::entity_facts::EntityStorageLocation;
 use crate::spatial::{EntityCollisionSnapshot, SpatialBodyId};
 use crate::{EntityCollisionParticipation, RETAIL_WALKABLE_NORMAL_Z, WorldState};
+
+/// Default horizontal avoidance radius (meters) around a non-target world portal at scale `1.0`
+/// when exact posed collision bounds are unavailable (covers portal trigger sphere ~1.36–1.92m
+/// plus player capsule, steering corner sway, and hallway clearance).
+pub const PORTAL_HAZARD_DEFAULT_RADIUS_M: f32 = 3.5;
+/// Extra lateral trigger cushion (meters) added to half a portal's posed collision AABB span so
+/// full-speed `FollowPath` cornering stays well outside the portal trigger sphere.
+const PORTAL_HAZARD_BOUNDS_CUSHION_M: f32 = 2.0;
+/// Clamped bounds for computed portal avoidance radii (meters).
+const PORTAL_HAZARD_MIN_RADIUS_M: f32 = 3.0;
+const PORTAL_HAZARD_MAX_RADIUS_M: f32 = 5.0;
 
 /// Horizontal occlusion cylinder radius (meters) approximated for a closed dynamic door at scale
 /// `1.0` when exact BSP target geometry is unavailable.
@@ -84,19 +97,36 @@ impl Entity {
         !dynamic_collision.missile
             && dynamic_collision.target == EntityCollisionParticipation::Solid
     }
+
+    /// Returns the authoritative live open/closed state (`Some(!is_solid_non_missile())`) for a
+    /// world-placed door, or `None` for non-door or contained/wielded entities.
+    ///
+    /// Retail AC does not broadcast `PropertyBool::Open` until appraisal and does not re-broadcast
+    /// it when a door opens or closes remotely; live dynamic collision (`PhysicsState::ETHEREAL`
+    /// clearing solid collision) is the authoritative open/closed signal on world doors.
+    pub fn live_world_door_is_open(&self) -> Option<bool> {
+        let placed_in_world = !self.position.landblock_id.is_null()
+            && self.container_id().is_none()
+            && self.wielder_id().is_none();
+        (placed_in_world && classify_entity(self) == EntityClass::Door)
+            .then(|| !self.is_solid_non_missile())
+    }
 }
 
 impl WorldState {
+    fn entity_is_world_placed(&self, entity: &Entity) -> bool {
+        !entity.position.landblock_id.is_null()
+            && self
+                .client_entity_facts(entity.guid)
+                .ok()
+                .flatten()
+                .is_none_or(|facts| matches!(facts.location, EntityStorageLocation::None))
+    }
+
     /// Returns `true` when `entity` is placed in the world (not contained/wielded) and currently
     /// participates as a non-missile solid movement blocker.
     pub fn entity_blocks_movement(&self, entity: &Entity) -> bool {
-        if entity.position.landblock_id.is_null() || !entity.is_solid_non_missile() {
-            return false;
-        }
-        self.client_entity_facts(entity.guid)
-            .ok()
-            .flatten()
-            .is_none_or(|facts| matches!(facts.location, EntityStorageLocation::None))
+        entity.is_solid_non_missile() && self.entity_is_world_placed(entity)
     }
 
     /// Partitions world-placed solid closed doors into those backed by exact BSP/setup geometry in
@@ -156,6 +186,39 @@ impl WorldState {
                 }
             })
             .collect()
+    }
+
+    /// Collects world-placed collision-reporting portals matching `predicate` as `(position, radius)`
+    /// avoidance hazards for pathfinding so hallway routes stay clear of adjacent portal triggers.
+    pub fn collect_path_portal_hazards(
+        &self,
+        predicate: impl Fn(WorldPosition) -> bool,
+    ) -> Vec<(WorldPosition, f32)> {
+        let entity_snapshot = self.scene.entity_collision_snapshot().ok();
+        let mut hazards = Vec::new();
+        for entity in self.entities.iter() {
+            if !self.entity_is_world_placed(entity)
+                || classify_entity(entity) != EntityClass::Portal
+                || !entity.physics.effective().reporting.enabled
+                || !predicate(entity.position)
+            {
+                continue;
+            }
+            let scale = entity
+                .get_float_prop(PropertyFloat::DefaultScale)
+                .unwrap_or(1.0)
+                .clamp(0.5, 4.0) as f32;
+            let raw_radius = entity_snapshot
+                .as_deref()
+                .and_then(|snap| snap.target_bounds(SpatialBodyId::Entity(entity.guid)))
+                .map_or(PORTAL_HAZARD_DEFAULT_RADIUS_M * scale, |(_, bmin, bmax)| {
+                    let half_span = 0.5 * (bmax.x - bmin.x).abs().max((bmax.y - bmin.y).abs());
+                    half_span + PORTAL_HAZARD_BOUNDS_CUSHION_M
+                });
+            let radius = raw_radius.clamp(PORTAL_HAZARD_MIN_RADIUS_M, PORTAL_HAZARD_MAX_RADIUS_M);
+            hazards.push((entity.position, radius));
+        }
+        hazards
     }
 }
 
@@ -719,5 +782,38 @@ mod tests {
             probe_entity_aabb_ahead(Vector3::new(8.3, -135.2, -18.0), north, 2.2, bmin, bmax)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn collect_path_portal_hazards_returns_collision_reporting_world_portals() {
+        let mut world = WorldState::synthetic();
+        let portal_pos = WorldPosition {
+            landblock_id: Guid(0x0007_0112),
+            coords: Vector3::new(20.07, -53.86, -0.06),
+            rotation: Quaternion::identity(),
+        };
+        let mut portal = Entity::new(Guid(0x7000_0001), "Portal to Xarabydun".into(), portal_pos);
+        portal.flags = ObjectDescriptionFlag::PORTAL | ObjectDescriptionFlag::STUCK;
+        portal.physics = crate::EntityPhysicsRuntimeState::reconciled(
+            crate::resolve_effective_entity_physics_state(
+                PhysicsState::ETHEREAL | PhysicsState::REPORT_COLLISIONS,
+            ),
+        );
+        world.add_entity(portal);
+
+        // Hidden or non-reporting portals must be excluded.
+        let mut hidden_portal = Entity::new(Guid(0x7000_0002), "Hidden Portal".into(), portal_pos);
+        hidden_portal.flags = ObjectDescriptionFlag::PORTAL | ObjectDescriptionFlag::STUCK;
+        hidden_portal.physics = crate::EntityPhysicsRuntimeState::reconciled(
+            crate::resolve_effective_entity_physics_state(
+                PhysicsState::ETHEREAL | PhysicsState::REPORT_COLLISIONS | PhysicsState::HIDDEN,
+            ),
+        );
+        world.add_entity(hidden_portal);
+
+        let hazards = world.collect_path_portal_hazards(|p| (p.landblock_id.0 >> 16) == 0x0007);
+        assert_eq!(hazards.len(), 1);
+        assert_eq!(hazards[0].0.coords, portal_pos.coords);
+        assert!((hazards[0].1 - PORTAL_HAZARD_DEFAULT_RADIUS_M).abs() < 1e-4);
     }
 }

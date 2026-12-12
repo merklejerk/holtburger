@@ -695,6 +695,7 @@ impl LiveApiEngine {
                 spacing,
                 clearance_radius,
                 include_dynamic_doors,
+                avoid_portals,
             } => {
                 use holtburger_world::IndoorPathRequest;
 
@@ -753,7 +754,7 @@ impl LiveApiEngine {
                         "indoor-path `avoidCellIds` must all be indoor EnvCell GUIDs in the same landblock as `to`",
                     ));
                 }
-                let (scene, from_pos, blocking_doors) = self
+                let (scene, from_pos, blocking_doors, avoid_positions) = self
                     .read_runtime(move |ctx| -> ApiResult<_> {
                         let Some(scene) = ctx.collision_scene() else {
                             return Err(ApiError::unsupported("world.spatial"));
@@ -772,7 +773,14 @@ impl LiveApiEngine {
                         } else {
                             Vec::new()
                         };
-                        Ok((scene, resolved_from, doors))
+                        let portal_hazards = if avoid_portals {
+                            ctx.world().collect_path_portal_hazards(|pos| {
+                                (pos.landblock_id.0 & 0xffff_0000) == to_prefix
+                            })
+                        } else {
+                            Vec::new()
+                        };
+                        Ok((scene, resolved_from, doors, portal_hazards))
                     })
                     .await??;
                 if !from_pos.coords.x.is_finite()
@@ -795,6 +803,7 @@ impl LiveApiEngine {
                         to,
                         corridor_cell_ids: corridor_cell_ids.as_deref(),
                         avoid_cell_ids: &avoid_ids,
+                        avoid_positions: &avoid_positions,
                         max_drop_height,
                         spacing,
                         clearance_radius,

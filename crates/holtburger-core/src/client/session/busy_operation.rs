@@ -11,6 +11,28 @@ use holtburger_protocol::errors::WeenieError;
 use holtburger_protocol::messages::{ChatMessageType, ChatMessageTypeId};
 use std::time::Instant;
 
+/// Returns `true` for wire `WeenieError` codes that reject or cancel a channeled recall action.
+/// Unrelated errors (such as a portal-touch quest denial from a preceding or concurrent collision)
+/// must not prematurely abort `PendingOperation::Recall`.
+fn is_recall_weenie_error(error: WeenieError) -> bool {
+    matches!(
+        error,
+        WeenieError::YoureTooBusy
+            | WeenieError::YouHaveMovedTooFar
+            | WeenieError::YouHaveBeenInPKBattleTooRecently
+            | WeenieError::ExitTrainingAcademyToUseCommand
+            | WeenieError::OlthoiCanOnlyRecallToLifestone
+            | WeenieError::YouMustOwnHouseToUseCommand
+            | WeenieError::YouAreNotInAllegiance
+            | WeenieError::YourAllegianceDoesNotHaveHometown
+            | WeenieError::YourMonarchDoesNotOwnAMansionOrVilla
+            | WeenieError::YourMonarchsHouseIsNotAMansionOrVilla
+            | WeenieError::YourMonarchHasClosedTheMansion
+            | WeenieError::OnlyPKsMayUseCommand
+            | WeenieError::OnlyPKLiteMayUseCommand
+    )
+}
+
 impl ClientRuntime {
     /// Retire local ownership without claiming that the server stopped processing it.
     pub(in crate::client) fn clear_busy_operation(&mut self) {
@@ -65,7 +87,7 @@ impl ClientRuntime {
         if self.reject_housing_from_wire(error, parameter.as_deref()) {
             return;
         }
-        if error != WeenieError::None
+        if is_recall_weenie_error(error)
             && self
                 .character
                 .active_busy_operation

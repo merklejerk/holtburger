@@ -791,7 +791,9 @@ impl ItemInspection {
                     .get_int_prop(PropertyInt::Attuned)
                     .and_then(|value| AttunedStatus::from_repr(value as u32)),
                 retained: object.get_bool_prop_opt(PropertyBool::Retained),
-                is_open: object.get_bool_prop_opt(PropertyBool::Open),
+                is_open: object
+                    .live_door_open
+                    .or_else(|| object.get_bool_prop_opt(PropertyBool::Open)),
                 is_locked: object.get_bool_prop_opt(PropertyBool::Locked),
                 sellable: object.get_bool_prop_opt(PropertyBool::IsSellable),
                 ivoryable: object.get_bool_prop_opt(PropertyBool::Ivoryable),

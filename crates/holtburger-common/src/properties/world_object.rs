@@ -8,8 +8,10 @@ use super::{
 
 pub trait WorldObjectExt: WorldObjectPropertyAccessors {
     fn item_type(&self) -> Option<ItemType> {
+        // Retail evaluates ItemType as a raw u32 bitmask (including unassigned bits such as
+        // 0x01000000); preserve unknown bits losslessly instead of rejecting the mask.
         self.get_int_prop(PropertyInt::ItemType)
-            .and_then(|value| ItemType::from_bits(value as u32))
+            .map(|value| ItemType::from_bits_retain(value as u32))
     }
 
     fn container_id(&self) -> Option<Guid> {
@@ -125,7 +127,9 @@ pub trait WorldObjectExt: WorldObjectPropertyAccessors {
     }
 
     fn target_item_type(&self) -> Option<ItemType> {
-        self.target_type().and_then(ItemType::from_bits)
+        // Retail wildcard TargetType masks (e.g. 0x7FFFFFFF on Smelting Pot) set unassigned bits;
+        // retain all bits so `(target_type & item_type) != 0` matches retail compatibility checks.
+        self.target_type().map(ItemType::from_bits_retain)
     }
 
     fn ui_effects(&self) -> Option<u32> {

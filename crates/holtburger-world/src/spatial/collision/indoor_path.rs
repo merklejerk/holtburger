@@ -11,7 +11,7 @@ use holtburger_content::{CellCollisionPortalTarget, CellVolume};
 
 use super::door_obstacle::{
     AnchoredDoorObstacle, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M, PathDoorObstacle,
-    blocking_door_on_segment, door_approach_prefix,
+    blocking_door_on_segment, door_approach_prefix, segment_enters_circle_2d,
 };
 use super::path_common::{
     AstarState, MAX_PATH_WAYPOINTS, OpenEntry, chebyshev_ring, downsample_waypoints,
@@ -57,6 +57,9 @@ const MAX_SLOPE_STRING_PULL_CHORD_M: f32 = 2.5;
 const MAX_SLOPE_STRING_PULL_DZ_M: f32 = 1.5;
 /// Step increment (meters) when validating string-pulled shortcuts along grounded floors.
 const STRING_PULL_STEP_M: f32 = 0.5;
+/// Heavy Pass 2 cost penalty (meters) for crossing an `avoid_positions` hazard (such as a
+/// non-target portal trigger) when no hazard-free corridor exists.
+const AVOID_ZONE_STEP_PENALTY_M: f32 = 50.0;
 /// Maximum vertical slope ratio admitted per horizontal step on sloped stairs/ramps.
 const MAX_SLOPE_RISE_PER_METER: f32 = 1.15;
 
@@ -72,6 +75,11 @@ pub struct IndoorPathRequest<'a> {
     pub corridor_cell_ids: Option<&'a [Guid]>,
     /// Optional cell IDs excluded from routing.
     pub avoid_cell_ids: &'a [Guid],
+    /// Optional `(position, radius)` horizontal hazard circles to avoid (for example, non-target
+    /// world portal trigger hitboxes). Hazards whose radius covers `to` are automatically
+    /// exempted so routing to an intended portal alcove succeeds, and starting inside a hazard
+    /// permits stepping strictly outward.
+    pub avoid_positions: &'a [(WorldPosition, f32)],
     /// Maximum downward step/drop height (meters) admitted per transition.
     pub max_drop_height: f32,
     /// Horizontal grid spacing (meters).
@@ -241,6 +249,8 @@ struct Solver<'a> {
     max_drop_height: f32,
     allowed_cells: Option<HashSet<Guid>>,
     avoid_cells: HashSet<Guid>,
+    /// Reanchored `(center, radius)` hazard circles (e.g. non-target portals) in `owner` space.
+    avoid_zones: Vec<(Vector3, f32)>,
     doors: Vec<AnchoredDoorObstacle>,
     cell_meta: HashMap<Guid, Option<CellMeta<'a>>>,
     floor_cache: HashMap<(Guid, i32, i32), Vec<FloorNode>>,
@@ -282,6 +292,29 @@ impl<'a> Solver<'a> {
             .filter(|&id| (id.0 & 0xffff_0000) == prefix && WorldPosition::is_indoor_cell_id(id))
             .collect();
 
+        let avoid_zones: Vec<(Vector3, f32)> = req
+            .avoid_positions
+            .iter()
+            .filter_map(|&(pos, radius)| {
+                if !radius.is_finite()
+                    || radius <= 0.0
+                    || pos.landblock_id.is_null()
+                    || landblock_key(pos.landblock_id) != owner
+                {
+                    return None;
+                }
+                let center = pos.coords;
+                let dist_to_goal_xy =
+                    (center.x - req.to.coords.x).hypot(center.y - req.to.coords.y);
+                let dist_to_goal_z = (center.z - req.to.coords.z).abs();
+                // Exempt hazards covering the intended target (e.g. target portal or its alcove).
+                if dist_to_goal_xy <= radius + 0.5 && dist_to_goal_z <= 2.5 {
+                    return None;
+                }
+                Some((center, radius))
+            })
+            .collect();
+
         let doors = req
             .blocking_doors
             .iter()
@@ -297,6 +330,7 @@ impl<'a> Solver<'a> {
             max_drop_height,
             allowed_cells: None,
             avoid_cells,
+            avoid_zones,
             doors,
             cell_meta: HashMap::new(),
             floor_cache: HashMap::new(),
@@ -746,6 +780,7 @@ impl<'a> Solver<'a> {
                         let target_slot = if self
                             .blocking_door_on_segment(pos.coords, node.pos())
                             .is_none()
+                            && !self.segment_enters_avoid_zone(pos.coords, node.pos())
                         {
                             &mut best_clear
                         } else {
@@ -988,6 +1023,16 @@ impl<'a> Solver<'a> {
         )
     }
 
+    fn segment_enters_avoid_zone(&self, a: Vector3, b: Vector3) -> bool {
+        let seg_min_z = a.z.min(b.z) - 2.0;
+        let seg_max_z = a.z.max(b.z) + STANDING_HEADROOM_M + 1.0;
+        self.avoid_zones.iter().any(|&(center, radius)| {
+            center.z >= seg_min_z
+                && center.z <= seg_max_z
+                && segment_enters_circle_2d(a.x, a.y, b.x, b.y, center.x, center.y, radius)
+        })
+    }
+
     /// Returns `true` when closed doors in `self.doors` completely span `portal`'s walkable width
     /// (left-quarter, center, and right-quarter crossing segments all hit a closed door).
     fn portal_is_sealed_by_closed_door(
@@ -1111,10 +1156,10 @@ impl<'a> Solver<'a> {
     }
 
     /// Runs door-strict Pass 1 first (unless a `< 0.1ms` cell-portal pre-check proves every route
-    /// crosses a sealed closed door, in which case Pass 2 runs immediately). Pass 1 uses
-    /// bidirectional A* (advancing the smaller open frontier) so dead-end rooms behind static
-    /// barricades or closed doors prove unreachable in O(dead_end_size) instead of flood-filling
-    /// the entire dungeon.
+    /// crosses a sealed closed door, in which case Pass 2 runs immediately). Both Pass 1 and
+    /// Pass 2 use bidirectional weighted A* (advancing the smaller open frontier) so dead-end
+    /// rooms prove unreachable in O(dead_end_size) and multi-door/avoid-zone Pass 2 routes stay
+    /// fast without masking `BudgetExceeded` as `GoalUnreachable`.
     fn run_astar(&mut self, start: FloorNode, goal: FloorNode) -> IndoorAstarOutcome {
         if start.key == goal.key {
             return IndoorAstarOutcome::Found(vec![PathStep {
@@ -1136,7 +1181,14 @@ impl<'a> Solver<'a> {
         } else {
             let map = self.compute_cell_heuristic(goal, true);
             if !map.contains_key(&start.key.cell_id) {
-                let (pass2, _) = self.run_astar_pass(start, goal, &cell_heuristic_to_goal, true);
+                let cell_heuristic_to_start = self.compute_cell_heuristic(start, false);
+                let (pass2, _) = self.run_bidirectional_astar(
+                    start,
+                    goal,
+                    &cell_heuristic_to_goal,
+                    &cell_heuristic_to_start,
+                    true,
+                );
                 return pass2;
             }
             Some(map)
@@ -1148,26 +1200,35 @@ impl<'a> Solver<'a> {
         let bwd_heuristic_map = self.compute_cell_heuristic(start, !self.doors.is_empty());
 
         let (pass1, touched_door) =
-            self.run_bidirectional_pass1(start, goal, fwd_heuristic_map, &bwd_heuristic_map);
+            self.run_bidirectional_astar(start, goal, fwd_heuristic_map, &bwd_heuristic_map, false);
         match pass1 {
             IndoorAstarOutcome::Found(_) => pass1,
             other if !touched_door => other,
-            other => {
-                let (pass2, _) = self.run_astar_pass(start, goal, &cell_heuristic_to_goal, true);
-                match pass2 {
-                    IndoorAstarOutcome::Found(_) => pass2,
-                    _ => other,
-                }
+            _ => {
+                let cell_heuristic_to_start = if self.doors.is_empty() {
+                    bwd_heuristic_map
+                } else {
+                    self.compute_cell_heuristic(start, false)
+                };
+                let (pass2, _) = self.run_bidirectional_astar(
+                    start,
+                    goal,
+                    &cell_heuristic_to_goal,
+                    &cell_heuristic_to_start,
+                    true,
+                );
+                pass2
             }
         }
     }
 
-    fn run_bidirectional_pass1(
+    fn run_bidirectional_astar(
         &mut self,
         start: FloorNode,
         goal: FloorNode,
         to_goal_cells: &HashMap<Guid, f32>,
         to_start_cells: &HashMap<Guid, f32>,
+        allow_doors: bool,
     ) -> (IndoorAstarOutcome, bool) {
         let fwd_h = |n: FloorNode| indoor_heuristic(n, goal, to_goal_cells);
         let bwd_h = |n: FloorNode| indoor_heuristic(n, start, to_start_cells);
@@ -1176,12 +1237,12 @@ impl<'a> Solver<'a> {
             IndoorAstarState::new(start.key, start, fwd_h(start) * INDOOR_HEURISTIC_WEIGHT);
         let mut bwd = IndoorAstarState::new(goal.key, goal, bwd_h(goal) * INDOOR_HEURISTIC_WEIGHT);
         let mut expansions = 0usize;
-        // A zero-drop meeting stops immediately (standard weighted bidirectional A* for fast
-        // corridor searches); a drop-penalized meeting keeps searching until either a zero-drop
-        // route is found or `min_f >= best.cost`.
+        // In Pass 1, a zero-drop meeting stops immediately (standard weighted bidirectional A*
+        // for fast corridor searches). Drop-penalized meetings and Pass 2 (`allow_doors = true`,
+        // which carries door/avoid-zone penalties) keep refining until `min_f >= best.cost`.
         struct BestMeeting {
             cost: f32,
-            has_drop: bool,
+            needs_refinement: bool,
             key: NodeKey,
         }
         let mut best_meeting: Option<BestMeeting> = None;
@@ -1190,7 +1251,7 @@ impl<'a> Solver<'a> {
             (fwd.peek_next_unclosed_f(), bwd.peek_next_unclosed_f())
         {
             if let Some(best) = &best_meeting
-                && (!best.has_drop
+                && (!best.needs_refinement
                     || min_f_fwd >= best.cost - 1e-4
                     || min_f_bwd >= best.cost - 1e-4)
             {
@@ -1218,13 +1279,14 @@ impl<'a> Solver<'a> {
                     .as_ref()
                     .is_none_or(|best| total_cost < best.cost)
                 {
-                    let has_drop = bidirectional_path_has_drop(&fwd, &bwd, current_entry.key);
+                    let needs_refinement =
+                        allow_doors || bidirectional_path_has_drop(&fwd, &bwd, current_entry.key);
                     best_meeting = Some(BestMeeting {
                         cost: total_cost,
-                        has_drop,
+                        needs_refinement,
                         key: current_entry.key,
                     });
-                    if !has_drop {
+                    if !needs_refinement {
                         break;
                     }
                 }
@@ -1254,7 +1316,7 @@ impl<'a> Solver<'a> {
                             cur: cur_node,
                             cur_g: current_entry.g_cost,
                             delta,
-                            allow_doors: false,
+                            allow_doors,
                             reverse: false,
                         },
                         &fwd_h,
@@ -1269,7 +1331,7 @@ impl<'a> Solver<'a> {
                             cur: cur_node,
                             cur_g: current_entry.g_cost,
                             delta,
-                            allow_doors: false,
+                            allow_doors,
                             reverse: true,
                         },
                         &bwd_h,
@@ -1290,55 +1352,6 @@ impl<'a> Solver<'a> {
             IndoorAstarOutcome::Exhausted,
             fwd.touched_door || bwd.touched_door,
         )
-    }
-
-    fn run_astar_pass(
-        &mut self,
-        start: FloorNode,
-        goal: FloorNode,
-        cell_heuristic: &HashMap<Guid, f32>,
-        allow_doors: bool,
-    ) -> (IndoorAstarOutcome, bool) {
-        let heuristic = |n: FloorNode| indoor_heuristic(n, goal, cell_heuristic);
-
-        let mut state =
-            IndoorAstarState::new(start.key, start, heuristic(start) * INDOOR_HEURISTIC_WEIGHT);
-        let mut expansions = 0usize;
-
-        while let Some(current_entry) = state.pop_next_unclosed() {
-            if current_entry.key == goal.key {
-                let path = state.reconstruct_path(goal.key, |node, edge| {
-                    let (entered_via_drop, crossed_door) = edge.unwrap_or((false, None));
-                    PathStep {
-                        node,
-                        entered_via_drop,
-                        crossed_door,
-                    }
-                });
-                return (IndoorAstarOutcome::Found(path), state.touched_door);
-            }
-
-            expansions += 1;
-            if expansions > MAX_ASTAR_EXPANSIONS {
-                return (IndoorAstarOutcome::BudgetExceeded, state.touched_door);
-            }
-
-            let cur_node = state.nodes_by_key[&current_entry.key];
-            expand_8_connected(|delta| {
-                self.expand_neighbor(
-                    ExpandStep {
-                        cur: cur_node,
-                        cur_g: current_entry.g_cost,
-                        delta,
-                        allow_doors,
-                        reverse: false,
-                    },
-                    &heuristic,
-                    &mut state,
-                )
-            });
-        }
-        (IndoorAstarOutcome::Exhausted, state.touched_door)
     }
 
     fn expand_neighbor<H>(
@@ -1371,7 +1384,8 @@ impl<'a> Solver<'a> {
             for next in candidates {
                 let (step_from, step_to) = if reverse { (next, cur) } else { (cur, next) };
                 let door_hit = self.blocking_door_on_segment(step_from.pos(), step_to.pos());
-                if door_hit.is_some() {
+                let enters_avoid = self.segment_enters_avoid_zone(step_from.pos(), step_to.pos());
+                if door_hit.is_some() || enters_avoid {
                     state.touched_door = true;
                     if !allow_doors {
                         continue;
@@ -1380,6 +1394,10 @@ impl<'a> Solver<'a> {
                 let step_len = (step_to.pos() - step_from.pos()).length();
                 let door_cost = if door_hit.is_some() {
                     PASS2_DOOR_TIEBREAK_M
+                } else {
+                    0.0
+                } + if enters_avoid {
+                    AVOID_ZONE_STEP_PENALTY_M
                 } else {
                     0.0
                 };
@@ -1474,6 +1492,7 @@ impl<'a> Solver<'a> {
             if self
                 .blocking_door_on_segment(prev.pos(), next.pos())
                 .is_some()
+                || self.segment_enters_avoid_zone(prev.pos(), next.pos())
             {
                 return false;
             }
@@ -2044,6 +2063,7 @@ mod tests {
                 to: indoor_pos(lower, 8.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2110,6 +2130,7 @@ mod tests {
                 to: indoor_pos(hall, 10.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2137,6 +2158,7 @@ mod tests {
                 to: indoor_pos(hall, 10.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2219,6 +2241,7 @@ mod tests {
                 to: indoor_pos(pit, 8.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2234,6 +2257,7 @@ mod tests {
                 to: indoor_pos(pit, 8.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: 8.0,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2333,6 +2357,7 @@ mod tests {
                 to: indoor_pos(upper_dome, 8.5, 5.0, 6.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2391,6 +2416,7 @@ mod tests {
                 to: indoor_pos(hall, 15.0, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2409,6 +2435,7 @@ mod tests {
                 to: indoor_pos(hall, 1.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2465,6 +2492,7 @@ mod tests {
                 to: indoor_pos(hall, 8.3, -130.0, -24.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2491,6 +2519,7 @@ mod tests {
                 to: indoor_pos(hall, 8.3, -138.0, -24.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2509,6 +2538,7 @@ mod tests {
                 to: indoor_pos(hall, 8.3, -130.0, -24.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2600,6 +2630,7 @@ mod tests {
                 to: indoor_pos(room, 5.0, 7.5, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2618,6 +2649,7 @@ mod tests {
                 to: indoor_pos(room, 5.0, 7.5, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: 4.0,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2675,6 +2707,7 @@ mod tests {
                 to: indoor_pos(hall, 9.5, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2842,6 +2875,7 @@ mod tests {
                     to,
                     corridor_cell_ids: None,
                     avoid_cell_ids: &[],
+                    avoid_positions: &[],
                     max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                     spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                     clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2888,6 +2922,7 @@ mod tests {
                 to: indoor_pos(room_a, 4.0, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2907,6 +2942,7 @@ mod tests {
                 to: indoor_pos(empty_ceiling, 4.0, 5.0, 6.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -2926,6 +2962,7 @@ mod tests {
                 to: indoor_pos(room_b, 20.0, 5.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3097,6 +3134,7 @@ mod tests {
                     to,
                     corridor_cell_ids: None,
                     avoid_cell_ids: &[],
+                    avoid_positions: &[],
                     max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                     spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                     clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3225,6 +3263,7 @@ mod tests {
                         to,
                         corridor_cell_ids: None,
                         avoid_cell_ids: &[],
+                        avoid_positions: &[],
                         max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                         spacing,
                         clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3353,6 +3392,7 @@ mod tests {
                 to: indoor_pos(vault, 3.0, 12.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3394,6 +3434,7 @@ mod tests {
                 to: indoor_pos(vault, 3.0, 12.0, 0.0),
                 corridor_cell_ids: None,
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3521,6 +3562,7 @@ mod tests {
                 to: indoor_pos(pit_floor, 3.0, 9.0, 0.0),
                 corridor_cell_ids: Some(&[doorway, shaft_top, shaft_mid, pit_floor]),
                 avoid_cell_ids: &[],
+                avoid_positions: &[],
                 max_drop_height: 15.0,
                 spacing: IndoorPathRequest::DEFAULT_SPACING_M,
                 clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3634,6 +3676,7 @@ mod tests {
             to: indoor_pos(stairs, 3.0, 8.25, curb_z + (8.25 - riser_y) * ramp_slope),
             corridor_cell_ids: Some(&[bridge, stairs]),
             avoid_cell_ids: &[],
+            avoid_positions: &[],
             max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
             spacing: IndoorPathRequest::DEFAULT_SPACING_M,
             clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
@@ -3646,5 +3689,88 @@ mod tests {
             res.reachable,
             "0.47m curb into staircase must be traversable on the primary 0.75m grid: {res:?}"
         );
+    }
+
+    #[test]
+    fn indoor_path_routes_around_non_target_portal_hazard_and_enters_target_portal() {
+        // Mirrors Town Network wing: a 24m x 12m hall with a non-target portal along the north
+        // wall at (12, 10) and the intended target portal at (4, 10). Routing from (20, 10) to
+        // the target portal at (4, 10) must swing south around the non-target portal's 2.4m
+        // hazard circle (including during string-pulling!) while still entering the target portal.
+        let owner = Guid(0x0007_ffff);
+        let hall = Guid(0x0007_010d);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![poly_collider(
+                    hall,
+                    vec![
+                        Vector3::new(0.0, 0.0, 0.0),
+                        Vector3::new(24.0, 0.0, 0.0),
+                        Vector3::new(24.0, 12.0, 0.0),
+                        Vector3::new(0.0, 12.0, 0.0),
+                    ],
+                    up,
+                )],
+                vec![box_volume(
+                    0x010d,
+                    (0.0, 24.0),
+                    (0.0, 12.0),
+                    (-0.5, 6.0),
+                    vec![],
+                )],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let non_target_portal = indoor_pos(hall, 12.0, 10.0, 0.0);
+        let target_portal = indoor_pos(hall, 4.0, 10.0, 0.0);
+        let hazards = [(non_target_portal, 2.4_f32), (target_portal, 2.4_f32)];
+        let res = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(hall, 20.0, 10.0, 0.0),
+                to: target_portal,
+                corridor_cell_ids: Some(&[hall]),
+                avoid_cell_ids: &[],
+                avoid_positions: &hazards,
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                blocking_doors: &[],
+            })
+            .unwrap();
+        assert!(
+            res.reachable,
+            "route around non-target portal must succeed: {res:?}"
+        );
+        assert!(res.blocked_by_door.is_none());
+        assert!(
+            res.waypoints.len() >= 3,
+            "string-pulling must not collapse route straight through non-target portal: {:?}",
+            res.waypoints
+        );
+        // Verify every waypoint-to-waypoint chord stays outside the non-target portal's 2.4m circle.
+        let mut pts = vec![Vector3::new(20.0, 10.0, 0.0)];
+        pts.extend(res.waypoints.iter().map(|w| w.coords));
+        for pair in pts.windows(2) {
+            assert!(
+                !segment_enters_circle_2d(
+                    pair[0].x,
+                    pair[0].y,
+                    pair[1].x,
+                    pair[1].y,
+                    non_target_portal.coords.x,
+                    non_target_portal.coords.y,
+                    2.35,
+                ),
+                "segment {:?} -> {:?} clipped non-target portal at {:?}",
+                pair[0],
+                pair[1],
+                non_target_portal.coords
+            );
+        }
     }
 }

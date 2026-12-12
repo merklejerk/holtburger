@@ -486,6 +486,8 @@ export type ApiPreviewRequest = {
 } | {
 	/** Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing. */
 	avoidCellIds?: Guid[] | null;
+	/** When `true` (default), avoids currently visible/retained non-target world portal trigger zones in the same dungeon landblock (portals containing `to` are automatically exempted so routing into an intended portal alcove still succeeds). */
+	avoidPortals?: boolean;
 	/** Horizontal capsule clearance radius in meters from walls, pillars, and balustrades (default `0.45`; finite in `[0.25, 1.0]`). */
 	clearanceRadius?: number | null;
 	/** Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search. Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped. When omitted, expands lazily across the resident dungeon landblock. */

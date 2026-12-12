@@ -879,6 +879,7 @@ Computes a collision-free, drop-preserving, string-pulled indoor route between t
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `avoidCellIds` | [`Guid`](#guid)[] \| `null` | No | Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing. (default `null`) |
+| `avoidPortals` | `boolean` | No | When `true` (default), avoids currently visible/retained non-target world portal trigger zones in the same dungeon landblock (portals containing `to` are automatically exempted so routing into an intended portal alcove still succeeds). (default `true`) |
 | `clearanceRadius` | `number` (float) \| `null` | No | Horizontal capsule clearance radius in meters from walls, pillars, and balustrades (default `0.45`; finite in `[0.25, 1.0]`). (default `null`) |
 | `corridorCellIds` | [`Guid`](#guid)[] \| `null` | No | Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search. Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped. When omitted, expands lazily across the resident dungeon landblock. (default `null`) |
 | `from` | [`WorldPosition`](#worldposition) \| `null` | No | Start indoor position (defaults to the local player's position). Must be indoor. (default `null`) |

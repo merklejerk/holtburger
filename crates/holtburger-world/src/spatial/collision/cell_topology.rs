@@ -384,6 +384,28 @@ where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
     C: FnMut(Guid, f32, f32, f32, Option<Guid>) -> bool,
 {
+    // Pre-compute walkable portal centroid and elevation ceiling so a decorative center dais or
+    // pedestal (e.g. a 1.0m deposit pedestal dead-center on `origin` in a z=0 room) does not trap
+    // `floor_point` on an unwalkable elevated island above all of the cell's doorways.
+    let mut sum_x = 0.0_f32;
+    let mut sum_y = 0.0_f32;
+    let mut sum_z = 0.0_f32;
+    let mut walk_count = 0usize;
+    let mut walkable_portal_max_z = f32::NEG_INFINITY;
+    for p in portals {
+        if p.walkable {
+            sum_x += p.floor_center.x;
+            sum_y += p.floor_center.y;
+            sum_z += p.floor_center.z;
+            walk_count += 1;
+            walkable_portal_max_z =
+                walkable_portal_max_z.max(p.floor_center.z - PORTAL_FLOOR_CENTER_LIFT);
+        }
+    }
+    let portal_floor_ceiling_z =
+        (walk_count > 0).then_some(walkable_portal_max_z + RETAIL_GROUNDED_STEP_UP_M);
+    let mut fallback_elevated: Option<Vector3> = None;
+
     let mut try_candidate = |x: f32, y: f32, ref_z: f32| -> Option<Vector3> {
         let start_z = (ref_z + 2.0).min(cell_max_z - 0.1).max(ref_z + 0.5);
         let sample = probe_floor(cell_id, x, y, start_z)?;
@@ -393,7 +415,12 @@ where
         if !valid_floor_point(cell_id, x, y, sample.z, sample.cell_id) {
             return None;
         }
-        Some(Vector3::new(x, y, sample.z))
+        let pt = Vector3::new(x, y, sample.z);
+        if portal_floor_ceiling_z.is_some_and(|ceil| sample.z > ceil) {
+            fallback_elevated.get_or_insert(pt);
+            return None;
+        }
+        Some(pt)
     };
 
     // 1. Fast path: `origin` is already on a clear walkable floor inside `cell_id` (~75% of cells).
@@ -402,18 +429,6 @@ where
     }
 
     // 2. Average of walkable portal floor centers (lands dead-center inside curved cave elbows).
-    let mut sum_x = 0.0_f32;
-    let mut sum_y = 0.0_f32;
-    let mut sum_z = 0.0_f32;
-    let mut walk_count = 0usize;
-    for p in portals {
-        if p.walkable {
-            sum_x += p.floor_center.x;
-            sum_y += p.floor_center.y;
-            sum_z += p.floor_center.z;
-            walk_count += 1;
-        }
-    }
     if walk_count >= 2 {
         let denom = walk_count as f32;
         if let Some(pt) = try_candidate(sum_x / denom, sum_y / denom, sum_z / denom) {
@@ -422,7 +437,7 @@ where
     }
 
     // 3. Step inward from walkable (then drop/ledge) portals to handle dead-end alcoves, pit rims,
-    //    and thin doorway archways (e.g. 0.5m vestibule cells whose `origin` sits outside).
+    //    rooms with center pedestals/daises, and thin doorway archways.
     for walkable_only in [true, false] {
         for (p, inward) in portals.iter().zip(inward_xy.iter()) {
             let eligible = if walkable_only {
@@ -446,7 +461,7 @@ where
         }
     }
 
-    None
+    fallback_elevated
 }
 
 fn outdoor_inward_xy_normal(portal: &CellPortalTopology) -> Option<Vector3> {
@@ -2018,5 +2033,81 @@ mod tests {
             "doorway into 6m drop shaft should report drop_height=6.0: {door_to_shaft:?}"
         );
         assert_eq!(projected[1].floor_point, None);
+    }
+
+    #[test]
+    fn classify_cell_topology_skips_raised_center_dais_for_room_floor_point() {
+        // Mirrors Apostate Nexus cell 0x7F020111: flat z=0 room with 4 symmetric walkable portals
+        // and a 1.02m raised Deposit pedestal dead-center on `origin` (50, -20). `floor_point`
+        // must skip the unreachable pedestal top and pick the surrounding z=0 room floor.
+        let dais_room = Guid(0x7F02_0111);
+        let north = Guid(0x7F02_0110);
+        let south = Guid(0x7F02_0112);
+        let raw = vec![
+            CellTopology {
+                cell_id: dais_room,
+                origin: Vector3::new(50.0, -20.0, 0.0),
+                seen_outside: false,
+                visible_cells: vec![north, south],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(north),
+                        is_outdoor: false,
+                        center: Vector3::new(50.0, -15.0, 3.0),
+                        outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(45.0, -15.0, 0.0),
+                            Vector3::new(55.0, -15.0, 0.0),
+                            Vector3::new(55.0, -15.0, 6.0),
+                            Vector3::new(45.0, -15.0, 6.0),
+                        ],
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(south),
+                        is_outdoor: false,
+                        center: Vector3::new(50.0, -25.0, 3.0),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(45.0, -25.0, 0.0),
+                            Vector3::new(55.0, -25.0, 0.0),
+                            Vector3::new(55.0, -25.0, 6.0),
+                            Vector3::new(45.0, -25.0, 6.0),
+                        ],
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: north,
+                origin: Vector3::new(50.0, -10.0, 0.0),
+                seen_outside: false,
+                visible_cells: vec![dais_room],
+                portals: vec![],
+            },
+            CellTopology {
+                cell_id: south,
+                origin: Vector3::new(50.0, -30.0, 0.0),
+                seen_outside: false,
+                visible_cells: vec![dais_room],
+                portals: vec![],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, x, y, _start_z| {
+            let on_pedestal =
+                cell_id == dais_room && (x - 50.0).abs() <= 0.75 && (y + 20.0).abs() <= 0.75;
+            Some(FloorProbeSample {
+                z: if on_pedestal { 1.02 } else { 0.0 },
+                normal_z: 1.0,
+                cell_id: Some(cell_id),
+            })
+        });
+
+        let fp = projected[0]
+            .floor_point
+            .expect("dais room must still resolve a walkable floor_point");
+        assert!(
+            fp.z.abs() < 0.01 && (fp.y + 20.0).abs() > 1.0,
+            "floor_point must land on surrounding z=0 floor instead of 1.02m center dais: {fp:?}"
+        );
     }
 }

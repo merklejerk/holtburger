@@ -1297,6 +1297,11 @@ pub enum ApiPreviewRequest {
         /// approach).
         #[serde(default = "default_true")]
         include_dynamic_doors: bool,
+        /// When `true` (default), avoids currently visible/retained non-target world portal
+        /// trigger zones in the same dungeon landblock (portals containing `to` are automatically
+        /// exempted so routing into an intended portal alcove still succeeds).
+        #[serde(default = "default_true")]
+        avoid_portals: bool,
     },
     /// Converts between printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"`) and a
     /// `WorldPosition`, sampling exact terrain `z` when the target landblock is resident.

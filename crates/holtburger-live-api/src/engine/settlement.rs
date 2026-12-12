@@ -29,6 +29,8 @@ use crate::types::{
 const PENDING_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(750);
 const WORLD_CONTAINER_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(1_500);
 const VENDOR_OPEN_DRAIN_CAP: Duration = Duration::from_millis(2_500);
+const DOOR_OPEN_DRAIN_CAP: Duration = Duration::from_millis(600);
+const DOOR_OPEN_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const RECALL_LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 impl LiveApiEngine {
@@ -83,6 +85,7 @@ impl LiveApiEngine {
             split_source_wcid,
             expect_open_world_container,
             before_entity_locked,
+            expect_door_open,
             expect_vendor_guid,
             before_world_generation,
         ) = if needs_carried_diff
@@ -127,6 +130,11 @@ impl LiveApiEngine {
                         .flatten()
                         .is_some_and(|facts| facts.is_locked == Some(true))
                 });
+                let expect_door_open = use_entity_guid.is_some_and(|guid| {
+                    world
+                        .get_visible_entity(guid)
+                        .is_some_and(|entity| entity.live_world_door_is_open() == Some(false))
+                });
                 let expect_vendor = vendor_candidate_guid.filter(|&guid| {
                     let by_class = world.get_visible_entity(guid).is_some_and(|entity| {
                         holtburger_world::entity_classification::classify_entity(entity)
@@ -146,13 +154,23 @@ impl LiveApiEngine {
                     wcid,
                     expect_open,
                     before_locked,
+                    expect_door_open,
                     expect_vendor,
                     ctx.world_generation(),
                 )
             })
             .await?
         } else {
-            (HashSet::new(), BTreeMap::new(), None, false, false, None, 0)
+            (
+                HashSet::new(),
+                BTreeMap::new(),
+                None,
+                false,
+                false,
+                false,
+                None,
+                0,
+            )
         };
 
         // Subscribe BEFORE enqueueing the command so fast synchronous completions cannot race.
@@ -350,6 +368,22 @@ impl LiveApiEngine {
                                         trace.messages.last().cloned().or_else(|| {
                                             Some("world container did not open".into())
                                         });
+                                }
+                                if busy.succeeded
+                                    && expect_door_open
+                                    && !before_entity_locked
+                                    && busy.locked != Some(true)
+                                    && busy.teleported != Some(true)
+                                {
+                                    latest_seq = self
+                                        .drain_door_open(
+                                            rx,
+                                            deadline,
+                                            target_guid,
+                                            &mut trace,
+                                            latest_seq,
+                                        )
+                                        .await?;
                                 }
                                 if busy.succeeded
                                     && let Some(vendor_guid) = expect_vendor_guid
@@ -594,6 +628,59 @@ impl LiveApiEngine {
             },
         )
         .await?;
+        Ok(latest_seq)
+    }
+
+    /// Waits briefly after `UseDone` for a world door's landblock-broadcast `SetState(ETHEREAL)`
+    /// (or authored open hook) to clear solid collision so immediate `GET /v1/entities` and
+    /// `indoor-path` queries see the door as open.
+    async fn drain_door_open(
+        &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        door_guid: Guid,
+        trace: &mut SettlementTrace,
+        mut latest_seq: u64,
+    ) -> ApiResult<u64> {
+        drain_buffered_events(rx, trace, &mut latest_seq);
+        let door_is_open = || {
+            self.read_runtime(move |ctx| {
+                ctx.world()
+                    .get_visible_entity(door_guid)
+                    .is_some_and(|entity| entity.live_world_door_is_open() == Some(true))
+            })
+        };
+        if door_is_open().await? {
+            return Ok(latest_seq);
+        }
+        let drain_deadline =
+            command_deadline.min(tokio::time::Instant::now() + DOOR_OPEN_DRAIN_CAP);
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= drain_deadline {
+                break;
+            }
+            let wait_for = drain_deadline
+                .saturating_duration_since(now)
+                .min(DOOR_OPEN_POLL_INTERVAL);
+            match tokio::time::timeout(wait_for, rx.recv()).await {
+                Ok(Ok(env)) => {
+                    latest_seq = latest_seq.max(env.seq);
+                    trace.observe(&env.event);
+                    if matches!(
+                        &env.event,
+                        ApiEvent::ErrorNotice { source, .. } if source != "chat"
+                    ) {
+                        break;
+                    }
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) => break,
+                Ok(Err(broadcast::error::RecvError::Lagged(_))) | Err(_) => {}
+            }
+            if door_is_open().await? {
+                break;
+            }
+        }
         Ok(latest_seq)
     }
 
@@ -1311,15 +1398,6 @@ fn match_settlement(
         ) => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
             lifecycle: LifecyclePhase::InWorld,
             rejection: error.clone().or_else(|| Some("recall failed".into())),
-        })),
-        (
-            SettlementMatcher::Recall {
-                entered_portal_space: false,
-            },
-            ApiEvent::ErrorNotice { source, message },
-        ) if source != "chat" => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
-            lifecycle: LifecyclePhase::InWorld,
-            rejection: Some(message.clone()),
         })),
         (
             SettlementMatcher::Recall {

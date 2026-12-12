@@ -308,18 +308,10 @@ pub(super) fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -
     let is_world_placed = matches!(facts.location, EntityStorageLocation::None)
         && !entity.position.landblock_id.is_null();
     let blocks_movement = is_world_placed && entity.is_solid_non_missile();
-    let is_world_door = is_world_placed
-        && holtburger_world::entity_classification::classify_entity(entity)
-            == holtburger_world::entity_classification::EntityClass::Door;
-    // Retail AC does not broadcast `PropertyBool::Open` until appraisal, and does not
-    // re-broadcast it when a door toggles open or closed remotely. On world-placed doors,
-    // live dynamic collision (`PhysicsState::ETHEREAL` clearing solid collision) is the
-    // authoritative open/closed state; fall back to `PropertyBool::Open` for non-door entities.
-    let is_open = if is_world_door {
-        Some(!blocks_movement)
-    } else {
-        entity.get_bool_prop_opt(PropertyBool::Open)
-    };
+    let is_open = is_world_placed
+        .then(|| entity.live_world_door_is_open())
+        .flatten()
+        .or_else(|| entity.get_bool_prop_opt(PropertyBool::Open));
     let lock_difficulty = (facts.is_locked == Some(true))
         .then(|| entity.get_int_prop(PropertyInt::ResistLockpick))
         .flatten();

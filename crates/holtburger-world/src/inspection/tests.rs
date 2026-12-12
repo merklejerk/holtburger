@@ -585,6 +585,47 @@ fn from_entity_captures_open_status_property() {
 }
 
 #[test]
+fn from_entity_world_door_mirrors_live_blocks_movement_over_stale_open_property() {
+    use holtburger_common::properties::{ObjectDescriptionFlag, PhysicsState};
+
+    let mut door = Entity::new(
+        Guid(0x6000_0002),
+        "Aetherium Vault".to_string(),
+        WorldPosition {
+            landblock_id: Guid(0x7F02_019C),
+            coords: holtburger_common::Vector3::new(10.0, -94.0, 6.0),
+            rotation: holtburger_common::Quaternion::identity(),
+        },
+    );
+    door.flags = ObjectDescriptionFlag::DOOR | ObjectDescriptionFlag::STUCK;
+    // Closed solid door with no appraised `PropertyBool::Open` still reports `is_open: Some(false)`.
+    door.physics = crate::EntityPhysicsRuntimeState::reconciled(
+        crate::resolve_effective_entity_physics_state(
+            PhysicsState::REPORT_COLLISIONS | PhysicsState::IGNORE_COLLISIONS,
+        ),
+    );
+    let ObjectInspectionDetails::Item(closed) = inspect_entity(&door).unwrap().details else {
+        panic!("door should use item inspection");
+    };
+    assert_eq!(closed.status.is_open, Some(false));
+
+    // Even if an earlier appraisal stored `PropertyBool::Open = false`, opening the door
+    // (`PhysicsState::ETHEREAL`) immediately flips `status.is_open` to `Some(true)`.
+    door.set_bool_prop(PropertyBool::Open, false);
+    door.physics = crate::EntityPhysicsRuntimeState::reconciled(
+        crate::resolve_effective_entity_physics_state(
+            PhysicsState::ETHEREAL
+                | PhysicsState::REPORT_COLLISIONS
+                | PhysicsState::IGNORE_COLLISIONS,
+        ),
+    );
+    let ObjectInspectionDetails::Item(open) = inspect_entity(&door).unwrap().details else {
+        panic!("door should use item inspection");
+    };
+    assert_eq!(open.status.is_open, Some(true));
+}
+
+#[test]
 fn ordinary_creature_identity_uses_creature_type_lineage() {
     let mut entity = Entity::new(
         Guid(0x60000003),

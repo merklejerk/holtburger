@@ -97,9 +97,14 @@ impl IndoorPathRequest<'_> {
     pub const MAX_CLEARANCE_RADIUS_M: f32 = 1.0;
     /// Minimum admitted `max_drop_height` (meters).
     pub const MIN_DROP_HEIGHT_M: f32 = 0.5;
-    /// Maximum admitted `max_drop_height` (meters).
-    pub const MAX_DROP_HEIGHT_M: f32 = 32.0;
+    /// Maximum admitted `max_drop_height` (meters). Matches `cell_topology`'s vertical drop-shaft
+    /// probe limit so deep multi-cell dungeon chutes (e.g. 36m shafts) are routable.
+    pub const MAX_DROP_HEIGHT_M: f32 = 48.0;
 }
+
+/// Maximum vertical portal hops walked through stacked floorless drop-shaft cells (e.g. a
+/// 6-cell 36m vertical chute).
+const MAX_DROP_SHAFT_CELL_HOPS: u8 = 8;
 
 /// Structured diagnostic reason returned when [`IndoorPathResult::reachable`] is `false`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -219,6 +224,9 @@ struct CellMeta<'a> {
     /// the lower cell's shell) and slanted trapezoidal hallway portals that lean over the adjacent
     /// cell's floor near the seam.
     below_portal_neighbors: Vec<Guid>,
+    /// Portal neighbors above `volume` across upward-facing portals (`outward_normal.z > 1e-3`),
+    /// used by backward bidirectional A* to walk up multi-cell drop shafts from landing cells.
+    above_portal_neighbors: Vec<Guid>,
     /// Vertical / sloped portal boundary planes for seam-crack micro-probing when a lattice row
     /// lands dead on an exact portal boundary.
     seam_planes: Vec<PortalSeamPlane>,
@@ -379,6 +387,7 @@ impl<'a> Solver<'a> {
         }
         let mut portal_neighbors = Vec::new();
         let mut below_portal_neighbors = Vec::new();
+        let mut above_portal_neighbors = Vec::new();
         let mut seam_planes = Vec::new();
         for portal in &volume.portals {
             let mut p_min_x = f32::INFINITY;
@@ -405,6 +414,8 @@ impl<'a> Solver<'a> {
                 let dir = portal_target_direction(volume, portal);
                 if dir.z < -1e-3 && !below_portal_neighbors.contains(&neighbor) {
                     below_portal_neighbors.push(neighbor);
+                } else if dir.z > 1e-3 && !above_portal_neighbors.contains(&neighbor) {
+                    above_portal_neighbors.push(neighbor);
                 }
                 let xy_len = dir.x.hypot(dir.y);
                 if xy_len > 0.1 && !portal.aperture_vertices.is_empty() {
@@ -434,6 +445,7 @@ impl<'a> Solver<'a> {
             max_b,
             portal_neighbors,
             below_portal_neighbors,
+            above_portal_neighbors,
             seam_planes,
         })
     }
@@ -453,12 +465,15 @@ impl<'a> Solver<'a> {
         })
     }
 
-    /// Computes a slope-aware waist sphere lift above grounded feet so the horizontal clearance
-    /// sphere never intersects the walkable ramp/staircase underneath while still catching
-    /// waist-high stone balustrades and walls.
+    /// Computes a slope- and curb-aware waist sphere lift above grounded feet so the horizontal
+    /// clearance sphere clears both the walkable ramp underneath and any adjacent walkable step
+    /// riser up to `RETAIL_GROUNDED_STEP_UP_M`, while still catching walls and waist-high
+    /// balustrades (`> 0.50m`).
     fn waist_lift(&self, normal_z: f32) -> f32 {
         let clamped_nz = normal_z.clamp(RETAIL_WALKABLE_NORMAL_Z, 1.0);
-        (self.clearance_radius / clamped_nz + 0.18).min(1.10)
+        let ramp_clearance = self.clearance_radius / clamped_nz + 0.18;
+        let curb_clearance = self.clearance_radius + RETAIL_GROUNDED_STEP_UP_M + 0.02;
+        ramp_clearance.max(curb_clearance).min(1.10)
     }
 
     /// Peels walkable floor layers inside `cell_id` at `(gx, gy)`, caching the result lazily.
@@ -757,6 +772,7 @@ impl<'a> Solver<'a> {
         from_cell: Guid,
         from_xy: (f32, f32),
         to_xy: (f32, f32),
+        reverse: bool,
     ) -> Vec<Guid> {
         let pad = self.spacing * 0.75;
         let mid_x = 0.5 * (from_xy.0 + to_xy.0);
@@ -789,6 +805,73 @@ impl<'a> Solver<'a> {
                     }
                 }
             }
+            // Forward drop-shaft walk: when drops > 1.5m are permitted and `n1` sits over a
+            // stacked vertical drop shaft, follow downward `below_portal_neighbors` chains so a
+            // horizontal doorway step into the shaft can land on the floor cell below.
+            if !reverse
+                && self.max_drop_height > RETAIL_GROUNDED_STEP_DOWN_M
+                && self.cell_aabb_overlaps_xy(n1, to_xy.0, to_xy.1, 0.3)
+            {
+                let mut stack = vec![(n1, 0u8)];
+                while let Some((cur_shaft, depth)) = stack.pop() {
+                    if depth >= MAX_DROP_SHAFT_CELL_HOPS {
+                        continue;
+                    }
+                    let below = self
+                        .cell_meta(cur_shaft)
+                        .map(|m| m.below_portal_neighbors.clone())
+                        .unwrap_or_default();
+                    for lower in below {
+                        if lower == from_cell || !self.cell_allowed(lower) {
+                            continue;
+                        }
+                        if self.cell_aabb_overlaps_xy(lower, to_xy.0, to_xy.1, 0.3)
+                            && !cells.contains(&lower)
+                        {
+                            cells.push(lower);
+                            stack.push((lower, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+        // Reverse drop-shaft walk (exact inverse for backward bidirectional A*): rise up stacked
+        // `above_portal_neighbors` from `from_cell`, then include any horizontal doorway neighbor
+        // overlapping `to_xy`.
+        if reverse && self.max_drop_height > RETAIL_GROUNDED_STEP_DOWN_M {
+            let mut visited_shaft = vec![from_cell];
+            let mut stack = vec![(from_cell, 0u8)];
+            while let Some((cur_shaft, depth)) = stack.pop() {
+                if depth >= MAX_DROP_SHAFT_CELL_HOPS {
+                    continue;
+                }
+                let above = self
+                    .cell_meta(cur_shaft)
+                    .map(|m| m.above_portal_neighbors.clone())
+                    .unwrap_or_default();
+                for upper in above {
+                    if !self.cell_allowed(upper) || visited_shaft.contains(&upper) {
+                        continue;
+                    }
+                    visited_shaft.push(upper);
+                    if self.cell_aabb_overlaps_xy(upper, to_xy.0, to_xy.1, 0.3)
+                        && !cells.contains(&upper)
+                    {
+                        cells.push(upper);
+                    }
+                    let upper_neighbors = self.portal_neighbors(upper);
+                    for doorway in upper_neighbors {
+                        if doorway != from_cell
+                            && self.cell_allowed(doorway)
+                            && self.cell_aabb_overlaps_xy(doorway, to_xy.0, to_xy.1, 0.3)
+                            && !cells.contains(&doorway)
+                        {
+                            cells.push(doorway);
+                        }
+                    }
+                    stack.push((upper, depth + 1));
+                }
+            }
         }
         cells
     }
@@ -803,12 +886,7 @@ impl<'a> Solver<'a> {
         let horiz = (b.x - a.x).hypot(b.y - a.y);
         let dz = b.z - a.z;
         let is_drop = if dz > 0.0 {
-            let max_up = if a.normal_z < 0.99 || b.normal_z < 0.99 {
-                RETAIL_GROUNDED_STEP_UP_M.max(horiz * MAX_SLOPE_RISE_PER_METER)
-            } else {
-                RETAIL_GROUNDED_STEP_UP_M
-            };
-            if dz > max_up {
+            if dz > max_indoor_step_up(a.normal_z, b.normal_z, horiz) {
                 return None;
             }
             false
@@ -837,7 +915,8 @@ impl<'a> Solver<'a> {
                 return None;
             }
             let drop_start_cell = self
-                .containing_cell_or_portal_neighbor(b.key.cell_id, lip_end)
+                .containing_cell_or_portal_neighbor(a.key.cell_id, lip_end)
+                .or_else(|| self.containing_cell_or_portal_neighbor(b.key.cell_id, lip_end))
                 .unwrap_or(b.key.cell_id);
             let drop_end = Vector3::new(b.x, b.y, b.z + lift_b);
             // Use retail body radius (<= 0.30m) on the vertical chute so dropping off a cliff
@@ -1097,14 +1176,23 @@ impl<'a> Solver<'a> {
             IndoorAstarState::new(start.key, start, fwd_h(start) * INDOOR_HEURISTIC_WEIGHT);
         let mut bwd = IndoorAstarState::new(goal.key, goal, bwd_h(goal) * INDOOR_HEURISTIC_WEIGHT);
         let mut expansions = 0usize;
-        let mut best_meeting: Option<(f32, NodeKey)> = None;
+        // A zero-drop meeting stops immediately (standard weighted bidirectional A* for fast
+        // corridor searches); a drop-penalized meeting keeps searching until either a zero-drop
+        // route is found or `min_f >= best.cost`.
+        struct BestMeeting {
+            cost: f32,
+            has_drop: bool,
+            key: NodeKey,
+        }
+        let mut best_meeting: Option<BestMeeting> = None;
 
         while let (Some(min_f_fwd), Some(min_f_bwd)) =
             (fwd.peek_next_unclosed_f(), bwd.peek_next_unclosed_f())
         {
-            if let Some((best_cost, _)) = best_meeting
-                && (min_f_fwd >= best_cost * INDOOR_HEURISTIC_WEIGHT - 1e-4
-                    || min_f_bwd >= best_cost * INDOOR_HEURISTIC_WEIGHT - 1e-4)
+            if let Some(best) = &best_meeting
+                && (!best.has_drop
+                    || min_f_fwd >= best.cost - 1e-4
+                    || min_f_bwd >= best.cost - 1e-4)
             {
                 break;
             }
@@ -1126,17 +1214,28 @@ impl<'a> Solver<'a> {
             };
             if let Some(other_g) = other_g {
                 let total_cost = current_entry.g_cost + other_g;
-                if best_meeting.is_none_or(|(best, _)| total_cost < best) {
-                    best_meeting = Some((total_cost, current_entry.key));
+                if best_meeting
+                    .as_ref()
+                    .is_none_or(|best| total_cost < best.cost)
+                {
+                    let has_drop = bidirectional_path_has_drop(&fwd, &bwd, current_entry.key);
+                    best_meeting = Some(BestMeeting {
+                        cost: total_cost,
+                        has_drop,
+                        key: current_entry.key,
+                    });
+                    if !has_drop {
+                        break;
+                    }
                 }
             }
 
             expansions += 1;
             if expansions > MAX_ASTAR_EXPANSIONS {
-                if let Some((_, meet_key)) = best_meeting {
+                if let Some(best) = best_meeting {
                     return (
                         IndoorAstarOutcome::Found(reconstruct_bidirectional_path(
-                            &fwd, &bwd, meet_key,
+                            &fwd, &bwd, best.key,
                         )),
                         fwd.touched_door || bwd.touched_door,
                     );
@@ -1180,9 +1279,9 @@ impl<'a> Solver<'a> {
             }
         }
 
-        if let Some((_, meet_key)) = best_meeting {
+        if let Some(best) = best_meeting {
             return (
-                IndoorAstarOutcome::Found(reconstruct_bidirectional_path(&fwd, &bwd, meet_key)),
+                IndoorAstarOutcome::Found(reconstruct_bidirectional_path(&fwd, &bwd, best.key)),
                 fwd.touched_door || bwd.touched_door,
             );
         }
@@ -1262,7 +1361,8 @@ impl<'a> Solver<'a> {
         let ngy = cur.key.gy + dy;
         let nx = (ngx as f32) * self.spacing;
         let ny = (ngy as f32) * self.spacing;
-        let cand_cells = self.transition_candidate_cells(cur.key.cell_id, (cur.x, cur.y), (nx, ny));
+        let cand_cells =
+            self.transition_candidate_cells(cur.key.cell_id, (cur.x, cur.y), (nx, ny), reverse);
         let mut any_valid = false;
 
         let is_diagonal = dx != 0 && dy != 0;
@@ -1390,18 +1490,15 @@ impl<'a> Solver<'a> {
     ) -> Option<FloorNode> {
         let horiz = (sx - prev.x).hypot(sy - prev.y);
         let cand_cells =
-            self.transition_candidate_cells(prev.key.cell_id, (prev.x, prev.y), (sx, sy));
+            self.transition_candidate_cells(prev.key.cell_id, (prev.x, prev.y), (sx, sy), false);
         let mut best: Option<(f32, FloorNode)> = None;
         for cell_id in cand_cells {
             let samples = self.sample_cell_point(cell_id, 0, 0, sx, sy);
             for s in samples {
                 let dz = s.z - prev.z;
-                let max_up = if prev.normal_z < 0.99 || s.normal_z < 0.99 {
-                    RETAIL_GROUNDED_STEP_UP_M.max(horiz * MAX_SLOPE_RISE_PER_METER)
-                } else {
-                    RETAIL_GROUNDED_STEP_UP_M
-                };
-                if dz > max_up || -dz > RETAIL_GROUNDED_STEP_DOWN_M {
+                if dz > max_indoor_step_up(prev.normal_z, s.normal_z, horiz)
+                    || -dz > RETAIL_GROUNDED_STEP_DOWN_M
+                {
                     continue;
                 }
                 let score = dz.abs()
@@ -1573,6 +1670,24 @@ struct ExpandStep {
     reverse: bool,
 }
 
+/// Maximum walkable upward elevation gain over horizontal distance `horiz` between two floor
+/// samples. Flat-to-flat transitions honor `RETAIL_GROUNDED_STEP_UP_M` (0.5m); transitions
+/// touching a sloped staircase/ramp combine the retail curb step-up allowance with the actual
+/// ramp slope rise over `horiz` (so e.g. a 0.47m bridge-to-staircase threshold plus 0.30m of
+/// stair slope over a 0.75m lattice step is admitted without waiting for a 0.50m fallback pass).
+fn max_indoor_step_up(a_normal_z: f32, b_normal_z: f32, horiz: f32) -> f32 {
+    let min_nz = a_normal_z.min(b_normal_z);
+    if min_nz >= 0.99 {
+        return RETAIL_GROUNDED_STEP_UP_M;
+    }
+    let clamped_nz = min_nz.clamp(RETAIL_WALKABLE_NORMAL_Z, 1.0);
+    let slope = ((1.0 / (clamped_nz * clamped_nz)) - 1.0)
+        .max(0.0)
+        .sqrt()
+        .min(MAX_SLOPE_RISE_PER_METER);
+    RETAIL_GROUNDED_STEP_UP_M + horiz * slope
+}
+
 fn indoor_heuristic(node: FloorNode, anchor: FloorNode, cell_lb: &HashMap<Guid, f32>) -> f32 {
     let dx = anchor.x - node.x;
     let dy = anchor.y - node.y;
@@ -1580,6 +1695,28 @@ fn indoor_heuristic(node: FloorNode, anchor: FloorNode, cell_lb: &HashMap<Guid, 
     let euclid = (dx * dx + dy * dy + dz * dz).sqrt();
     let lb = cell_lb.get(&node.key.cell_id).copied().unwrap_or(0.0);
     euclid.max(lb)
+}
+
+fn bidirectional_path_has_drop(
+    fwd: &IndoorAstarState,
+    bwd: &IndoorAstarState,
+    meet_key: NodeKey,
+) -> bool {
+    let mut cur = meet_key;
+    while let Some(&(prev, (entered_via_drop, _))) = fwd.came_from.get(&cur) {
+        if entered_via_drop {
+            return true;
+        }
+        cur = prev;
+    }
+    cur = meet_key;
+    while let Some(&(next, (entered_via_drop, _))) = bwd.came_from.get(&cur) {
+        if entered_via_drop {
+            return true;
+        }
+        cur = next;
+    }
+    false
 }
 
 fn reconstruct_bidirectional_path(
@@ -3266,6 +3403,248 @@ mod tests {
         assert!(
             detour.reachable && detour.blocked_by_door.is_none(),
             "partial archway obstruction must still find open detour: {detour:?}"
+        );
+    }
+
+    #[test]
+    fn indoor_path_traverses_multi_cell_floorless_drop_shaft() {
+        // Mirrors Mountain Cavern (0x015D) doorway (z=12) -> stacked floorless air shaft cells
+        // (shaft_top z=12..16 -> shaft_mid z=6..12 -> pit_floor z=0..6). With `max_drop_height=15`,
+        // `indoor-path` must walk to the doorway lip and drop directly onto the floor 12m below.
+        let owner = Guid(0x015d_ffff);
+        let doorway = Guid(0x015d_025f);
+        let shaft_top = Guid(0x015d_0261);
+        let shaft_mid = Guid(0x015d_0249);
+        let pit_floor = Guid(0x015d_0248);
+
+        let mk_vert = |y: f32, z0: f32, z1: f32, target: u16, pos_side: bool| CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 1.0, 0.0),
+                d: -y,
+            },
+            aperture_vertices: vec![
+                Vector3::new(0.0, y, z0),
+                Vector3::new(6.0, y, z0),
+                Vector3::new(6.0, y, z1),
+                Vector3::new(0.0, y, z1),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: pos_side,
+            target: CellCollisionPortalTarget::EnvCell(target),
+            outdoor_building: None,
+        };
+        let mk_horiz = |z: f32, target: u16, pos_side: bool| CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                d: -z,
+            },
+            aperture_vertices: vec![
+                Vector3::new(0.0, 6.0, z),
+                Vector3::new(6.0, 6.0, z),
+                Vector3::new(6.0, 12.0, z),
+                Vector3::new(0.0, 12.0, z),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: pos_side,
+            target: CellCollisionPortalTarget::EnvCell(target),
+            outdoor_building: None,
+        };
+
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        doorway,
+                        vec![
+                            Vector3::new(0.0, 0.0, 12.0),
+                            Vector3::new(6.0, 0.0, 12.0),
+                            Vector3::new(6.0, 6.0, 12.0),
+                            Vector3::new(0.0, 6.0, 12.0),
+                        ],
+                        up,
+                    ),
+                    poly_collider(
+                        pit_floor,
+                        vec![
+                            Vector3::new(0.0, 6.0, 0.0),
+                            Vector3::new(6.0, 6.0, 0.0),
+                            Vector3::new(6.0, 12.0, 0.0),
+                            Vector3::new(0.0, 12.0, 0.0),
+                        ],
+                        up,
+                    ),
+                ],
+                vec![
+                    box_volume(
+                        0x025f,
+                        (0.0, 6.0),
+                        (0.0, 6.0),
+                        (12.0, 16.0),
+                        vec![mk_vert(6.0, 12.0, 16.0, 0x0261, true)],
+                    ),
+                    box_volume(
+                        0x0261,
+                        (0.0, 6.0),
+                        (6.0, 12.0),
+                        (12.0, 16.0),
+                        vec![
+                            mk_vert(6.0, 12.0, 16.0, 0x025f, false),
+                            mk_horiz(12.0, 0x0249, false),
+                        ],
+                    ),
+                    box_volume(
+                        0x0249,
+                        (0.0, 6.0),
+                        (6.0, 12.0),
+                        (6.0, 12.0),
+                        vec![mk_horiz(12.0, 0x0261, true), mk_horiz(6.0, 0x0248, false)],
+                    ),
+                    box_volume(
+                        0x0248,
+                        (0.0, 6.0),
+                        (6.0, 12.0),
+                        (0.0, 6.0),
+                        vec![mk_horiz(6.0, 0x0249, true)],
+                    ),
+                ],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let res = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(doorway, 3.0, 2.0, 12.0),
+                to: indoor_pos(pit_floor, 3.0, 9.0, 0.0),
+                corridor_cell_ids: Some(&[doorway, shaft_top, shaft_mid, pit_floor]),
+                avoid_cell_ids: &[],
+                max_drop_height: 15.0,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                blocking_doors: &[],
+            })
+            .unwrap();
+        assert!(
+            res.reachable && !res.drop_waypoint_indices.is_empty(),
+            "multi-cell stacked drop shaft should be traversable when max_drop_height allows: {res:?}"
+        );
+    }
+
+    #[test]
+    fn indoor_path_climbs_walkable_curb_into_staircase_on_primary_grid() {
+        // Reproduces the Frore (0x0138) bridge-to-staircase threshold: a flat floor meets a
+        // vertical 0.47m step riser at y = 4.75 followed by a 0.40-slope staircase. At the
+        // default 0.75m grid, the lattice sample at y = 4.50 sits 0.25m (< 0.45m clearance)
+        // before the riser, and the step to y = 5.25 combines the 0.47m curb with 0.20m of
+        // staircase slope (+0.67m total). Both must succeed on the primary 0.75m pass without
+        // falling back to the 0.50m retry.
+        let owner = Guid(0x0138_ffff);
+        let bridge = Guid(0x0138_031c);
+        let stairs = Guid(0x0138_0462);
+        let riser_y = 4.75_f32;
+        let curb_z = 0.47_f32;
+        let ramp_slope = 0.40_f32;
+        let top_y = 9.75_f32;
+        let top_z = curb_z + (top_y - riser_y) * ramp_slope;
+        let ramp_normal = Vector3::new(0.0, -ramp_slope, 1.0).normalize();
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let south = Vector3::new(0.0, -1.0, 0.0);
+
+        let portal = |target: u16, pos_side: bool| CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 1.0, 0.0),
+                d: -riser_y,
+            },
+            aperture_vertices: vec![
+                Vector3::new(0.0, riser_y, 0.0),
+                Vector3::new(6.0, riser_y, 0.0),
+                Vector3::new(6.0, riser_y, 6.0),
+                Vector3::new(0.0, riser_y, 6.0),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: pos_side,
+            target: CellCollisionPortalTarget::EnvCell(target),
+            outdoor_building: None,
+        };
+
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        bridge,
+                        vec![
+                            Vector3::new(0.0, 0.0, 0.0),
+                            Vector3::new(6.0, 0.0, 0.0),
+                            Vector3::new(6.0, riser_y, 0.0),
+                            Vector3::new(0.0, riser_y, 0.0),
+                        ],
+                        up,
+                    ),
+                    // Vertical 0.47m stair riser right at the cell seam.
+                    poly_collider(
+                        stairs,
+                        vec![
+                            Vector3::new(0.0, riser_y, 0.0),
+                            Vector3::new(6.0, riser_y, 0.0),
+                            Vector3::new(6.0, riser_y, curb_z),
+                            Vector3::new(0.0, riser_y, curb_z),
+                        ],
+                        south,
+                    ),
+                    // Ascending staircase ramp starting at (riser_y, curb_z).
+                    poly_collider(
+                        stairs,
+                        vec![
+                            Vector3::new(0.0, riser_y, curb_z),
+                            Vector3::new(6.0, riser_y, curb_z),
+                            Vector3::new(6.0, top_y, top_z),
+                            Vector3::new(0.0, top_y, top_z),
+                        ],
+                        ramp_normal,
+                    ),
+                ],
+                vec![
+                    box_volume(
+                        0x031c,
+                        (0.0, 6.0),
+                        (0.0, riser_y),
+                        (-0.5, 6.0),
+                        vec![portal(0x0462, true)],
+                    ),
+                    box_volume(
+                        0x0462,
+                        (0.0, 6.0),
+                        (riser_y, top_y),
+                        (-0.5, 6.0),
+                        vec![portal(0x031c, false)],
+                    ),
+                ],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let req = IndoorPathRequest {
+            from: indoor_pos(bridge, 3.0, 1.5, 0.0),
+            to: indoor_pos(stairs, 3.0, 8.25, curb_z + (8.25 - riser_y) * ramp_slope),
+            corridor_cell_ids: Some(&[bridge, stairs]),
+            avoid_cell_ids: &[],
+            max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+            spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+            clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+            blocking_doors: &[],
+        };
+        // Call `find_indoor_path_once` directly to guarantee the primary 0.75m pass succeeds
+        // without relying on the 0.50m fallback.
+        let res = scene.find_indoor_path_once(&req).unwrap();
+        assert!(
+            res.reachable,
+            "0.47m curb into staircase must be traversable on the primary 0.75m grid: {res:?}"
         );
     }
 }

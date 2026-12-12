@@ -107,6 +107,13 @@ impl ClientRuntime {
             );
             return Ok(());
         }
+        if !self.arm_busy_operation(crate::client::PendingOperation::Recall { confirmed: false }) {
+            self.emit_action_result(
+                ActionResultSource::Client,
+                ActionResultReason::General("You are too busy to recall right now".into()),
+            );
+            return Ok(());
+        }
         log::info!(">>> Recalling to {:?}", destination);
         self.send_game_action(destination.game_action()).await
     }
@@ -245,10 +252,69 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(client.session.game_action_sequence, 1);
+        assert_eq!(
+            client.active_busy_operation(),
+            Some(crate::BusyOperationKind::Recall)
+        );
+        client.complete_recall_on_teleport();
+        assert_eq!(client.active_busy_operation(), None);
         client
             .handle_command(ClientCommand::Recall(RecallDestination::House))
             .await
             .unwrap();
         assert_eq!(client.session.game_action_sequence, 2);
+    }
+
+    #[tokio::test]
+    async fn recall_busy_lifecycle_confirms_completes_and_fails_fast_on_silent_drop() {
+        use crate::client::RECALL_START_CONFIRM_TIMEOUT;
+        use std::time::{Duration, Instant};
+
+        let past_confirm_window = RECALL_START_CONFIRM_TIMEOUT + Duration::from_secs(1);
+
+        // 1. Unconfirmed recall fails fast when start-confirmation window elapses.
+        let mut rt = client();
+        let mut events = rt.subscribe_client_view_events();
+        rt.handle_command(ClientCommand::Recall(RecallDestination::Lifestone))
+            .await
+            .unwrap();
+        assert_eq!(
+            rt.active_busy_operation(),
+            Some(crate::BusyOperationKind::Recall)
+        );
+        rt.expire_busy_operation(Instant::now() + past_confirm_window);
+        assert_eq!(rt.active_busy_operation(), None);
+        let mut saw_failed = false;
+        while let Ok(event) = events.try_recv() {
+            if matches!(
+                event,
+                ClientViewEvent::BusyOperationFinished {
+                    operation: crate::BusyOperationKind::Recall,
+                    result: crate::BusyOperationResult::Failed { .. },
+                }
+            ) {
+                saw_failed = true;
+            }
+        }
+        assert!(saw_failed, "unconfirmed recall must fail fast on expiry");
+
+        // 2. Server recall broadcast confirms the recall and extends deadline past the start
+        //    window; TeleportStarted completes it cleanly.
+        let mut rt = client();
+        rt.handle_command(ClientCommand::Recall(RecallDestination::Lifestone))
+            .await
+            .unwrap();
+        rt.observe_recall_server_message(
+            ChatMessageTypeId::from(ChatMessageType::Recall as u32),
+            "Recall tester is recalling to the lifestone.",
+        );
+        rt.expire_busy_operation(Instant::now() + past_confirm_window);
+        assert_eq!(
+            rt.active_busy_operation(),
+            Some(crate::BusyOperationKind::Recall),
+            "confirmed recall must stay busy past the start-confirmation window"
+        );
+        rt.complete_recall_on_teleport();
+        assert_eq!(rt.active_busy_operation(), None);
     }
 }

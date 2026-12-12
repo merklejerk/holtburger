@@ -29,8 +29,10 @@ const PORTAL_FLOOR_PROBE_OFFSET: f32 = 0.4;
 /// Shorter probe offsets (meters) used when `PORTAL_FLOOR_PROBE_OFFSET` misses or overshoots a
 /// thin doorway vestibule (for example, a 0.4m-deep archway cell).
 const THIN_PORTAL_FLOOR_PROBE_OFFSETS: [f32; 2] = [0.15, 0.05];
-/// Maximum downward probe distance (meters) when measuring floor elevation across a portal.
-const MAX_PORTAL_DROP_PROBE_DISTANCE: f32 = 32.0;
+/// Maximum downward floor probe distance (meters) when classifying vertical/horizontal portals
+/// (shared with `IndoorPathRequest::MAX_DROP_HEIGHT_M` so topology and pathfinding stay aligned).
+const MAX_PORTAL_DROP_PROBE_DISTANCE: f32 =
+    super::indoor_path::IndoorPathRequest::MAX_DROP_HEIGHT_M;
 /// Minimum upward normal Z component required for a probed surface to count as a floor/ramp.
 const MIN_FLOOR_PROBE_NORMAL_Z: f32 = 0.1;
 /// Minimum upward normal Z component for a walkable retail ramp/staircase surface (~53 deg).
@@ -894,6 +896,7 @@ where
                 std::mem::swap(&mut near, &mut far);
             }
 
+            let far_raw = far;
             near = filter_fallthrough(
                 near,
                 ctx.from_cell_id,
@@ -903,6 +906,19 @@ where
             far = filter_fallthrough(far, other_cell_id, ctx.from_cell_id, ctx.other_cell_min_z);
 
             match (near, far) {
+                (Some(near_sample), None)
+                    if ctx.min_z <= near_sample.z + RETAIL_GROUNDED_STEP_UP_M
+                        && let Some(shaft_floor) = far_raw
+                        && near_sample.z - shaft_floor.z > RETAIL_GROUNDED_STEP_DOWN_M =>
+                {
+                    let drop = near_sample.z - shaft_floor.z;
+                    if fallback_drop.is_none_or(|(d, _)| drop < d) {
+                        fallback_drop = Some((
+                            drop,
+                            Vector3::new(px, py, near_sample.z + PORTAL_FLOOR_CENTER_LIFT),
+                        ));
+                    }
+                }
                 (Some(near_sample), Some(far_sample)) => {
                     // Reject elevated windows whose sill sits well above the floor on both sides.
                     if ctx.min_z > near_sample.z + RETAIL_GROUNDED_STEP_UP_M
@@ -1912,5 +1928,95 @@ mod tests {
             (fp.x - 167.5).abs() < 0.1 && (fp.y + 17.5).abs() < 0.1 && (fp.z - 6.0).abs() < 0.01,
             "expected portal midpoint (167.5, -17.5, 6.0), got {fp:?}"
         );
+    }
+
+    #[test]
+    fn classify_cell_topology_marks_doorway_into_floorless_drop_shaft_as_drop() {
+        // Mirrors Frore (0x0138) doorway 20448229 (z=12) -> floorless shaft 20448226 -> floor
+        // 20448044 (z=6): the doorway into the shaft must classify as `Drop(6.0)`, while an
+        // elevated window or a portal between two floorless upper-air cells remains `None`.
+        let doorway = Guid(0x0138_03E5);
+        let shaft = Guid(0x0138_03E2);
+        let pit_floor = Guid(0x0138_032C);
+        let raw = vec![
+            CellTopology {
+                cell_id: doorway,
+                origin: Vector3::new(100.0, -100.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![shaft],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(shaft),
+                    is_outdoor: false,
+                    center: Vector3::new(100.0, -95.0, 13.5),
+                    outward_normal: Vector3::new(0.0, 1.0, 0.0),
+                    vertices: vec![
+                        Vector3::new(98.3, -95.0, 12.0),
+                        Vector3::new(101.7, -95.0, 12.0),
+                        Vector3::new(101.7, -95.0, 15.0),
+                        Vector3::new(98.3, -95.0, 15.0),
+                    ],
+                }],
+            },
+            CellTopology {
+                cell_id: shaft,
+                origin: Vector3::new(100.0, -90.0, 12.0),
+                seen_outside: false,
+                visible_cells: vec![doorway, pit_floor],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(doorway),
+                        is_outdoor: false,
+                        center: Vector3::new(100.0, -95.0, 13.5),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(98.3, -95.0, 12.0),
+                            Vector3::new(101.7, -95.0, 12.0),
+                            Vector3::new(101.7, -95.0, 15.0),
+                            Vector3::new(98.3, -95.0, 15.0),
+                        ],
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(pit_floor),
+                        is_outdoor: false,
+                        center: Vector3::new(100.0, -90.0, 12.0),
+                        outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                        vertices: vec![
+                            Vector3::new(95.0, -95.0, 12.0),
+                            Vector3::new(105.0, -95.0, 12.0),
+                            Vector3::new(105.0, -85.0, 12.0),
+                            Vector3::new(95.0, -85.0, 12.0),
+                        ],
+                    },
+                ],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, _x, y, _start_z| {
+            if cell_id == doorway && y < -95.0 {
+                Some(FloorProbeSample {
+                    z: 12.0,
+                    normal_z: 1.0,
+                    cell_id: Some(doorway),
+                })
+            } else {
+                // Inside the floorless shaft, downward rays fall straight through onto `pit_floor` at z=6.
+                Some(FloorProbeSample {
+                    z: 6.0,
+                    normal_z: 1.0,
+                    cell_id: Some(pit_floor),
+                })
+            }
+        });
+
+        let door_to_shaft = &projected[0].portals[0];
+        assert!(!door_to_shaft.walkable);
+        assert_eq!(door_to_shaft.traversal, PortalTraversalKind::Drop);
+        assert!(
+            door_to_shaft
+                .drop_height
+                .is_some_and(|d| (d - 6.0).abs() < 0.01),
+            "doorway into 6m drop shaft should report drop_height=6.0: {door_to_shaft:?}"
+        );
+        assert_eq!(projected[1].floor_point, None);
     }
 }

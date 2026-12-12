@@ -4169,8 +4169,18 @@ async fn recall_command_settles_on_portal_roundtrip_and_on_error_notice() {
         ))
     );
 
+    // While the synthetic client has not received a real TeleportStarted packet, `/v1/self.busy`
+    // surfaces `Recall` and concurrent recalls are rejected with `Busy`.
+    let self_view = engine.self_state().await.unwrap();
+    assert_eq!(
+        self_view.busy,
+        Some(holtburger_core::BusyOperationKind::Recall)
+    );
+
     // 2. Recall interrupted/refused by server WeenieError settles immediately with rejection.
-    let event_tx = fixture.event_tx.clone();
+    let fixture2 = spawn_synthetic_client();
+    let engine2 = engine_default(&fixture2.handle);
+    let event_tx = fixture2.event_tx.clone();
     let err_task = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(40)).await;
         let _ = event_tx.send(ClientViewEvent::WeenieError {
@@ -4178,7 +4188,7 @@ async fn recall_command_settles_on_portal_roundtrip_and_on_error_notice() {
             parameter: None,
         });
     });
-    let interrupted = engine
+    let interrupted = engine2
         .execute(
             ApiCommand::Recall {
                 destination: RecallDestination::Marketplace,
@@ -4200,6 +4210,46 @@ async fn recall_command_settles_on_portal_roundtrip_and_on_error_notice() {
             assert!(outcome.rejection.is_some());
         }
         other => panic!("expected Lifecycle rejection outcome, got {other:?}"),
+    }
+
+    // 3. Silent server drop fails fast via `BusyOperationFinished { Recall, Failed }`.
+    let fixture3 = spawn_synthetic_client();
+    let engine3 = engine_default(&fixture3.handle);
+    let event_tx = fixture3.event_tx.clone();
+    let drop_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let _ = event_tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: holtburger_core::BusyOperationKind::Recall,
+            result: holtburger_core::BusyOperationResult::Failed {
+                message: "recall did not start (server busy or rejected)".into(),
+            },
+        });
+    });
+    let dropped = engine3
+        .execute(
+            ApiCommand::Recall {
+                destination: RecallDestination::Lifestone,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    drop_task.await.unwrap();
+    assert!(dropped.accepted && dropped.settled && !dropped.timed_out);
+    match dropped.outcome {
+        Some(holtburger_live_api::types::CommandOutcome::Lifecycle(outcome)) => {
+            assert_eq!(outcome.lifecycle, LifecyclePhase::InWorld);
+            assert!(
+                outcome
+                    .rejection
+                    .as_deref()
+                    .is_some_and(|r| r.contains("recall did not start"))
+            );
+        }
+        other => panic!("expected fast-fail Lifecycle rejection outcome, got {other:?}"),
     }
 }
 

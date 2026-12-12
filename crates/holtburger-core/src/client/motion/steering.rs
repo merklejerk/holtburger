@@ -50,8 +50,13 @@ pub const DEFAULT_FOLLOW_DISTANCE_M: f32 = 2.0;
 const FOLLOW_REARM_HYSTERESIS_M: f32 = 0.75;
 /// Maximum planar/3D target distance admitted for local steering.
 pub const MAX_STEERING_TARGET_DISTANCE_M: f32 = 384.0;
-/// Minimum reduction in remaining distance counted as forward progress for stuck detection.
+/// Floor on minimum reduction in remaining distance counted as forward progress for stuck detection.
 const STUCK_PROGRESS_EPSILON_M: f32 = 0.15;
+/// Minimum average closing speed (m/s) required over `stuck_timeout` while running so slow
+/// hillside/wall crab-walking (~0.05–0.15 m/s) cannot reset the stuck timer indefinitely.
+const STUCK_MIN_CLOSING_SPEED_RUN_MPS: f32 = 0.35;
+/// Minimum average closing speed (m/s) required over `stuck_timeout` while walking.
+const STUCK_MIN_CLOSING_SPEED_WALK_MPS: f32 = 0.18;
 /// Minimum heading change (radians, ~1.15 deg) counted as angular progress while turning in place.
 const STUCK_TURN_PROGRESS_EPSILON_RAD: f32 = 0.02;
 /// Default stuck window for `MoveTo` and `Approach` goals.
@@ -147,6 +152,17 @@ pub enum LocalSteeringGoal {
 }
 
 impl LocalSteeringGoal {
+    /// Returns the translation gait for movement goals, or `None` for in-place turn goals.
+    fn gait(&self) -> Option<Gait> {
+        match *self {
+            Self::MoveTo { gait, .. }
+            | Self::FollowPath { gait, .. }
+            | Self::Approach { gait, .. }
+            | Self::Follow { gait, .. } => Some(gait),
+            Self::FaceHeading { .. } | Self::FaceEntity { .. } => None,
+        }
+    }
+
     /// Validates finite numeric inputs and non-null entity targets before admission.
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
@@ -757,10 +773,19 @@ impl LocalSteeringRuntime {
         Ok(())
     }
 
+    fn min_stuck_progress_meters(&self) -> f32 {
+        let min_speed = match self.goal.gait() {
+            Some(Gait::Walk) => STUCK_MIN_CLOSING_SPEED_WALK_MPS,
+            _ => STUCK_MIN_CLOSING_SPEED_RUN_MPS,
+        };
+        (min_speed * self.stuck_timeout.as_secs_f32()).max(STUCK_PROGRESS_EPSILON_M)
+    }
+
     /// Phase-aware stuck detector: tracks angular progress while turning in place and linear
     /// remaining-distance progress while translating. Anti-orbit re-pivots mid-leg preserve
     /// `best_distance` and `last_progress_at` so repeated ledge/wall edge-slides trigger `Stuck`
-    /// promptly on `stuck_timeout`. Returns `true` when stuck.
+    /// promptly on `stuck_timeout`. Sliding on an unwalkable steep slope (`ContactState::Sliding`)
+    /// never resets `last_progress_at`. Returns `true` when stuck.
     fn update_stuck_progress(
         &mut self,
         now: Instant,
@@ -768,6 +793,7 @@ impl LocalSteeringRuntime {
         distance: Option<f32>,
         translating: bool,
         repivoted: bool,
+        sliding: bool,
     ) -> bool {
         if !matches!(
             self.goal,
@@ -786,9 +812,11 @@ impl LocalSteeringRuntime {
                 self.best_distance = distance;
                 self.last_progress_at = now;
             } else if let Some(dist) = distance {
-                let improved = self
-                    .best_distance
-                    .is_none_or(|best| best - dist >= STUCK_PROGRESS_EPSILON_M);
+                let min_progress = self.min_stuck_progress_meters();
+                let improved = !sliding
+                    && self
+                        .best_distance
+                        .is_none_or(|best| best - dist >= min_progress);
                 if improved {
                     self.best_distance = Some(dist);
                     self.last_progress_at = now;
@@ -932,12 +960,21 @@ impl LocalSteeringRuntime {
                         }
                     }
 
+                    let sliding = matches!(
+                        support,
+                        DirectedMotionSupport::Physical(
+                            holtburger_world::motion::MotionContact::RequiresSupport(
+                                holtburger_world::spatial::ContactState::Sliding
+                            )
+                        )
+                    );
                     if self.update_stuck_progress(
                         now,
                         current_pose,
                         distance,
                         step.travel.is_some(),
                         repivoted,
+                        sliding,
                     ) {
                         self.travel = None;
                         return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);

@@ -14,6 +14,10 @@ use crate::spatial::{bsp_query::SupportProbe, collision::SupportQuery};
 use anyhow::Result;
 use holtburger_common::{Guid, Vector3};
 
+/// Minimum upward normal Z component for a rejected steep surface to participate in cliff-slide
+/// (excludes near-vertical walls, which are already handled by hard body sweep sliding).
+const MIN_CLIFF_SLIDE_NORMAL_Z: f32 = 0.05;
+
 /// A completely proved alternative; no partial lift is published if later segments fail.
 pub(super) struct StairManeuver {
     /// Final movement geometry after the supported settle.
@@ -63,8 +67,9 @@ struct SettledSupport {
 enum SettleOutcome {
     /// A complete supported candidate, including its optional vertical adjustment.
     Supported(SettledSupport),
-    /// No accepted support; edge guidance belongs to the prior valid footing.
-    Unsupported,
+    /// No accepted support; carries the rejected steep surface normal when stepping onto an
+    /// unwalkable slope so `try_edge_slide` can slide along the ridge contour.
+    Unsupported { steep_normal: Option<Vector3> },
 }
 
 /// Footing result of a private navigation candidate, before route acceptance.
@@ -72,7 +77,8 @@ pub(super) enum NavigationFooting {
     /// Free flight or unavailable ordinary coverage preserves the incoming footing.
     Unchanged,
     /// The candidate did not establish support; edge policy decides whether to accept departure.
-    Unsupported,
+    /// `steep_normal` carries the rejected steep-slope normal when available for cliff sliding.
+    Unsupported { steep_normal: Option<Vector3> },
     /// Accepted contact response; a real landing may finish airborne after restitution.
     Settled(GroundState),
 }
@@ -126,8 +132,82 @@ impl ProtectedFooting {
     }
 }
 
+/// Computes the horizontal barrier normal perpendicular to the 3D ridge line where a walkable
+/// support plane meets a steeper unwalkable slope (retail cliff-slide behavior).
+fn cliff_slide_barrier_normal(
+    walkable_normal: Vector3,
+    steep_normal: Vector3,
+    requested: Vector3,
+) -> Option<Vector3> {
+    let ridge = steep_normal.cross(&walkable_normal);
+    // Horizontal normal perpendicular to the ridge line (`cross(ridge, +Z)`).
+    let mut barrier = Vector3::new(ridge.y, -ridge.x, 0.0);
+    if barrier.length_squared() <= 1e-6 {
+        barrier = Vector3::new(steep_normal.x, steep_normal.y, 0.0);
+    }
+    let len = barrier.length();
+    if len <= 1e-6 {
+        return None;
+    }
+    barrier = barrier * (1.0 / len);
+    if requested.dot(&barrier) > 0.0 {
+        barrier = barrier * -1.0;
+    }
+    Some(barrier)
+}
+
+/// Recovers the crossed polygon edge's inward normal when a grounded tick stepped straight off
+/// interior (`SupportFeature::Surface`) footing past a precipice overhang in a single stride.
+fn probe_crossed_edge_inward_normal(
+    collision: &CollisionScene,
+    hard: &HardTargets,
+    anchor: Guid,
+    start: &ProtectedFooting,
+    base_mobile: MobileContactBody,
+    requested: Vector3,
+) -> Result<Option<Vector3>> {
+    if requested.x.hypot(requested.y) <= CONTACT_EPSILON {
+        return Ok(None);
+    }
+    let config = start.grounded.config;
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..5 {
+        let mid = 0.5 * (lo + hi);
+        let probe_spheres = translated_spheres(start.cursor.spheres, requested * mid)?;
+        let probe_mobile = MobileContactBody {
+            spheres: probe_spheres,
+            velocity: start.velocity,
+            ..base_mobile
+        };
+        let support = match standing_support_candidate(
+            collision,
+            hard,
+            anchor,
+            probe_mobile,
+            &start.cursor.contact,
+            config,
+        ) {
+            Ok(s) => s.filter(|s| s.normal.z >= config.walkable_normal_z),
+            Err(CollisionQueryError::UnavailableOwner { .. }) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        match support {
+            Some(s) => {
+                if let Some(inward) = s.feature.inward_normal() {
+                    return Ok(Some(inward));
+                }
+                lo = mid;
+            }
+            None => hi = mid,
+        }
+    }
+    Ok(None)
+}
+
 /// One optional tangent route from saved footing; the navigation owner restores rejection.
-/// Retail restores its saved pose before the precipice slide.
+/// Retail restores its saved pose before performing either a cliff slide (against a rejected
+/// steep surface normal) or a precipice slide (against the crossed walkable polygon edge).
 pub(super) fn try_edge_slide(
     collision: &CollisionScene,
     hard: &HardTargets,
@@ -135,20 +215,35 @@ pub(super) fn try_edge_slide(
     body: &mut WorkingBody<'_>,
     start: &ProtectedFooting,
     movement: HardMovement,
+    steep_normal: Option<Vector3>,
 ) -> Result<NavigationFooting> {
     let requested = body.mobile.spheres.primary().center - start.cursor.spheres.primary().center;
-    let inward_normal = start
-        .grounded
-        .ground
-        .walkable_support()
-        .and_then(|support| support.feature.inward_normal());
+    let start_support = start.grounded.ground.walkable_support();
+    let slide_normal = match (steep_normal, start_support) {
+        (Some(steep_n), Some(walkable)) => {
+            cliff_slide_barrier_normal(walkable.normal, steep_n, requested)
+        }
+        _ => None,
+    }
+    .or_else(|| start_support.and_then(|support| support.feature.inward_normal()));
+    let slide_normal = match slide_normal {
+        Some(normal) => Some(normal),
+        None => probe_crossed_edge_inward_normal(
+            collision,
+            hard,
+            anchor,
+            start,
+            body.mobile,
+            requested,
+        )?,
+    };
     start.restore(body);
-    let Some(normal) = inward_normal else {
-        return Ok(NavigationFooting::Unsupported);
+    let Some(normal) = slide_normal else {
+        return Ok(NavigationFooting::Unsupported { steep_normal });
     };
     let tangent = requested - normal * requested.dot(&normal);
     if tangent.length_squared() <= f32::EPSILON {
-        return Ok(NavigationFooting::Unsupported);
+        return Ok(NavigationFooting::Unsupported { steep_normal });
     }
     let swept = match sweep_body_motion(
         collision,
@@ -161,13 +256,13 @@ pub(super) fn try_edge_slide(
         Ok(swept) => swept,
         // This is an optional route. Its absent coverage leaves the proved start intact.
         Err(CollisionQueryError::UnavailableOwner { .. }) => {
-            return Ok(NavigationFooting::Unsupported);
+            return Ok(NavigationFooting::Unsupported { steep_normal });
         }
         Err(error) => return Err(error.into()),
     };
     let fraction = swept.hit.map_or(1.0, |hit| hit.contact().time_of_impact);
     if fraction == 0.0 {
-        return Ok(NavigationFooting::Unsupported);
+        return Ok(NavigationFooting::Unsupported { steep_normal });
     }
     let path = swept.path;
     super::translate_to(body, &path)?;
@@ -432,6 +527,7 @@ pub(super) fn settle_after_movement(
         contact: body.contact.clone(),
         spheres: body.mobile.spheres,
     };
+    let mut rejected_steep: Option<Vector3> = None;
     let candidate = match standing_support_candidate(
         collision,
         hard,
@@ -441,10 +537,16 @@ pub(super) fn settle_after_movement(
         config,
     ) {
         Ok(support) => {
+            if let Some(s) = support
+                && walking
+                && s.normal.z < config.walkable_normal_z
+            {
+                rejected_steep = Some(s.normal);
+            }
             support.filter(|support| !walking || support.normal.z >= config.walkable_normal_z)
         }
         Err(CollisionQueryError::UnavailableOwner { .. }) => {
-            return Ok(NavigationFooting::Unsupported);
+            return Ok(NavigationFooting::Unsupported { steep_normal: None });
         }
         Err(error) => return Err(error.into()),
     };
@@ -468,7 +570,11 @@ pub(super) fn settle_after_movement(
     };
     let settled = match settled {
         Ok(SettleOutcome::Supported(settled)) => settled,
-        Ok(SettleOutcome::Unsupported) => return Ok(NavigationFooting::Unsupported),
+        Ok(SettleOutcome::Unsupported { steep_normal }) => {
+            return Ok(NavigationFooting::Unsupported {
+                steep_normal: steep_normal.or(rejected_steep),
+            });
+        }
         // An optional settle outside coverage does not invalidate already accepted movement.
         Err(error)
             if matches!(
@@ -476,7 +582,7 @@ pub(super) fn settle_after_movement(
                 Some(CollisionQueryError::UnavailableOwner { .. })
             ) =>
         {
-            return Ok(NavigationFooting::Unsupported);
+            return Ok(NavigationFooting::Unsupported { steep_normal: None });
         }
         Err(error) => return Err(error),
     };
@@ -484,7 +590,7 @@ pub(super) fn settle_after_movement(
     let upward_recovery =
         cursor.spheres.primary().center.z > body.mobile.spheres.primary().center.z;
     if !walking && body.mobile.velocity.dot(&normal) > CONTACT_EPSILON {
-        return Ok(NavigationFooting::Unsupported);
+        return Ok(NavigationFooting::Unsupported { steep_normal: None });
     }
     // A checked walking settle owns the new support plane. Remove the normal component
     // produced by sliding around an edge; a launch already left the walking state.
@@ -557,7 +663,7 @@ fn settle_support_candidate(
             .hit
             .is_some_and(|hit| hit.contact().time_of_impact < 1.0)
         {
-            return Ok(SettleOutcome::Unsupported);
+            return Ok(SettleOutcome::Unsupported { steep_normal: None });
         }
         cursor.accept(&swept.path)?;
         Some(Box::new(swept.path))
@@ -585,7 +691,7 @@ fn settle_down(
     )?;
     let domains = down.path.reached_membership();
     let primary = cursor.spheres.primary();
-    let supports = support_candidates(
+    let all_supports = support_candidates(
         collision,
         hard,
         &cursor.contact,
@@ -598,29 +704,39 @@ fn settle_down(
             placement: domains,
         }
         .into(),
-    )?
-    .into_iter()
-    .filter(|support| support.normal.z >= probe.normal_threshold);
+    )?;
     let Some(SupportContact {
         normal,
         source,
         height_delta,
         feature,
-    }) = supports.max_by(|a, b| a.height_delta.total_cmp(&b.height_delta))
+    }) = all_supports
+        .iter()
+        .copied()
+        .filter(|support| support.normal.z >= probe.normal_threshold)
+        .max_by(|a, b| a.height_delta.total_cmp(&b.height_delta))
     else {
-        return Ok(SettleOutcome::Unsupported);
+        let steep_normal = all_supports
+            .iter()
+            .filter(|support| {
+                support.normal.z > MIN_CLIFF_SLIDE_NORMAL_Z
+                    && support.normal.z < probe.normal_threshold
+            })
+            .max_by(|a, b| a.height_delta.total_cmp(&b.height_delta))
+            .map(|support| support.normal);
+        return Ok(SettleOutcome::Unsupported { steep_normal });
     };
     let path = if height_delta > 0.0 {
         // The shape query's tolerance can include a tiny positive height. Upward
         // acquisition is owned by the standing target path, not this downward sweep.
-        return Ok(SettleOutcome::Unsupported);
+        return Ok(SettleOutcome::Unsupported { steep_normal: None });
     } else if height_delta < 0.0 {
         if probe.maximum_drop == 0.0 {
-            return Ok(SettleOutcome::Unsupported);
+            return Ok(SettleOutcome::Unsupported { steep_normal: None });
         }
         let fraction = -height_delta / probe.maximum_drop;
         if fraction > 1.0 {
-            return Ok(SettleOutcome::Unsupported);
+            return Ok(SettleOutcome::Unsupported { steep_normal: None });
         }
         // The sweep already owns the contact band. Advancing past its hit here would
         // grant a second penetration allowance, including against unrelated geometry.
@@ -628,7 +744,7 @@ fn settle_down(
             .hit
             .is_some_and(|hit| fraction > hit.contact().time_of_impact)
         {
-            return Ok(SettleOutcome::Unsupported);
+            return Ok(SettleOutcome::Unsupported { steep_normal: None });
         }
         // The path is normalized to the collision-limited descent, whereas the support
         // fraction still refers to the original requested drop.

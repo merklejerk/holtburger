@@ -1625,11 +1625,19 @@ fn advance_hard_motion(
     let motion_start = body.motion.len();
     let protected = stairs::ProtectedFooting::capture(body, movement);
     let mut footing = advance_hard_candidate(collision, hard, anchor, body, movement, scratch)?;
-    if matches!(footing, stairs::NavigationFooting::Unsupported)
+    if let stairs::NavigationFooting::Unsupported { steep_normal } = footing
         && let Some(start) = protected
     {
-        footing = stairs::try_edge_slide(collision, hard, anchor, body, &start, movement)?;
-        if matches!(footing, stairs::NavigationFooting::Unsupported) {
+        footing = stairs::try_edge_slide(
+            collision,
+            hard,
+            anchor,
+            body,
+            &start,
+            movement,
+            steep_normal,
+        )?;
+        if matches!(footing, stairs::NavigationFooting::Unsupported { .. }) {
             start.restore(body);
             // A held timed move consumes its interval without banking inward velocity.
             if matches!(movement, HardMovement::Timed(_)) {
@@ -1641,7 +1649,9 @@ fn advance_hard_motion(
     if let Some(grounded) = &mut body.grounded {
         match footing {
             stairs::NavigationFooting::Unchanged => {}
-            stairs::NavigationFooting::Unsupported => grounded.ground = GroundState::Airborne,
+            stairs::NavigationFooting::Unsupported { .. } => {
+                grounded.ground = GroundState::Airborne
+            }
             stairs::NavigationFooting::Settled(ground) => grounded.ground = ground,
         }
     }

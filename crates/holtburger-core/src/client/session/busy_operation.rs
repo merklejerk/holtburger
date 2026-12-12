@@ -3,9 +3,12 @@
 use crate::client::item_use::{ItemUseCompletion, ItemUseFinished};
 use crate::client::{
     BUSY_OPERATION_TIMEOUT, ClientRuntime, PendingBusyOperation, PendingOperation,
+    RECALL_CHANNEL_TIMEOUT, RECALL_START_CONFIRM_TIMEOUT,
 };
 use crate::{ActionResultReason, ActionResultSource, BusyOperationKind, BusyOperationResult};
+use holtburger_common::properties::WorldObjectExt;
 use holtburger_protocol::errors::WeenieError;
+use holtburger_protocol::messages::{ChatMessageType, ChatMessageTypeId};
 use std::time::Instant;
 
 impl ClientRuntime {
@@ -35,7 +38,12 @@ impl ClientRuntime {
             );
             return false;
         }
-        let deadline = Instant::now() + BUSY_OPERATION_TIMEOUT;
+        let timeout = match operation {
+            PendingOperation::Recall { confirmed: false } => RECALL_START_CONFIRM_TIMEOUT,
+            PendingOperation::Recall { confirmed: true } => RECALL_CHANNEL_TIMEOUT,
+            _ => BUSY_OPERATION_TIMEOUT,
+        };
+        let deadline = Instant::now() + timeout;
         self.track_lock_use(&operation, deadline);
         self.character.active_busy_operation = Some(PendingBusyOperation {
             operation,
@@ -57,6 +65,20 @@ impl ClientRuntime {
         if self.reject_housing_from_wire(error, parameter.as_deref()) {
             return;
         }
+        if error != WeenieError::None
+            && self
+                .character
+                .active_busy_operation
+                .as_ref()
+                .is_some_and(|pending| matches!(pending.operation, PendingOperation::Recall { .. }))
+        {
+            self.character.active_busy_operation = None;
+            self.publish_busy_completion(
+                BusyOperationKind::Recall,
+                BusyOperationResult::Completed { error, parameter },
+            );
+            return;
+        }
         if let Some(pending) = &mut self.character.active_busy_operation
             && !matches!(
                 pending.operation,
@@ -64,6 +86,68 @@ impl ClientRuntime {
             )
         {
             pending.pending_error = Some((error, parameter));
+        }
+    }
+
+    /// Confirms or rejects a pending recall from server chat notices (recalls never send `UseDone`).
+    pub(in crate::client) fn observe_recall_server_message(
+        &mut self,
+        chat_type: ChatMessageTypeId,
+        message: &str,
+    ) {
+        let Some(pending) = self.character.active_busy_operation.as_mut() else {
+            return;
+        };
+        let PendingOperation::Recall { confirmed } = &mut pending.operation else {
+            return;
+        };
+        if chat_type.known() == Some(ChatMessageType::Recall) {
+            let matches_player = self
+                .world
+                .player_entity()
+                .map(|entity| entity.name())
+                .filter(|name| !name.is_empty())
+                .is_none_or(|name| {
+                    message
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                });
+            if matches_player {
+                *confirmed = true;
+                pending.deadline = Instant::now() + RECALL_CHANNEL_TIMEOUT;
+            }
+            return;
+        }
+        if message
+            .to_ascii_lowercase()
+            .contains("has not been attuned")
+        {
+            self.character.active_busy_operation = None;
+            self.publish_busy_completion(
+                BusyOperationKind::Recall,
+                BusyOperationResult::Failed {
+                    message: message.to_owned(),
+                },
+            );
+        }
+    }
+
+    /// Completes an active recall cleanly when the server begins the teleport transition.
+    pub(in crate::client) fn complete_recall_on_teleport(&mut self) {
+        if self
+            .character
+            .active_busy_operation
+            .as_ref()
+            .is_some_and(|pending| matches!(pending.operation, PendingOperation::Recall { .. }))
+        {
+            self.character.active_busy_operation = None;
+            self.publish_busy_completion(
+                BusyOperationKind::Recall,
+                BusyOperationResult::Completed {
+                    error: WeenieError::None,
+                    parameter: None,
+                },
+            );
         }
     }
 
@@ -79,7 +163,9 @@ impl ClientRuntime {
             .is_some_and(|pending| {
                 matches!(
                     pending.operation,
-                    PendingOperation::Housing(_) | PendingOperation::HousingManagement(_)
+                    PendingOperation::Housing(_)
+                        | PendingOperation::HousingManagement(_)
+                        | PendingOperation::Recall { .. }
                 )
             })
         {
@@ -211,7 +297,8 @@ impl ClientRuntime {
             PendingOperation::Use { .. }
             | PendingOperation::UseWithTarget { .. }
             | PendingOperation::GuardedUse { .. }
-            | PendingOperation::SpellCast { .. } => {}
+            | PendingOperation::SpellCast { .. }
+            | PendingOperation::Recall { .. } => {}
         }
     }
 
@@ -232,7 +319,13 @@ impl ClientRuntime {
             self.cancel_queued_spell_cast();
             self.emit_pending_abort(&pending.operation, "Transaction timed out".into());
             self.emit_item_use_finished(&pending.operation, ItemUseCompletion::TimedOut);
-            self.publish_busy_completion(pending.operation.kind(), BusyOperationResult::TimedOut);
+            let result = match pending.operation {
+                PendingOperation::Recall { confirmed: false } => BusyOperationResult::Failed {
+                    message: "recall did not start (server busy or rejected)".into(),
+                },
+                _ => BusyOperationResult::TimedOut,
+            };
+            self.publish_busy_completion(pending.operation.kind(), result);
         }
     }
 }

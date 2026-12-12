@@ -495,7 +495,7 @@ export type ApiPreviewRequest = {
 	/** When `true` (default), treats currently visible/retained solid closed dynamic door entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on approach). */
 	includeDynamicDoors?: boolean;
 	kind: "indoor-path";
-	/** Maximum downward step/drop height in meters admitted per step (default `1.5`, retail grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled across open air and emit explicit lip -> landing waypoint pairs. */
+	/** Maximum downward step/drop height in meters admitted per step (default `1.5`, retail grounded step-down; finite in `[0.5, 48.0]`). Drops `> 1.5m` are never string-pulled across open air and emit explicit lip -> landing waypoint pairs. */
 	maxDropHeight?: number | null;
 	/** Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`). */
 	spacing?: number | null;
@@ -682,7 +682,7 @@ export interface AutoMergeOutcome {
 /** Terminal status of `auto-merge-container` / `ApiEvent::AutoMergeFinished`. */
 export type AutoMergeStatus = "completed" | "rejected" | "stopped";
 
-export type BusyOperationKind = "use" | "use-with-target" | "spell-cast" | "buy" | "sell" | "housing-purchase" | "housing-maintenance" | "housing-management";
+export type BusyOperationKind = "use" | "use-with-target" | "spell-cast" | "buy" | "sell" | "housing-purchase" | "housing-maintenance" | "housing-management" | "recall";
 
 /** Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `salvage`, etc.). */
 export interface BusyOperationOutcome {

@@ -1718,6 +1718,7 @@ pub fn project_client_event(event: ClientViewEvent) -> Option<ClientHostEvent> {
                 BusyOperationKind::Use => "Use",
                 BusyOperationKind::UseWithTarget => "Use with target",
                 BusyOperationKind::SpellCast => "Spell cast",
+                BusyOperationKind::Recall => "Recall",
                 // Transaction receipts already own the terminal notice, including partial progress.
                 BusyOperationKind::Buy
                 | BusyOperationKind::Sell

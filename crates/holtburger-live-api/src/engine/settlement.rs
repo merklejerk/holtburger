@@ -1302,6 +1302,20 @@ fn match_settlement(
             SettlementMatcher::Recall {
                 entered_portal_space: false,
             },
+            ApiEvent::BusyOperationFinished {
+                operation: BusyOperationKind::Recall,
+                succeeded: false,
+                error,
+                ..
+            },
+        ) => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
+            lifecycle: LifecyclePhase::InWorld,
+            rejection: error.clone().or_else(|| Some("recall failed".into())),
+        })),
+        (
+            SettlementMatcher::Recall {
+                entered_portal_space: false,
+            },
             ApiEvent::ErrorNotice { source, message },
         ) if source != "chat" => Some(CommandOutcome::Lifecycle(LifecycleOutcome {
             lifecycle: LifecyclePhase::InWorld,

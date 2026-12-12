@@ -1111,8 +1111,10 @@ impl ClientRuntime {
             GameMessage::GameAction(data) => self.handle_game_action(&data.action).await,
             GameMessage::ServerMessage(data) => {
                 let now = Instant::now();
+                let chat_type = data.chat_type.into();
+                self.observe_recall_server_message(chat_type, &data.message);
                 let combat_outcome =
-                    self.interpret_server_combat_text(data.chat_type.into(), &data.message, now);
+                    self.interpret_server_combat_text(chat_type, &data.message, now);
                 let attribution = match &combat_outcome {
                     Some(crate::client::types::ServerTextCombatOutcome::Outgoing {
                         context,

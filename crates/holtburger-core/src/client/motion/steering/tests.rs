@@ -593,3 +593,88 @@ fn mid_leg_anti_orbit_repivots_do_not_reset_stuck_timeout() {
         "anti-orbit re-pivots without distance progress must trip Stuck right at stuck_timeout (200ms + 1000ms)"
     );
 }
+
+#[test]
+fn hillside_crab_walk_creep_and_steep_sliding_trip_stuck_within_single_timeout() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 40.0);
+    let landblock_id = Guid(0x0101_0001);
+    let pos = |x: f32| WorldPosition {
+        landblock_id,
+        coords: Vector3::new(x, 0.0, 0.0),
+        rotation: Quaternion::from_heading(std::f32::consts::FRAC_PI_2),
+    };
+    let now = Instant::now();
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: pos(40.0),
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 3_000,
+        max_duration_ms: Some(30_000),
+    };
+
+    // 1. Slow hillside/wall crab-walk creeping 0.10 m/s (< 0.35 m/s minimum closing speed) must
+    //    trip Stuck cleanly at 1x stuck_timeout_ms instead of resetting every 1.5s for 25s.
+    let _ = world.set_local_player_runtime_pose(pos(0.0));
+    let mut runtime =
+        LocalSteeringRuntime::start(23, ControlSource::Automation, req.clone(), now, &world)
+            .unwrap();
+    let grounded =
+        DirectedMotionSupport::Physical(MotionContact::RequiresSupport(ContactState::Grounded));
+    let _ = runtime.advance(now, &world, MotionOrder::default(), grounded);
+    let mut stuck_at_ms = None;
+    for step in 1..=50 {
+        let elapsed_ms = step * 200;
+        let _ = world.set_local_player_runtime_pose(pos(elapsed_ms as f32 * 0.0001));
+        if matches!(
+            runtime.advance(
+                now + Duration::from_millis(elapsed_ms),
+                &world,
+                MotionOrder::default(),
+                grounded
+            ),
+            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+        ) {
+            stuck_at_ms = Some(elapsed_ms);
+            break;
+        }
+    }
+    assert_eq!(
+        stuck_at_ms,
+        Some(3_000),
+        "slow 0.10 m/s crab-walk must trip Stuck at 3000ms instead of resetting forever"
+    );
+
+    // 2. Sustained steep-slope sliding (`ContactState::Sliding`) must never reset the stuck timer
+    //    even if sliding incidentally closes distance faster than the creep floor.
+    let _ = world.set_local_player_runtime_pose(pos(0.0));
+    let mut slide_runtime =
+        LocalSteeringRuntime::start(24, ControlSource::Automation, req, now, &world).unwrap();
+    let sliding =
+        DirectedMotionSupport::Physical(MotionContact::RequiresSupport(ContactState::Sliding));
+    let _ = slide_runtime.advance(now, &world, MotionOrder::default(), grounded);
+    let mut slide_stuck_at_ms = None;
+    for step in 1..=30 {
+        let elapsed_ms = step * 200;
+        let _ = world.set_local_player_runtime_pose(pos(elapsed_ms as f32 * 0.001));
+        if matches!(
+            slide_runtime.advance(
+                now + Duration::from_millis(elapsed_ms),
+                &world,
+                MotionOrder::default(),
+                sliding
+            ),
+            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+        ) {
+            slide_stuck_at_ms = Some(elapsed_ms);
+            break;
+        }
+    }
+    assert_eq!(
+        slide_stuck_at_ms,
+        Some(3_000),
+        "sustained ContactState::Sliding must trip Stuck at 3000ms without resetting progress"
+    );
+}

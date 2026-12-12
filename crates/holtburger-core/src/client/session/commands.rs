@@ -376,7 +376,9 @@ impl ClientRuntime {
                     );
                     return Ok(());
                 }
-                ClientCommand::Use { .. } | ClientCommand::CastSpell { .. } => {
+                ClientCommand::Use { .. }
+                | ClientCommand::CastSpell { .. }
+                | ClientCommand::Recall(_) => {
                     if !matches!(self.conn.state, ClientState::InWorld) {
                         reply(
                             ack,

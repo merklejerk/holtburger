@@ -750,3 +750,128 @@ fn uphill_travel_does_not_spend_the_stair_correction_budget() {
         );
     }
 }
+
+#[test]
+fn cliff_slide_glides_along_steep_slope_ridge_from_surface_footing() {
+    let spheres = pair();
+    let mut settings = config();
+    settings.edge_protection = EdgeProtection::Creature;
+    let bounds = Sphere {
+        center: Vector3::new(98.0, 20.0, 5.0),
+        radius: 25.0,
+    };
+
+    // Flat walkable shelf on x in [90, 100], y in [10, 30] at z = 10.0, meeting a steep cliff
+    // face dropping down to x = 106, z = 0.0 (normal ~ (0.857, 0.0, 0.514) < 0.664).
+    let steep_normal = Vector3::new(10.0, 0.0, 6.0).normalize();
+    assert!(steep_normal.z < RETAIL_WALKABLE_NORMAL_Z);
+    let geometry = vec![
+        polygon(
+            1,
+            vec![
+                Vector3::new(90.0, 10.0, 10.0),
+                Vector3::new(100.0, 10.0, 10.0),
+                Vector3::new(100.0, 30.0, 10.0),
+                Vector3::new(90.0, 30.0, 10.0),
+            ],
+            Vector3::new(0.0, 0.0, 1.0),
+            bounds,
+        ),
+        polygon(
+            2,
+            vec![
+                Vector3::new(100.0, 10.0, 10.0),
+                Vector3::new(106.0, 10.0, 0.0),
+                Vector3::new(106.0, 30.0, 0.0),
+                Vector3::new(100.0, 30.0, 10.0),
+            ],
+            steep_normal,
+            bounds,
+        ),
+    ];
+    let collision = scene(geometry);
+    // Start cleanly inside `SupportFeature::Surface` (0.10m west of the ridge at x = 100.0).
+    let start_z = 10.0 + spheres.support.radius - spheres.support.center.z;
+    let body = grounded_movement_body(
+        pose(Vector3::new(99.90, 15.0, start_z)),
+        spheres,
+        settings,
+        Vector3::zero(),
+        GroundState::Airborne,
+    );
+    let body = drive(&collision, body, Vector3::zero(), 2);
+    assert!(matches!(
+        movement_ground(&body).walkable_support().unwrap().feature,
+        crate::spatial::SupportFeature::Surface
+    ));
+
+    // Move diagonally toward (+X, +Y) across the cliff ridge: retail cliff-slide must glide along
+    // +Y on the walkable shelf instead of dead-stopping.
+    let before = body.pose.coords;
+    let body = drive(&collision, body, Vector3::new(5.0, 5.0, 0.0), 10);
+    assert!(
+        body.pose.coords.y > before.y + 0.5,
+        "grounded runner grazing steep ridge from Surface must slide along +Y contour: before={before:?} after={:?}",
+        body.pose.coords
+    );
+    assert!(
+        body.pose.coords.x <= 100.0 + spheres.support.radius + 0.05,
+        "cliff slide must stay on walkable shelf: after={:?}",
+        body.pose.coords
+    );
+    assert!(movement_ground(&body).walkable_support().is_some());
+}
+
+#[test]
+fn precipice_slide_glides_along_open_ledge_from_surface_footing() {
+    let spheres = pair();
+    let mut settings = config();
+    settings.edge_protection = EdgeProtection::Creature;
+    let bounds = Sphere {
+        center: Vector3::new(95.0, 20.0, 10.0),
+        radius: 25.0,
+    };
+
+    // Flat walkable balcony x in [90, 100], y in [10, 30] at z = 10.0 with open air past x = 100.
+    let geometry = vec![polygon(
+        1,
+        vec![
+            Vector3::new(90.0, 10.0, 10.0),
+            Vector3::new(100.0, 10.0, 10.0),
+            Vector3::new(100.0, 30.0, 10.0),
+            Vector3::new(90.0, 30.0, 10.0),
+        ],
+        Vector3::new(0.0, 0.0, 1.0),
+        bounds,
+    )];
+    let collision = scene(geometry);
+    // Start inside `SupportFeature::Surface` (0.05m west of x = 100) and stride diagonally
+    // right past the overhang in a single tick.
+    let start_z = 10.0 + spheres.support.radius - spheres.support.center.z;
+    let body = grounded_movement_body(
+        pose(Vector3::new(99.95, 15.0, start_z)),
+        spheres,
+        settings,
+        Vector3::zero(),
+        GroundState::Airborne,
+    );
+    let body = drive(&collision, body, Vector3::zero(), 2);
+    assert!(matches!(
+        movement_ground(&body).walkable_support().unwrap().feature,
+        crate::spatial::SupportFeature::Surface
+    ));
+
+    let before = body.pose.coords;
+    let body = drive(&collision, body, Vector3::new(8.0, 6.0, 0.0), 10);
+    assert!(
+        body.pose.coords.y > before.y + 0.5,
+        "grounded runner grazing open precipice from Surface must slide along +Y ledge: before={before:?} after={:?}",
+        body.pose.coords
+    );
+    assert!(
+        body.pose.coords.z >= start_z - 0.05,
+        "precipice slide must remain on the balcony: after={:?}",
+        body.pose.coords
+    );
+    assert!(movement_ground(&body).walkable_support().is_some());
+}

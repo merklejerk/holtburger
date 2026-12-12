@@ -135,6 +135,12 @@ use types::*;
 /// Physics tick interval in milliseconds.
 const PHYSICS_TICK_MS: u64 = 30;
 const BUSY_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum wait for server confirmation (`ChatMessageType::Recall`) before declaring a silent
+/// recall drop/refusal.
+const RECALL_START_CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+/// Maximum channel duration for a confirmed server recall (e.g. Marketplace / Lifestone) before
+/// expiring the busy slot if no teleport or cancellation arrives.
+const RECALL_CHANNEL_TIMEOUT: Duration = Duration::from_secs(24);
 
 /// Operation context retained until completion, failure, timeout, or world reset.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +171,10 @@ pub(super) enum PendingOperation {
     Housing(Box<housing_execution::HousingExecution>),
     /// Administrative completion uses HAR/home facts rather than UseDone.
     HousingManagement(Box<housing_management::HousingManagementExecution>),
+    /// Channeled recall confirmed by server recall broadcast and completed on `TeleportStarted`.
+    Recall {
+        confirmed: bool,
+    },
 }
 
 impl PendingOperation {
@@ -194,6 +204,7 @@ impl PendingOperation {
             Self::Vendor(execution) => execution.kind(),
             Self::Housing(execution) => execution.kind(),
             Self::HousingManagement(_) => BusyOperationKind::HousingManagement,
+            Self::Recall { .. } => BusyOperationKind::Recall,
         }
     }
 }

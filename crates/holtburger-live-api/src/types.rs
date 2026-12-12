@@ -1281,7 +1281,7 @@ pub enum ApiPreviewRequest {
         #[serde(default)]
         avoid_cell_ids: Option<Vec<Guid>>,
         /// Maximum downward step/drop height in meters admitted per step (default `1.5`, retail
-        /// grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled
+        /// grounded step-down; finite in `[0.5, 48.0]`). Drops `> 1.5m` are never string-pulled
         /// across open air and emit explicit lip -> landing waypoint pairs.
         #[serde(default)]
         max_drop_height: Option<f32>,

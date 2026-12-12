@@ -254,6 +254,7 @@ impl ClientRuntime {
                 }
             }
             WorldEvent::TeleportStarted { .. } => {
+                self.complete_recall_on_teleport();
                 self.start_world_activation(
                     ClientWorldActivationState::Teleport,
                     self.world.player.guid,

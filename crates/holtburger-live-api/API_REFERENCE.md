@@ -883,7 +883,7 @@ Computes a collision-free, drop-preserving, string-pulled indoor route between t
 | `corridorCellIds` | [`Guid`](#guid)[] \| `null` | No | Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search. Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped. When omitted, expands lazily across the resident dungeon landblock. (default `null`) |
 | `from` | [`WorldPosition`](#worldposition) \| `null` | No | Start indoor position (defaults to the local player's position). Must be indoor. (default `null`) |
 | `includeDynamicDoors` | `boolean` | No | When `true` (default), treats currently visible/retained solid closed dynamic door entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on approach). (default `true`) |
-| `maxDropHeight` | `number` (float) \| `null` | No | Maximum downward step/drop height in meters admitted per step (default `1.5`, retail grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled across open air and emit explicit lip -&gt; landing waypoint pairs. (default `null`) |
+| `maxDropHeight` | `number` (float) \| `null` | No | Maximum downward step/drop height in meters admitted per step (default `1.5`, retail grounded step-down; finite in `[0.5, 48.0]`). Drops `> 1.5m` are never string-pulled across open air and emit explicit lip -&gt; landing waypoint pairs. (default `null`) |
 | `spacing` | `number` (float) \| `null` | No | Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`). (default `null`) |
 | `to` | [`WorldPosition`](#worldposition) | Yes | Target indoor position in the same dungeon landblock. Must be indoor. |
 
@@ -1613,6 +1613,7 @@ Terminal status of `auto-merge-container` / `ApiEvent::AutoMergeFinished`.
 - `"housing-purchase"` — Purchase reconciled from item consumption and matching ownership.
 - `"housing-maintenance"` — Maintenance reconciled from item consumption and matching credited progress.
 - `"housing-management"` — Serialized implicit-home administration; abandonment also removes the deed.
+- `"recall"` — Server-channeled recall confirmed by recall broadcast and completed on `PlayerTeleport`.
 
 ### BusyOperationOutcome
 

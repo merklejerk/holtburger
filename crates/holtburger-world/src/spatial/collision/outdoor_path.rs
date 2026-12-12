@@ -29,10 +29,10 @@ use super::path_common::{
     expand_8_connected, polyline_distance_from, string_pull_indices,
 };
 use super::{
-    CollisionQueryPolicy, CollisionScene, PhysicalCollisionFilter, SpatialMembership,
-    StaticSurfaceRayRequest, landblock_key,
+    CollisionQueryPolicy, CollisionScene, OutdoorTerrainSample, PhysicalCollisionFilter,
+    SpatialMembership, StaticSurfaceRayRequest, landblock_key,
 };
-use crate::RETAIL_GROUNDED_STEP_DOWN_M;
+use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_WALKABLE_NORMAL_Z};
 
 const CELLS_PER_LANDBLOCK: i32 = TERRAIN_GRID_CELLS as i32;
 const MAX_MACRO_CELL_COORD: i32 = 256 * CELLS_PER_LANDBLOCK;
@@ -57,7 +57,11 @@ const NEAR_CLIFF_STEP_PENALTY_M: f32 = 1.5;
 /// cliff diagonal for tens of meters.
 const MAX_CLIFF_EXIT_CHORD_M: f32 = 6.0;
 const MAX_STRING_PULL_LOOKAHEAD_STEPS: usize = 32;
-const STRING_PULL_GROUND_STEP_M: f32 = 1.5;
+const STRING_PULL_GROUND_STEP_M: f32 = 1.0;
+/// Lateral perpendicular shoulder (meters) checked along string-pulled outdoor chords against
+/// retail's physical walkable slope threshold (`RETAIL_WALKABLE_NORMAL_Z`) so pulled chords do
+/// not graze steep 24m triangle corners where running turn sway would push the body onto a cliff.
+const PHYSICAL_CLIFF_SHOULDER_M: f32 = 1.0;
 const STRING_PULL_CHORD_DEVIATION_M: f32 = 0.20;
 const RESIDENT_INSET_MARGIN_M: f32 = 8.0;
 const GROUNDED_STEP_UP_TOLERANCE_M: f32 = 0.55;
@@ -199,6 +203,10 @@ struct OutdoorNode {
     is_water: bool,
     near_obstacle: bool,
     near_cliff: bool,
+    /// True when within `CLIFF_CLEARANCE_PROBE_M` of a physically unwalkable slope
+    /// (`normal.z < RETAIL_WALKABLE_NORMAL_Z`) or ocean water, independent of a stricter user
+    /// `min_slope_normal_z`.
+    near_physical_cliff: bool,
 }
 
 impl OutdoorNode {
@@ -895,18 +903,49 @@ impl<'a> NearSolver<'a> {
         Some(hit.point.z)
     }
 
-    fn is_near_cliff(&self, x: f32, y: f32) -> bool {
+    fn is_unwalkable_terrain(sample: &OutdoorTerrainSample, min_normal_z: f32) -> bool {
+        sample.entirely_water_landblock || sample.normal.z < min_normal_z
+    }
+
+    /// Returns `(near_cliff, near_physical_cliff)` from a single 4-probe cardinal ring.
+    fn cliff_proximity(&self, x: f32, y: f32) -> (bool, bool) {
         const OFFSETS: [(f32, f32); 4] = [
             (CLIFF_CLEARANCE_PROBE_M, 0.0),
             (-CLIFF_CLEARANCE_PROBE_M, 0.0),
             (0.0, CLIFF_CLEARANCE_PROBE_M),
             (0.0, -CLIFF_CLEARANCE_PROBE_M),
         ];
-        OFFSETS.into_iter().any(|(dx, dy)| {
-            self.scene
+        let mut near_cliff = false;
+        let mut near_physical_cliff = false;
+        for (dx, dy) in OFFSETS {
+            if let Some(t) = self
+                .scene
                 .sample_outdoor_terrain_point(self.anchor, Vector3::new(x + dx, y + dy, 0.0))
-                .is_some_and(|t| t.entirely_water_landblock || t.normal.z < self.min_slope_normal_z)
-        })
+            {
+                if Self::is_unwalkable_terrain(&t, self.min_slope_normal_z) {
+                    near_cliff = true;
+                }
+                if Self::is_unwalkable_terrain(&t, RETAIL_WALKABLE_NORMAL_Z) {
+                    near_physical_cliff = true;
+                }
+            }
+        }
+        (near_cliff, near_physical_cliff)
+    }
+
+    fn hits_physical_cliff_shoulder(&self, x: f32, y: f32, px: f32, py: f32) -> bool {
+        for sign in [-1.0_f32, 1.0] {
+            let sx = x + px * (PHYSICAL_CLIFF_SHOULDER_M * sign);
+            let sy = y + py * (PHYSICAL_CLIFF_SHOULDER_M * sign);
+            if self
+                .scene
+                .sample_outdoor_terrain_point(self.anchor, Vector3::new(sx, sy, 0.0))
+                .is_some_and(|t| Self::is_unwalkable_terrain(&t, RETAIL_WALKABLE_NORMAL_Z))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn sample_ground_point(&self, gx: i32, gy: i32, x: f32, y: f32) -> Option<OutdoorNode> {
@@ -930,6 +969,7 @@ impl<'a> NearSolver<'a> {
                 is_water: false,
                 near_obstacle,
                 near_cliff: false,
+                near_physical_cliff: false,
             });
         }
 
@@ -937,7 +977,7 @@ impl<'a> NearSolver<'a> {
             && self.body_clear(x, y, terrain.z, self.clearance_radius)
         {
             let near_obstacle = !self.body_clear(x, y, terrain.z, self.soft_clearance_radius);
-            let near_cliff = self.is_near_cliff(x, y);
+            let (near_cliff, near_physical_cliff) = self.cliff_proximity(x, y);
             return Some(OutdoorNode {
                 key: NodeKey { gx, gy, layer: 0 },
                 x,
@@ -947,6 +987,7 @@ impl<'a> NearSolver<'a> {
                 is_water: terrain.is_water,
                 near_obstacle,
                 near_cliff,
+                near_physical_cliff,
             });
         }
 
@@ -966,6 +1007,7 @@ impl<'a> NearSolver<'a> {
                 is_water: false,
                 near_obstacle,
                 near_cliff: false,
+                near_physical_cliff: false,
             });
         }
         None
@@ -1008,6 +1050,7 @@ impl<'a> NearSolver<'a> {
             is_water: false,
             near_obstacle,
             near_cliff: false,
+            near_physical_cliff: false,
         })
     }
 
@@ -1542,6 +1585,12 @@ impl<'a> NearSolver<'a> {
             return true;
         }
         let preserve_clearance = !a.near_obstacle && !b.near_obstacle;
+        let perp_x = -(b.y - a.y) / horiz;
+        let perp_y = (b.x - a.x) / horiz;
+        let preserve_physical_shoulder = !a.on_deck
+            && !b.on_deck
+            && !self.hits_physical_cliff_shoulder(a.x, a.y, perp_x, perp_y)
+            && !self.hits_physical_cliff_shoulder(b.x, b.y, perp_x, perp_y);
         let steps = (horiz / STRING_PULL_GROUND_STEP_M).ceil().max(1.0) as usize;
         let sub_horiz = horiz / (steps as f32);
 
@@ -1550,6 +1599,7 @@ impl<'a> NearSolver<'a> {
         let mut prev_z = a.z;
         let mut prev_layer = a.key.layer;
         let mut left_cliff = !a.near_cliff;
+        let mut left_physical_cliff = !a.near_physical_cliff;
 
         for i in 1..=steps {
             let t = (i as f32) / (steps as f32);
@@ -1564,10 +1614,23 @@ impl<'a> NearSolver<'a> {
                 if preserve_clearance && node.near_obstacle {
                     return false;
                 }
+                if preserve_physical_shoulder
+                    && !node.on_deck
+                    && self.hits_physical_cliff_shoulder(sx, sy, perp_x, perp_y)
+                {
+                    return false;
+                }
                 if !node.near_cliff {
                     left_cliff = true;
                 } else if !b.near_cliff
                     && (left_cliff || (i as f32) * sub_horiz > MAX_CLIFF_EXIT_CHORD_M)
+                {
+                    return false;
+                }
+                if !node.near_physical_cliff {
+                    left_physical_cliff = true;
+                } else if !b.near_physical_cliff
+                    && (left_physical_cliff || (i as f32) * sub_horiz > MAX_CLIFF_EXIT_CHORD_M)
                 {
                     return false;
                 }
@@ -1649,6 +1712,7 @@ impl<'a> NearSolver<'a> {
                 is_water: false,
                 near_obstacle,
                 near_cliff: false,
+                near_physical_cliff: false,
             });
         }
         ground

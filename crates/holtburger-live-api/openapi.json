@@ -2709,7 +2709,7 @@
               },
               "maxDropHeight": {
                 "default": null,
-                "description": "Maximum downward step/drop height in meters admitted per step (default `1.5`, retail\n grounded step-down; finite in `[0.5, 32.0]`). Drops `> 1.5m` are never string-pulled\n across open air and emit explicit lip -> landing waypoint pairs.",
+                "description": "Maximum downward step/drop height in meters admitted per step (default `1.5`, retail\n grounded step-down; finite in `[0.5, 48.0]`). Drops `> 1.5m` are never string-pulled\n across open air and emit explicit lip -> landing waypoint pairs.",
                 "format": "float",
                 "type": [
                   "number",
@@ -3714,6 +3714,11 @@
           {
             "const": "housing-management",
             "description": "Serialized implicit-home administration; abandonment also removes the deed.",
+            "type": "string"
+          },
+          {
+            "const": "recall",
+            "description": "Server-channeled recall confirmed by recall broadcast and completed on `PlayerTeleport`.",
             "type": "string"
           }
         ]

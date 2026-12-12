@@ -1056,6 +1056,8 @@ pub enum BusyOperationKind {
     HousingMaintenance,
     /// Serialized implicit-home administration; abandonment also removes the deed.
     HousingManagement,
+    /// Server-channeled recall confirmed by recall broadcast and completed on `PlayerTeleport`.
+    Recall,
 }
 
 impl BusyOperationKind {
@@ -1070,6 +1072,7 @@ impl BusyOperationKind {
             Self::HousingPurchase => "housing-purchase",
             Self::HousingMaintenance => "housing-maintenance",
             Self::HousingManagement => "housing-management",
+            Self::Recall => "recall",
         }
     }
 }

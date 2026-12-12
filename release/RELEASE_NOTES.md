@@ -1,7 +1,10 @@
 ## In this beta
 
-- The terminal Mage bot uses live spell data and creature weaknesses to favor effective damage and avoid known immunities.
-- Equipment swaps show the server’s rejection reason instead of a generic error.
+- Indoor and outdoor navigation better handles stairs, portals, drop shafts, and cliff edges, with more reliable stopping and stuck detection.
+- The terminal Mage bot uses current spell and creature data to favor effective attacks and avoid known immunities.
+- The Live API adds route and jump previews, clearer movement results, and more dependable spell targeting and event updates.
+- Equipment swaps now show the server’s rejection reason instead of a generic failure.
+- 3D chat stays pinned to new messages when following live chat and preserves your place when reading history.
 
 ## Known issues
 
@@ -13,4 +16,4 @@
 
 ## Updating
 
-Quit Holtburger before updating and install or extract the full package using the platform quickstart; keep the CLI’s `content/` and `scripts/` folders beside its executables, and select your retail game data in the 3D launcher.
+Quit Holtburger before updating and install the full package or extract the complete archive using the platform quickstart; keep the CLI’s `content/` and `scripts/` folders beside its executables, and select your retail game data in the 3D launcher.

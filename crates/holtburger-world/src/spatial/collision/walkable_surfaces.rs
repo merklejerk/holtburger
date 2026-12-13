@@ -41,6 +41,15 @@ const MAX_CHEST_CLEARANCE_RADIUS_M: f32 = 0.35;
 const STANDING_HEADROOM_M: f32 = 1.6;
 /// 3D distance (meters) within which duplicate pads (e.g. shared cross-cell ledges) collapse.
 const DEDUPE_PAD_DISTANCE_M: f32 = 0.35;
+/// Maximum iterative lateral wall-depenetration steps when a candidate centroid sits close to a
+/// dungeon wall (common for wall-embedded ledges and wooden jump planks).
+const MAX_WALL_DEPENETRATION_STEPS: usize = 2;
+/// Extra horizontal clearance margin (meters) added when sliding a candidate point away from a
+/// lateral wall contact so the resulting landing pad sits cleanly inside the open walkable area.
+const WALL_DEPENETRATION_MARGIN_M: f32 = 0.05;
+/// Minimum horizontal normal length for a static contact to be treated as a lateral wall rather
+/// than a ceiling or steep overhang.
+const LATERAL_WALL_MIN_NORMAL_XY: f32 = 0.5;
 
 /// Query parameters for [`CollisionScene::extract_walkable_surfaces`].
 #[derive(Debug, Clone)]
@@ -181,6 +190,12 @@ struct RawFacePatch {
     /// AABB min/max in query-anchor coordinates.
     bounds_min: Vector3,
     bounds_max: Vector3,
+}
+
+enum StandingClearance {
+    Clear,
+    Blocked,
+    PushLateral(f32, f32),
 }
 
 struct UnionFind {
@@ -703,76 +718,122 @@ impl CollisionScene {
         cell_id: Option<Guid>,
         candidate: Vector3,
     ) -> Option<(Vector3, Vector3, Option<Guid>)> {
-        let req = StaticSurfaceRayRequest {
-            anchor: window.owner,
-            start: Vector3::new(candidate.x, candidate.y, candidate.z + 0.55),
-            direction: Vector3::new(0.0, 0.0, -1.0),
-            maximum_distance: 1.15,
-            previous_cell: cell_id,
-            filter: PhysicalCollisionFilter::ALL,
-        };
-        let hit = self
-            .cast_static_surface_ray_with_policy(req, CollisionQueryPolicy::AllowUncoveredQuery)
-            .ok()?
-            .value?;
-        if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
-            return None;
-        }
-        if hit.point.z < window.z_min
-            || hit.point.z > window.z_max
-            || (hit.point.z - candidate.z).abs() > 0.6
-        {
-            return None;
-        }
+        let max_drift = (window.clearance_radius * 2.5).max(1.0);
+        let mut cur = candidate;
 
-        let waist_lift = (window.clearance_radius / hit.normal.z.max(0.55)) + 0.15;
-        let waist_pt = Vector3::new(hit.point.x, hit.point.y, hit.point.z + waist_lift);
-        let chest_pt = Vector3::new(
-            hit.point.x,
-            hit.point.y,
-            hit.point.z + CHEST_CLEARANCE_LIFT_M,
-        );
-        let chest_radius = window.clearance_radius.min(MAX_CHEST_CLEARANCE_RADIUS_M);
-
-        if window.is_indoor {
-            let base_cell = hit.placement.committed_cell().or(cell_id)?;
-            let waist_cell = self.indoor_cell_reaching(window.owner, base_cell, waist_pt)?;
-            let chest_cell = self.indoor_cell_reaching(window.owner, base_cell, chest_pt)?;
-            let head_pt = Vector3::new(hit.point.x, hit.point.y, hit.point.z + STANDING_HEADROOM_M);
-            self.indoor_cell_reaching(window.owner, base_cell, head_pt)?;
-
-            let waist_membership = SpatialMembership::interior(waist_cell);
-            let chest_membership = SpatialMembership::interior(chest_cell);
-            if self.has_static_collider_contact(
-                window.owner,
-                &waist_membership,
-                waist_pt,
-                window.clearance_radius,
-            ) || self.has_static_collider_contact(
-                window.owner,
-                &chest_membership,
-                chest_pt,
-                chest_radius,
-            ) {
+        for attempt in 0..=MAX_WALL_DEPENETRATION_STEPS {
+            let req = StaticSurfaceRayRequest {
+                anchor: window.owner,
+                start: Vector3::new(cur.x, cur.y, cur.z + 0.55),
+                direction: Vector3::new(0.0, 0.0, -1.0),
+                maximum_distance: 1.15,
+                previous_cell: cell_id,
+                filter: PhysicalCollisionFilter::ALL,
+            };
+            let hit = self
+                .cast_static_surface_ray_with_policy(req, CollisionQueryPolicy::AllowUncoveredQuery)
+                .ok()?
+                .value?;
+            if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z
+                || hit.point.z < window.z_min
+                || hit.point.z > window.z_max
+                || (hit.point.z - candidate.z).abs() > 0.6
+            {
                 return None;
             }
-            Some((hit.point, hit.normal, Some(base_cell)))
+
+            let waist_lift = (window.clearance_radius / hit.normal.z.max(0.55)) + 0.15;
+            let waist_pt = Vector3::new(hit.point.x, hit.point.y, hit.point.z + waist_lift);
+            let chest_pt = Vector3::new(
+                hit.point.x,
+                hit.point.y,
+                hit.point.z + CHEST_CLEARANCE_LIFT_M,
+            );
+            let chest_radius = window.clearance_radius.min(MAX_CHEST_CLEARANCE_RADIUS_M);
+
+            let (resolved_cell, waist_membership, chest_membership) = if window.is_indoor {
+                let base_cell = hit.placement.committed_cell().or(cell_id)?;
+                let waist_cell = self.indoor_cell_reaching(window.owner, base_cell, waist_pt)?;
+                let chest_cell = self.indoor_cell_reaching(window.owner, base_cell, chest_pt)?;
+                let head_pt =
+                    Vector3::new(hit.point.x, hit.point.y, hit.point.z + STANDING_HEADROOM_M);
+                self.indoor_cell_reaching(window.owner, base_cell, head_pt)?;
+                (
+                    Some(base_cell),
+                    SpatialMembership::interior(waist_cell),
+                    SpatialMembership::interior(chest_cell),
+                )
+            } else {
+                (
+                    None,
+                    SpatialMembership::outdoor(),
+                    SpatialMembership::outdoor(),
+                )
+            };
+
+            match self.evaluate_standing_clearance(
+                window.owner,
+                [
+                    (&waist_membership, waist_pt, window.clearance_radius),
+                    (&chest_membership, chest_pt, chest_radius),
+                ],
+            ) {
+                StandingClearance::Clear => return Some((hit.point, hit.normal, resolved_cell)),
+                StandingClearance::Blocked => return None,
+                StandingClearance::PushLateral(push_x, push_y) => {
+                    if attempt == MAX_WALL_DEPENETRATION_STEPS || push_x.hypot(push_y) < 1e-4 {
+                        return None;
+                    }
+                    let next_x = hit.point.x + push_x;
+                    let next_y = hit.point.y + push_y;
+                    if (next_x - candidate.x).hypot(next_y - candidate.y) > max_drift {
+                        return None;
+                    }
+                    cur = Vector3::new(next_x, next_y, hit.point.z);
+                }
+            }
+        }
+
+        None
+    }
+
+    fn evaluate_standing_clearance(
+        &self,
+        owner: Guid,
+        probes: [(&SpatialMembership, Vector3, f32); 2],
+    ) -> StandingClearance {
+        let mut push_x = 0.0_f32;
+        let mut push_y = 0.0_f32;
+        let mut blocked_vertically = false;
+        let mut any_contact = false;
+        for (membership, center, radius) in probes {
+            let _ =
+                self.visit_static_collider_contacts(owner, membership, center, radius, |contact| {
+                    any_contact = true;
+                    let xy_len = contact.normal.x.hypot(contact.normal.y);
+                    if xy_len <= LATERAL_WALL_MIN_NORMAL_XY {
+                        blocked_vertically = true;
+                        return std::ops::ControlFlow::Break(());
+                    }
+                    let nx = contact.normal.x / xy_len;
+                    let ny = contact.normal.y / xy_len;
+                    let need = contact.depth.max(0.0) + WALL_DEPENETRATION_MARGIN_M;
+                    let already = push_x * nx + push_y * ny;
+                    if need > already {
+                        let delta = need - already;
+                        push_x += nx * delta;
+                        push_y += ny * delta;
+                    }
+                    std::ops::ControlFlow::Continue(())
+                });
+            if blocked_vertically {
+                return StandingClearance::Blocked;
+            }
+        }
+        if !any_contact {
+            StandingClearance::Clear
         } else {
-            let placement = SpatialMembership::outdoor();
-            if self.has_static_collider_contact(
-                window.owner,
-                &placement,
-                waist_pt,
-                window.clearance_radius,
-            ) || self.has_static_collider_contact(
-                window.owner,
-                &placement,
-                chest_pt,
-                chest_radius,
-            ) {
-                return None;
-            }
-            Some((hit.point, hit.normal, None))
+            StandingClearance::PushLateral(push_x, push_y)
         }
     }
 
@@ -1128,5 +1189,94 @@ mod tests {
         assert!((res.surfaces[0].position.coords.z - 3.0).abs() < 0.05);
         assert!((res.surfaces[1].position.coords.z - 4.5).abs() < 0.05);
         assert!((res.surfaces[1].area - std::f32::consts::PI).abs() < 0.1);
+    }
+
+    #[test]
+    fn extract_walkable_surfaces_depenetrates_wall_embedded_ledge_and_rejects_narrow_sliver() {
+        // Mirrors Colton Reeyan's Sanctuary 0x58600216: a wide wooden jump plank embedded partly
+        // behind a dungeon wall (x = 0) so its geometric centroid sits only 0.25m from the wall
+        // (< 0.35m default clearance) while its exposed front half extends to x = 1.0m.
+        // Depenetration must slide the landing point clear of the wall (>= 0.35m) while still
+        // rejecting a genuinely unstandable 0.25m-wide sliver next to the same wall.
+        let owner = Guid(0x5860_ffff);
+        let cell = Guid(0x5860_0216);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let east = Vector3::new(1.0, 0.0, 0.0);
+
+        let wall = bsp_quad_collider(
+            Some(cell),
+            vec![
+                Vector3::new(0.0, -6.0, 6.0),
+                Vector3::new(0.0, 6.0, 6.0),
+                Vector3::new(0.0, 6.0, 12.0),
+                Vector3::new(0.0, -6.0, 12.0),
+            ],
+            east,
+        );
+        // Embedded ledge: x in [-0.5, 1.0], y in [-2.0, 2.0] -> centroid x = 0.25m (< 0.35m),
+        // exposed walkable width = 1.0m -> valid after sliding to x >= 0.35m.
+        let embedded_plank = bsp_quad_collider(
+            Some(cell),
+            vec![
+                Vector3::new(-0.5, -2.0, 7.85),
+                Vector3::new(1.0, -2.0, 7.85),
+                Vector3::new(1.0, 2.0, 7.85),
+                Vector3::new(-0.5, 2.0, 7.85),
+            ],
+            up,
+        );
+        // Unstandable sliver: x in [-0.1, 0.25], y in [3.0, 5.0] -> sliding past x = 0.35m falls
+        // off the edge, so it must still be rejected.
+        let narrow_sliver = bsp_quad_collider(
+            Some(cell),
+            vec![
+                Vector3::new(-0.1, 3.0, 7.85),
+                Vector3::new(0.25, 3.0, 7.85),
+                Vector3::new(0.25, 5.0, 7.85),
+                Vector3::new(-0.1, 5.0, 7.85),
+            ],
+            up,
+        );
+
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![wall, embedded_plank, narrow_sliver],
+                vec![box_volume(0x0216, (0.0, 6.0), (-6.0, 6.0), (6.0, 12.0))],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let cells = [cell];
+        let res = scene
+            .extract_walkable_surfaces(&WalkableSurfacesRequest {
+                center: WorldPosition {
+                    landblock_id: cell,
+                    coords: Vector3::new(3.0, 0.0, 6.0),
+                    rotation: Quaternion::identity(),
+                },
+                cell_ids: Some(&cells),
+                radius: WalkableSurfacesRequest::DEFAULT_RADIUS_M,
+                min_z_offset: Some(1.0),
+                max_z_offset: Some(4.0),
+                clearance_radius: WalkableSurfacesRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                limit: WalkableSurfacesRequest::DEFAULT_LIMIT,
+            })
+            .unwrap();
+
+        assert_eq!(
+            res.surfaces.len(),
+            1,
+            "embedded plank should survive via wall depenetration and narrow sliver must be rejected: {res:?}"
+        );
+        let pad = res.surfaces[0];
+        assert!(
+            pad.position.coords.x >= WalkableSurfacesRequest::DEFAULT_CLEARANCE_RADIUS_M,
+            "depenetrated landing point must clear the wall by at least clearance_radius: {pad:?}"
+        );
+        assert!(pad.position.coords.x <= 1.0);
+        assert!((pad.position.coords.z - 7.85).abs() < 0.05);
     }
 }

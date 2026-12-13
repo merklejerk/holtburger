@@ -6496,7 +6496,7 @@
         "properties": {
           "category": {
             "default": null,
-            "description": "Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,\n `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,\n `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`,\n `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a\n dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.",
+            "description": "Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,\n `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,\n `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `corpse`, `wand`,\n `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have\n a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.",
             "type": [
               "string",
               "null"
@@ -13622,12 +13622,12 @@
         "description": "Returns world entities sorted by ascending `distanceToSelf`, with optional `maxDistance`, `category`, `name`, `wcid`, `container`, and `limit` filters.",
         "parameters": [
           {
-            "description": "Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,\n `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,\n `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`,\n `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a\n dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.",
+            "description": "Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,\n `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,\n `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `corpse`, `wand`,\n `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have\n a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.",
             "in": "query",
             "name": "category",
             "schema": {
               "default": null,
-              "description": "Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,\n `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,\n `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`,\n `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a\n dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.",
+              "description": "Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,\n `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,\n `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `corpse`, `wand`,\n `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have\n a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.",
               "type": [
                 "string",
                 "null"

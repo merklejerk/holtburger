@@ -160,7 +160,7 @@ List static skill definitions
 
 | Parameter | In | Type | Required | Description |
 | --------- | -- | ---- | -------- | ----------- |
-| `category` | `query` | `string` \| `null` | No | Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. |
+| `category` | `query` | `string` \| `null` | No | Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `corpse`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. |
 | `container` | `query` | [`Guid`](#guid) \| `null` | No | Restrict results to entities directly contained inside this container GUID (e.g. a backpack or `InventoryView.openWorldContainer`). |
 | `includeFacts` | `query` | `boolean` | No | When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`, `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips. |
 | `limit` | `query` | `integer` (uint) \| `null` | No | Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`). |
@@ -2266,7 +2266,7 @@ Filter parameters for `GET /v1/entities` and `ApiQuery::Entities`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `category` | `string` \| `null` | No | Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. (default `null`) |
+| `category` | `string` \| `null` | No | Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`, `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`, `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `corpse`, `wand`, `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`. (default `null`) |
 | `container` | [`Guid`](#guid) \| `null` | No | Restrict results to entities directly contained inside this container GUID (e.g. a backpack or `InventoryView.openWorldContainer`). (default `null`) |
 | `includeFacts` | `boolean` | No | When `true`, attaches derived gameplay `facts` (including `blocksMovement`, `isOpen`, `isLocked`, `useCapability`) to each returned `EntitySummary`, avoiding N+1 `entity-detail` round-trips. (default `false`) |
 | `limit` | `integer` (uint) \| `null` | No | Maximum number of nearest entities to return (results are sorted by ascending `distanceToSelf`). (default `null`) |

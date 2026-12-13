@@ -83,7 +83,7 @@ fn classify_use_entity_expectation(
     let is_container_object = entity.is_some_and(|e| {
         matches!(
             entity_class,
-            Some(EntityClass::Chest | EntityClass::Container)
+            Some(EntityClass::Chest | EntityClass::Container | EntityClass::Corpse)
         ) || e.flags.contains(ObjectDescriptionFlag::OPENABLE)
     });
     let expect_world_container = world.world_container().root() != Some(guid)

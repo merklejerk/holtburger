@@ -115,7 +115,10 @@ fn render_nearby_item(
             display_name = format!("{} ({})", display_name, count);
         }
     } else if was_opened_before
-        && matches!(class, EntityClass::Container | EntityClass::Chest)
+        && matches!(
+            class,
+            EntityClass::Container | EntityClass::Chest | EntityClass::Corpse
+        )
         && depth == 0
     {
         display_name = format!("{} (👀)", display_name);

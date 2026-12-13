@@ -3254,7 +3254,14 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
         world.entities.insert(open_door);
 
         let mut corpse = Entity::new(corpse_guid, "Corpse of High Acolyte".into(), pos);
-        corpse.flags = ObjectDescriptionFlag::CORPSE;
+        corpse.flags = ObjectDescriptionFlag::CORPSE
+            | ObjectDescriptionFlag::STUCK
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::OPENABLE;
+        corpse.properties.set_int_prop(
+            PropertyInt::ItemType,
+            holtburger_common::properties::ItemType::CONTAINER.bits() as i32,
+        );
         corpse
             .properties
             .set_int_prop(PropertyInt::ItemsCapacity, 102);
@@ -3371,6 +3378,23 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
     let open_facts = open_door.facts.as_ref().expect("inline open door facts");
     assert!(!open_facts.blocks_movement);
     assert_eq!(open_facts.is_open, Some(true));
+
+    // Corpses advertise `category: "corpse"` and are queryable via `?category=corpse` without
+    // requiring `includeFacts=true`.
+    let corpses: Vec<holtburger_live_api::EntitySummary> = http
+        .get(format!("{base}/v1/entities?category=corpse"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(corpses.len(), 1);
+    assert_eq!(corpses[0].guid, corpse_guid);
+    assert_eq!(corpses[0].category, "corpse");
+    assert!(corpses[0].facts.is_none());
 
     // 4. `hud-toast` with optional `cue` dispatches both toast and audio cue in one command.
     let toast_resp = server

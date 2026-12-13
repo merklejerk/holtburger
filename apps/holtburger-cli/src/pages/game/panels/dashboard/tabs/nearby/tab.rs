@@ -381,7 +381,7 @@ impl TabController for NearbyTab {
                 {
                     verbs.push(Verb::new(AppAction::Attack { guid: e.guid }, 'k', "Attack"));
                 }
-                EntityClass::Chest | EntityClass::Container => {
+                EntityClass::Chest | EntityClass::Container | EntityClass::Corpse => {
                     if data.current_open_container() == Some(e.guid) {
                         verbs.push(Verb::new(
                             vec![AppAction::Close { guid: e.guid }],

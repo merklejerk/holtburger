@@ -32,6 +32,7 @@ pub enum EntityClass {
     Portal,
     LifeStone,
     Chest, // Stuck, Attackable, Container
+    Corpse,
     Wand,
     Tool,
     StaticObject,
@@ -93,6 +94,9 @@ pub fn classify_world_object<T: WorldObjectExt>(
 }
 
 fn classify_raw(flags: ObjectDescriptionFlag, item_type: Option<ItemType>) -> EntityClass {
+    if flags.intersects(ObjectDescriptionFlag::CORPSE) {
+        return EntityClass::Corpse;
+    }
     if flags.intersects(ObjectDescriptionFlag::PLAYER) {
         return EntityClass::Player;
     }
@@ -507,5 +511,35 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn classify_raw_distinguishes_corpses_from_chests_and_players() {
+        let corpse_flags = ObjectDescriptionFlag::CORPSE
+            | ObjectDescriptionFlag::STUCK
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::OPENABLE;
+        assert_eq!(
+            classify_raw(corpse_flags, Some(ItemType::CONTAINER)),
+            EntityClass::Corpse
+        );
+        assert_eq!(
+            classify_raw(
+                corpse_flags | ObjectDescriptionFlag::PLAYER,
+                Some(ItemType::CONTAINER)
+            ),
+            EntityClass::Corpse
+        );
+        assert_eq!(EntityClass::Corpse.as_str(), "corpse");
+        assert!(!EntityClass::Corpse.is_creature());
+
+        // Ordinary chests without CORPSE remain EntityClass::Chest.
+        let chest_flags = ObjectDescriptionFlag::STUCK
+            | ObjectDescriptionFlag::ATTACKABLE
+            | ObjectDescriptionFlag::OPENABLE;
+        assert_eq!(
+            classify_raw(chest_flags, Some(ItemType::CONTAINER)),
+            EntityClass::Chest
+        );
     }
 }

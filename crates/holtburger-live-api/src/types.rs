@@ -237,9 +237,9 @@ pub struct EntityFilter {
     pub max_distance: Option<f32>,
     /// Comma-separated entity categories to include: `player`, `npc`, `vendor`, `monster`,
     /// `weapon`, `apparel`, `container`, `item`, `consumable`, `money`, `key`, `writable`,
-    /// `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `wand`, `tool`,
-    /// `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have a
-    /// dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.
+    /// `healing_kit`, `mana_stone`, `door`, `portal`, `life_stone`, `chest`, `corpse`, `wand`,
+    /// `tool`, `static_object`, `unknown`. Note: puzzle levers, switches, and triggers do not have
+    /// a dedicated category and often appear under `door`, `item`, `static_object`, or `unknown`.
     #[serde(default)]
     pub category: Option<String>,
     /// Case-insensitive substring match against the entity name.

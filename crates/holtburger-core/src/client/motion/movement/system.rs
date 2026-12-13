@@ -921,12 +921,16 @@ impl MovementSystem {
                     };
                     let tick = steering.advance(now, world, steady_order, support);
                     let finished_completion = match tick {
-                        LocalSteeringTick::Finished(outcome) => {
-                            let stuck_heading = (outcome == LocalNavigationOutcome::Stuck)
-                                .then(|| steering.attempted_heading(world))
-                                .flatten();
+                        LocalSteeringTick::Finished {
+                            outcome,
+                            stuck_detail,
+                        } => {
+                            let stuck_heading = (outcome == LocalNavigationOutcome::Stuck
+                                && stuck_detail.is_none())
+                            .then(|| steering.attempted_heading(world))
+                            .flatten();
                             Some(PendingNavigationCompletion {
-                                event: steering.finish_event(outcome),
+                                event: steering.finish_event_with_detail(outcome, stuck_detail),
                                 stuck_heading,
                             })
                         }
@@ -970,7 +974,7 @@ impl MovementSystem {
                                 );
                             }
                         }
-                        LocalSteeringTick::Finished(_) => {
+                        LocalSteeringTick::Finished { .. } => {
                             if let Some(completion) = finished_completion {
                                 self.navigation_completions.push(completion);
                             }

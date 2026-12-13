@@ -71,7 +71,10 @@ fn move_to_arrives_and_detects_stuck_under_physical_and_navigation_support() {
         );
         assert_eq!(
             stuck,
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Stuck,
+                stuck_detail: None,
+            }
         );
 
         // Fresh runtime that moves within arrival_distance reports Arrived.
@@ -91,7 +94,10 @@ fn move_to_arrives_and_detects_stuck_under_physical_and_navigation_support() {
         );
         assert_eq!(
             done,
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Arrived,
+                stuck_detail: None,
+            }
         );
         // Reset player pose for next support loop iteration.
         let _ = world.set_local_player_runtime_pose(WorldPosition {
@@ -153,7 +159,10 @@ fn follow_settles_in_range_rearms_and_fails_on_target_despawn() {
     );
     assert_eq!(
         lost,
-        LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost)
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::TargetLost,
+            stuck_detail: None,
+        }
     );
 }
 
@@ -233,7 +242,10 @@ fn turn_in_place_progress_does_not_trip_linear_stuck_timer() {
     );
     assert_eq!(
         stuck,
-        LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::Stuck,
+            stuck_detail: None,
+        }
     );
 }
 
@@ -300,7 +312,10 @@ fn outdoor_move_to_uses_horizontal_distance_for_range_progress_and_arrival() {
     );
     assert_eq!(
         arrived,
-        LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::Arrived,
+            stuck_detail: None,
+        }
     );
 
     // Indoor MoveTo still preserves full 3D distance so multi-story rooms don't arrive early.
@@ -434,7 +449,10 @@ fn follow_path_advances_continuously_through_gentle_bends_and_pivots_on_sharp_co
     );
     assert_eq!(
         finished,
-        LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived)
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::Arrived,
+            stuck_detail: None,
+        }
     );
 }
 
@@ -581,7 +599,10 @@ fn mid_leg_anti_orbit_repivots_do_not_reset_stuck_timeout() {
         );
         if matches!(
             tick,
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Stuck,
+                ..
+            }
         ) {
             stuck_at_ms = Some(elapsed_ms);
             break;
@@ -635,7 +656,10 @@ fn hillside_crab_walk_creep_and_steep_sliding_trip_stuck_within_single_timeout()
                 MotionOrder::default(),
                 grounded
             ),
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Stuck,
+                ..
+            }
         ) {
             stuck_at_ms = Some(elapsed_ms);
             break;
@@ -666,7 +690,10 @@ fn hillside_crab_walk_creep_and_steep_sliding_trip_stuck_within_single_timeout()
                 MotionOrder::default(),
                 sliding
             ),
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Stuck,
+                ..
+            }
         ) {
             slide_stuck_at_ms = Some(elapsed_ms);
             break;
@@ -705,7 +732,10 @@ fn hillside_crab_walk_creep_and_steep_sliding_trip_stuck_within_single_timeout()
                 MotionOrder::default(),
                 grounded
             ),
-            LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck)
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Stuck,
+                ..
+            }
         ) {
             grind_stuck_at_ms = Some(elapsed_ms);
             break;
@@ -826,5 +856,130 @@ fn indoor_follow_path_tightens_sharp_corners_and_passthrough_corridor() {
         pos(5.1, 1.5),
         pos(5.0, 0.0),
         DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    ));
+}
+
+#[test]
+fn follow_path_halts_immediately_for_newly_replicated_closed_door_without_waiting_stuck_timeout() {
+    use holtburger_common::properties::{ObjectDescriptionFlag, PhysicsState};
+
+    let (mut world, _target) = world_with_player_and_target(0.0, 10.0);
+    let cell = Guid(0x015E_02AF);
+    let facing_north = Quaternion::identity();
+    let at = |x: f32, y: f32| WorldPosition {
+        landblock_id: cell,
+        coords: Vector3::new(x, y, 0.0),
+        rotation: facing_north,
+    };
+    let _ = world.set_local_player_runtime_pose(at(0.0, 0.0));
+    let now = Instant::now();
+
+    let door_guid = Guid(0x7015_E052);
+    let mut door = Entity::new(door_guid, "Door".into(), at(0.0, 8.0));
+    door.flags = ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::DOOR;
+    door.physics = holtburger_world::EntityPhysicsRuntimeState::reconciled(
+        holtburger_world::resolve_effective_entity_physics_state(PhysicsState::empty()),
+    );
+    world.add_entity(door);
+
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![at(0.0, 14.0)],
+            waypoint_radius: DEFAULT_PATH_WAYPOINT_RADIUS_M,
+            arrival_distance: 0.7,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 3_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(41, ControlSource::Automation, req, now, &world).unwrap();
+    let support = DirectedMotionSupport::PositionOnly;
+
+    // 8m away from the closed door: keeps running normally.
+    assert!(matches!(
+        runtime.advance(now, &world, MotionOrder::default(), support),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+
+    // Approaching within STEERING_DOOR_LOOKAHEAD_M (1.8m) of the door's blocking cylinder:
+    // halts on the very next tick (50ms, well below 3000ms stuck_timeout_ms) with ClosedDoor.
+    let _ = world.set_local_player_runtime_pose(at(0.0, 6.2));
+    let blocked = runtime.advance(
+        now + Duration::from_millis(50),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    match blocked {
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::Stuck,
+            stuck_detail: Some(detail),
+        } => {
+            assert_eq!(detail.reason, ForwardObstructionKind::ClosedDoor);
+            assert_eq!(detail.blocking_entity, Some(door_guid));
+            assert!(detail.normal.is_some_and(|n| n.y < -0.5));
+        }
+        other => panic!("expected immediate ClosedDoor Stuck halt, got {other:?}"),
+    }
+
+    // Walking *up to* an approach waypoint 2.2m before the door must arrive cleanly without false
+    // door interruption.
+    let _ = world.set_local_player_runtime_pose(at(0.0, 5.5));
+    let approach_req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::MoveTo {
+            destination: at(0.0, 5.8),
+            arrival_distance: 0.5,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 3_000,
+        max_duration_ms: None,
+    };
+    let mut approach =
+        LocalSteeringRuntime::start(42, ControlSource::Automation, approach_req, now, &world)
+            .unwrap();
+    assert_eq!(
+        approach.advance(now, &world, MotionOrder::default(), support),
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::Arrived,
+            stuck_detail: None,
+        }
+    );
+
+    // Opening the door (ETHEREAL) lets FollowPath pass cleanly through y = 8.0.
+    world.entities.get_mut(door_guid).unwrap().physics =
+        holtburger_world::EntityPhysicsRuntimeState::reconciled(
+            holtburger_world::resolve_effective_entity_physics_state(PhysicsState::ETHEREAL),
+        );
+    let _ = world.set_local_player_runtime_pose(at(0.0, 6.2));
+    let mut open_runtime = LocalSteeringRuntime::start(
+        43,
+        ControlSource::Automation,
+        LocalSteeringRequest {
+            goal: LocalSteeringGoal::FollowPath {
+                waypoints: vec![at(0.0, 14.0)],
+                waypoint_radius: DEFAULT_PATH_WAYPOINT_RADIUS_M,
+                arrival_distance: 0.7,
+                gait: Gait::Run,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 3_000,
+            max_duration_ms: None,
+        },
+        now,
+        &world,
+    )
+    .unwrap();
+    assert!(matches!(
+        open_runtime.advance(now, &world, MotionOrder::default(), support),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
     ));
 }

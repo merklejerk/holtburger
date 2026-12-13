@@ -9,9 +9,11 @@ use holtburger_common::properties::{
 };
 use holtburger_common::{Guid, Quaternion, Vector3};
 
+use super::door_obstacle::AnchoredObstacleVolume;
 use super::{
     CollisionQueryPolicy, CollisionScene, PathDoorObstacle, PathSolidObstacle,
-    PhysicalCollisionFilter, StaticSphereSweepRequest, StaticSurfaceRayRequest, landblock_key,
+    PhysicalCollisionFilter, StaticSphereSweepRequest, StaticSurfaceRayRequest,
+    anchor_to_landblock, landblock_key,
 };
 use crate::entity::Entity;
 use crate::entity_classification::{EntityClass, classify_entity};
@@ -41,6 +43,15 @@ pub const DYNAMIC_DOOR_RAY_HEIGHT: f32 = 3.6;
 const SOLID_ENTITY_FALLBACK_RADIUS_M: f32 = 0.5;
 /// Fallback vertical cylinder height (meters) for a non-door solid entity at scale `1.0`.
 const SOLID_ENTITY_FALLBACK_HEIGHT_M: f32 = 2.2;
+/// Retail player capsule radius (meters) used for in-stride closed-door lookahead so walking past
+/// a flush side-wall door in a corridor does not false-trigger.
+const STEERING_DOOR_BODY_RADIUS_M: f32 = 0.30;
+/// Tighter fallback cylinder radius (meters) for doors lacking posed `EntityCollisionSnapshot`
+/// bounds during in-stride lookahead, matching `diagnose_forward_obstruction`'s corridor width.
+const STEERING_DOOR_FALLBACK_RADIUS_M: f32 = 0.90;
+const STEERING_DOOR_FALLBACK_CYL_PAD_M: f32 = 0.25;
+const STEERING_DOOR_HEADROOM_M: f32 = 1.6;
+const STEERING_DOOR_Z_MARGIN_M: f32 = 0.5;
 
 /// Solid closed door lacking exact BSP geometry in the current `EntityCollisionSnapshot`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -265,6 +276,112 @@ impl WorldState {
             hazards.push((entity.position, radius));
         }
         hazards
+    }
+
+    /// Checks whether any currently solid world-placed closed door intersects the upcoming travel
+    /// segment `from -> to`, clamped horizontally to `max_lookahead_m`.
+    ///
+    /// Uses posed `EntityCollisionSnapshot::target_bounds` padded by retail's `0.30m` capsule
+    /// radius (with a tighter corridor cylinder fallback when bounds are absent) and honors
+    /// [`AnchoredObstacleVolume::blocks_segment`]'s outward-motion escape so walking past or away
+    /// from a closed side-wall door never false-triggers.
+    pub fn find_blocking_door_on_segment(
+        &self,
+        from: WorldPosition,
+        to: WorldPosition,
+        max_lookahead_m: f32,
+    ) -> Option<ForwardObstruction> {
+        if from.landblock_id.is_null()
+            || to.landblock_id.is_null()
+            || !max_lookahead_m.is_finite()
+            || max_lookahead_m <= 0.0
+        {
+            return None;
+        }
+        let indoors = from.is_indoors();
+        if indoors != to.is_indoors() {
+            return None;
+        }
+        let anchor = landblock_key(from.landblock_id);
+        let to_owner = landblock_key(to.landblock_id);
+        if indoors && to_owner != anchor {
+            return None;
+        }
+        let a = from.coords;
+        let raw_b = anchor_to_landblock(to.coords, to_owner, anchor);
+        let delta = raw_b - a;
+        let horiz = delta.x.hypot(delta.y);
+        if !horiz.is_finite() || horiz <= 1e-3 {
+            return None;
+        }
+        let t = (max_lookahead_m / horiz).min(1.0);
+        let b = a + delta * t;
+
+        // Lazily fetch the collision snapshot only if at least one solid door exists in PVS.
+        let mut entity_snapshot: Option<Option<std::sync::Arc<EntityCollisionSnapshot>>> = None;
+        let mut best: Option<(f32, Guid, Vector3)> = None;
+
+        for entity in self.entities.iter() {
+            if entity.guid == self.player.guid
+                || !self.entity_blocks_movement(entity)
+                || classify_entity(entity) != EntityClass::Door
+                || entity.position.is_indoors() != indoors
+            {
+                continue;
+            }
+            if indoors && landblock_key(entity.position.landblock_id) != anchor {
+                continue;
+            }
+            let snapshot =
+                entity_snapshot.get_or_insert_with(|| self.scene.entity_collision_snapshot().ok());
+            let bounds = snapshot
+                .as_deref()
+                .and_then(|snap| snap.target_bounds(SpatialBodyId::Entity(entity.guid)));
+            let scale = clamped_entity_scale(entity);
+            let Some(volume) = AnchoredObstacleVolume::from_raw(
+                entity.position,
+                STEERING_DOOR_FALLBACK_RADIUS_M * scale,
+                DYNAMIC_DOOR_RAY_HEIGHT * scale,
+                bounds,
+                anchor,
+                indoors,
+            ) else {
+                continue;
+            };
+            if !volume.blocks_segment(
+                a,
+                b,
+                STEERING_DOOR_BODY_RADIUS_M,
+                STEERING_DOOR_FALLBACK_CYL_PAD_M,
+                STEERING_DOOR_HEADROOM_M,
+                STEERING_DOOR_Z_MARGIN_M,
+            ) {
+                continue;
+            }
+            let dist = volume.horizontal_distance_2d(a.x, a.y);
+            if best.is_none_or(|(best_d, ..)| dist < best_d) {
+                let (cx, cy) = if let Some((bmin, bmax)) = volume.bounds {
+                    (a.x.clamp(bmin.x, bmax.x), a.y.clamp(bmin.y, bmax.y))
+                } else {
+                    (volume.pos.x, volume.pos.y)
+                };
+                let ox = a.x - cx;
+                let oy = a.y - cy;
+                let olen = ox.hypot(oy);
+                let outward = if olen > 1e-4 {
+                    Vector3::new(ox / olen, oy / olen, 0.0)
+                } else {
+                    Vector3::new(-delta.x / horiz, -delta.y / horiz, 0.0)
+                };
+                best = Some((dist, entity.guid, outward));
+            }
+        }
+
+        best.map(|(_, guid, normal)| ForwardObstruction {
+            kind: ForwardObstructionKind::ClosedDoor,
+            normal: Some(normal),
+            blocking_entity: Some(guid),
+        })
     }
 }
 
@@ -917,6 +1034,66 @@ mod tests {
             obstacles
                 .iter()
                 .all(|obs| (obs.radius - SOLID_ENTITY_FALLBACK_RADIUS_M).abs() < 1e-4)
+        );
+    }
+
+    #[test]
+    fn find_blocking_door_on_segment_catches_crossing_and_ignores_side_wall_or_open_doors() {
+        let mut world = WorldState::synthetic();
+        let cell = Guid(0x015E_02AF);
+        let at = |x: f32, y: f32| WorldPosition {
+            landblock_id: cell,
+            coords: Vector3::new(x, y, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        let solid = crate::EntityPhysicsRuntimeState::reconciled(
+            crate::resolve_effective_entity_physics_state(PhysicsState::empty()),
+        );
+        let ethereal = crate::EntityPhysicsRuntimeState::reconciled(
+            crate::resolve_effective_entity_physics_state(PhysicsState::ETHEREAL),
+        );
+
+        let door_guid = Guid(0x7015_E052);
+        let mut door = Entity::new(door_guid, "Door".into(), at(0.0, 5.0));
+        door.flags = ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::DOOR;
+        door.physics = solid;
+        world.add_entity(door);
+
+        // Segment crossing the door within 1.8m lookahead triggers ClosedDoor.
+        let hit = world
+            .find_blocking_door_on_segment(at(0.0, 3.3), at(0.0, 10.0), 1.8)
+            .expect("crossing closed door within lookahead must trigger");
+        assert_eq!(hit.kind, ForwardObstructionKind::ClosedDoor);
+        assert_eq!(hit.blocking_entity, Some(door_guid));
+        assert!(hit.normal.is_some_and(|n| n.y < -0.9));
+
+        // Still far from door (3.5m away, outside 1.8m lookahead + fallback radius): clear.
+        assert!(
+            world
+                .find_blocking_door_on_segment(at(0.0, 1.5), at(0.0, 10.0), 1.8)
+                .is_none()
+        );
+
+        // Approach segment terminating cleanly before the door footprint: clear.
+        assert!(
+            world
+                .find_blocking_door_on_segment(at(0.0, 2.0), at(0.0, 3.5), 1.8)
+                .is_none()
+        );
+
+        // Passing parallel down a corridor beside a side-wall closed door (1.6m offset): clear.
+        assert!(
+            world
+                .find_blocking_door_on_segment(at(1.6, 3.5), at(1.6, 7.0), 1.8)
+                .is_none()
+        );
+
+        // Open (ethereal) door: clear.
+        world.entities.get_mut(door_guid).unwrap().physics = ethereal;
+        assert!(
+            world
+                .find_blocking_door_on_segment(at(0.0, 3.3), at(0.0, 10.0), 1.8)
+                .is_none()
         );
     }
 }

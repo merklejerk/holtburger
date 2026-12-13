@@ -74,6 +74,10 @@ const STUCK_MIN_CLOSING_SPEED_WALK_MPS: f32 = 0.35;
 const STUCK_TURN_PROGRESS_EPSILON_RAD: f32 = 0.02;
 /// Default stuck window for `MoveTo` and `Approach` goals.
 pub const DEFAULT_STUCK_TIMEOUT_MS: u32 = 2_000;
+/// Short lookahead distance (meters) checked along actively translating `MoveTo` / `FollowPath`
+/// segments so newly-replicated closed doors halt steering cleanly inside interaction reach
+/// without bumping and waiting out `stuck_timeout`.
+const STEERING_DOOR_LOOKAHEAD_M: f32 = 1.8;
 
 fn heading_delta_rad(a: f32, b: f32) -> f32 {
     let diff = (a - b).rem_euclid(std::f32::consts::TAU);
@@ -386,8 +390,21 @@ pub(in crate::client) enum LocalSteeringTick {
     },
     /// `Follow` is settled in range; remain stationary without terminating the goal.
     Settled { order: MotionOrder },
-    /// Goal terminated cleanly or failed.
-    Finished(LocalNavigationOutcome),
+    /// Goal terminated cleanly or failed, with optional immediate obstruction detail when
+    /// diagnosed in-stride (e.g. a newly-replicated closed door ahead).
+    Finished {
+        outcome: LocalNavigationOutcome,
+        stuck_detail: Option<LocalNavigationStuckDetail>,
+    },
+}
+
+impl LocalSteeringTick {
+    const fn finished(outcome: LocalNavigationOutcome) -> Self {
+        Self::Finished {
+            outcome,
+            stuck_detail: None,
+        }
+    }
 }
 
 /// Active local steering state stored inside `MovementSystem`.
@@ -556,10 +573,18 @@ impl LocalSteeringRuntime {
         &self,
         outcome: LocalNavigationOutcome,
     ) -> LocalNavigationFinished {
+        self.finish_event_with_detail(outcome, None)
+    }
+
+    pub(in crate::client) fn finish_event_with_detail(
+        &self,
+        outcome: LocalNavigationOutcome,
+        stuck_detail: Option<LocalNavigationStuckDetail>,
+    ) -> LocalNavigationFinished {
         LocalNavigationFinished {
             correlation_id: self.correlation_id,
             outcome,
-            stuck_detail: None,
+            stuck_detail,
         }
     }
 
@@ -902,25 +927,25 @@ impl LocalSteeringRuntime {
         if let Some(max_duration) = self.max_duration
             && now.duration_since(self.started_at) >= max_duration
         {
-            return LocalSteeringTick::Finished(LocalNavigationOutcome::TimedOut);
+            return LocalSteeringTick::finished(LocalNavigationOutcome::TimedOut);
         }
 
         let Some(current_pose) = world.local_player_runtime_pose() else {
-            return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
+            return LocalSteeringTick::finished(LocalNavigationOutcome::TargetLost);
         };
 
         if let Err(outcome) = self.advance_follow_path_waypoints(now, current_pose, world) {
-            return LocalSteeringTick::Finished(outcome);
+            return LocalSteeringTick::finished(outcome);
         }
 
         // Check entity presence and distance ceiling for entity-targeted goals.
         let object_target: Option<ServerDirectedTarget> = match self.goal.target_guid() {
             Some(target) => {
                 let Some(resolved) = world.server_directed_target(world.player.guid, target) else {
-                    return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
+                    return LocalSteeringTick::finished(LocalNavigationOutcome::TargetLost);
                 };
                 if current_pose.distance_to(&resolved.pose) > MAX_STEERING_TARGET_DISTANCE_M {
-                    return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
+                    return LocalSteeringTick::finished(LocalNavigationOutcome::TargetLost);
                 }
                 Some(resolved)
             }
@@ -940,7 +965,7 @@ impl LocalSteeringRuntime {
                 if distance.is_some_and(|d| d > follow_distance + FOLLOW_REARM_HYSTERESIS_M) {
                     match self.arm_leg(now, current_pose, world, false) {
                         Ok(d) => distance = d,
-                        Err(outcome) => return LocalSteeringTick::Finished(outcome),
+                        Err(outcome) => return LocalSteeringTick::finished(outcome),
                     }
                 } else {
                     self.travel = None;
@@ -949,14 +974,14 @@ impl LocalSteeringRuntime {
                     };
                 }
             } else {
-                return LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived);
+                return LocalSteeringTick::finished(LocalNavigationOutcome::Arrived);
             }
         }
 
         let mut repivoted = false;
         loop {
             let Some(state) = self.directed else {
-                return LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived);
+                return LocalSteeringTick::finished(LocalNavigationOutcome::Arrived);
             };
 
             match resolve_server_directed_motion(
@@ -1001,6 +1026,27 @@ impl LocalSteeringRuntime {
                         }
                     }
 
+                    // Proactive in-stride closed-door guard: when a closed door replicates into
+                    // PVS across the next ~1.8m of a `MoveTo` / `FollowPath` leg, halt cleanly
+                    // inside interaction reach instead of colliding and waiting out `stuck_timeout`.
+                    if matches!(
+                        self.goal,
+                        LocalSteeringGoal::MoveTo { .. } | LocalSteeringGoal::FollowPath { .. }
+                    ) && let Some(travel) = step.travel
+                        && !travel.moving_away
+                        && let Some(door) = world.find_blocking_door_on_segment(
+                            current_pose,
+                            travel.target,
+                            STEERING_DOOR_LOOKAHEAD_M,
+                        )
+                    {
+                        self.travel = None;
+                        return LocalSteeringTick::Finished {
+                            outcome: LocalNavigationOutcome::Stuck,
+                            stuck_detail: Some(door.into()),
+                        };
+                    }
+
                     let sliding = matches!(
                         support,
                         DirectedMotionSupport::Physical(
@@ -1018,7 +1064,7 @@ impl LocalSteeringRuntime {
                         sliding,
                     ) {
                         self.travel = None;
-                        return LocalSteeringTick::Finished(LocalNavigationOutcome::Stuck);
+                        return LocalSteeringTick::finished(LocalNavigationOutcome::Stuck);
                     }
 
                     self.directed = Some(step.state);
@@ -1043,7 +1089,7 @@ impl LocalSteeringRuntime {
                             }
                             Err(outcome) => {
                                 self.travel = None;
-                                return LocalSteeringTick::Finished(outcome);
+                                return LocalSteeringTick::finished(outcome);
                             }
                         }
                     }
@@ -1054,12 +1100,12 @@ impl LocalSteeringRuntime {
                             order: idle_order(steady_order, support),
                         };
                     } else {
-                        return LocalSteeringTick::Finished(LocalNavigationOutcome::Arrived);
+                        return LocalSteeringTick::finished(LocalNavigationOutcome::Arrived);
                     }
                 }
                 ServerDirectedMotionResolution::Failed(_) => {
                     self.travel = None;
-                    return LocalSteeringTick::Finished(LocalNavigationOutcome::TargetLost);
+                    return LocalSteeringTick::finished(LocalNavigationOutcome::TargetLost);
                 }
             }
         }

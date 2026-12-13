@@ -33,6 +33,62 @@ const DOOR_OPEN_DRAIN_CAP: Duration = Duration::from_millis(600);
 const DOOR_OPEN_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const RECALL_LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Mutually exclusive post-`UseDone` world transition expected for a `use-entity` command.
+///
+/// Vendors store merchandise in container slots (`StorageCoverage::Container`), so classifying
+/// vendors before world containers prevents vendor opens from being treated as failed world
+/// container opens and short-circuiting `drain_vendor_open`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UseEntityExpectation {
+    None,
+    Vendor,
+    WorldContainer,
+    Door,
+}
+
+fn is_vendor_entity(world: &holtburger_world::WorldState, guid: Guid) -> bool {
+    let by_class = world.get_visible_entity(guid).is_some_and(|entity| {
+        holtburger_world::entity_classification::classify_entity(entity)
+            == holtburger_world::entity_classification::EntityClass::Vendor
+    });
+    let by_facts = world
+        .client_entity_facts(guid)
+        .ok()
+        .flatten()
+        .and_then(|facts| facts.nearby)
+        .is_some_and(|nearby| nearby.vendor);
+    by_class || by_facts
+}
+
+fn classify_use_entity_expectation(
+    world: &holtburger_world::WorldState,
+    guid: Guid,
+) -> UseEntityExpectation {
+    if is_vendor_entity(world, guid) {
+        return UseEntityExpectation::Vendor;
+    }
+    let expect_world_container = world.world_container().root() != Some(guid)
+        && world
+            .client_entity_facts(guid)
+            .ok()
+            .flatten()
+            .is_some_and(|facts| {
+                matches!(facts.location, EntityStorageLocation::None)
+                    && (facts.corpse.is_some()
+                        || matches!(facts.storage, StorageCoverage::Container { .. }))
+            });
+    if expect_world_container {
+        return UseEntityExpectation::WorldContainer;
+    }
+    if world
+        .get_visible_entity(guid)
+        .is_some_and(|entity| entity.live_world_door_is_open() == Some(false))
+    {
+        return UseEntityExpectation::Door;
+    }
+    UseEntityExpectation::None
+}
+
 impl LiveApiEngine {
     pub(super) async fn submit_and_wait_core_command(
         &self,
@@ -57,21 +113,16 @@ impl LiveApiEngine {
             }
             _ => None,
         };
-        let vendor_candidate_guid = if wait.until == WaitUntil::Settled {
-            match waiter_kind {
-                Some(SettlementMatcher::UseEntity { guid }) => Some(guid),
-                Some(SettlementMatcher::ItemUse {
-                    target_vendor: Some(guid),
-                }) => Some(guid),
-                _ => None,
-            }
-        } else {
-            None
+        let item_use_vendor_guid = match waiter_kind {
+            Some(SettlementMatcher::ItemUse {
+                target_vendor: Some(guid),
+            }) if wait.until == WaitUntil::Settled => Some(guid),
+            _ => None,
         };
         let is_recall = wait.until == WaitUntil::Settled
             && matches!(waiter_kind, Some(SettlementMatcher::Recall { .. }));
         let needs_trace =
-            needs_spawn_drain || use_entity_guid.is_some() || vendor_candidate_guid.is_some();
+            needs_spawn_drain || use_entity_guid.is_some() || item_use_vendor_guid.is_some();
         let split_source = match waiter_kind {
             Some(SettlementMatcher::Inventory {
                 item,
@@ -83,14 +134,13 @@ impl LiveApiEngine {
             pre_existing_pending,
             before_carried,
             split_source_wcid,
-            expect_open_world_container,
+            use_entity_expectation,
             before_entity_locked,
-            expect_door_open,
-            expect_vendor_guid,
+            expect_item_use_vendor,
             before_world_generation,
         ) = if needs_carried_diff
             || use_entity_guid.is_some()
-            || vendor_candidate_guid.is_some()
+            || item_use_vendor_guid.is_some()
             || is_recall
         {
             self.read_runtime(move |ctx| {
@@ -108,20 +158,8 @@ impl LiveApiEngine {
                 let wcid = split_source
                     .and_then(|guid| world.get_visible_entity(guid))
                     .and_then(|entity| entity.wcid);
-                let expect_open = use_entity_guid.is_some_and(|guid| {
-                    world.world_container().root() != Some(guid)
-                        && world
-                            .client_entity_facts(guid)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|facts| {
-                                matches!(facts.location, EntityStorageLocation::None)
-                                    && (facts.corpse.is_some()
-                                        || matches!(
-                                            facts.storage,
-                                            StorageCoverage::Container { .. }
-                                        ))
-                            })
+                let use_expectation = use_entity_guid.map_or(UseEntityExpectation::None, |guid| {
+                    classify_use_entity_expectation(world, guid)
                 });
                 let before_locked = use_entity_guid.is_some_and(|guid| {
                     world
@@ -130,32 +168,15 @@ impl LiveApiEngine {
                         .flatten()
                         .is_some_and(|facts| facts.is_locked == Some(true))
                 });
-                let expect_door_open = use_entity_guid.is_some_and(|guid| {
-                    world
-                        .get_visible_entity(guid)
-                        .is_some_and(|entity| entity.live_world_door_is_open() == Some(false))
-                });
-                let expect_vendor = vendor_candidate_guid.filter(|&guid| {
-                    let by_class = world.get_visible_entity(guid).is_some_and(|entity| {
-                        holtburger_world::entity_classification::classify_entity(entity)
-                            == holtburger_world::entity_classification::EntityClass::Vendor
-                    });
-                    let by_facts = world
-                        .client_entity_facts(guid)
-                        .ok()
-                        .flatten()
-                        .and_then(|facts| facts.nearby)
-                        .is_some_and(|nearby| nearby.vendor);
-                    by_class || by_facts
-                });
+                let item_use_vendor =
+                    item_use_vendor_guid.filter(|&guid| is_vendor_entity(world, guid));
                 (
                     pending,
                     carried,
                     wcid,
-                    expect_open,
+                    use_expectation,
                     before_locked,
-                    expect_door_open,
-                    expect_vendor,
+                    item_use_vendor,
                     ctx.world_generation(),
                 )
             })
@@ -165,8 +186,7 @@ impl LiveApiEngine {
                 HashSet::new(),
                 BTreeMap::new(),
                 None,
-                false,
-                false,
+                UseEntityExpectation::None,
                 false,
                 None,
                 0,
@@ -233,7 +253,7 @@ impl LiveApiEngine {
                                 SettlementMatcher::ItemUse { .. },
                                 CommandOutcome::ItemUse(item_use),
                             ) => {
-                                if let Some(vendor_guid) = expect_vendor_guid
+                                if let Some(vendor_guid) = expect_item_use_vendor
                                     && matches!(
                                         item_use.completion,
                                         ItemUseCompletionView::Completed {
@@ -307,7 +327,7 @@ impl LiveApiEngine {
                             (SettlementMatcher::UseEntity { guid }, CommandOutcome::Busy(busy)) => {
                                 drain_buffered_events(rx, &mut trace, &mut latest_seq);
                                 let target_guid = *guid;
-                                if expect_open_world_container {
+                                if use_entity_expectation == UseEntityExpectation::WorldContainer {
                                     let opened = self
                                         .read_runtime(move |ctx| {
                                             ctx.world().world_container().root()
@@ -359,44 +379,47 @@ impl LiveApiEngine {
                                         is_pickable_lock,
                                     );
                                 }
-                                if expect_open_world_container
-                                    && busy.opened_container == Some(false)
-                                    && busy.succeeded
-                                {
-                                    busy.succeeded = false;
-                                    busy.error =
-                                        trace.messages.last().cloned().or_else(|| {
-                                            Some("world container did not open".into())
-                                        });
-                                }
-                                if busy.succeeded
-                                    && expect_door_open
-                                    && !before_entity_locked
-                                    && busy.locked != Some(true)
-                                    && busy.teleported != Some(true)
-                                {
-                                    latest_seq = self
-                                        .drain_door_open(
-                                            rx,
-                                            deadline,
-                                            target_guid,
-                                            &mut trace,
-                                            latest_seq,
-                                        )
-                                        .await?;
-                                }
-                                if busy.succeeded
-                                    && let Some(vendor_guid) = expect_vendor_guid
-                                {
-                                    latest_seq = self
-                                        .drain_vendor_open(
-                                            rx,
-                                            deadline,
-                                            vendor_guid,
-                                            &mut trace,
-                                            latest_seq,
-                                        )
-                                        .await?;
+                                match use_entity_expectation {
+                                    UseEntityExpectation::WorldContainer => {
+                                        if busy.opened_container == Some(false) && busy.succeeded {
+                                            busy.succeeded = false;
+                                            busy.error =
+                                                trace.messages.last().cloned().or_else(|| {
+                                                    Some("world container did not open".into())
+                                                });
+                                        }
+                                    }
+                                    UseEntityExpectation::Door => {
+                                        if busy.succeeded
+                                            && !before_entity_locked
+                                            && busy.locked != Some(true)
+                                            && busy.teleported != Some(true)
+                                        {
+                                            latest_seq = self
+                                                .drain_door_open(
+                                                    rx,
+                                                    deadline,
+                                                    target_guid,
+                                                    &mut trace,
+                                                    latest_seq,
+                                                )
+                                                .await?;
+                                        }
+                                    }
+                                    UseEntityExpectation::Vendor => {
+                                        if busy.succeeded {
+                                            latest_seq = self
+                                                .drain_vendor_open(
+                                                    rx,
+                                                    deadline,
+                                                    target_guid,
+                                                    &mut trace,
+                                                    latest_seq,
+                                                )
+                                                .await?;
+                                        }
+                                    }
+                                    UseEntityExpectation::None => {}
                                 }
                             }
                             (
@@ -1693,5 +1716,43 @@ mod tests {
             }
             other => panic!("expected failed SpellCast Busy outcome, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn classify_use_entity_expectation_prefers_vendor_over_container() {
+        use holtburger_common::properties::{ObjectDescriptionFlag, PropertyInt};
+
+        let mut world = holtburger_world::WorldState::synthetic();
+        let vendor_guid = Guid(0x77F9_0002);
+        let chest_guid = Guid(0x77F9_0010);
+
+        let mut vendor = Entity::new(
+            vendor_guid,
+            "Archmage Asaina al-Arqis".into(),
+            WorldPosition::default(),
+        );
+        vendor.flags = ObjectDescriptionFlag::VENDOR | ObjectDescriptionFlag::OPENABLE;
+        vendor
+            .properties
+            .ints
+            .insert(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(vendor);
+
+        let mut chest = Entity::new(chest_guid, "Chest".into(), WorldPosition::default());
+        chest.flags = ObjectDescriptionFlag::OPENABLE;
+        chest
+            .properties
+            .ints
+            .insert(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(chest);
+
+        assert_eq!(
+            classify_use_entity_expectation(&world, vendor_guid),
+            UseEntityExpectation::Vendor
+        );
+        assert_eq!(
+            classify_use_entity_expectation(&world, chest_guid),
+            UseEntityExpectation::WorldContainer
+        );
     }
 }

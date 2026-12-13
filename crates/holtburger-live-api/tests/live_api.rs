@@ -4412,7 +4412,10 @@ async fn vendor_use_drains_vendor_updated_and_locked_doors_report_facts() {
         let world = client.world_mut();
 
         let mut vendor = Entity::new(vendor_guid, "Archmage".into(), origin);
-        vendor.flags = ObjectDescriptionFlag::VENDOR;
+        // Retail/ACE vendors carry stock in container slots (OPENABLE + ItemsCapacity); keep
+        // this fixture faithful so vendor settlement cannot regress into a world-container check.
+        vendor.flags = ObjectDescriptionFlag::VENDOR | ObjectDescriptionFlag::OPENABLE;
+        vendor.set_int_prop(PropertyInt::ItemsCapacity, 102);
         world.add_entity(vendor);
 
         let mut door1 = Entity::new(appraised_door, "Iron Door".into(), origin);

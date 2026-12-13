@@ -2281,6 +2281,10 @@ async fn jump_to_preview_command_settlement_and_self_airborne() {
     let schemas = &openapi["components"]["schemas"];
     assert!(schemas["JumpToPreview"].is_object());
     assert!(schemas["JumpToPreview"]["properties"]["apexZ"].is_object());
+    assert!(schemas["WalkableSurfacesPreview"].is_object());
+    assert!(schemas["WalkableSurfaceView"]["properties"]["boundsMin"].is_object());
+    assert!(schemas["WalkableSurfaceView"]["properties"]["boundsMax"].is_object());
+    assert!(schemas["WalkableSurfaceJumpView"]["properties"]["reachable"].is_object());
     assert!(schemas["SelfView"]["properties"]["airborne"].is_object());
     assert!(schemas["SelfView"]["properties"]["jump"].is_object());
 
@@ -4085,6 +4089,31 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             },
             "arrivalRadius": 32.0
         }),
+        json!({
+            "kind": "walkable-surfaces",
+            "radius": 0.2
+        }),
+        json!({
+            "kind": "walkable-surfaces",
+            "limit": 0
+        }),
+        json!({
+            "kind": "walkable-surfaces",
+            "minZOffset": 10.0,
+            "maxZOffset": 5.0
+        }),
+        json!({
+            "kind": "walkable-surfaces",
+            "cellIds": []
+        }),
+        json!({
+            "kind": "walkable-surfaces",
+            "cellIds": [0x0116_ffffu32]
+        }),
+        json!({
+            "kind": "walkable-surfaces",
+            "cellIds": [0x0116_0101u32, 0x0117_0101u32]
+        }),
     ] {
         let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");
@@ -4123,6 +4152,37 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             "to": {
                 "landblockId": 0x0116_0101u32,
                 "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "arrivalRadius": 2.5
+        }),
+        json!({
+            "kind": "walkable-surfaces",
+            "center": {
+                "landblockId": 0x5860_0274u32,
+                "coords": { "x": 40.0, "y": -70.0, "z": 15.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "cellIds": [0x5860_0274u32],
+            "minZOffset": 0.5,
+            "maxZOffset": 20.0,
+            "checkJumpReachable": true,
+            "from": {
+                "landblockId": 0x5860_0214u32,
+                "coords": { "x": 36.5, "y": -64.0, "z": 7.85 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            }
+        }),
+        json!({
+            "kind": "jump-to",
+            "from": {
+                "landblockId": 0x5860_0214u32,
+                "coords": { "x": 36.5, "y": -64.0, "z": 7.85 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "target": {
+                "landblockId": 0x5860_024du32,
+                "coords": { "x": 36.5, "y": -66.0, "z": 15.47 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             }
         }),

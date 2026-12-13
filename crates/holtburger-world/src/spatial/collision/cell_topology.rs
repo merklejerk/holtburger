@@ -242,7 +242,7 @@ pub fn classify_cell_topology(
     cells: Vec<CellTopology>,
     scene: Option<&CollisionScene>,
 ) -> Vec<ClassifiedCellTopology> {
-    classify_cell_topology_with_probe_and_clearance(
+    let mut classified = classify_cell_topology_with_probe_and_clearance(
         cells,
         |cell_id, x, y, start_z| scene.and_then(|s| probe_scene_floor_z(s, cell_id, x, y, start_z)),
         |cell_id, x, y, z, sample_cell_id| match scene {
@@ -269,7 +269,17 @@ pub fn classify_cell_topology(
                 )
             }
         },
-    )
+    );
+    // Final fallback for shaft/vault cells whose walkable ledge sits along the cell perimeter
+    // (away from `origin` and horizontal portal inward probes): scan upward BSP polygons directly.
+    if let Some(scene) = scene {
+        for cell in &mut classified {
+            if cell.floor_point.is_none() {
+                cell.floor_point = scene.best_cell_ledge_floor_point(cell.cell_id, cell.origin);
+            }
+        }
+    }
+    classified
 }
 
 #[cfg(test)]

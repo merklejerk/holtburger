@@ -1512,6 +1512,39 @@ pub fn resolve_physical_body_cell(
     Ok(resolve_physical_body_placement(scene, pose, definition, seed_cell)?.committed_cell())
 }
 
+impl super::SpatialBody {
+    /// Repositions a cloned body at a hypothetical grounded `pose` for speculative prediction
+    /// (such as off-position `jump-to` previews), atomically synchronizing `pose`, `contact`,
+    /// `retained.velocity`, `physical.response`, and `physical.dynamic.placement` against `scene`.
+    pub fn reposition_for_grounded_prediction(
+        &mut self,
+        scene: &CollisionScene,
+        mut pose: WorldPosition,
+    ) -> Result<(), CollisionQueryError> {
+        let seed_cell = (!pose.is_outdoor_frame()).then_some(pose.landblock_id);
+        if let Some(physical) = self.physical.as_mut() {
+            let membership =
+                resolve_physical_body_placement(scene, pose, physical.definition, seed_cell)?;
+            if let Some(committed) = membership.committed_cell() {
+                pose.landblock_id = committed;
+            }
+            physical.response = PhysicalBodyResponseState::Grounded {
+                cell: membership.committed_cell(),
+                ground: GroundState::Airborne,
+                stationary_fall_frames: 0,
+            };
+            if let Some(dynamic) = physical.dynamic.as_mut() {
+                dynamic.placement = membership;
+                dynamic.activity = DynamicBodyActivity::Active;
+            }
+        }
+        self.pose = pose;
+        self.contact = super::ContactState::Grounded;
+        self.retained.velocity = Vector3::zero();
+        Ok(())
+    }
+}
+
 /// Resolves the complete initial collision-domain membership for every movement sphere.
 pub(crate) fn resolve_physical_body_placement(
     scene: &CollisionScene,

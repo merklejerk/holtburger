@@ -1325,6 +1325,10 @@ pub enum ApiPreviewRequest {
     /// Simulates a collision-backed targeted jump to `target` (auto-solving power when omitted).
     #[serde(rename_all = "camelCase")]
     JumpTo {
+        /// Optional hypothetical grounded takeoff position (defaults to the local player's live
+        /// pose). Enables verifying multi-hop ledge-to-ledge jump chains before taking the first jump.
+        #[serde(default)]
+        from: Option<WorldPosition>,
         /// Target surface position (outdoor or indoor cell `WorldPosition`).
         target: WorldPosition,
         /// Optional walkable surface normal (e.g. from `raycast`); defaults to `(0, 0, 1)`.
@@ -1336,6 +1340,49 @@ pub enum ApiPreviewRequest {
         /// When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory.
         #[serde(default)]
         include_trajectory: bool,
+    },
+    /// Extracts clearance-verified walkable static surfaces (indoor BSP ledges, bridges, pillars,
+    /// outdoor wall tops/battlements) directly from resident 3D collision geometry.
+    ///
+    /// Clusters connected coplanar upward-facing faces (`normal.z >= 0.664`) into distinct landing
+    /// pads and optionally evaluates `jump-to` reachability using the character's current Jump skill.
+    #[serde(rename_all = "camelCase")]
+    WalkableSurfaces {
+        /// Reference origin for radial/vertical windowing and distance sorting (defaults to the
+        /// local player's current position).
+        #[serde(default)]
+        center: Option<WorldPosition>,
+        /// Optional indoor EnvCell GUIDs (`1..=64`, same landblock as `center`) to scan directly
+        /// (for example, all cells in a vertical shaft). When omitted, scans resident geometry
+        /// within `radius` around `center`.
+        #[serde(default)]
+        cell_ids: Option<Vec<Guid>>,
+        /// Planar search radius in meters when `cellIds` is omitted (default `15.0`; finite in
+        /// `[1.0, 48.0]`).
+        #[serde(default)]
+        radius: Option<f32>,
+        /// Optional minimum Z offset relative to `center.coords.z` (meters).
+        #[serde(default)]
+        min_z_offset: Option<f32>,
+        /// Optional maximum Z offset relative to `center.coords.z` (meters).
+        #[serde(default)]
+        max_z_offset: Option<f32>,
+        /// Horizontal standing clearance radius in meters verified above each pad (default `0.35`;
+        /// finite in `[0.15, 1.0]`).
+        #[serde(default)]
+        clearance_radius: Option<f32>,
+        /// Maximum clustered pads returned, sorted by ascending 3D distance from `center`
+        /// (default `64`; `1..=256`).
+        #[serde(default)]
+        limit: Option<usize>,
+        /// When `true`, pre-filters pads by ballistic jump range and runs the collision-backed
+        /// `jump-to` solver from `from` (defaults to the player's current pose) to populate `jump`.
+        #[serde(default)]
+        check_jump_reachable: bool,
+        /// Optional hypothetical grounded takeoff position used when `checkJumpReachable: true`
+        /// (defaults to the local player's live pose).
+        #[serde(default)]
+        from: Option<WorldPosition>,
     },
 }
 
@@ -1656,6 +1703,53 @@ pub struct IndoorPathPreview {
     pub failure_reason: Option<IndoorPathFailureReason>,
 }
 
+/// Jump-reachability summary attached to a `WalkableSurfaceView` when `checkJumpReachable: true`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkableSurfaceJumpView {
+    /// `true` iff a collision-verified jump arc lands on this pad.
+    pub reachable: bool,
+    /// Lowest verified jump power in `[0.001, 1.0]` when reachable.
+    pub power: Option<f32>,
+    /// Predicted touchdown surface position (when verified or a close miss was simulated).
+    pub landed_position: Option<WorldPosition>,
+    /// Maximum body Z altitude reached along the simulated arc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apex_z: Option<f32>,
+    /// Structured reason when `reachable == false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<TargetedJumpUnreachableReason>,
+}
+
+/// One clearance-verified walkable landing pad returned by `ApiPreviewRequest::WalkableSurfaces`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkableSurfaceView {
+    /// Representative clearance-verified standing point on the pad (ready for `jump-to`).
+    pub position: WorldPosition,
+    /// Average unit upward surface normal (`normal.z >= 0.664`, ready for `jump-to`).
+    pub normal: Vector3,
+    /// Approximate planar (XY) area of the clustered pad in square meters.
+    pub area: f32,
+    /// Minimum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame.
+    pub bounds_min: Vector3,
+    /// Maximum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame.
+    pub bounds_max: Vector3,
+    /// Jump reachability from `from` (or current pose), populated when `checkJumpReachable: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<WalkableSurfaceJumpView>,
+}
+
+/// Result of `ApiPreviewRequest::WalkableSurfaces`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkableSurfacesPreview {
+    /// Clustered landing pads sorted by ascending 3D distance from `center`.
+    pub surfaces: Vec<WalkableSurfaceView>,
+    /// `true` when more valid pads were discovered than `limit`.
+    pub truncated: bool,
+}
+
 /// Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -1670,6 +1764,7 @@ pub enum ApiPreviewResponse {
     IndoorPath(IndoorPathPreview),
     OutdoorCoords(OutdoorCoordsPreview),
     JumpTo(JumpToPreview),
+    WalkableSurfaces(WalkableSurfacesPreview),
 }
 
 /// Optional waiting behavior for `POST /v1/command` and WS `command` frames.

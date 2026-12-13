@@ -11,6 +11,7 @@ use holtburger_world::state::SelfJumpCapabilities;
 use holtburger_world::{
     CollisionQueryPolicy, CollisionScene, ContactState, EntityCollisionSnapshot,
     PhysicalBodyDefinition, PhysicalCollisionFilter, SpatialBody, StaticSphereSweepRequest,
+    WalkableSurfacePad,
 };
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +139,191 @@ pub struct TargetedJumpSnapshot {
     pub capabilities: SelfJumpCapabilities,
     pub collision_scene: Arc<CollisionScene>,
     pub entity_collision: Arc<EntityCollisionSnapshot>,
+}
+
+impl TargetedJumpSnapshot {
+    /// Returns a copy of this snapshot repositioned at a hypothetical grounded takeoff `from`
+    /// without mutating live player state, enabling multi-hop jump-chain previews before leaping.
+    pub fn with_takeoff_position(&self, from: WorldPosition) -> Result<Self, String> {
+        if from.landblock_id.is_null()
+            || !from.coords.x.is_finite()
+            || !from.coords.y.is_finite()
+            || !from.coords.z.is_finite()
+        {
+            return Err("jump takeoff `from` must be a finite, non-null WorldPosition".into());
+        }
+        let mut pose = if from.is_outdoor_frame() {
+            from.normalize_outdoor_landblock_frame()
+                .map_err(|_| "jump takeoff `from` is outside Dereth bounds".to_string())?
+        } else {
+            from
+        };
+        // Lift exact surface-level `from` coordinates (such as `WalkableSurfacePad.position`) by
+        // the grounded rest epsilon (5 mm) so the support sphere starts tangent-clear of BSP ledge
+        // polygons, matching a live grounded player body.
+        const HYPOTHETICAL_TAKEOFF_SURFACE_EPSILON_M: f32 = 0.005;
+        pose.coords.z += HYPOTHETICAL_TAKEOFF_SURFACE_EPSILON_M;
+        let q = pose.rotation;
+        let q_norm_sq = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+        if !q_norm_sq.is_finite() || q_norm_sq < 1e-6 {
+            pose.rotation = Quaternion::identity();
+        }
+        let mut body = self.body.clone();
+        body.reposition_for_grounded_prediction(&self.collision_scene, pose)
+            .map_err(|error| format!("failed to place jump takeoff `from`: {error}"))?;
+        Ok(Self {
+            world_generation: self.world_generation,
+            body,
+            capabilities: self.capabilities.clone(),
+            collision_scene: Arc::clone(&self.collision_scene),
+            entity_collision: Arc::clone(&self.entity_collision),
+        })
+    }
+}
+
+/// Compact jump-reachability summary computed for one [`WalkableSurfacePad`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct WalkableSurfaceJumpEvaluation {
+    /// `true` iff a collision-verified arc from `snapshot` lands on the pad.
+    pub reachable: bool,
+    /// Lowest verified jump power in `[0.001, 1.0]` when `reachable == true`.
+    pub power: Option<JumpExtent>,
+    /// Predicted touchdown surface position (when verified or a close miss was simulated).
+    pub landed_position: Option<WorldPosition>,
+    /// Maximum body Z altitude reached along the simulated arc.
+    pub apex_z: Option<f32>,
+    /// Structured failure reason when `reachable == false`.
+    pub reason: Option<TargetedJumpUnreachableReason>,
+}
+
+/// Shared ballistic preflight state extracted once from a [`TargetedJumpSnapshot`] and reused
+/// across single-target `solve_targeted_jump` and batch `evaluate_walkable_surface_jumps`.
+struct JumpPreflight {
+    physical_definition: PhysicalBodyDefinition,
+    support_sphere: holtburger_world::GroundedSphere,
+    walkable_normal_z: f32,
+    max_run_speed: f32,
+    gravity: f32,
+    dt: f32,
+}
+
+impl JumpPreflight {
+    fn from_snapshot(
+        snapshot: &TargetedJumpSnapshot,
+    ) -> Result<Self, TargetedJumpUnreachableReason> {
+        if snapshot.body.contact == ContactState::Airborne {
+            return Err(TargetedJumpUnreachableReason::Airborne);
+        }
+        let Some(physical) = snapshot.body.physical.as_ref() else {
+            return Err(TargetedJumpUnreachableReason::BodyUnavailable);
+        };
+        let PhysicalBodyDefinition::Grounded { spheres, config } = physical.definition else {
+            return Err(TargetedJumpUnreachableReason::BodyUnavailable);
+        };
+        let Ok(kinematics) = retail_jump_kinematics(
+            snapshot.capabilities.run_rate_scalar,
+            snapshot.capabilities.full_extent_jump_height,
+        ) else {
+            return Err(TargetedJumpUnreachableReason::BodyUnavailable);
+        };
+        Ok(Self {
+            physical_definition: physical.definition,
+            support_sphere: spheres.support,
+            walkable_normal_z: config.walkable_normal_z,
+            max_run_speed: kinematics.movement().base_run_forward_speed()
+                * kinematics.movement().run_rate_scalar(),
+            gravity: -config.gravity,
+            dt: PRECISE_JUMP_FIXED_TICK.as_secs_f32(),
+        })
+    }
+
+    fn prepare_target(
+        &self,
+        snapshot: &TargetedJumpSnapshot,
+        target: TargetedJumpTarget,
+    ) -> Result<(PreciseJumpTarget, PreciseJumpWorldDisplacement, f32), TargetedJumpUnreachableReason>
+    {
+        let target_view = target.into_view();
+        if target_view.normal.z < self.walkable_normal_z {
+            return Err(TargetedJumpUnreachableReason::NonWalkableTarget);
+        }
+        let Ok(validated_target) = PreciseJumpTarget::from_view(target_view) else {
+            return Err(TargetedJumpUnreachableReason::InvalidTarget);
+        };
+        let desired = desired_landing_body_point(
+            &snapshot.body,
+            validated_target.view(),
+            self.support_sphere,
+        );
+        let Ok(displacement) =
+            PreciseJumpWorldDisplacement::new(desired - snapshot.body.pose.coords)
+        else {
+            return Err(TargetedJumpUnreachableReason::InvalidTarget);
+        };
+        let Some(min_raw) = compute_minimum_analytic_extent(
+            displacement.get(),
+            self.gravity,
+            self.dt,
+            self.max_run_speed,
+            snapshot.capabilities.full_extent_jump_height,
+        ) else {
+            return Err(TargetedJumpUnreachableReason::BodyUnavailable);
+        };
+        Ok((validated_target, displacement, min_raw))
+    }
+}
+
+/// Evaluates jump reachability from `snapshot` to each pad in `pads`.
+///
+/// Applies an O(1) analytic ballistic pre-filter before running collision rollouts so pads beyond
+/// maximum Jump skill range return `OutOfRange` immediately without simulating flight arcs.
+pub fn evaluate_walkable_surface_jumps(
+    snapshot: &TargetedJumpSnapshot,
+    pads: &[WalkableSurfacePad],
+    cancelled: &AtomicBool,
+) -> Result<Vec<WalkableSurfaceJumpEvaluation>, PreciseJumpPredictionError> {
+    let quick_fail = |reason| WalkableSurfaceJumpEvaluation {
+        reachable: false,
+        power: None,
+        landed_position: None,
+        apex_z: None,
+        reason: Some(reason),
+    };
+    if pads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let preflight = match JumpPreflight::from_snapshot(snapshot) {
+        Ok(preflight) => preflight,
+        Err(reason) => return Ok(vec![quick_fail(reason); pads.len()]),
+    };
+
+    let mut results = Vec::with_capacity(pads.len());
+    for pad in pads {
+        let Ok(target) = TargetedJumpTarget::new(pad.position, Some(pad.normal)) else {
+            results.push(quick_fail(TargetedJumpUnreachableReason::InvalidTarget));
+            continue;
+        };
+        let (_, _, min_raw) = match preflight.prepare_target(snapshot, target) {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                results.push(quick_fail(reason));
+                continue;
+            }
+        };
+        if min_raw > JumpExtent::MAXIMUM.get() {
+            results.push(quick_fail(TargetedJumpUnreachableReason::OutOfRange));
+            continue;
+        }
+        let solution = solve_targeted_jump(snapshot, target, None, false, cancelled)?;
+        results.push(WalkableSurfaceJumpEvaluation {
+            reachable: solution.reachable,
+            power: solution.power,
+            landed_position: solution.landed_position,
+            apex_z: solution.apex_z,
+            reason: solution.reason,
+        });
+    }
+    Ok(results)
 }
 
 /// Structured reason why a targeted jump preview or auto-solve could not reach its target.
@@ -440,53 +626,18 @@ pub fn solve_targeted_jump(
         })
     };
 
-    let target_view = target.into_view();
-    if snapshot.body.contact == ContactState::Airborne {
-        return unreachable(TargetedJumpUnreachableReason::Airborne);
-    }
-    let Some(physical) = snapshot.body.physical.as_ref() else {
-        return unreachable(TargetedJumpUnreachableReason::BodyUnavailable);
+    let preflight = match JumpPreflight::from_snapshot(snapshot) {
+        Ok(preflight) => preflight,
+        Err(reason) => return unreachable(reason),
     };
-    let PhysicalBodyDefinition::Grounded { spheres, config } = physical.definition else {
-        return unreachable(TargetedJumpUnreachableReason::BodyUnavailable);
+    let (validated_target, displacement, min_raw) = match preflight.prepare_target(snapshot, target)
+    {
+        Ok(prepared) => prepared,
+        Err(reason) => return unreachable(reason),
     };
-    if target_view.normal.z < config.walkable_normal_z {
-        return unreachable(TargetedJumpUnreachableReason::NonWalkableTarget);
-    }
-    let Ok(validated_target) = PreciseJumpTarget::from_view(target_view) else {
-        return unreachable(TargetedJumpUnreachableReason::InvalidTarget);
-    };
-    let Ok(kinematics) = retail_jump_kinematics(
-        snapshot.capabilities.run_rate_scalar,
-        snapshot.capabilities.full_extent_jump_height,
-    ) else {
-        return unreachable(TargetedJumpUnreachableReason::BodyUnavailable);
-    };
-
-    let desired =
-        desired_landing_body_point(&snapshot.body, validated_target.view(), spheres.support);
-    let Ok(displacement) = PreciseJumpWorldDisplacement::new(desired - snapshot.body.pose.coords)
-    else {
-        return unreachable(TargetedJumpUnreachableReason::InvalidTarget);
-    };
-
-    let max_run_speed =
-        kinematics.movement().base_run_forward_speed() * kinematics.movement().run_rate_scalar();
-    let gravity = -config.gravity;
-    let dt = PRECISE_JUMP_FIXED_TICK.as_secs_f32();
     let heading = snapshot.body.pose.rotation.to_heading();
     let max_ticks = NonZeroU32::new(TARGETED_JUMP_MAXIMUM_TICKS).expect("non-zero max ticks");
     let now = Instant::now();
-
-    let Some(min_raw) = compute_minimum_analytic_extent(
-        displacement.get(),
-        gravity,
-        dt,
-        max_run_speed,
-        snapshot.capabilities.full_extent_jump_height,
-    ) else {
-        return unreachable(TargetedJumpUnreachableReason::BodyUnavailable);
-    };
 
     let (candidates, out_of_range_ballistic, insufficient_explicit_power) = match power {
         Some(explicit) => (vec![explicit], false, min_raw > explicit.get() + 1e-4),
@@ -509,13 +660,13 @@ pub fn solve_targeted_jump(
     };
     let search_ctx = JumpSearchContext {
         snapshot,
-        physical_definition: physical.definition,
+        physical_definition: preflight.physical_definition,
         heading,
         displacement,
         validated_target: &validated_target,
         max_ticks,
         now,
-        dt,
+        dt: preflight.dt,
         include_trajectory,
         cancelled,
     };
@@ -1769,5 +1920,301 @@ mod tests {
         };
         assert!(run_touchdown(&open_snapshot.collision_scene).matched_target);
         assert!(!run_touchdown(&walled_snapshot.collision_scene).matched_target);
+    }
+
+    #[test]
+    fn with_takeoff_position_and_batch_walkable_surface_evaluation_solve_and_prefilter() {
+        let mut snapshot = snapshot_from_fixture(flat_prediction_fixture());
+        let lb = snapshot.body.pose.landblock_id;
+        // Even if the live body is airborne far away, a hypothetical grounded `from` solves cleanly.
+        snapshot.body.contact = ContactState::Airborne;
+        let takeoff = WorldPosition::from_outdoor_frame(
+            lb,
+            Vector3::new(100.0, 96.0, 0.0),
+            Quaternion::identity(),
+        );
+        let shifted = snapshot
+            .with_takeoff_position(takeoff)
+            .expect("valid hypothetical takeoff should succeed");
+        assert_eq!(shifted.body.contact, ContactState::Grounded);
+
+        let reachable_pad = WalkableSurfacePad {
+            position: WorldPosition::from_outdoor_frame(
+                lb,
+                Vector3::new(105.0, 96.0, 0.0),
+                Quaternion::identity(),
+            ),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            area: 4.0,
+            bounds_min: Vector3::new(104.0, 95.0, 0.0),
+            bounds_max: Vector3::new(106.0, 97.0, 0.0),
+        };
+        let distant_pad = WalkableSurfacePad {
+            position: WorldPosition::from_outdoor_frame(
+                lb,
+                Vector3::new(150.0, 96.0, 40.0),
+                Quaternion::identity(),
+            ),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            area: 4.0,
+            bounds_min: Vector3::new(149.0, 95.0, 40.0),
+            bounds_max: Vector3::new(151.0, 97.0, 40.0),
+        };
+        let cancelled = AtomicBool::new(false);
+        let evals =
+            evaluate_walkable_surface_jumps(&shifted, &[reachable_pad, distant_pad], &cancelled)
+                .expect("batch jump evaluation should succeed");
+        assert_eq!(evals.len(), 2);
+        assert!(
+            evals[0].reachable && evals[0].power.is_some() && evals[0].landed_position.is_some(),
+            "nearby pad should be jump-reachable from hypothetical takeoff: {:?}",
+            evals[0]
+        );
+        assert!(
+            !evals[1].reachable
+                && evals[1].reason == Some(TargetedJumpUnreachableReason::OutOfRange)
+                && evals[1].power.is_none(),
+            "distant elevated pad should short-circuit as OutOfRange: {:?}",
+            evals[1]
+        );
+    }
+
+    #[test]
+    fn with_takeoff_position_updates_dynamic_placement_across_stacked_indoor_cells() {
+        use holtburger_common::{Plane, Sphere};
+        use holtburger_content::{
+            BspSolid, CellCollisionPortal, CellCollisionPortalTarget, CellVisibility, CellVolume,
+            ColliderScale, CollisionBox, CollisionPolygon, CollisionShape, LandblockColliders,
+            LandblockCollisionAsset, LandblockPlacement, PlacedCollider, StaticColliderPlacement,
+            TerrainCollisionSurface,
+        };
+        use holtburger_dat::physics::{BspLeaf, BspNode};
+        use holtburger_world::{
+            CollisionScene, PhysicalCollisionFilter, SpatialBody, SpatialBodyId, SpatialScene,
+        };
+
+        let owner = Guid(0x5860_ffff);
+        let bottom = Guid(0x5860_013b);
+        let mid = Guid(0x5860_0214);
+        let upper = Guid(0x5860_0253);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let down = Vector3::new(0.0, 0.0, -1.0);
+
+        let quad = |cell: Guid, verts: Vec<Vector3>| -> PlacedCollider {
+            let box_bounds = CollisionBox::from_points(verts.iter().copied()).unwrap();
+            let center = (box_bounds.minimum() + box_bounds.maximum()) * 0.5;
+            let radius = verts
+                .iter()
+                .map(|v| v.distance(&center))
+                .fold(0.5_f32, f32::max);
+            let sphere = Sphere { center, radius };
+            let mut polygons = std::collections::HashMap::new();
+            polygons.insert(
+                0,
+                CollisionPolygon {
+                    d: -up.dot(&verts[0]),
+                    vertices: verts,
+                    normal: up,
+                },
+            );
+            PlacedCollider::new(
+                Arc::new(CollisionShape::Bsp(BspSolid {
+                    bsp: BspNode::Leaf(BspLeaf {
+                        index: 0,
+                        solid: 0,
+                        sphere: Some(sphere),
+                        poly_ids: vec![0],
+                    }),
+                    bounds: sphere,
+                    box_bounds,
+                    polygons,
+                })),
+                LandblockPlacement {
+                    origin: Vector3::zero(),
+                    orientation: Quaternion::identity(),
+                },
+                ColliderScale::uniform(1.0).unwrap(),
+                StaticColliderPlacement::EnvCellShell { cell_id: cell.0 },
+            )
+            .unwrap()
+        };
+
+        let horiz_portal = |target_selector: u16, z: f32, normal: Vector3| CellCollisionPortal {
+            target: CellCollisionPortalTarget::EnvCell(target_selector),
+            plane: Plane {
+                normal,
+                d: -normal.dot(&Vector3::new(40.0, -70.0, z)),
+            },
+            aperture_vertices: vec![
+                Vector3::new(35.0, -75.0, z),
+                Vector3::new(45.0, -75.0, z),
+                Vector3::new(45.0, -65.0, z),
+                Vector3::new(35.0, -65.0, z),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            outdoor_building: None,
+        };
+
+        let shaft_volume = |selector: u16, z_min: f32, z_max: f32, portals| CellVolume {
+            visibility: CellVisibility {
+                visible_cell_selectors: Vec::new(),
+                seen_outside: false,
+            },
+            cell_selector: selector,
+            placement: LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            planes: vec![
+                Plane {
+                    normal: Vector3::new(1.0, 0.0, 0.0),
+                    d: -35.0,
+                },
+                Plane {
+                    normal: Vector3::new(-1.0, 0.0, 0.0),
+                    d: 45.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 1.0, 0.0),
+                    d: 75.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, -1.0, 0.0),
+                    d: -65.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    d: -z_min,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, -1.0),
+                    d: z_max,
+                },
+            ],
+            portals,
+        };
+
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    quad(
+                        bottom,
+                        vec![
+                            Vector3::new(35.0, -75.0, 0.0),
+                            Vector3::new(45.0, -75.0, 0.0),
+                            Vector3::new(45.0, -65.0, 0.0),
+                            Vector3::new(35.0, -65.0, 0.0),
+                        ],
+                    ),
+                    quad(
+                        mid,
+                        vec![
+                            Vector3::new(35.5, -72.0, 7.85),
+                            Vector3::new(39.5, -72.0, 7.85),
+                            Vector3::new(39.5, -68.0, 7.85),
+                            Vector3::new(35.5, -68.0, 7.85),
+                        ],
+                    ),
+                    quad(
+                        upper,
+                        vec![
+                            Vector3::new(40.5, -72.0, 12.2),
+                            Vector3::new(44.5, -72.0, 12.2),
+                            Vector3::new(44.5, -68.0, 12.2),
+                            Vector3::new(40.5, -68.0, 12.2),
+                        ],
+                    ),
+                ],
+                vec![
+                    shaft_volume(0x013b, 0.0, 6.0, vec![horiz_portal(0x0214, 6.0, up)]),
+                    shaft_volume(
+                        0x0214,
+                        6.0,
+                        12.0,
+                        vec![
+                            horiz_portal(0x013b, 6.0, down),
+                            horiz_portal(0x0253, 12.0, up),
+                        ],
+                    ),
+                    shaft_volume(0x0253, 12.0, 20.0, vec![horiz_portal(0x0214, 12.0, down)]),
+                ],
+            ),
+        };
+        let mut collision_scene = CollisionScene::new();
+        collision_scene.insert(asset).unwrap();
+        let collision_scene = Arc::new(collision_scene);
+
+        // Install a real dynamic `LocalPlayer` body on the bottom floor (`0x5860013B`) so
+        // `physical.dynamic.placement` starts in `0x5860013B` just like in live gameplay.
+        let now = Instant::now();
+        let mut spatial_scene = SpatialScene::new();
+        let player_id = SpatialBodyId::LocalPlayer(Guid(0x5000_0001));
+        let bottom_pose = WorldPosition {
+            landblock_id: bottom,
+            coords: Vector3::new(40.0, -70.0, 0.005),
+            rotation: Quaternion::identity(),
+        };
+        let mut player_body = SpatialBody::new(player_id, bottom_pose, now);
+        player_body.contact = ContactState::Grounded;
+        spatial_scene.register_body(player_body);
+
+        spatial_scene
+            .set_dynamic_physical_body(
+                player_id,
+                Some(crate::client::tests::stable_dynamic_body_definition()),
+                PhysicalCollisionFilter::ALL,
+                Some(bottom),
+            )
+            .unwrap();
+
+        let body = spatial_scene.body(player_id).unwrap().clone();
+        let entity_collision = spatial_scene.entity_collision_snapshot().unwrap();
+        let snapshot = TargetedJumpSnapshot {
+            world_generation: 1,
+            body,
+            capabilities: SelfJumpCapabilities {
+                run_rate_scalar: 1.5,
+                full_extent_jump_height: 6.5,
+                burden: 0.0,
+            },
+            collision_scene,
+            entity_collision,
+        };
+
+        // Hypothetical takeoff from mid ledge (`0x58600214`) to upper ledge (`0x58600253`) while
+        // the live player body is still down in `0x5860013B`.
+        let from_mid = WorldPosition {
+            landblock_id: mid,
+            coords: Vector3::new(38.0, -70.0, 7.85),
+            rotation: Quaternion::identity(),
+        };
+        let target_upper = TargetedJumpTarget::new(
+            WorldPosition {
+                landblock_id: upper,
+                coords: Vector3::new(42.5, -70.0, 12.2),
+                rotation: Quaternion::identity(),
+            },
+            Some(up),
+        )
+        .unwrap();
+
+        let shifted = snapshot
+            .with_takeoff_position(from_mid)
+            .expect("mid-ledge hypothetical takeoff should resolve cell membership");
+        let cancelled = AtomicBool::new(false);
+        let solution =
+            solve_targeted_jump(&shifted, target_upper, None, false, &cancelled).unwrap();
+        assert!(
+            solution.reachable && solution.reason.is_none(),
+            "cross-cell indoor hypothetical takeoff must succeed (not CollisionUnavailable): {solution:?}"
+        );
+        assert_eq!(
+            solution.landed_position.unwrap().landblock_id,
+            upper,
+            "landing should commit to the upper shaft cell: {solution:?}"
+        );
     }
 }

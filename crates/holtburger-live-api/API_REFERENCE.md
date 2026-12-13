@@ -48,7 +48,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 
 ### Navigation, Jumps & Combat
 
-- **Targeted jumps**: Preview with `preview` `jump-to` (`landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`.
+- **Targeted jumps & walkable ledges**: Preview with `preview` `jump-to` (accepts optional `from` for hypothetical multi-hop chain verification before leaping; `landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`. For vertical jumping puzzles or elevated wall tops, call `preview` `walkable-surfaces` (scoped by `cellIds` or `center` + `radius`/`minZOffset`/`maxZOffset`, with optional `checkJumpReachable: true` + `from`) to extract exact clearance-verified landing pads (`position`, `normal`, `area`, `boundsMin`, `boundsMax`) straight from the 3D collision mesh without blind raycast grids.
 - **Indoor pathing**: Call `preview` `indoor-path` and pass `waypoints` to `steer` `follow-path` (prefer `CellTopologyView.floorPoint` over `origin` when targeting cells from `GET /v1/world/cells`, since `origin` can sit in solid rock on curved cave elbows or mid-air over pits; pass `arrivalRadius` e.g. `2.0–3.0` when targeting solid indoor chests, pedestals, or NPCs). Automatically routes around PVS-visible solid props and stationary NPCs/vendors; with `includeDynamicDoors: true` (default), it also routes around solid closed doors (or returns `reachable: false`, `blockedByDoor`, and an approach prefix stopping ~1.5 m short). When `maxDropHeight > 1.5` uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down. Subscribe to `audio` on `/v1/events` for server `sound-cue` events (e.g. pressure-plate `TriggerActivated` triggers when doors are out of PVS).
 - **Outdoor pathing**: Call `preview` `outdoor-path` (works up to 8.2 km via `content.macro-terrain`) and pass `waypoints` to `steer` `follow-path`; it routes around static scenery, PVS-visible solid props (signposts, lifestones, standing stones, chests), and stationary NPCs/vendors. When `reachedGoal: false` with `reachable: true`, follow the frontier carrot and re-query with the same `to` as landblocks stream in. When `reachable: false`, branch on `failureReason` (`start-unwalkable`, `goal-unwalkable`, `blocked-by-door`, `node-budget-exceeded`, `goal-unreachable`); on resident `goal-unreachable` / `node-budget-exceeded`, non-empty `waypoints` carry the closest reachable frontier prefix (e.g. walk to a cliff lip before `jump-to`). Pass `arrivalRadius` (e.g. `2.5–3.0`) when targeting solid outdoor props/POIs so A* stops on the nearest reachable approach side, `avoidPositions` to skirt hostiles/hazards, and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`).
 - **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS; restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
@@ -906,10 +906,31 @@ Simulates a collision-backed targeted jump to `target` (auto-solving power when 
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
+| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Optional hypothetical grounded takeoff position (defaults to the local player's live pose). Enables verifying multi-hop ledge-to-ledge jump chains before taking the first jump. (default `null`) |
 | `includeTrajectory` | `boolean` | No | When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory. (default `false`) |
 | `normal` | [`Vector3`](#vector3) \| `null` | No | Optional walkable surface normal (e.g. from `raycast`); defaults to `(0, 0, 1)`. (default `null`) |
 | `power` | `number` (float) \| `null` | No | Optional explicit jump power in `[0.001, 1.0]`; when omitted, auto-solves the lowest verified arc. (default `null`) |
 | `target` | [`WorldPosition`](#worldposition) | Yes | Target surface position (outdoor or indoor cell `WorldPosition`). |
+
+### `walkable-surfaces`
+
+Extracts clearance-verified walkable static surfaces (indoor BSP ledges, bridges, pillars,
+ outdoor wall tops/battlements) directly from resident 3D collision geometry.
+
+ Clusters connected coplanar upward-facing faces (`normal.z >= 0.664`) into distinct landing
+ pads and optionally evaluates `jump-to` reachability using the character's current Jump skill.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `cellIds` | [`Guid`](#guid)[] \| `null` | No | Optional indoor EnvCell GUIDs (`1..=64`, same landblock as `center`) to scan directly (for example, all cells in a vertical shaft). When omitted, scans resident geometry within `radius` around `center`. (default `null`) |
+| `center` | [`WorldPosition`](#worldposition) \| `null` | No | Reference origin for radial/vertical windowing and distance sorting (defaults to the local player's current position). (default `null`) |
+| `checkJumpReachable` | `boolean` | No | When `true`, pre-filters pads by ballistic jump range and runs the collision-backed `jump-to` solver from `from` (defaults to the player's current pose) to populate `jump`. (default `false`) |
+| `clearanceRadius` | `number` (float) \| `null` | No | Horizontal standing clearance radius in meters verified above each pad (default `0.35`; finite in `[0.15, 1.0]`). (default `null`) |
+| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Optional hypothetical grounded takeoff position used when `checkJumpReachable: true` (defaults to the local player's live pose). (default `null`) |
+| `limit` | `integer` (uint) \| `null` | No | Maximum clustered pads returned, sorted by ascending 3D distance from `center` (default `64`; `1..=256`). (default `null`) |
+| `maxZOffset` | `number` (float) \| `null` | No | Optional maximum Z offset relative to `center.coords.z` (meters). (default `null`) |
+| `minZOffset` | `number` (float) \| `null` | No | Optional minimum Z offset relative to `center.coords.z` (meters). (default `null`) |
+| `radius` | `number` (float) \| `null` | No | Planar search radius in meters when `cellIds` is omitted (default `15.0`; finite in `[1.0, 48.0]`). (default `null`) |
 
 ### Preview response shapes (`ApiPreviewResponse`)
 
@@ -949,6 +970,9 @@ Fields from [`OutdoorCoordsPreview`](#outdoorcoordspreview) alongside `kind: "ou
 #### `jump-to`
 
 Fields from [`JumpToPreview`](#jumptopreview) alongside `kind: "jump-to"`.
+#### `walkable-surfaces`
+
+Fields from [`WalkableSurfacesPreview`](#walkablesurfacespreview) alongside `kind: "walkable-surfaces"`.
 
 ## Events
 
@@ -3895,6 +3919,40 @@ Optional waiting behavior for `POST /v1/command` and WS `command` frames.
 ### WaitUntil
 
 **Values:** `"accepted"`, `"settled"`
+
+### WalkableSurfaceJumpView
+
+Jump-reachability summary attached to a `WalkableSurfaceView` when `checkJumpReachable: true`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `apexZ` | `number` (float) \| `null` | No | Maximum body Z altitude reached along the simulated arc. |
+| `landedPosition` | [`WorldPosition`](#worldposition) \| `null` | No | Predicted touchdown surface position (when verified or a close miss was simulated). |
+| `power` | `number` (float) \| `null` | No | Lowest verified jump power in `[0.001, 1.0]` when reachable. |
+| `reachable` | `boolean` | Yes | `true` iff a collision-verified jump arc lands on this pad. |
+| `reason` | [`TargetedJumpUnreachableReason`](#targetedjumpunreachablereason) \| `null` | No | Structured reason when `reachable == false`. |
+
+### WalkableSurfaceView
+
+One clearance-verified walkable landing pad returned by `ApiPreviewRequest::WalkableSurfaces`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `area` | `number` (float) | Yes | Approximate planar (XY) area of the clustered pad in square meters. |
+| `boundsMax` | [`Vector3`](#vector3) | Yes | Maximum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame. |
+| `boundsMin` | [`Vector3`](#vector3) | Yes | Minimum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame. |
+| `jump` | [`WalkableSurfaceJumpView`](#walkablesurfacejumpview) \| `null` | No | Jump reachability from `from` (or current pose), populated when `checkJumpReachable: true`. |
+| `normal` | [`Vector3`](#vector3) | Yes | Average unit upward surface normal (`normal.z >= 0.664`, ready for `jump-to`). |
+| `position` | [`WorldPosition`](#worldposition) | Yes | Representative clearance-verified standing point on the pad (ready for `jump-to`). |
+
+### WalkableSurfacesPreview
+
+Result of `ApiPreviewRequest::WalkableSurfaces`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `surfaces` | [`WalkableSurfaceView`](#walkablesurfaceview)[] | Yes | Clustered landing pads sorted by ascending 3D distance from `center`. |
+| `truncated` | `boolean` | Yes | `true` when more valid pads were discovered than `limit`. |
 
 ### WaypointView
 

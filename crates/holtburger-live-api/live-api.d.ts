@@ -512,6 +512,8 @@ export type ApiPreviewRequest = {
 	/** Outdoor `WorldPosition` to convert to AC map coordinates. */
 	position?: WorldPosition | null;
 } | {
+	/** Optional hypothetical grounded takeoff position (defaults to the local player's live pose). Enables verifying multi-hop ledge-to-ledge jump chains before taking the first jump. */
+	from?: WorldPosition | null;
 	/** When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory. */
 	includeTrajectory?: boolean;
 	kind: "jump-to";
@@ -521,6 +523,26 @@ export type ApiPreviewRequest = {
 	power?: number | null;
 	/** Target surface position (outdoor or indoor cell `WorldPosition`). */
 	target: WorldPosition;
+} | {
+	/** Optional indoor EnvCell GUIDs (`1..=64`, same landblock as `center`) to scan directly (for example, all cells in a vertical shaft). When omitted, scans resident geometry within `radius` around `center`. */
+	cellIds?: Guid[] | null;
+	/** Reference origin for radial/vertical windowing and distance sorting (defaults to the local player's current position). */
+	center?: WorldPosition | null;
+	/** When `true`, pre-filters pads by ballistic jump range and runs the collision-backed `jump-to` solver from `from` (defaults to the player's current pose) to populate `jump`. */
+	checkJumpReachable?: boolean;
+	/** Horizontal standing clearance radius in meters verified above each pad (default `0.35`; finite in `[0.15, 1.0]`). */
+	clearanceRadius?: number | null;
+	/** Optional hypothetical grounded takeoff position used when `checkJumpReachable: true` (defaults to the local player's live pose). */
+	from?: WorldPosition | null;
+	kind: "walkable-surfaces";
+	/** Maximum clustered pads returned, sorted by ascending 3D distance from `center` (default `64`; `1..=256`). */
+	limit?: number | null;
+	/** Optional maximum Z offset relative to `center.coords.z` (meters). */
+	maxZOffset?: number | null;
+	/** Optional minimum Z offset relative to `center.coords.z` (meters). */
+	minZOffset?: number | null;
+	/** Planar search radius in meters when `cellIds` is omitted (default `15.0`; finite in `[1.0, 48.0]`). */
+	radius?: number | null;
 };
 
 /** Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests. */
@@ -546,7 +568,9 @@ export type ApiPreviewResponse = {
 	kind: "outdoor-coords";
 } & OutdoorCoordsPreview | {
 	kind: "jump-to";
-} & JumpToPreview;
+} & JumpToPreview | {
+	kind: "walkable-surfaces";
+} & WalkableSurfacesPreview;
 
 /** Unified read query enum shared by WebSocket (`WS /v1/ws`) and V8 scripting (`op_query`). */
 export type ApiQuery = {
@@ -2790,6 +2814,44 @@ export interface WaitPolicy {
 }
 
 export type WaitUntil = "accepted" | "settled";
+
+/** Jump-reachability summary attached to a `WalkableSurfaceView` when `checkJumpReachable: true`. */
+export interface WalkableSurfaceJumpView {
+	/** Maximum body Z altitude reached along the simulated arc. */
+	apexZ?: number | null;
+	/** Predicted touchdown surface position (when verified or a close miss was simulated). */
+	landedPosition?: WorldPosition | null;
+	/** Lowest verified jump power in `[0.001, 1.0]` when reachable. */
+	power?: number | null;
+	/** `true` iff a collision-verified jump arc lands on this pad. */
+	reachable: boolean;
+	/** Structured reason when `reachable == false`. */
+	reason?: TargetedJumpUnreachableReason | null;
+}
+
+/** One clearance-verified walkable landing pad returned by `ApiPreviewRequest::WalkableSurfaces`. */
+export interface WalkableSurfaceView {
+	/** Approximate planar (XY) area of the clustered pad in square meters. */
+	area: number;
+	/** Maximum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame. */
+	boundsMax: Vector3;
+	/** Minimum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame. */
+	boundsMin: Vector3;
+	/** Jump reachability from `from` (or current pose), populated when `checkJumpReachable: true`. */
+	jump?: WalkableSurfaceJumpView | null;
+	/** Average unit upward surface normal (`normal.z >= 0.664`, ready for `jump-to`). */
+	normal: Vector3;
+	/** Representative clearance-verified standing point on the pad (ready for `jump-to`). */
+	position: WorldPosition;
+}
+
+/** Result of `ApiPreviewRequest::WalkableSurfaces`. */
+export interface WalkableSurfacesPreview {
+	/** Clustered landing pads sorted by ascending 3D distance from `center`. */
+	surfaces: WalkableSurfaceView[];
+	/** `true` when more valid pads were discovered than `limit`. */
+	truncated: boolean;
+}
 
 /** Active outdoor navigation waypoint in the frontend HUD (`GET /v1/hud/waypoint`, h3d only). */
 export interface WaypointView {

@@ -16,6 +16,7 @@ pub(crate) use static_sphere_sweep::{PreparedHardSphereSweep, sphere_path_touche
 mod static_surface_ray;
 mod surface_ray_path;
 mod terrain_placement;
+mod walkable_surfaces;
 
 pub use cell_topology::{
     ClassifiedCellPortal, ClassifiedCellTopology, PortalTraversalKind, classify_cell_topology,
@@ -42,6 +43,7 @@ pub use static_sphere_sweep::{
     StaticSphereSweepRequest,
 };
 pub use static_surface_ray::{StaticSurfaceRayHit, StaticSurfaceRayRequest};
+pub use walkable_surfaces::{WalkableSurfacePad, WalkableSurfacesRequest, WalkableSurfacesResult};
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

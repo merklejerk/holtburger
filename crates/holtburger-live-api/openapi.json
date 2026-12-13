@@ -2790,6 +2790,18 @@
           {
             "description": "Simulates a collision-backed targeted jump to `target` (auto-solving power when omitted).",
             "properties": {
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorldPosition"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional hypothetical grounded takeoff position (defaults to the local player's live\n pose). Enables verifying multi-hop ledge-to-ledge jump chains before taking the first jump."
+              },
               "includeTrajectory": {
                 "default": false,
                 "description": "When `true`, returns sampled `WorldPosition` points along the collision-simulated trajectory.",
@@ -2832,6 +2844,105 @@
             "required": [
               "kind",
               "target"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Extracts clearance-verified walkable static surfaces (indoor BSP ledges, bridges, pillars,\n outdoor wall tops/battlements) directly from resident 3D collision geometry.\n\n Clusters connected coplanar upward-facing faces (`normal.z >= 0.664`) into distinct landing\n pads and optionally evaluates `jump-to` reachability using the character's current Jump skill.",
+            "properties": {
+              "cellIds": {
+                "default": null,
+                "description": "Optional indoor EnvCell GUIDs (`1..=64`, same landblock as `center`) to scan directly\n (for example, all cells in a vertical shaft). When omitted, scans resident geometry\n within `radius` around `center`.",
+                "items": {
+                  "$ref": "#/components/schemas/Guid"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "center": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorldPosition"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Reference origin for radial/vertical windowing and distance sorting (defaults to the\n local player's current position)."
+              },
+              "checkJumpReachable": {
+                "default": false,
+                "description": "When `true`, pre-filters pads by ballistic jump range and runs the collision-backed\n `jump-to` solver from `from` (defaults to the player's current pose) to populate `jump`.",
+                "type": "boolean"
+              },
+              "clearanceRadius": {
+                "default": null,
+                "description": "Horizontal standing clearance radius in meters verified above each pad (default `0.35`;\n finite in `[0.15, 1.0]`).",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "from": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WorldPosition"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional hypothetical grounded takeoff position used when `checkJumpReachable: true`\n (defaults to the local player's live pose)."
+              },
+              "kind": {
+                "const": "walkable-surfaces",
+                "type": "string"
+              },
+              "limit": {
+                "default": null,
+                "description": "Maximum clustered pads returned, sorted by ascending 3D distance from `center`\n (default `64`; `1..=256`).",
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "maxZOffset": {
+                "default": null,
+                "description": "Optional maximum Z offset relative to `center.coords.z` (meters).",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "minZOffset": {
+                "default": null,
+                "description": "Optional minimum Z offset relative to `center.coords.z` (meters).",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "radius": {
+                "default": null,
+                "description": "Planar search radius in meters when `cellIds` is omitted (default `15.0`; finite in\n `[1.0, 48.0]`).",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
             ],
             "type": "object"
           }
@@ -3000,6 +3111,23 @@
             "properties": {
               "kind": {
                 "const": "jump-to",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WalkableSurfacesPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "walkable-surfaces",
                 "type": "string"
               }
             },
@@ -12676,6 +12804,139 @@
           "settled"
         ],
         "type": "string"
+      },
+      "WalkableSurfaceJumpView": {
+        "description": "Jump-reachability summary attached to a `WalkableSurfaceView` when `checkJumpReachable: true`.",
+        "properties": {
+          "apexZ": {
+            "description": "Maximum body Z altitude reached along the simulated arc.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "landedPosition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Predicted touchdown surface position (when verified or a close miss was simulated)."
+          },
+          "power": {
+            "description": "Lowest verified jump power in `[0.001, 1.0]` when reachable.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reachable": {
+            "description": "`true` iff a collision-verified jump arc lands on this pad.",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetedJumpUnreachableReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Structured reason when `reachable == false`."
+          }
+        },
+        "required": [
+          "reachable"
+        ],
+        "type": "object"
+      },
+      "WalkableSurfaceView": {
+        "description": "One clearance-verified walkable landing pad returned by `ApiPreviewRequest::WalkableSurfaces`.",
+        "properties": {
+          "area": {
+            "description": "Approximate planar (XY) area of the clustered pad in square meters.",
+            "format": "float",
+            "type": "number"
+          },
+          "boundsMax": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Maximum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame."
+          },
+          "boundsMin": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Minimum AABB corner of the pad in `position.landblockId`'s landblock coordinate frame."
+          },
+          "jump": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WalkableSurfaceJumpView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jump reachability from `from` (or current pose), populated when `checkJumpReachable: true`."
+          },
+          "normal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Average unit upward surface normal (`normal.z >= 0.664`, ready for `jump-to`)."
+          },
+          "position": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              }
+            ],
+            "description": "Representative clearance-verified standing point on the pad (ready for `jump-to`)."
+          }
+        },
+        "required": [
+          "area",
+          "boundsMax",
+          "boundsMin",
+          "normal",
+          "position"
+        ],
+        "type": "object"
+      },
+      "WalkableSurfacesPreview": {
+        "description": "Result of `ApiPreviewRequest::WalkableSurfaces`.",
+        "properties": {
+          "surfaces": {
+            "description": "Clustered landing pads sorted by ascending 3D distance from `center`.",
+            "items": {
+              "$ref": "#/components/schemas/WalkableSurfaceView"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "`true` when more valid pads were discovered than `limit`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "surfaces",
+          "truncated"
+        ],
+        "type": "object"
       },
       "WaypointView": {
         "description": "Active outdoor navigation waypoint in the frontend HUD (`GET /v1/hud/waypoint`, h3d only).",

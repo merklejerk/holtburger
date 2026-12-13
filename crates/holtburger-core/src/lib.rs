@@ -84,7 +84,8 @@ pub use client::steering::{
 pub use client::targeted_jump::{
     ActiveTargetedJumpSnapshot, TARGETED_JUMP_MAXIMUM_TICKS, TargetedJumpFinished,
     TargetedJumpOutcome, TargetedJumpRequest, TargetedJumpSnapshot, TargetedJumpSolution,
-    TargetedJumpStatus, TargetedJumpTarget, TargetedJumpUnreachableReason, solve_targeted_jump,
+    TargetedJumpStatus, TargetedJumpTarget, TargetedJumpUnreachableReason,
+    WalkableSurfaceJumpEvaluation, evaluate_walkable_surface_jumps, solve_targeted_jump,
 };
 pub use client::types::{
     ActionResultReason, ActionResultSource, ActiveCharacterConfirmation, BusyOperationKind,

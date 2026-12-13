@@ -27,6 +27,7 @@ use crate::types::{
     ItemUseTargetPreview, JumpToPreview, MAX_INDOOR_PATH_CELL_FILTER_IDS, MAX_RAYCAST_BATCH,
     MissingSpellComponentView, OutdoorAvoidZoneSpec, OutdoorCoordsPreview, OutdoorPathPreview,
     RaycastHitView, RaycastPreview, RaycastSpec, SpellCastReadinessView, SphereSweepPreview,
+    WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
 };
 
 impl LiveApiEngine {
@@ -496,6 +497,7 @@ impl LiveApiEngine {
                 .await?
             }
             ApiPreviewRequest::JumpTo {
+                from,
                 target,
                 normal,
                 power,
@@ -504,7 +506,7 @@ impl LiveApiEngine {
                 let jump_target =
                     TargetedJumpTarget::new(target, normal).map_err(ApiError::invalid)?;
                 let jump_power = validate_optional_jump_power(power)?;
-                let snapshot = self
+                let base_snapshot = self
                     .read_runtime(|ctx| -> ApiResult<holtburger_core::TargetedJumpSnapshot> {
                         if ctx.collision_scene().is_none() {
                             return Err(ApiError::unsupported("world.spatial"));
@@ -512,6 +514,12 @@ impl LiveApiEngine {
                         ctx.targeted_jump_snapshot().map_err(map_rejection)
                     })
                     .await??;
+                let snapshot = match from {
+                    Some(takeoff) => base_snapshot
+                        .with_takeoff_position(takeoff)
+                        .map_err(ApiError::invalid)?,
+                    None => base_snapshot,
+                };
                 let solution =
                     run_targeted_jump_solver(snapshot, jump_target, jump_power, include_trajectory)
                         .await?;
@@ -525,6 +533,30 @@ impl LiveApiEngine {
                     attempts: solution.attempts,
                     trajectory: include_trajectory.then_some(solution.trajectory),
                 }))
+            }
+            ApiPreviewRequest::WalkableSurfaces {
+                center,
+                cell_ids,
+                radius,
+                min_z_offset,
+                max_z_offset,
+                clearance_radius,
+                limit,
+                check_jump_reachable,
+                from,
+            } => {
+                self.preview_walkable_surfaces(WalkableSurfacesQuery {
+                    center,
+                    cell_ids,
+                    radius,
+                    min_z_offset,
+                    max_z_offset,
+                    clearance_radius,
+                    limit,
+                    check_jump_reachable,
+                    from,
+                })
+                .await
             }
             ApiPreviewRequest::OutdoorPath {
                 from,
@@ -850,6 +882,216 @@ impl LiveApiEngine {
             }
         }
     }
+
+    async fn preview_walkable_surfaces(
+        &self,
+        query: WalkableSurfacesQuery,
+    ) -> ApiResult<ApiPreviewResponse> {
+        use holtburger_world::WalkableSurfacesRequest;
+
+        let WalkableSurfacesQuery {
+            center,
+            cell_ids,
+            radius,
+            min_z_offset,
+            max_z_offset,
+            clearance_radius,
+            limit,
+            check_jump_reachable,
+            from,
+        } = query;
+
+        let radius = validate_finite_range(
+            radius.unwrap_or(WalkableSurfacesRequest::DEFAULT_RADIUS_M),
+            WalkableSurfacesRequest::MIN_RADIUS_M,
+            WalkableSurfacesRequest::MAX_RADIUS_M,
+            "walkable-surfaces radius",
+        )?;
+        let clearance_radius = validate_finite_range(
+            clearance_radius.unwrap_or(WalkableSurfacesRequest::DEFAULT_CLEARANCE_RADIUS_M),
+            WalkableSurfacesRequest::MIN_CLEARANCE_RADIUS_M,
+            WalkableSurfacesRequest::MAX_CLEARANCE_RADIUS_M,
+            "walkable-surfaces clearanceRadius",
+        )?;
+        let limit = limit.unwrap_or(WalkableSurfacesRequest::DEFAULT_LIMIT);
+        if limit == 0 || limit > WalkableSurfacesRequest::MAX_LIMIT {
+            return Err(ApiError::invalid(format!(
+                "walkable-surfaces limit must be in 1..={}",
+                WalkableSurfacesRequest::MAX_LIMIT
+            )));
+        }
+        if let Some(v) = min_z_offset
+            && !v.is_finite()
+        {
+            return Err(ApiError::invalid(
+                "walkable-surfaces minZOffset must be finite",
+            ));
+        }
+        if let Some(v) = max_z_offset
+            && !v.is_finite()
+        {
+            return Err(ApiError::invalid(
+                "walkable-surfaces maxZOffset must be finite",
+            ));
+        }
+        if let (Some(lo), Some(hi)) = (min_z_offset, max_z_offset)
+            && lo > hi
+        {
+            return Err(ApiError::invalid(
+                "walkable-surfaces minZOffset must be <= maxZOffset",
+            ));
+        }
+        if let Some(ids) = cell_ids.as_ref() {
+            if ids.is_empty() || ids.len() > WalkableSurfacesRequest::MAX_CELL_IDS {
+                return Err(ApiError::invalid(format!(
+                    "walkable-surfaces `cellIds` must contain 1..={} indoor EnvCell GUIDs",
+                    WalkableSurfacesRequest::MAX_CELL_IDS
+                )));
+            }
+            if ids.iter().any(|id| !WorldPosition::is_indoor_cell_id(*id)) {
+                return Err(ApiError::invalid(
+                    "walkable-surfaces `cellIds` must all be indoor EnvCell GUIDs",
+                ));
+            }
+            let first_prefix = ids[0].0 & 0xffff_0000;
+            if ids.iter().any(|id| (id.0 & 0xffff_0000) != first_prefix) {
+                return Err(ApiError::invalid(
+                    "walkable-surfaces `cellIds` must all belong to the same dungeon landblock",
+                ));
+            }
+        }
+
+        let (scene, resolved_center, jump_snapshot) = self
+            .read_runtime(move |ctx| -> ApiResult<_> {
+                let Some(scene) = ctx.collision_scene() else {
+                    return Err(ApiError::unsupported("world.spatial"));
+                };
+                let resolved = center
+                    .or_else(|| local_player_pose(ctx.world()))
+                    .ok_or_else(|| {
+                        ApiError::invalid(
+                            "walkable-surfaces `center` omitted and local player position is unavailable",
+                        )
+                    })?;
+                let snapshot = if check_jump_reachable {
+                    Some(ctx.targeted_jump_snapshot().map_err(map_rejection)?)
+                } else {
+                    None
+                };
+                Ok((scene, resolved, snapshot))
+            })
+            .await??;
+
+        if resolved_center.landblock_id.is_null()
+            || !resolved_center.coords.x.is_finite()
+            || !resolved_center.coords.y.is_finite()
+            || !resolved_center.coords.z.is_finite()
+        {
+            return Err(ApiError::invalid(
+                "walkable-surfaces `center` must be a finite, non-null WorldPosition",
+            ));
+        }
+        if let Some(ids) = cell_ids.as_ref()
+            && (resolved_center.landblock_id.0 & 0xffff_0000) != (ids[0].0 & 0xffff_0000)
+        {
+            return Err(ApiError::invalid(
+                "walkable-surfaces `center` and `cellIds` must belong to the same dungeon landblock",
+            ));
+        }
+        let effective_snapshot = match (jump_snapshot, from) {
+            (Some(base), Some(takeoff)) => Some(
+                base.with_takeoff_position(takeoff)
+                    .map_err(ApiError::invalid)?,
+            ),
+            (Some(base), None) => Some(base),
+            (None, _) => None,
+        };
+
+        let (extracted, jump_evals) = tokio::task::spawn_blocking(move || -> ApiResult<_> {
+            let result = scene
+                .extract_walkable_surfaces(&WalkableSurfacesRequest {
+                    center: resolved_center,
+                    cell_ids: cell_ids.as_deref(),
+                    radius,
+                    min_z_offset,
+                    max_z_offset,
+                    clearance_radius,
+                    limit,
+                })
+                .ok_or_else(|| {
+                    ApiError::invalid(
+                        "walkable-surfaces `center` landblock is not currently resident in the collision scene",
+                    )
+                })?;
+            let evals = match effective_snapshot {
+                Some(snap) => {
+                    let cancelled = std::sync::atomic::AtomicBool::new(false);
+                    Some(
+                        holtburger_core::evaluate_walkable_surface_jumps(
+                            &snap,
+                            &result.surfaces,
+                            &cancelled,
+                        )
+                        .map_err(|e| {
+                            ApiError::runtime(format!(
+                                "walkable-surfaces jump evaluation failed: {e}"
+                            ))
+                        })?,
+                    )
+                }
+                None => None,
+            };
+            Ok((result, evals))
+        })
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                ApiErrorCode::Internal,
+                format!("walkable-surfaces worker failed: {e}"),
+            )
+        })??;
+
+        let surfaces = extracted
+            .surfaces
+            .into_iter()
+            .enumerate()
+            .map(|(idx, pad)| WalkableSurfaceView {
+                position: pad.position,
+                normal: pad.normal,
+                area: pad.area,
+                bounds_min: pad.bounds_min,
+                bounds_max: pad.bounds_max,
+                jump: jump_evals.as_ref().and_then(|evals| {
+                    evals.get(idx).map(|ev| WalkableSurfaceJumpView {
+                        reachable: ev.reachable,
+                        power: ev.power.map(JumpExtent::get),
+                        landed_position: ev.landed_position,
+                        apex_z: ev.apex_z,
+                        reason: ev.reason,
+                    })
+                }),
+            })
+            .collect();
+
+        Ok(ApiPreviewResponse::WalkableSurfaces(
+            WalkableSurfacesPreview {
+                surfaces,
+                truncated: extracted.truncated,
+            },
+        ))
+    }
+}
+
+struct WalkableSurfacesQuery {
+    center: Option<WorldPosition>,
+    cell_ids: Option<Vec<Guid>>,
+    radius: Option<f32>,
+    min_z_offset: Option<f32>,
+    max_z_offset: Option<f32>,
+    clearance_radius: Option<f32>,
+    limit: Option<usize>,
+    check_jump_reachable: bool,
+    from: Option<WorldPosition>,
 }
 
 fn raycast_miss(anchor: Guid, uncovered: bool) -> RaycastHitView {

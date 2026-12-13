@@ -84,7 +84,8 @@ pub use collision::{
     PlacementRequest, PlacementRestrictionRequest, PointPlacement, PortalTraversalKind,
     SolidDoorPartition, SpatialMembership, SphereSweep, StaticContact, StaticSphereSweepHit,
     StaticSphereSweepRequest, StaticSurfaceRayHit, StaticSurfaceRayRequest, SupportContact,
-    SupportFeature, SupportRequest, SupportSource, UncoveredCollisionQuery, classify_cell_topology,
+    SupportFeature, SupportRequest, SupportSource, UncoveredCollisionQuery, WalkableSurfacePad,
+    WalkableSurfacesRequest, WalkableSurfacesResult, classify_cell_topology,
     diagnose_forward_obstruction, ray_intersects_vertical_cylinder,
 };
 pub use collision_report::{

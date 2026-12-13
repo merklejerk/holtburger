@@ -567,6 +567,7 @@ impl LiveApiEngine {
                 spacing,
                 min_slope_normal_z,
                 include_dynamic_doors,
+                avoid_portals,
             } => {
                 use holtburger_world::{OutdoorAvoidZone, OutdoorPathRequest};
 
@@ -640,7 +641,7 @@ impl LiveApiEngine {
                     .as_ref()
                     .and_then(|catalogs| catalogs.terrain.as_ref())
                     .map(Arc::clone);
-                let (scene, from_pos, blocking_doors, solid_obstacles) = self
+                let (scene, from_pos, blocking_doors, solid_obstacles, portal_hazards) = self
                     .read_runtime(move |ctx| -> ApiResult<_> {
                         let Some(scene) = ctx.collision_scene() else {
                             return Err(ApiError::unsupported("world.spatial"));
@@ -661,7 +662,13 @@ impl LiveApiEngine {
                         let solids = ctx
                             .world()
                             .collect_path_solid_obstacles(|pos| pos.is_outdoor_frame());
-                        Ok((scene, resolved_from, doors, solids))
+                        let portal_hazards = if avoid_portals {
+                            ctx.world()
+                                .collect_path_portal_hazards(|pos| pos.is_outdoor_frame())
+                        } else {
+                            Vec::new()
+                        };
+                        Ok((scene, resolved_from, doors, solids, portal_hazards))
                     })
                     .await??;
                 if !from_pos.coords.x.is_finite()
@@ -679,6 +686,12 @@ impl LiveApiEngine {
                 })?;
                 let from_global = from_pos.global_coords();
                 let to_global = to.global_coords();
+                append_outdoor_portal_avoid_zones(
+                    &mut avoid_zones,
+                    portal_hazards,
+                    to_global,
+                    clearance_radius,
+                );
                 let planar_dist = (to_global.x - from_global.x).hypot(to_global.y - from_global.y);
                 if planar_dist > OutdoorPathRequest::MAX_MACRO_RANGE_M {
                     return Err(ApiError::invalid(format!(
@@ -1125,5 +1138,61 @@ fn raycast_hit(
         cell_id,
         entity_guid,
         uncovered,
+    }
+}
+
+/// Appends engine-collected outdoor portal trigger hazards to `avoid_zones`, exempting any
+/// portal whose clearance-padded trigger zone covers `to_global` so routing directly to an
+/// intended outdoor portal (or adjacent target) still succeeds (parity with `indoor-path`).
+fn append_outdoor_portal_avoid_zones(
+    avoid_zones: &mut Vec<holtburger_world::OutdoorAvoidZone>,
+    portal_hazards: Vec<(WorldPosition, f32)>,
+    to_global: Vector3,
+    clearance_radius: f32,
+) {
+    for (position, radius) in portal_hazards {
+        let portal_global = position.global_coords();
+        let dist_to_goal_xy = (portal_global.x - to_global.x).hypot(portal_global.y - to_global.y);
+        if dist_to_goal_xy <= radius + clearance_radius + 0.5 {
+            continue;
+        }
+        avoid_zones.push(holtburger_world::OutdoorAvoidZone { position, radius });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_outdoor_portal_avoid_zones_keeps_non_target_portals_and_exempts_goal_portal() {
+        let lb = Guid(0x7F90_0001);
+        let target_portal = WorldPosition::from_outdoor_frame(
+            lb,
+            Vector3::new(100.0, 100.0, 20.0),
+            Default::default(),
+        );
+        let adjacent_goal = WorldPosition::from_outdoor_frame(
+            lb,
+            Vector3::new(100.0, 104.2, 20.0),
+            Default::default(),
+        );
+        let side_portal = WorldPosition::from_outdoor_frame(
+            lb,
+            Vector3::new(60.0, 60.0, 20.0),
+            Default::default(),
+        );
+
+        let mut zones = Vec::new();
+        append_outdoor_portal_avoid_zones(
+            &mut zones,
+            vec![(target_portal, 3.5), (side_portal, 4.0)],
+            adjacent_goal.global_coords(),
+            holtburger_world::OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+        );
+
+        assert_eq!(zones.len(), 1);
+        assert_eq!(zones[0].position, side_portal);
+        assert_eq!(zones[0].radius, 4.0);
     }
 }

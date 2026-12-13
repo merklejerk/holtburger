@@ -37,16 +37,21 @@ const FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 2.0;
 /// Minimum corridor half-width (meters) for outdoor pass-through plane advancement when
 /// `waypoint_radius` is tighter than the body's full-speed turning radius.
 const FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M: f32 = 1.8;
+/// Tight intermediate advance radius (meters) on sharp outdoor bends (`>= 45 deg`) so
+/// outdoor runners reach portal-avoidance and obstacle-detour apexes before pivoting instead of
+/// cutting across the inside of the arc.
+const OUTDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.75;
 /// Maximum intermediate advance radius (meters) on straight indoor `FollowPath` segments.
 const INDOOR_WAYPOINT_MAX_RADIUS_M: f32 = 0.85;
 /// Tight intermediate advance radius (meters) on sharp indoor bends (`>= 45 deg`) so runners reach
 /// doorway, stairwell, and portal-avoidance apexes before pivoting.
 const INDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.45;
-/// Indoor bend angle (radians, 20 deg) below which intermediate advance uses the full indoor cap.
-const INDOOR_GENTLE_BEND_RAD: f32 = 20.0_f32.to_radians();
-/// Indoor bend angle (radians, 45 deg) at or above which intermediate advance tightens fully to
-/// `INDOOR_SHARP_CORNER_RADIUS_M`.
-const INDOOR_SHARP_BEND_RAD: f32 = 45.0_f32.to_radians();
+/// Bend angle (radians, 20 deg) below which intermediate advance uses the full straight-segment
+/// radius cap.
+const CORNER_GENTLE_BEND_RAD: f32 = 20.0_f32.to_radians();
+/// Bend angle (radians, 45 deg) at or above which intermediate advance tightens fully to the
+/// sharp-corner radius cap.
+const CORNER_SHARP_BEND_RAD: f32 = 45.0_f32.to_radians();
 /// Multiplier and half-width ceiling (meters) for indoor pass-through plane advancement.
 const INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 1.25;
 const INDOOR_PASSTHROUGH_MAX_CORRIDOR_M: f32 = 0.95;
@@ -814,8 +819,7 @@ impl LocalSteeringRuntime {
                 *waypoint_radius,
             );
             let within_radius = position_distance(current_pose, waypoint) <= effective_radius;
-            let allow_plane_skip =
-                waypoint.is_outdoor_frame() || bend_rad <= FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD;
+            let allow_plane_skip = bend_rad <= FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD;
             let crossed_plane = !advanced
                 && allow_plane_skip
                 && crossed_waypoint_plane(
@@ -1145,9 +1149,11 @@ fn waypoint_bend_angle_rad(
 
 /// Computes `(bend_rad, effective_radius)` for intermediate waypoint `waypoints[waypoint_index]`.
 ///
-/// Outdoor routes keep the caller's full `requested_radius` for smooth open-terrain rounding.
-/// Indoor routes cap and smoothly tighten the radius as bend angle increases so sharp doorway
-/// turns, stair switchbacks, and portal-avoidance arcs reach their apex before pivoting.
+/// Gentle outdoor bends (`<= 20 deg`) keep the caller's full `requested_radius` for smooth
+/// open-terrain rounding, while sharper bends tighten smoothly down to
+/// `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`) so portal-avoidance and obstacle-detour arcs reach
+/// their apex before pivoting. Indoor routes apply the tighter `INDOOR_WAYPOINT_MAX_RADIUS_M` ->
+/// `INDOOR_SHARP_CORNER_RADIUS_M` envelope.
 fn intermediate_waypoint_clearance(
     leg_start: WorldPosition,
     waypoints: &[WorldPosition],
@@ -1156,14 +1162,15 @@ fn intermediate_waypoint_clearance(
 ) -> (f32, f32) {
     let waypoint = waypoints[waypoint_index];
     let bend_rad = waypoint_bend_angle_rad(leg_start, waypoint, waypoints[waypoint_index + 1]);
-    if waypoint.is_outdoor_frame() {
-        return (bend_rad, requested_radius);
-    }
-    let t = ((bend_rad - INDOOR_GENTLE_BEND_RAD)
-        / (INDOOR_SHARP_BEND_RAD - INDOOR_GENTLE_BEND_RAD))
+    let t = ((bend_rad - CORNER_GENTLE_BEND_RAD)
+        / (CORNER_SHARP_BEND_RAD - CORNER_GENTLE_BEND_RAD))
         .clamp(0.0, 1.0);
-    let cap = INDOOR_WAYPOINT_MAX_RADIUS_M
-        + (INDOOR_SHARP_CORNER_RADIUS_M - INDOOR_WAYPOINT_MAX_RADIUS_M) * t;
+    let (straight_cap, sharp_cap) = if waypoint.is_outdoor_frame() {
+        (requested_radius, OUTDOOR_SHARP_CORNER_RADIUS_M)
+    } else {
+        (INDOOR_WAYPOINT_MAX_RADIUS_M, INDOOR_SHARP_CORNER_RADIUS_M)
+    };
+    let cap = straight_cap + (sharp_cap - straight_cap) * t;
     (bend_rad, requested_radius.min(cap))
 }
 

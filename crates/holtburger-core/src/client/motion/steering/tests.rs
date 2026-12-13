@@ -419,9 +419,11 @@ fn follow_path_advances_continuously_through_gentle_bends_and_pivots_on_sharp_co
     }
     assert_eq!(runtime.status().waypoint_index, Some(1));
 
-    // Reach within waypoint_radius of waypoint 1 still facing roughly North.
-    // Waypoint 2 at (6, 8) is a ~180 deg hairpin (> 35 deg), so the runner pivots cleanly first.
-    let _ = world.set_local_player_runtime_pose(pos(6.0, 19.2));
+    // Reach within OUTDOOR_SHARP_CORNER_RADIUS_M of waypoint 1 still facing roughly North.
+    // Waypoint 2 at (6, 8) is a ~180 deg hairpin (> 35 deg), so the runner reaches the apex and
+    // pivots cleanly in place before reversing.
+    let _ =
+        world.set_local_player_runtime_pose(pos(6.0, 20.0 - (OUTDOOR_SHARP_CORNER_RADIUS_M - 0.1)));
     let sharp_corner = runtime.advance(
         now + Duration::from_millis(400),
         &world,
@@ -982,4 +984,116 @@ fn follow_path_halts_immediately_for_newly_replicated_closed_door_without_waitin
             ..
         }
     ));
+}
+
+#[test]
+fn follow_path_outdoor_sharp_bend_tightens_apex_and_disables_early_plane_skip() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let landblock_id = Guid(0x7F90_0001);
+    let at = |x: f32, y: f32, rot: Quaternion| WorldPosition {
+        landblock_id,
+        coords: Vector3::new(x, y, 0.0),
+        rotation: rot,
+    };
+    let east_heading =
+        at(0.0, 0.0, Quaternion::identity()).heading_to(&at(10.0, 0.0, Quaternion::identity()));
+    let north_heading =
+        at(10.0, 0.0, Quaternion::identity()).heading_to(&at(10.0, 10.0, Quaternion::identity()));
+    let facing_east = Quaternion::from_heading(east_heading);
+    let facing_north = Quaternion::from_heading(north_heading);
+    let _ = world.set_local_player_runtime_pose(at(0.0, 0.0, facing_east));
+    let now = Instant::now();
+
+    // Wide 2.5m outdoor waypointRadius around a 90-deg detour apex at (10, 0) -> (10, 10) -> (10, 20).
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![
+                at(10.0, 0.0, facing_east),
+                at(10.0, 10.0, facing_north),
+                at(10.0, 20.0, facing_north),
+            ],
+            waypoint_radius: 2.5,
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 2_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(50, ControlSource::Automation, req, now, &world).unwrap();
+    let support = DirectedMotionSupport::PositionOnly;
+    let _ = runtime.advance(now, &world, MotionOrder::default(), support);
+
+    // Inside requested 2.5m radius but outside tightened OUTDOOR_SHARP_CORNER_RADIUS_M: must NOT
+    // cut the 90-deg outdoor detour corner early.
+    for (ms, x) in [
+        (200_u64, 10.0 - 2.0),
+        (300, 10.0 - (OUTDOOR_SHARP_CORNER_RADIUS_M + 0.25)),
+    ] {
+        let _ = world.set_local_player_runtime_pose(at(x, 0.0, facing_east));
+        let _ = runtime.advance(
+            now + Duration::from_millis(ms),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert_eq!(
+            runtime.status().waypoint_index,
+            Some(0),
+            "sharp outdoor detour apex must not cut corner at x={x}"
+        );
+    }
+
+    // Crossing the incoming plane 1.2m laterally off the 90-deg apex must not plane-skip early.
+    let _ = world.set_local_player_runtime_pose(at(10.1, -1.2, facing_east));
+    let _ = runtime.advance(
+        now + Duration::from_millis(350),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert_eq!(
+        runtime.status().waypoint_index,
+        Some(0),
+        "sharp outdoor corner must not early-skip via pass-through plane"
+    );
+
+    // Reaching within OUTDOOR_SHARP_CORNER_RADIUS_M advances cleanly and pivots.
+    let _ = world.set_local_player_runtime_pose(at(
+        10.0 - (OUTDOOR_SHARP_CORNER_RADIUS_M - 0.1),
+        0.0,
+        facing_east,
+    ));
+    let pivot = runtime.advance(
+        now + Duration::from_millis(400),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(pivot, LocalSteeringTick::Active { travel: None, .. }),
+        "arriving at 90-deg outdoor apex should advance and pivot cleanly: {pivot:?}"
+    );
+    assert_eq!(runtime.status().waypoint_index, Some(1));
+
+    // Straight outdoor leg (0-deg bend at (10, 10) -> (10, 20)) keeps full 2.5m smooth rounding.
+    let _ = world.set_local_player_runtime_pose(at(10.0, 8.0, facing_north));
+    let straight = runtime.advance(
+        now + Duration::from_millis(600),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(
+            straight,
+            LocalSteeringTick::Active {
+                travel: Some(_),
+                ..
+            }
+        ),
+        "straight outdoor waypoint within requested 2.5m radius should advance smoothly: {straight:?}"
+    );
+    assert_eq!(runtime.status().waypoint_index, Some(2));
 }

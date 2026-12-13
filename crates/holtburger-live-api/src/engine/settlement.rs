@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use holtburger_common::Guid;
+use holtburger_common::properties::ObjectDescriptionFlag;
 use holtburger_core::{BusyOperationKind, ClientCommand, CommandAdmission};
+use holtburger_world::entity_classification::{EntityClass, classify_entity};
 use holtburger_world::entity_facts::{EntityStorageLocation, StorageCoverage};
 use holtburger_world::state::storage::{PackEntryKind, StorageSlot};
 use tokio::sync::broadcast;
@@ -35,9 +37,12 @@ const RECALL_LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Mutually exclusive post-`UseDone` world transition expected for a `use-entity` command.
 ///
-/// Vendors store merchandise in container slots (`StorageCoverage::Container`), so classifying
-/// vendors before world containers prevents vendor opens from being treated as failed world
-/// container opens and short-circuiting `drain_vendor_open`.
+/// All creatures (NPCs, vendors, monsters, players) carry `ItemsCapacity` and therefore report
+/// `StorageCoverage::Container`. Vendors are classified first for `drain_vendor_open`; non-vendor
+/// creatures return `None` so interacting with talking/quest NPCs is never treated as a failed
+/// world-container open. Non-creature entities qualify as `WorldContainer` only when they are
+/// corpses or container-classified / `OPENABLE` storage objects (chests, quest containers, ground
+/// packs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UseEntityExpectation {
     None,
@@ -46,44 +51,52 @@ enum UseEntityExpectation {
     Door,
 }
 
+fn is_vendor_from(
+    entity_class: Option<EntityClass>,
+    facts: Option<&holtburger_world::entity_facts::ClientEntityFacts>,
+) -> bool {
+    entity_class == Some(EntityClass::Vendor)
+        || facts
+            .and_then(|facts| facts.nearby.as_ref())
+            .is_some_and(|nearby| nearby.vendor)
+}
+
 fn is_vendor_entity(world: &holtburger_world::WorldState, guid: Guid) -> bool {
-    let by_class = world.get_visible_entity(guid).is_some_and(|entity| {
-        holtburger_world::entity_classification::classify_entity(entity)
-            == holtburger_world::entity_classification::EntityClass::Vendor
-    });
-    let by_facts = world
-        .client_entity_facts(guid)
-        .ok()
-        .flatten()
-        .and_then(|facts| facts.nearby)
-        .is_some_and(|nearby| nearby.vendor);
-    by_class || by_facts
+    let entity_class = world.get_visible_entity(guid).map(classify_entity);
+    let facts = world.client_entity_facts(guid).ok().flatten();
+    is_vendor_from(entity_class, facts.as_ref())
 }
 
 fn classify_use_entity_expectation(
     world: &holtburger_world::WorldState,
     guid: Guid,
 ) -> UseEntityExpectation {
-    if is_vendor_entity(world, guid) {
+    let entity = world.get_visible_entity(guid);
+    let entity_class = entity.map(classify_entity);
+    let facts = world.client_entity_facts(guid).ok().flatten();
+    if is_vendor_from(entity_class, facts.as_ref()) {
         return UseEntityExpectation::Vendor;
     }
+    if entity_class.is_some_and(|c| c.is_creature()) {
+        return UseEntityExpectation::None;
+    }
+    let is_container_object = entity.is_some_and(|e| {
+        matches!(
+            entity_class,
+            Some(EntityClass::Chest | EntityClass::Container)
+        ) || e.flags.contains(ObjectDescriptionFlag::OPENABLE)
+    });
     let expect_world_container = world.world_container().root() != Some(guid)
-        && world
-            .client_entity_facts(guid)
-            .ok()
-            .flatten()
-            .is_some_and(|facts| {
-                matches!(facts.location, EntityStorageLocation::None)
-                    && (facts.corpse.is_some()
-                        || matches!(facts.storage, StorageCoverage::Container { .. }))
-            });
+        && facts.is_some_and(|facts| {
+            matches!(facts.location, EntityStorageLocation::None)
+                && (facts.corpse.is_some()
+                    || (is_container_object
+                        && matches!(facts.storage, StorageCoverage::Container { .. })))
+        });
     if expect_world_container {
         return UseEntityExpectation::WorldContainer;
     }
-    if world
-        .get_visible_entity(guid)
-        .is_some_and(|entity| entity.live_world_door_is_open() == Some(false))
-    {
+    if entity.is_some_and(|entity| entity.live_world_door_is_open() == Some(false)) {
         return UseEntityExpectation::Door;
     }
     UseEntityExpectation::None
@@ -1719,12 +1732,15 @@ mod tests {
     }
 
     #[test]
-    fn classify_use_entity_expectation_prefers_vendor_over_container() {
-        use holtburger_common::properties::{ObjectDescriptionFlag, PropertyInt};
+    fn classify_use_entity_expectation_distinguishes_vendors_npcs_and_world_containers() {
+        use holtburger_common::properties::{ItemType, ObjectDescriptionFlag, PropertyInt};
 
         let mut world = holtburger_world::WorldState::synthetic();
         let vendor_guid = Guid(0x77F9_0002);
+        let npc_guid = Guid(0x8000_0CBE);
         let chest_guid = Guid(0x77F9_0010);
+        let locked_chest_guid = Guid(0x77F9_0011);
+        let slumlord_guid = Guid(0x77F9_0012);
 
         let mut vendor = Entity::new(
             vendor_guid,
@@ -1735,8 +1751,22 @@ mod tests {
         vendor
             .properties
             .ints
+            .insert(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        vendor
+            .properties
+            .ints
             .insert(PropertyInt::ItemsCapacity, 102);
         world.entities.insert(vendor);
+
+        // Talking/quest NPCs (e.g. Facility Hub Warden) carry `ItemsCapacity` as creatures,
+        // so they must never be mistaken for world containers.
+        let mut npc = Entity::new(npc_guid, "Warden".into(), WorldPosition::default());
+        npc.flags = ObjectDescriptionFlag::STUCK;
+        npc.properties
+            .ints
+            .insert(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        npc.properties.ints.insert(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(npc);
 
         let mut chest = Entity::new(chest_guid, "Chest".into(), WorldPosition::default());
         chest.flags = ObjectDescriptionFlag::OPENABLE;
@@ -1746,13 +1776,56 @@ mod tests {
             .insert(PropertyInt::ItemsCapacity, 102);
         world.entities.insert(chest);
 
+        // Locked chests may omit `OPENABLE` while still advertising `ItemType::CONTAINER`.
+        let mut locked_chest = Entity::new(
+            locked_chest_guid,
+            "Locked Chest".into(),
+            WorldPosition::default(),
+        );
+        locked_chest.flags = ObjectDescriptionFlag::STUCK | ObjectDescriptionFlag::ATTACKABLE;
+        locked_chest
+            .properties
+            .ints
+            .insert(PropertyInt::ItemType, ItemType::CONTAINER.bits() as i32);
+        locked_chest
+            .properties
+            .ints
+            .insert(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(locked_chest);
+
+        // Non-container world objects carrying `ItemsCapacity` (e.g. housing slumlords) do not
+        // open a world container UI on use.
+        let mut slumlord = Entity::new(slumlord_guid, "Cottage".into(), WorldPosition::default());
+        slumlord.flags = ObjectDescriptionFlag::STUCK;
+        slumlord
+            .properties
+            .ints
+            .insert(PropertyInt::ItemType, ItemType::MISC.bits() as i32);
+        slumlord
+            .properties
+            .ints
+            .insert(PropertyInt::ItemsCapacity, 10);
+        world.entities.insert(slumlord);
+
         assert_eq!(
             classify_use_entity_expectation(&world, vendor_guid),
             UseEntityExpectation::Vendor
         );
         assert_eq!(
+            classify_use_entity_expectation(&world, npc_guid),
+            UseEntityExpectation::None
+        );
+        assert_eq!(
             classify_use_entity_expectation(&world, chest_guid),
             UseEntityExpectation::WorldContainer
+        );
+        assert_eq!(
+            classify_use_entity_expectation(&world, locked_chest_guid),
+            UseEntityExpectation::WorldContainer
+        );
+        assert_eq!(
+            classify_use_entity_expectation(&world, slumlord_guid),
+            UseEntityExpectation::None
         );
     }
 }

@@ -56,6 +56,18 @@ const WIDE_PORTAL_STRIP_THRESHOLD: f32 = 3.0;
 /// Vertical height threshold (meters) above which vertical portals also probe from near `max_z`
 /// to locate elevated bridge decks spanning deeper pits.
 const TALL_PORTAL_SPLIT_THRESHOLD: f32 = 3.0;
+/// Sphere radius (meters) used to verify horizontal static clearance across vertical portals
+/// (matches retail body width closely enough to clear narrow 0.8m doorways and 53 deg ramps while
+/// detecting floor-to-ceiling static grates, portcullises, bars, and physics-capped windows).
+const PORTAL_PASSAGE_CLEARANCE_RADIUS: f32 = 0.28;
+/// Lower waist-height lift (meters) above the floor for horizontal portal passage sweeps.
+const PORTAL_PASSAGE_WAIST_LIFT: f32 = 0.65;
+/// Upper chest-height lift (meters) above the floor for horizontal portal passage sweeps.
+const PORTAL_PASSAGE_CHEST_LIFT: f32 = 1.25;
+/// Margin below portal `max_z` so upper passage sweeps do not graze low 1.8m doorway lintels.
+const PORTAL_PASSAGE_HEAD_MARGIN: f32 = 0.35;
+/// Half-span (meters) swept across an outdoor doorway threshold when verifying static clearance.
+const OUTDOOR_PORTAL_PASSAGE_HALF_SPAN: f32 = 0.25;
 
 /// How a grounded actor can traverse an indoor cell portal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,12 +249,13 @@ impl CollisionScene {
 }
 
 /// Classifies raw resident cell topology into doorway walkability, drop-off classification, and
-/// floor-projected threshold centers using optional downward floor probes against `scene`.
+/// floor-projected threshold centers using optional downward floor probes and horizontal static
+/// passage sweeps against `scene`.
 pub fn classify_cell_topology(
     cells: Vec<CellTopology>,
     scene: Option<&CollisionScene>,
 ) -> Vec<ClassifiedCellTopology> {
-    let mut classified = classify_cell_topology_with_probe_and_clearance(
+    let mut classified = classify_cell_topology_with_probes(
         cells,
         |cell_id, x, y, start_z| scene.and_then(|s| probe_scene_floor_z(s, cell_id, x, y, start_z)),
         |cell_id, x, y, z, sample_cell_id| match scene {
@@ -269,6 +282,25 @@ pub fn classify_cell_topology(
                 )
             }
         },
+        |from_cell_id, start, end| match scene {
+            None => true,
+            Some(s) => {
+                let anchor = landblock_key(from_cell_id);
+                let membership = SpatialMembership::interior(from_cell_id);
+                !s.has_static_collider_contact(
+                    anchor,
+                    &membership,
+                    start,
+                    PORTAL_PASSAGE_CLEARANCE_RADIUS,
+                ) && s.is_static_sphere_sweep_clear(
+                    anchor,
+                    Some(from_cell_id),
+                    start,
+                    end,
+                    PORTAL_PASSAGE_CLEARANCE_RADIUS,
+                )
+            }
+        },
     );
     // Final fallback for shaft/vault cells whose walkable ledge sits along the cell perimeter
     // (away from `origin` and horizontal portal inward probes): scan upward BSP polygons directly.
@@ -290,21 +322,24 @@ fn classify_cell_topology_with_probe<F>(
 where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
 {
-    classify_cell_topology_with_probe_and_clearance(
+    classify_cell_topology_with_probes(
         cells,
         probe_floor,
         |cell_id, _x, _y, _z, sample_cell_id| sample_cell_id == Some(cell_id),
+        |_from_cell_id, _start, _end| true,
     )
 }
 
-fn classify_cell_topology_with_probe_and_clearance<F, C>(
+fn classify_cell_topology_with_probes<F, C, P>(
     cells: Vec<CellTopology>,
     mut probe_floor: F,
     mut valid_floor_point: C,
+    mut passage_clear: P,
 ) -> Vec<ClassifiedCellTopology>
 where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
     C: FnMut(Guid, f32, f32, f32, Option<Guid>) -> bool,
+    P: FnMut(Guid, Vector3, Vector3) -> bool,
 {
     let origins: HashMap<Guid, Vector3> = cells.iter().map(|c| (c.cell_id, c.origin)).collect();
     // Conservative lower Z bound per cell (min of origin Z and all portal vertex Zs) used to
@@ -351,12 +386,15 @@ where
                         portal.other_cell_id.and_then(|id| min_zs.get(&id)).copied();
                     classify_cell_portal(
                         portal,
-                        from_cell_id,
-                        from_origin,
-                        from_cell_min_z,
-                        other_origin,
-                        other_cell_min_z,
+                        PortalEndpointContext {
+                            from_cell_id,
+                            from_origin,
+                            from_cell_min_z,
+                            other_origin,
+                            other_cell_min_z,
+                        },
                         &mut probe_floor,
+                        &mut passage_clear,
                     )
                 })
                 .collect();
@@ -486,18 +524,31 @@ fn outdoor_inward_xy_normal(portal: &CellPortalTopology) -> Option<Vector3> {
     Some(Vector3::new(inward.x / xy_len, inward.y / xy_len, 0.0))
 }
 
-fn classify_cell_portal<F>(
-    portal: CellPortalTopology,
+struct PortalEndpointContext {
     from_cell_id: Guid,
     from_origin: Vector3,
     from_cell_min_z: f32,
     other_origin: Option<Vector3>,
     other_cell_min_z: Option<f32>,
+}
+
+fn classify_cell_portal<F, P>(
+    portal: CellPortalTopology,
+    endpoints: PortalEndpointContext,
     probe_floor: &mut F,
+    passage_clear: &mut P,
 ) -> ClassifiedCellPortal
 where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+    P: FnMut(Guid, Vector3, Vector3) -> bool,
 {
+    let PortalEndpointContext {
+        from_cell_id,
+        from_origin,
+        from_cell_min_z,
+        other_origin,
+        other_cell_min_z,
+    } = endpoints;
     let inward_normal = outdoor_inward_xy_normal(&portal);
     if portal.vertices.is_empty() {
         return ClassifiedCellPortal {
@@ -559,8 +610,10 @@ where
                 min_z,
                 max_z,
                 passes_origin_sill: vertical_aperture,
+                inward_normal,
             },
             probe_floor,
+            passage_clear,
         );
         if let Some(point) = resolved_floor {
             floor_center = point;
@@ -690,6 +743,46 @@ struct VerticalPortalContext<'a> {
     min_z: f32,
     max_z: f32,
     passes_origin_sill: bool,
+    inward_normal: Option<Vector3>,
+}
+
+/// Checks waist- and chest-height static sphere sweeps across a vertical portal crossing.
+fn vertical_passage_is_clear<P>(
+    passage_clear: &mut P,
+    from_cell_id: Guid,
+    near_xy: (f32, f32),
+    far_xy: (f32, f32),
+    near_z: f32,
+    far_z: f32,
+    portal_max_z: f32,
+) -> bool
+where
+    P: FnMut(Guid, Vector3, Vector3) -> bool,
+{
+    let max_sphere_z = portal_max_z - PORTAL_PASSAGE_HEAD_MARGIN;
+    let waist_start_z = (near_z + PORTAL_PASSAGE_WAIST_LIFT).min(max_sphere_z);
+    let waist_end_z = (far_z + PORTAL_PASSAGE_WAIST_LIFT).min(max_sphere_z);
+    if !passage_clear(
+        from_cell_id,
+        Vector3::new(near_xy.0, near_xy.1, waist_start_z),
+        Vector3::new(far_xy.0, far_xy.1, waist_end_z),
+    ) {
+        return false;
+    }
+    let chest_start_z = (near_z + PORTAL_PASSAGE_CHEST_LIFT)
+        .min(max_sphere_z)
+        .max(waist_start_z);
+    let chest_end_z = (far_z + PORTAL_PASSAGE_CHEST_LIFT)
+        .min(max_sphere_z)
+        .max(waist_end_z);
+    if (chest_start_z - waist_start_z).abs() > 0.1 || (chest_end_z - waist_end_z).abs() > 0.1 {
+        return passage_clear(
+            from_cell_id,
+            Vector3::new(near_xy.0, near_xy.1, chest_start_z),
+            Vector3::new(far_xy.0, far_xy.1, chest_end_z),
+        );
+    }
+    true
 }
 
 fn probe_either_cell<F>(
@@ -708,14 +801,15 @@ where
 }
 
 /// Probes the floor on one side of a vertical portal, falling back to shorter offsets when the
-/// standard offset overshoots a thin doorway vestibule or hits an adjacent wall seam.
+/// standard offset overshoots a thin doorway vestibule (including exiting to outdoor terrain where
+/// `cell_id` is `None`) or hits an adjacent wall seam. Returns `(sample, used_offset)`.
 fn probe_vertical_portal_side<F>(
     probe_floor: &mut F,
     expected_cell: Guid,
     portal_xy: (f32, f32),
     dir_xy: (f32, f32),
     start_z: f32,
-) -> Option<FloorProbeSample>
+) -> (Option<FloorProbeSample>, f32)
 where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
 {
@@ -725,8 +819,8 @@ where
         portal_xy.1 + dir_xy.1 * PORTAL_FLOOR_PROBE_OFFSET,
         start_z,
     );
-    if primary.is_some_and(|sample| sample.cell_id.is_none_or(|id| id == expected_cell)) {
-        return primary;
+    if primary.is_some_and(|sample| sample.cell_id == Some(expected_cell)) {
+        return (primary, PORTAL_FLOOR_PROBE_OFFSET);
     }
     for offset in THIN_PORTAL_FLOOR_PROBE_OFFSETS {
         let sample = probe_floor(
@@ -735,11 +829,11 @@ where
             portal_xy.1 + dir_xy.1 * offset,
             start_z,
         );
-        if sample.is_some_and(|s| s.cell_id.is_none_or(|id| id == expected_cell)) {
-            return sample;
+        if sample.is_some_and(|s| s.cell_id == Some(expected_cell)) {
+            return (sample, offset);
         }
     }
-    primary
+    (primary, PORTAL_FLOOR_PROBE_OFFSET)
 }
 
 /// Probes inset perimeter points along each edge of a horizontal portal aperture to detect
@@ -804,12 +898,14 @@ where
     best
 }
 
-fn classify_vertical_portal_traversal<F>(
+fn classify_vertical_portal_traversal<F, P>(
     ctx: &VerticalPortalContext<'_>,
     probe_floor: &mut F,
+    passage_clear: &mut P,
 ) -> (PortalTraversalKind, Option<f32>, Option<Vector3>)
 where
     F: FnMut(Guid, f32, f32, f32) -> Option<FloorProbeSample>,
+    P: FnMut(Guid, Vector3, Vector3) -> bool,
 {
     let sill_fallback = || {
         if ctx.passes_origin_sill {
@@ -819,7 +915,31 @@ where
         }
     };
     let Some(other_cell_id) = ctx.portal.other_cell_id else {
-        return sill_fallback();
+        if !ctx.passes_origin_sill {
+            return (PortalTraversalKind::None, None, None);
+        }
+        if let Some(inward) = ctx.inward_normal {
+            let near_xy = (
+                ctx.portal.center.x + inward.x * OUTDOOR_PORTAL_PASSAGE_HALF_SPAN,
+                ctx.portal.center.y + inward.y * OUTDOOR_PORTAL_PASSAGE_HALF_SPAN,
+            );
+            let far_xy = (
+                ctx.portal.center.x - inward.x * OUTDOOR_PORTAL_PASSAGE_HALF_SPAN,
+                ctx.portal.center.y - inward.y * OUTDOOR_PORTAL_PASSAGE_HALF_SPAN,
+            );
+            if !vertical_passage_is_clear(
+                passage_clear,
+                ctx.from_cell_id,
+                near_xy,
+                far_xy,
+                ctx.min_z,
+                ctx.min_z,
+                ctx.max_z,
+            ) {
+                return (PortalTraversalKind::None, None, None);
+            }
+        }
+        return (PortalTraversalKind::Walk, None, None);
     };
     let Some((nx, ny, span_a, span_b, span_len)) = portal_span_and_normal_2d(
         &ctx.portal.vertices,
@@ -896,14 +1016,14 @@ where
 
     for &probe_start_z in &probe_heights {
         for &(px, py) in &strip_points {
-            let mut near = probe_vertical_portal_side(
+            let (mut near, mut near_offset) = probe_vertical_portal_side(
                 probe_floor,
                 ctx.from_cell_id,
                 (px, py),
                 (-nx, -ny),
                 probe_start_z,
             );
-            let mut far = probe_vertical_portal_side(
+            let (mut far, mut far_offset) = probe_vertical_portal_side(
                 probe_floor,
                 other_cell_id,
                 (px, py),
@@ -915,11 +1035,29 @@ where
             }
 
             // When subdivided cells share an origin, verify side orientation against reported cells.
+            let (mut sweep_nx, mut sweep_ny) = (nx, ny);
             if near.and_then(|s| s.cell_id) == Some(other_cell_id)
                 && far.and_then(|s| s.cell_id) == Some(ctx.from_cell_id)
             {
                 std::mem::swap(&mut near, &mut far);
+                std::mem::swap(&mut near_offset, &mut far_offset);
+                sweep_nx = -sweep_nx;
+                sweep_ny = -sweep_ny;
             }
+
+            let near_xy = (px - sweep_nx * near_offset, py - sweep_ny * near_offset);
+            let far_xy = (px + sweep_nx * far_offset, py + sweep_ny * far_offset);
+            let mut clear_at = |near_z: f32, far_z: f32| {
+                vertical_passage_is_clear(
+                    passage_clear,
+                    ctx.from_cell_id,
+                    near_xy,
+                    far_xy,
+                    near_z,
+                    far_z,
+                    ctx.max_z,
+                )
+            };
 
             let far_raw = far;
             near = filter_fallthrough(
@@ -936,6 +1074,9 @@ where
                         && let Some(shaft_floor) = far_raw
                         && near_sample.z - shaft_floor.z > RETAIL_GROUNDED_STEP_DOWN_M =>
                 {
+                    if !clear_at(near_sample.z, near_sample.z) {
+                        continue;
+                    }
                     let drop = near_sample.z - shaft_floor.z;
                     if fallback_drop.is_none_or(|(d, _)| drop < d) {
                         fallback_drop = Some((
@@ -954,6 +1095,9 @@ where
 
                     let drop = near_sample.z - far_sample.z;
                     if drop > RETAIL_GROUNDED_STEP_DOWN_M {
+                        if !clear_at(near_sample.z, near_sample.z) {
+                            continue;
+                        }
                         if fallback_drop.is_none_or(|(d, _)| drop < d) {
                             fallback_drop = Some((
                                 drop,
@@ -976,7 +1120,7 @@ where
                             let continuous_mid = mid.is_some_and(|m| {
                                 m.z >= near_sample.z - 0.25 && m.z <= far_sample.z + 0.25
                             });
-                            if continuous_mid {
+                            if continuous_mid && clear_at(near_sample.z, far_sample.z) {
                                 let crossing_z =
                                     mid.map_or(0.5 * (near_sample.z + far_sample.z), |m| m.z);
                                 return (
@@ -993,6 +1137,7 @@ where
                         // Full-height opening from a deeper pit onto a walkable far ledge.
                         if ctx.min_z <= far_sample.z + RETAIL_GROUNDED_STEP_UP_M
                             && fallback_ledge.is_none()
+                            && clear_at(far_sample.z, far_sample.z)
                         {
                             fallback_ledge = Some(Vector3::new(
                                 px,
@@ -1001,6 +1146,9 @@ where
                             ));
                         }
                     } else {
+                        if !clear_at(near_sample.z, far_sample.z) {
+                            continue;
+                        }
                         let crossing_z = near_sample.z.max(far_sample.z);
                         let is_default_center = (px - ctx.portal.center.x).abs() <= 1e-3
                             && (py - ctx.portal.center.y).abs() <= 1e-3
@@ -1015,7 +1163,8 @@ where
                 }
                 (None, Some(far_sample))
                     if ctx.min_z <= far_sample.z + RETAIL_GROUNDED_STEP_UP_M
-                        && fallback_ledge.is_none() =>
+                        && fallback_ledge.is_none()
+                        && clear_at(far_sample.z, far_sample.z) =>
                 {
                     fallback_ledge = Some(Vector3::new(
                         px,
@@ -2119,5 +2268,161 @@ mod tests {
             fp.z.abs() < 0.01 && (fp.y + 20.0).abs() > 1.0,
             "floor_point must land on surrounding z=0 floor instead of 1.02m center dais: {fp:?}"
         );
+    }
+
+    #[test]
+    fn classify_cell_topology_rejects_static_grate_and_routes_around_center_pillar() {
+        // Mirrors Impious Temple 0x015E02F8 <-> 0x015E02F7 (floor-to-ceiling static metal grate
+        // across the entire 4.4m doorway -> `None`) vs a wide archway with only a center pillar
+        // (side strip remains clear -> `Walk` with off-center `floor_center`).
+        let corridor = Guid(0x015E_02F8);
+        let grated_arch = Guid(0x015E_02F7);
+        let pillared_hall = Guid(0x015E_02FD);
+        let origin = Vector3::new(100.0, -90.0, 18.0);
+
+        let raw = vec![
+            CellTopology {
+                cell_id: corridor,
+                origin,
+                seen_outside: false,
+                visible_cells: vec![grated_arch, pillared_hall],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(grated_arch),
+                        is_outdoor: false,
+                        center: Vector3::new(100.2, -90.0, 20.0),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(100.2, -92.2, 18.0),
+                            Vector3::new(100.2, -87.8, 18.0),
+                            Vector3::new(100.2, -87.8, 22.0),
+                            Vector3::new(100.2, -92.2, 22.0),
+                        ],
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(pillared_hall),
+                        is_outdoor: false,
+                        center: Vector3::new(102.6, -95.0, 20.0),
+                        outward_normal: Vector3::new(0.0, -1.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(100.2, -95.0, 18.0),
+                            Vector3::new(105.0, -95.0, 18.0),
+                            Vector3::new(105.0, -95.0, 22.0),
+                            Vector3::new(100.2, -95.0, 22.0),
+                        ],
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: grated_arch,
+                origin,
+                seen_outside: false,
+                visible_cells: vec![corridor],
+                portals: vec![],
+            },
+            CellTopology {
+                cell_id: pillared_hall,
+                origin,
+                seen_outside: false,
+                visible_cells: vec![corridor],
+                portals: vec![],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probes(
+            raw,
+            |cell_id, _x, _y, _start_z| {
+                Some(FloorProbeSample {
+                    z: 18.0,
+                    normal_z: 1.0,
+                    cell_id: Some(cell_id),
+                })
+            },
+            |cell_id, _x, _y, _z, sample_cell_id| sample_cell_id == Some(cell_id),
+            |_from_cell_id, start, end| {
+                // Static metal grate seals x = 100.19 across all y.
+                let crosses_grate = (start.x >= 100.19 && end.x <= 100.19)
+                    || (start.x <= 100.19 && end.x >= 100.19);
+                if crosses_grate {
+                    return false;
+                }
+                // Narrow central pillar at (102.6, -95.0) blocks only the centerline strip.
+                let mid_x = 0.5 * (start.x + end.x);
+                let mid_y = 0.5 * (start.y + end.y);
+                !((mid_y + 95.0).abs() < 0.5 && (mid_x - 102.6).abs() < 0.4)
+            },
+        );
+
+        let grate_portal = &projected[0].portals[0];
+        assert!(!grate_portal.walkable);
+        assert_eq!(grate_portal.traversal, PortalTraversalKind::None);
+
+        let pillar_portal = &projected[0].portals[1];
+        assert!(pillar_portal.walkable);
+        assert_eq!(pillar_portal.traversal, PortalTraversalKind::Walk);
+        assert!(
+            (pillar_portal.floor_center.x - 102.6).abs() > 0.4,
+            "wide portal with center pillar should pick an unobstructed side strip: {pillar_portal:?}"
+        );
+    }
+
+    #[test]
+    fn classify_cell_topology_thin_exterior_vestibule_retries_past_outdoor_overshoot() {
+        // Mirrors a 0.40m exterior doorway vestibule (e.g. Holtburg shop 0xA9B40145) on raised
+        // ground: probing 0.40m across the interior portal lands on the outdoor boundary
+        // (`cell_id: None`) where terrain sits 3m lower; retrying at 0.15m stays inside the
+        // vestibule (`cell_id: Some(vestibule)`) and classifies the doorway as `Walk`.
+        let room = Guid(0xA9B4_0143);
+        let vestibule = Guid(0xA9B4_0145);
+        let origin = Vector3::new(130.5, 11.5, 94.0);
+
+        let raw = vec![
+            CellTopology {
+                cell_id: room,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![vestibule],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(vestibule),
+                    is_outdoor: false,
+                    center: Vector3::new(136.7, 5.15, 95.25),
+                    outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                    vertices: vec![
+                        Vector3::new(136.7, 4.2, 94.0),
+                        Vector3::new(136.7, 6.1, 94.0),
+                        Vector3::new(136.7, 6.1, 96.5),
+                        Vector3::new(136.7, 4.2, 96.5),
+                    ],
+                }],
+            },
+            CellTopology {
+                cell_id: vestibule,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![room],
+                portals: vec![],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |cell_id, x, _y, _start_z| {
+            if x <= 136.31 {
+                // Overshot the 0.40m vestibule onto lower outdoor terrain.
+                Some(FloorProbeSample {
+                    z: 91.0,
+                    normal_z: 1.0,
+                    cell_id: None,
+                })
+            } else {
+                Some(FloorProbeSample {
+                    z: 94.0,
+                    normal_z: 1.0,
+                    cell_id: Some(cell_id),
+                })
+            }
+        });
+
+        let to_vestibule = &projected[0].portals[0];
+        assert!(to_vestibule.walkable);
+        assert_eq!(to_vestibule.traversal, PortalTraversalKind::Walk);
     }
 }

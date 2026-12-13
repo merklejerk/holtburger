@@ -468,6 +468,8 @@ export type ApiPreviewRequest = {
 } | {
 	/** Optional planar arrival tolerance in meters around `to` inside the resident collision window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable non-avoid point within `arrivalRadius` of `to` without a closed door between that point and `to` — useful for solid outdoor props/POIs. */
 	arrivalRadius?: number | null;
+	/** When `true` (default), avoids currently visible/retained non-target outdoor world portal trigger zones (portals containing `to` are automatically exempted so routing into an intended outdoor portal still succeeds). */
+	avoidPortals?: boolean;
 	/** Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver. */
 	avoidPositions?: OutdoorAvoidZoneSpec[] | null;
 	/** Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and walls (default `0.55`; finite in `[0.25, 1.5]`). */

@@ -12,7 +12,8 @@ use holtburger_content::{CellCollisionPortalTarget, CellVolume};
 use super::door_obstacle::{
     AnchoredDoorObstacle, AnchoredObstacleVolume, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M,
     PathDoorObstacle, PathSolidObstacle, blocking_door_on_segment, door_approach_prefix,
-    point_hits_solid_obstacle, segment_enters_circle_2d, solid_obstacle_blocks_segment,
+    point_hits_solid_obstacle, segment_enters_circle_2d, segment_point_distance_2d_sq,
+    solid_obstacle_blocks_segment,
 };
 use super::path_common::{
     AstarState, MAX_PATH_WAYPOINTS, OpenEntry, chebyshev_ring, downsample_waypoints,
@@ -61,6 +62,17 @@ const STRING_PULL_STEP_M: f32 = 0.5;
 /// Heavy Pass 2 cost penalty (meters) for crossing an `avoid_positions` hazard (such as a
 /// non-target portal trigger) when no hazard-free corridor exists.
 const AVOID_ZONE_STEP_PENALTY_M: f32 = 50.0;
+/// Soft horizontal proximity halo (meters) beyond `radius + clearance_radius` around each
+/// `avoid_positions` hazard (such as a non-target portal). Wide halls naturally route outside
+/// this halo down the centerline, while genuinely cramped corridors can still pass through the
+/// halo without triggering Pass 2.
+const SOFT_AVOID_CLEARANCE_EXTRA_M: f32 = 1.5;
+/// Soft A* edge penalty (meters) for traversing inside a portal hazard's soft proximity halo.
+const NEAR_AVOID_STEP_PENALTY_M: f32 = 4.0;
+/// Sub-step count used to verify floor continuity on sloped uphill steps exceeding
+/// `RETAIL_GROUNDED_STEP_UP_M`, rejecting sheer furniture bases with beveled tops while
+/// preserving continuous ramps and staircases.
+const UPHILL_CONTINUITY_SUBSTEPS: usize = 4;
 /// Maximum vertical slope ratio admitted per horizontal step on sloped stairs/ramps.
 const MAX_SLOPE_RISE_PER_METER: f32 = 1.15;
 
@@ -322,7 +334,7 @@ impl<'a> Solver<'a> {
                     (center.x - req.to.coords.x).hypot(center.y - req.to.coords.y);
                 let dist_to_goal_z = (center.z - req.to.coords.z).abs();
                 // Exempt hazards covering the intended target (e.g. target portal or its alcove).
-                if dist_to_goal_xy <= radius + 0.5 && dist_to_goal_z <= 2.5 {
+                if dist_to_goal_xy <= radius + clearance_radius + 0.5 && dist_to_goal_z <= 2.5 {
                     return None;
                 }
                 Some((center, radius))
@@ -950,6 +962,12 @@ impl<'a> Solver<'a> {
             if dz > max_indoor_step_up(a.normal_z, b.normal_z, horiz) {
                 return None;
             }
+            if dz > RETAIL_GROUNDED_STEP_UP_M
+                && horiz > 0.30
+                && !self.uphill_ramp_is_continuous(a, b)
+            {
+                return None;
+            }
             false
         } else {
             let drop = -dz;
@@ -1034,6 +1052,47 @@ impl<'a> Solver<'a> {
         Some(false)
     }
 
+    /// Verifies that an uphill step exceeding `RETAIL_GROUNDED_STEP_UP_M` climbs a genuinely
+    /// continuous ramp or staircase rather than stepping over a sheer vertical ledge (such as a
+    /// decorative bench or pedestal with a beveled top edge).
+    fn uphill_ramp_is_continuous(&mut self, a: FloorNode, b: FloorNode) -> bool {
+        let mut prev_cell = a.key.cell_id;
+        let mut prev_x = a.x;
+        let mut prev_y = a.y;
+        let mut prev_z = a.z;
+        for step in 1..UPHILL_CONTINUITY_SUBSTEPS {
+            let t = (step as f32) / (UPHILL_CONTINUITY_SUBSTEPS as f32);
+            let sx = a.x + (b.x - a.x) * t;
+            let sy = a.y + (b.y - a.y) * t;
+            let expected_z = a.z + (b.z - a.z) * t;
+            let cand_cells =
+                self.transition_candidate_cells(prev_cell, (prev_x, prev_y), (sx, sy), false);
+            let mut best: Option<(f32, FloorNode)> = None;
+            for cell_id in cand_cells {
+                let samples = self.sample_cell_point(cell_id, 0, 0, sx, sy);
+                for s in samples {
+                    let sub_dz = s.z - prev_z;
+                    if sub_dz > RETAIL_GROUNDED_STEP_UP_M || -sub_dz > RETAIL_GROUNDED_STEP_DOWN_M {
+                        continue;
+                    }
+                    let score =
+                        (s.z - expected_z).abs() + if cell_id == prev_cell { 0.0 } else { 0.05 };
+                    if best.is_none_or(|(best_score, _)| score < best_score) {
+                        best = Some((score, s));
+                    }
+                }
+            }
+            let Some((_, next)) = best else {
+                return false;
+            };
+            prev_cell = next.key.cell_id;
+            prev_x = sx;
+            prev_y = sy;
+            prev_z = next.z;
+        }
+        (b.z - prev_z) <= RETAIL_GROUNDED_STEP_UP_M
+    }
+
     fn sweep_clear(&self, start_cell: Guid, start: Vector3, end: Vector3, radius: f32) -> bool {
         self.scene
             .is_static_sphere_sweep_clear(self.owner, Some(start_cell), start, end, radius)
@@ -1063,13 +1122,23 @@ impl<'a> Solver<'a> {
         )
     }
 
+    fn effective_avoid_radius(&self, radius: f32) -> f32 {
+        radius + self.clearance_radius
+    }
+
+    fn soft_avoid_radius(&self, radius: f32) -> f32 {
+        radius + self.clearance_radius + SOFT_AVOID_CLEARANCE_EXTRA_M
+    }
+
+    fn avoid_zone_z_overlaps(center_z: f32, z_lo: f32, z_hi: f32) -> bool {
+        center_z >= z_lo - 2.0 && center_z <= z_hi + STANDING_HEADROOM_M + 1.0
+    }
+
     fn point_inside_avoid_zone(&self, p: Vector3) -> bool {
-        let min_z = p.z - 2.0;
-        let max_z = p.z + STANDING_HEADROOM_M + 1.0;
         self.avoid_zones.iter().any(|&(center, radius)| {
-            center.z >= min_z
-                && center.z <= max_z
-                && (p.x - center.x).powi(2) + (p.y - center.y).powi(2) <= radius * radius
+            let r = self.effective_avoid_radius(radius);
+            Self::avoid_zone_z_overlaps(center.z, p.z, p.z)
+                && (p.x - center.x).powi(2) + (p.y - center.y).powi(2) <= r * r
         })
     }
 
@@ -1189,12 +1258,53 @@ impl<'a> Solver<'a> {
     }
 
     fn segment_enters_avoid_zone(&self, a: Vector3, b: Vector3) -> bool {
-        let seg_min_z = a.z.min(b.z) - 2.0;
-        let seg_max_z = a.z.max(b.z) + STANDING_HEADROOM_M + 1.0;
+        let (z_lo, z_hi) = (a.z.min(b.z), a.z.max(b.z));
         self.avoid_zones.iter().any(|&(center, radius)| {
-            center.z >= seg_min_z
-                && center.z <= seg_max_z
-                && segment_enters_circle_2d(a.x, a.y, b.x, b.y, center.x, center.y, radius)
+            Self::avoid_zone_z_overlaps(center.z, z_lo, z_hi)
+                && segment_enters_circle_2d(
+                    a.x,
+                    a.y,
+                    b.x,
+                    b.y,
+                    center.x,
+                    center.y,
+                    self.effective_avoid_radius(radius),
+                )
+        })
+    }
+
+    fn segment_touches_soft_avoid_zone(&self, a: Vector3, b: Vector3) -> bool {
+        let (z_lo, z_hi) = (a.z.min(b.z), a.z.max(b.z));
+        self.avoid_zones.iter().any(|&(center, radius)| {
+            let r = self.soft_avoid_radius(radius);
+            Self::avoid_zone_z_overlaps(center.z, z_lo, z_hi)
+                && segment_point_distance_2d_sq(a.x, a.y, b.x, b.y, center.x, center.y) <= r * r
+        })
+    }
+
+    /// Returns `true` when sub-segment `seg_a -> seg_b` enters the soft proximity halo of an avoid
+    /// zone from outside, or bows closer to the hazard than the nearer of `chord_a` and `chord_b`
+    /// already sits.
+    fn chord_step_violates_soft_avoid(
+        &self,
+        chord_a: Vector3,
+        chord_b: Vector3,
+        seg_a: Vector3,
+        seg_b: Vector3,
+    ) -> bool {
+        let (z_lo, z_hi) = (seg_a.z.min(seg_b.z), seg_a.z.max(seg_b.z));
+        self.avoid_zones.iter().any(|&(center, radius)| {
+            if !Self::avoid_zone_z_overlaps(center.z, z_lo, z_hi) {
+                return false;
+            }
+            let r = self.soft_avoid_radius(radius);
+            let dist_a = (chord_a.x - center.x).hypot(chord_a.y - center.y);
+            let dist_b = (chord_b.x - center.x).hypot(chord_b.y - center.y);
+            let guarded_r = r.min(dist_a.min(dist_b) - 1e-3);
+            guarded_r > 0.0
+                && segment_point_distance_2d_sq(
+                    seg_a.x, seg_a.y, seg_b.x, seg_b.y, center.x, center.y,
+                ) <= guarded_r * guarded_r
         })
     }
 
@@ -1584,6 +1694,12 @@ impl<'a> Solver<'a> {
                     NEAR_WALL_STEP_PENALTY_M
                 } else {
                     0.0
+                } + if !enters_avoid
+                    && self.segment_touches_soft_avoid_zone(step_from.pos(), step_to.pos())
+                {
+                    NEAR_AVOID_STEP_PENALTY_M
+                } else {
+                    0.0
                 };
                 let already_closed = state.closed.contains(&next.key);
                 let worse_than_best = state
@@ -1673,6 +1789,7 @@ impl<'a> Solver<'a> {
                 .is_some()
                 || self.solid_obstacle_blocks_segment(prev.pos(), next.pos())
                 || self.segment_enters_avoid_zone(prev.pos(), next.pos())
+                || self.chord_step_violates_soft_avoid(a.pos(), b.pos(), prev.pos(), next.pos())
             {
                 return false;
             }
@@ -4232,5 +4349,229 @@ mod tests {
                 && blocked.failure_reason == Some(IndoorPathFailureReason::BlockedByDoor),
             "closed door inside indoor arrival_radius must report BlockedByDoor: {blocked:?}"
         );
+    }
+
+    #[test]
+    fn indoor_path_portal_soft_halo_keeps_wide_hall_centered_and_allows_narrow_corridor() {
+        let owner = Guid(0x0007_ffff);
+        let hall = Guid(0x0007_0113);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let rect_scene = |w: f32, h: f32| {
+            let mut scene = CollisionScene::new();
+            scene
+                .insert(LandblockCollisionAsset {
+                    landblock_id: owner.0,
+                    terrain: TerrainCollisionSurface::empty(),
+                    static_geometry: LandblockColliders::new(
+                        vec![poly_collider(
+                            hall,
+                            vec![
+                                Vector3::new(0.0, 0.0, 0.0),
+                                Vector3::new(w, 0.0, 0.0),
+                                Vector3::new(w, h, 0.0),
+                                Vector3::new(0.0, h, 0.0),
+                            ],
+                            up,
+                        )],
+                        vec![box_volume(0x0113, (0.0, w), (0.0, h), (-0.5, 6.0), vec![])],
+                    ),
+                })
+                .unwrap();
+            scene
+        };
+
+        // 1. Wide Town Network hall (24m x 20m): non-target portal at (12, 18) with radius=3.36m
+        //    (hard = 3.81m, soft halo = 5.31m) and target portal at (4, 18). With arrival_radius=2.5,
+        //    both A* and string-pulling must stay outside the soft halo (> 5.0m clearance).
+        let wide_scene = rect_scene(24.0, 20.0);
+
+        let non_target = indoor_pos(hall, 12.0, 18.0, 0.0);
+        let target = indoor_pos(hall, 4.0, 18.0, 0.0);
+        let hazards = [(non_target, 3.36_f32), (target, 3.36_f32)];
+        let from = indoor_pos(hall, 20.0, 12.0, 0.0);
+        let wide_res = wide_scene
+            .find_indoor_path(&IndoorPathRequest {
+                from,
+                to: target,
+                corridor_cell_ids: Some(&[hall]),
+                avoid_cell_ids: &[],
+                avoid_positions: &hazards,
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 2.5,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+        assert!(
+            wide_res.reachable,
+            "wide hall route must succeed: {wide_res:?}"
+        );
+        let mut pts = vec![from.coords];
+        pts.extend(wide_res.waypoints.iter().map(|w| w.coords));
+        let expected_soft_r =
+            3.36 + IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M + SOFT_AVOID_CLEARANCE_EXTRA_M
+                - 0.05;
+        for pair in pts.windows(2) {
+            assert!(
+                !segment_enters_circle_2d(
+                    pair[0].x,
+                    pair[0].y,
+                    pair[1].x,
+                    pair[1].y,
+                    non_target.coords.x,
+                    non_target.coords.y,
+                    expected_soft_r,
+                ),
+                "wide hall segment {:?} -> {:?} intruded into soft portal halo (r={expected_soft_r:.2}): {:?}",
+                pair[0],
+                pair[1],
+                wide_res.waypoints
+            );
+        }
+
+        // 2. Narrow 24m x 6m corridor: non-target portal at (12, 5.5) with radius=3.0m (hard=3.45m,
+        //    soft=4.95m). The passable lane at y=1.0..2.0 sits inside the soft halo (3.5..4.5m from
+        //    portal) — routing must still succeed cleanly while respecting the 3.45m hard radius.
+        let narrow_scene = rect_scene(24.0, 6.0);
+        let narrow_portal = indoor_pos(hall, 12.0, 5.5, 0.0);
+        let narrow_from = indoor_pos(hall, 20.0, 1.5, 0.0);
+        let narrow_to = indoor_pos(hall, 4.0, 1.5, 0.0);
+        let narrow_res = narrow_scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: narrow_from,
+                to: narrow_to,
+                corridor_cell_ids: Some(&[hall]),
+                avoid_cell_ids: &[],
+                avoid_positions: &[(narrow_portal, 3.0_f32)],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+        assert!(
+            narrow_res.reachable,
+            "narrow corridor inside soft halo must remain reachable: {narrow_res:?}"
+        );
+        let mut npts = vec![narrow_from.coords];
+        npts.extend(narrow_res.waypoints.iter().map(|w| w.coords));
+        let expected_hard_r = 3.0 + IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M - 0.05;
+        for pair in npts.windows(2) {
+            assert!(
+                !segment_enters_circle_2d(
+                    pair[0].x,
+                    pair[0].y,
+                    pair[1].x,
+                    pair[1].y,
+                    narrow_portal.coords.x,
+                    narrow_portal.coords.y,
+                    expected_hard_r,
+                ),
+                "narrow corridor segment {:?} -> {:?} violated hard portal radius {expected_hard_r:.2}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn indoor_path_rejects_sheer_bench_with_beveled_top_and_routes_around() {
+        // Mirrors Town Network 0x0007011D decorative bench: 0.65m sheer vertical base topped by
+        // a short beveled cushion (z = 0.65 -> 0.81). Grounded pathfinding must route around it
+        // on the z = 0 floor rather than stepping +0.76m onto the beveled cushion.
+        let owner = Guid(0x0007_ffff);
+        let room = Guid(0x0007_011d);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let diag = std::f32::consts::FRAC_1_SQRT_2;
+        let bevel_east_n = Vector3::new(diag, 0.0, diag);
+        let bevel_west_n = Vector3::new(-diag, 0.0, diag);
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        room,
+                        vec![
+                            Vector3::new(0.0, 0.0, 0.0),
+                            Vector3::new(12.0, 0.0, 0.0),
+                            Vector3::new(12.0, 10.0, 0.0),
+                            Vector3::new(0.0, 10.0, 0.0),
+                        ],
+                        up,
+                    ),
+                    // Bench flat top at z = 0.81 spanning x = [5.4..6.6], y = [4.2..5.8].
+                    poly_collider(
+                        room,
+                        vec![
+                            Vector3::new(5.4, 4.2, 0.81),
+                            Vector3::new(6.6, 4.2, 0.81),
+                            Vector3::new(6.6, 5.8, 0.81),
+                            Vector3::new(5.4, 5.8, 0.81),
+                        ],
+                        up,
+                    ),
+                    // East beveled edge rising 0.65 -> 0.81 across x = [6.6..6.76] above a 0.65m sheer base.
+                    poly_collider(
+                        room,
+                        vec![
+                            Vector3::new(6.6, 4.2, 0.81),
+                            Vector3::new(6.76, 4.2, 0.65),
+                            Vector3::new(6.76, 5.8, 0.65),
+                            Vector3::new(6.6, 5.8, 0.81),
+                        ],
+                        bevel_east_n,
+                    ),
+                    // West beveled edge rising 0.65 -> 0.81 across x = [5.24..5.4].
+                    poly_collider(
+                        room,
+                        vec![
+                            Vector3::new(5.24, 4.2, 0.65),
+                            Vector3::new(5.4, 4.2, 0.81),
+                            Vector3::new(5.4, 5.8, 0.81),
+                            Vector3::new(5.24, 5.8, 0.65),
+                        ],
+                        bevel_west_n,
+                    ),
+                ],
+                vec![box_volume(
+                    0x011d,
+                    (0.0, 12.0),
+                    (0.0, 10.0),
+                    (-0.5, 6.0),
+                    vec![],
+                )],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let res = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(room, 9.0, 5.0, 0.0),
+                to: indoor_pos(room, 3.0, 5.0, 0.0),
+                corridor_cell_ids: Some(&[room]),
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+        assert!(res.reachable, "path around bench must succeed: {res:?}");
+        for wp in &res.waypoints {
+            assert!(
+                wp.coords.z < 0.2,
+                "path must route around 0.81m sheer-base bench instead of climbing onto it: {:?}",
+                res.waypoints
+            );
+        }
     }
 }

@@ -4003,6 +4003,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             spacing: None,
             min_slope_normal_z: None,
             include_dynamic_doors: true,
+            avoid_portals: true,
         })
         .await
         .unwrap_err();
@@ -4131,6 +4132,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             },
             "clearanceRadius": 0.6,
             "arrivalRadius": 2.5,
+            "avoidPortals": false,
             "avoidPositions": [
                 {
                     "position": {

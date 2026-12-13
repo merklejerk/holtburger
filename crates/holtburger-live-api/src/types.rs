@@ -1253,6 +1253,11 @@ pub enum ApiPreviewRequest {
         /// or returning `blockedByDoor` + ~1.5m approach prefix for walled keeps/fortresses).
         #[serde(default = "default_true")]
         include_dynamic_doors: bool,
+        /// When `true` (default), avoids currently visible/retained non-target outdoor world
+        /// portal trigger zones (portals containing `to` are automatically exempted so routing
+        /// into an intended outdoor portal still succeeds).
+        #[serde(default = "default_true")]
+        avoid_portals: bool,
     },
     /// Computes a collision-free, drop-preserving, string-pulled indoor route between two indoor
     /// positions in the same dungeon landblock over the resident BSP collision scene.

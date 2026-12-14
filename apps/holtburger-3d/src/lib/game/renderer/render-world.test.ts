@@ -10,7 +10,7 @@ import type {
 } from "../scene";
 import { INCLUDE_ALL_SCENE_CULLING_GROUPS, SceneGraph } from "../scene";
 import type { DynamicEntityPresentationClass } from "../dynamic-entity-presentation-class";
-import { isEntityShadowCasterClass } from "./shadows/entity-shadow-policy";
+import { isEntityShadowCasterClass } from "./shadows/shadow-policy";
 import {
 	createOutdoorPssmCasterBatch,
 	createOutdoorPssmCasterSelectionScratch,

@@ -1,7 +1,7 @@
 import { requireWebGL2Uniform } from "../../webgl/shader-program";
-import type { OutdoorDirectionalShadowSettings } from "./entity-shadow-policy";
+import type { OutdoorDirectionalShadowSettings } from "./shadow-policy";
 import type { OutdoorDirectionalShadowSelection } from "../overlays/entity-grounding";
-import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "./entity-shadow-policy";
+import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "./shadow-policy";
 
 /** Terrain-only capsule evaluator compiled into directional and hybrid receiver variants. */
 export const WEBGL2_OUTDOOR_DIRECTIONAL_SHADOW_GLSL = `

@@ -966,7 +966,7 @@ describe("GamePresentationRuntime view and interest control", () => {
 						poses: { allocatedBytes: 0, uploadedBytes: 0 },
 					},
 					compiledObjectDraws: null,
-					entityShadows: {
+					shadows: {
 						outdoorTargets: {
 							activeBytes: 0,
 							activeFramebufferCount: 0,
@@ -975,6 +975,17 @@ describe("GamePresentationRuntime view and interest control", () => {
 							cascadeCount: null,
 							disposedGenerationCount: 0,
 							resolution: null,
+						},
+						staticWorldTargets: {
+							activeBytes: 0,
+							activeFramebufferCount: 0,
+							activeTextureCount: 0,
+							allocatedGenerationCount: 0,
+							disposedGenerationCount: 0,
+							resolution: null,
+							ringCount: null,
+							cacheHitCount: 0,
+							ringRebuildCount: 0,
 						},
 					},
 					nameplates: {
@@ -1080,7 +1091,7 @@ describe("GamePresentationRuntime view and interest control", () => {
 				},
 			},
 			colorGrade: SHARED_FRAME_SETTINGS.colorGrade,
-			entityShadows: SHARED_FRAME_SETTINGS.entityShadows,
+			shadows: SHARED_FRAME_SETTINGS.shadows,
 			entitySelectionOutline: SHARED_FRAME_SETTINGS.entitySelectionOutline,
 			entityBeacons: SHARED_FRAME_SETTINGS.entityBeacons,
 			distanceFogEnabled: false,
@@ -1112,7 +1123,7 @@ describe("GamePresentationRuntime view and interest control", () => {
 				},
 			},
 			colorGrade: SHARED_FRAME_SETTINGS.colorGrade,
-			entityShadows: SHARED_FRAME_SETTINGS.entityShadows,
+			shadows: SHARED_FRAME_SETTINGS.shadows,
 			entitySelectionOutline: SHARED_FRAME_SETTINGS.entitySelectionOutline,
 			entityBeacons: SHARED_FRAME_SETTINGS.entityBeacons,
 			distanceFogEnabled: false,
@@ -1133,7 +1144,7 @@ describe("GamePresentationRuntime view and interest control", () => {
 				poses: { allocatedBytes: 0, uploadedBytes: 0 },
 			},
 			compiledObjectDraws: null,
-			entityShadows: {
+			shadows: {
 				outdoorTargets: {
 					activeBytes: 0,
 					activeFramebufferCount: 0,
@@ -1142,6 +1153,17 @@ describe("GamePresentationRuntime view and interest control", () => {
 					cascadeCount: null,
 					disposedGenerationCount: 0,
 					resolution: null,
+				},
+				staticWorldTargets: {
+					activeBytes: 0,
+					activeFramebufferCount: 0,
+					activeTextureCount: 0,
+					allocatedGenerationCount: 0,
+					disposedGenerationCount: 0,
+					resolution: null,
+					ringCount: null,
+					cacheHitCount: 0,
+					ringRebuildCount: 0,
 				},
 			},
 			nameplates: {

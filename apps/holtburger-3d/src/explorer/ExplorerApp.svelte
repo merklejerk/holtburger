@@ -319,9 +319,9 @@
 				...EXPLORER_TUNING.frameSettings.ambientOcclusion,
 				enabled: g.ambientOcclusionEnabled,
 			},
-			entityShadows: {
-				...EXPLORER_TUNING.frameSettings.entityShadows,
-				mode: g.entityShadowMode,
+			shadows: {
+				...EXPLORER_TUNING.frameSettings.shadows,
+				mode: g.shadowMode,
 			},
 			weatherEnabled: g.weatherEnabled,
 			quality: {
@@ -342,9 +342,9 @@
 			...frameSettings.ambientOcclusion,
 			enabled: graphics.ambientOcclusionEnabled,
 		});
-		displayDiagnostics.updateEntityShadowSettings({
-			...frameSettings.entityShadows,
-			mode: graphics.entityShadowMode,
+		displayDiagnostics.updateShadowSettings({
+			...frameSettings.shadows,
+			mode: graphics.shadowMode,
 		});
 		displayDiagnostics.updateTextureFiltering(graphics.textureFiltering);
 		displayDiagnostics.updateRenderScale(graphics.renderScale);
@@ -1797,9 +1797,9 @@
 				ambientOcclusion={frameSettings.ambientOcclusion}
 				updateAmbientOcclusionSettings={(ao) =>
 					displayDiagnostics.updateAmbientOcclusionSettings(ao)}
-				entityShadows={frameSettings.entityShadows}
-				updateEntityShadowSettings={(shadows) =>
-					displayDiagnostics.updateEntityShadowSettings(shadows)}
+				shadows={frameSettings.shadows}
+				updateShadowSettings={(shadows) =>
+					displayDiagnostics.updateShadowSettings(shadows)}
 				colorGrade={frameSettings.colorGrade}
 				updateColorGrade={(colorGrade) =>
 					displayDiagnostics.updateColorGradeSettings(colorGrade)}

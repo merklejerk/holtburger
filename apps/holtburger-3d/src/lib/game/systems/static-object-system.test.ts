@@ -219,9 +219,67 @@ describe("StaticObjectSystem", () => {
 		system.evict("generated", revision(1));
 		expect(scene.live).toEqual([]);
 	});
+
+	it("tracks outdoor static mutations spatially and skips empty layer commits", () => {
+		const scene = new FixtureScene();
+		const geometry = new FixtureGeometry();
+		const system = new StaticObjectSystem<string, string>(
+			scene as unknown as SceneGraph,
+			geometry as unknown as GeometryManager<string>,
+			(owner, rev) => `resource:${owner}:${rev}`,
+		);
+		expect(system.getOutdoorStaticRevision()).toBe(0);
+
+		// Empty outdoor commit with no prior record does not bump revision.
+		system.replaceObjects(
+			"empty",
+			revision(1),
+			null,
+			LandblockLayerKind.Buildings,
+		);
+		expect(system.getOutdoorStaticRevision()).toBe(0);
+
+		// Commit on 0x0505ffff -> scene X in [960, 1152], Z in [-1152, -960].
+		system.replaceObjects(
+			"near",
+			revision(1),
+			artifact("near", "0x0505ffff"),
+			LandblockLayerKind.Buildings,
+		);
+		const afterNear = system.getOutdoorStaticRevision();
+		expect(afterNear).toBeGreaterThan(0);
+		expect(system.hasOutdoorStaticMutationInDisk(0, 1050, -1050, 80)).toBe(
+			true,
+		);
+		expect(system.hasOutdoorStaticMutationInDisk(0, 5000, -5000, 80)).toBe(
+			false,
+		);
+
+		// Commit far away on 0x1010ffff -> does not affect disk around 0x0505ffff.
+		system.replaceObjects(
+			"far",
+			revision(1),
+			artifact("far", "0x1010ffff"),
+			LandblockLayerKind.Generated,
+		);
+		expect(
+			system.hasOutdoorStaticMutationInDisk(afterNear, 1050, -1050, 200),
+		).toBe(false);
+		expect(
+			system.hasOutdoorStaticMutationInDisk(
+				afterNear,
+				16 * 192 + 50,
+				-16 * 192 - 50,
+				80,
+			),
+		).toBe(true);
+	});
 });
 
-function artifact(id: string): StaticObjectLayerArtifact {
+function artifact(
+	id: string,
+	landblockId: StaticObjectLayerArtifact["objects"][number]["placement"]["landblockId"] = "0xda55ffff",
+): StaticObjectLayerArtifact {
 	return {
 		staticLights: [],
 		geometryDiagnostics: {
@@ -242,8 +300,9 @@ function artifact(id: string): StaticObjectLayerArtifact {
 			{
 				localBounds:
 					{} as StaticObjectLayerArtifact["objects"][number]["localBounds"],
-				placement:
-					{} as StaticObjectLayerArtifact["objects"][number]["placement"],
+				placement: {
+					landblockId,
+				} as StaticObjectLayerArtifact["objects"][number]["placement"],
 				renderable: { drawUnits: [], frameStreamedInstances: [] },
 			},
 		],

@@ -5,9 +5,11 @@ import { SHARED_FRONTEND_TUNING } from "../../../frontend-tuning";
 import type { SceneScope } from "../../scene";
 import { scopeFor } from "../../scene/scope";
 import {
-	createEntityShadowSettings,
-	type EntityShadowSettings,
-} from "../shadows/entity-shadow-policy";
+	createShadowSettings,
+	hasEntityPssmShadowMode,
+	hasStaticWorldShadowMode,
+	type ShadowSettings,
+} from "../shadows/shadow-policy";
 import {
 	type FrameInput,
 	type FrameSettings,
@@ -176,6 +178,8 @@ export class WebGL2Renderer implements Renderer {
 				this.#sceneCompiler.compiledDraws.getDiagnostics(),
 			getOutdoorTargetsDiagnostics: () =>
 				this.#objectShadowPass.outdoorPssmPass.getDiagnostics(),
+			getStaticWorldTargetsDiagnostics: () =>
+				this.#objectShadowPass.outdoorStaticShadowPass.getDiagnostics(),
 			getNameplateCacheDiagnostics: () =>
 				this.#overlayPasses.nameplateTextureCache.diagnostics(),
 			getNameplateIconDiagnostics: () =>
@@ -261,6 +265,9 @@ export class WebGL2Renderer implements Renderer {
 	 */
 	invalidateResolvedResources(reason: ResolvedResourceInvalidation): void {
 		this.#sceneCompiler.invalidateResolvedResources(reason);
+		if (reason === "atlas-publication") {
+			this.#objectShadowPass.invalidateStaticShadowCache();
+		}
 	}
 
 	retainDynamicAppearance(
@@ -367,11 +374,12 @@ export class WebGL2Renderer implements Renderer {
 	}
 
 	#drawFrameContent(input: FrameInput): void {
-		const entityShadows = createEntityShadowSettings(
-			input.frameSettings.entityShadows,
-		);
-		if (entityShadows.mode !== "shadow-maps") {
+		const shadows = createShadowSettings(input.frameSettings.shadows);
+		if (!hasEntityPssmShadowMode(shadows.mode)) {
 			this.#objectShadowPass.disableOutdoorPssm();
+		}
+		if (!hasStaticWorldShadowMode(shadows.mode)) {
+			this.#objectShadowPass.disableOutdoorStaticShadows();
 		}
 		this.#objectShadowPass.resetActiveOutdoorPssmFrame();
 		const textureFiltering = input.frameSettings.quality.textureFiltering;
@@ -500,20 +508,24 @@ export class WebGL2Renderer implements Renderer {
 					view,
 				);
 
-				const shadows = this.#objectShadowPass.prepareOutdoorShadows(
+				const preparedShadows = this.#objectShadowPass.prepareOutdoorShadows(
 					geometry,
-					entityShadows,
+					shadows,
+					input.frameSettings.layerVisibility,
 					input.frameSettings.showRetailHiddenGeometry,
 					shading,
 				);
 				const contributions = this.#sceneCompiler.collectScene(
 					geometry,
 					input.frameSettings,
-					shadows,
+					preparedShadows,
 					this.#objectShadowPass,
 					this.#overlayPasses,
 				);
-				return { view: { ...geometry, ...contributions }, shadows };
+				return {
+					view: { ...geometry, ...contributions },
+					shadows: preparedShadows,
+				};
 			});
 			this.#diagnostics.profiler?.setCpuPhase("opaqueSubmission");
 			this.#sceneCompiler.uploadDynamicPoses(
@@ -544,7 +556,7 @@ export class WebGL2Renderer implements Renderer {
 					view,
 					shading,
 					input.frameSettings,
-					entityShadows,
+					shadows,
 					pipeline,
 				);
 			});
@@ -614,7 +626,7 @@ export class WebGL2Renderer implements Renderer {
 		viewInput: FrameViewInput,
 		shading: SceneShading,
 		frameSettings: FrameSettings,
-		entityShadows: EntityShadowSettings,
+		shadowSettings: ShadowSettings,
 		pipeline: WebGL2PortalScopeAtlasPipeline,
 	): PreparedPortalView {
 		this.#diagnostics.profiler?.setCpuPhase("portalPlanning");
@@ -636,7 +648,8 @@ export class WebGL2Renderer implements Renderer {
 			frame.atlas.visibility.selectedScopeOrdinal("outdoor") !== null
 				? this.#objectShadowPass.prepareOutdoorShadows(
 						prepared,
-						entityShadows,
+						shadowSettings,
+						frameSettings.layerVisibility,
 						frameSettings.showRetailHiddenGeometry,
 						shading,
 					)

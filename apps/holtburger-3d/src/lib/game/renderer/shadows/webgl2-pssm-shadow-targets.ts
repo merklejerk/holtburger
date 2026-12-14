@@ -1,7 +1,7 @@
 import {
 	MAX_OUTDOOR_PSSM_CASCADES,
 	MAX_OUTDOOR_PSSM_MAP_RESOLUTION,
-} from "./entity-shadow-policy";
+} from "./shadow-policy";
 import { withPreservedWebGL2AllocationBindings } from "../webgl2/webgl2-render-target";
 
 const DEPTH_COMPONENT24_BYTES_PER_TEXEL = 4;
@@ -163,6 +163,76 @@ export function pssmShadowTargetByteLength(
 	);
 }
 
+/**
+ * Create one 1x1x1 depth-1.0 shadow array used as a safe neutral binding when a shared outdoor
+ * shadow shader has one of its two shadow channels inactive on the current frame.
+ */
+export function createNeutralShadowDepthArray(
+	gl: WebGL2RenderingContext,
+): WebGLTexture {
+	return withPreservedWebGL2AllocationBindings(
+		gl,
+		() => {
+			const texture = gl.createTexture();
+			if (!texture) {
+				throw new Error("Failed to allocate neutral shadow depth texture.");
+			}
+			const framebuffer = gl.createFramebuffer();
+			if (!framebuffer) {
+				gl.deleteTexture(texture);
+				throw new Error(
+					"Failed to allocate neutral shadow initialization framebuffer.",
+				);
+			}
+			try {
+				gl.activeTexture(gl.TEXTURE0);
+				gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+				gl.texParameteri(
+					gl.TEXTURE_2D_ARRAY,
+					gl.TEXTURE_MIN_FILTER,
+					gl.NEAREST,
+				);
+				gl.texParameteri(
+					gl.TEXTURE_2D_ARRAY,
+					gl.TEXTURE_MAG_FILTER,
+					gl.NEAREST,
+				);
+				gl.texParameteri(
+					gl.TEXTURE_2D_ARRAY,
+					gl.TEXTURE_WRAP_S,
+					gl.CLAMP_TO_EDGE,
+				);
+				gl.texParameteri(
+					gl.TEXTURE_2D_ARRAY,
+					gl.TEXTURE_WRAP_T,
+					gl.CLAMP_TO_EDGE,
+				);
+				gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+				gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.DEPTH_COMPONENT24, 1, 1, 1);
+				gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+				gl.drawBuffers([gl.NONE]);
+				gl.readBuffer(gl.NONE);
+				gl.framebufferTextureLayer(
+					gl.FRAMEBUFFER,
+					gl.DEPTH_ATTACHMENT,
+					texture,
+					0,
+					0,
+				);
+				gl.clearDepth(1);
+				gl.clear(gl.DEPTH_BUFFER_BIT);
+				return texture;
+			} catch (cause) {
+				gl.deleteTexture(texture);
+				throw cause;
+			} finally {
+				gl.deleteFramebuffer(framebuffer);
+			}
+		},
+		gl.TEXTURE_2D_ARRAY,
+	);
+}
+
 function allocateTargets(
 	gl: WebGL2RenderingContext,
 	resolution: number,
@@ -183,12 +253,7 @@ function allocateTargets(
 		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(
-			gl.TEXTURE_2D_ARRAY,
-			gl.TEXTURE_COMPARE_MODE,
-			gl.COMPARE_REF_TO_TEXTURE,
-		);
-		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+		gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_COMPARE_MODE, gl.NONE);
 		gl.texStorage3D(
 			gl.TEXTURE_2D_ARRAY,
 			1,

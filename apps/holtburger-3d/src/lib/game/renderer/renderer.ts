@@ -31,7 +31,7 @@ import type { ParticleRecordFrame } from "./passes/webgl2-particle-pass";
 import type { TexturePreparer } from "../textures/texture-preparer";
 import type { AmbientOcclusionSettings } from "./passes/ambient-occlusion-policy";
 import type { ColorGradeSettings } from "./passes/color-grade-policy";
-import type { EntityShadowSettings } from "./shadows/entity-shadow-policy";
+import type { ShadowSettings } from "./shadows/shadow-policy";
 import type { EntityBeaconSettings } from "./overlays/entity-beacon-policy";
 import type { EntitySelectionOutlineSettings } from "./overlays/entity-selection-outline-policy";
 import type { LocalSelectionSphere } from "../selection/entity-interaction-shape";
@@ -87,8 +87,8 @@ export interface FrameSettings {
 	 * shipped look itself is frontend tuning rather than a renderer decision.
 	 */
 	readonly colorGrade: ColorGradeSettings;
-	/** Outdoor directional shadows and indoor analytic actor grounding. */
-	readonly entityShadows: EntityShadowSettings;
+	/** Outdoor entity/world shadows and indoor analytic actor grounding. */
+	readonly shadows: ShadowSettings;
 	/** Depth-independent selected-entity outline appearance. */
 	readonly entitySelectionOutline: EntitySelectionOutlineSettings;
 	/** Depth-tested in-scene entity beacon appearance (hollow 3D cylinder and base ring). */
@@ -628,8 +628,8 @@ export interface RendererFrameDiagnosticsSnapshot {
 			readonly uploadedBytes: number;
 		};
 	};
-	/** Cold entity-shadow resource ownership, independent from optional timing profiling. */
-	readonly entityShadows: EntityShadowResourceDiagnostics;
+	/** Cold shadow resource ownership, independent from optional timing profiling. */
+	readonly shadows: ShadowResourceDiagnostics;
 	/** Label admission and atlas facts from the latest frame and renderer lifetime. */
 	readonly nameplates: RendererNameplateDiagnostics;
 	/** Health bar admission facts from the latest frame. */
@@ -692,8 +692,8 @@ interface RendererNameplateDiagnostics extends OverlayComponentAdmissionDiagnost
 	};
 }
 
-/** Renderer-lifetime outdoor target ownership exposed for toggle/reconfigure verification. */
-export interface EntityShadowResourceDiagnostics {
+/** Renderer-lifetime outdoor shadow target ownership exposed for toggle/reconfigure verification. */
+export interface ShadowResourceDiagnostics {
 	readonly outdoorTargets: {
 		readonly activeBytes: number;
 		readonly activeFramebufferCount: number;
@@ -702,6 +702,17 @@ export interface EntityShadowResourceDiagnostics {
 		readonly cascadeCount: number | null;
 		readonly disposedGenerationCount: number;
 		readonly resolution: number | null;
+	};
+	readonly staticWorldTargets: {
+		readonly activeBytes: number;
+		readonly activeFramebufferCount: number;
+		readonly activeTextureCount: number;
+		readonly allocatedGenerationCount: number;
+		readonly disposedGenerationCount: number;
+		readonly resolution: number | null;
+		readonly ringCount: number | null;
+		readonly cacheHitCount: number;
+		readonly ringRebuildCount: number;
 	};
 }
 

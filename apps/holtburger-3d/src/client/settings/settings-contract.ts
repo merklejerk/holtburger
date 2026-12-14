@@ -11,7 +11,7 @@ import {
 } from "../magic/spell-bar-state.js";
 import { MAX_ACTION_BARS } from "../hud/action-bar-contract.js";
 import { CLIENT_INSPECTION_PREVIEW_HEIGHT } from "../inventory/inspection-layout.js";
-import { ENTITY_SHADOW_MODES } from "../../lib/game/renderer/shadows/entity-shadow-modes.js";
+import { SHADOW_MODES } from "../../lib/game/renderer/shadows/shadow-modes.js";
 import { WINTER_MODES } from "../../lib/game/environment/winter-mode.js";
 import { TEXTURE_FILTERING_POLICIES } from "../../lib/game/renderer/webgl2/texture-filtering-policy.js";
 import {
@@ -205,7 +205,10 @@ export const clientGraphicsSettingsSchema = z
 			.min(CLIENT_GRAPHICS_RANGES.sealedInteriorAmbientLevel.minimum)
 			.max(CLIENT_GRAPHICS_RANGES.sealedInteriorAmbientLevel.maximum)
 			.default(CLIENT_GRAPHICS_DEFAULTS.sealedInteriorAmbientLevel),
-		entityShadowMode: z.enum(ENTITY_SHADOW_MODES),
+		/** Shadow quality tier; older profiles without this key inherit the shared baseline. */
+		shadowMode: z
+			.enum(SHADOW_MODES)
+			.default(CLIENT_GRAPHICS_DEFAULTS.shadowMode),
 		verticalFovDegrees: finiteNumber
 			.min(CLIENT_GRAPHICS_RANGES.verticalFovDegrees.minimum)
 			.max(CLIENT_GRAPHICS_RANGES.verticalFovDegrees.maximum),

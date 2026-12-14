@@ -31,9 +31,9 @@ export function frameSettingsWithGraphics(
 			...settings.ambientOcclusion,
 			enabled: graphics.ambientOcclusionEnabled,
 		},
-		entityShadows: {
-			...settings.entityShadows,
-			mode: graphics.entityShadowMode,
+		shadows: {
+			...settings.shadows,
+			mode: graphics.shadowMode,
 		},
 		quality: {
 			...settings.quality,

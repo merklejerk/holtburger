@@ -1,9 +1,9 @@
 import type {
 	CompiledObjectDrawDiagnostics,
-	EntityShadowResourceDiagnostics,
 	FrameInput,
 	RendererFrameDiagnostics,
 	RendererFrameDiagnosticsSnapshot,
+	ShadowResourceDiagnostics,
 } from "../renderer";
 import {
 	BakedDrawMergeCensusCollector,
@@ -24,7 +24,8 @@ export interface FrameDiagnosticsSnapshotSources {
 	getAppearancesUsage(): RendererFrameDiagnosticsSnapshot["dynamicResources"]["appearances"];
 	getPosesUsage(): RendererFrameDiagnosticsSnapshot["dynamicResources"]["poses"];
 	getCompiledObjectDrawsDiagnostics(): CompiledObjectDrawDiagnostics;
-	getOutdoorTargetsDiagnostics(): EntityShadowResourceDiagnostics["outdoorTargets"];
+	getOutdoorTargetsDiagnostics(): ShadowResourceDiagnostics["outdoorTargets"];
+	getStaticWorldTargetsDiagnostics(): ShadowResourceDiagnostics["staticWorldTargets"];
 	getNameplateCacheDiagnostics(): RendererFrameDiagnosticsSnapshot["nameplates"]["cache"];
 	getNameplateIconDiagnostics(): RendererFrameDiagnosticsSnapshot["nameplates"]["icons"];
 }
@@ -203,8 +204,9 @@ export class RendererFrameDiagnosticsAndProfiler {
 				poses: sources.getPosesUsage(),
 			},
 			compiledObjectDraws: sources.getCompiledObjectDrawsDiagnostics(),
-			entityShadows: {
+			shadows: {
 				outdoorTargets: sources.getOutdoorTargetsDiagnostics(),
+				staticWorldTargets: sources.getStaticWorldTargetsDiagnostics(),
 			},
 			nameplates: {
 				budgetRejectedCandidateCount:

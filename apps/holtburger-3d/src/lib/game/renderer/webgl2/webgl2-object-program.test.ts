@@ -5,7 +5,7 @@ import {
 	createWebGL2ObjectProgram,
 	OBJECT_TEXTURE_UNITS,
 } from "./webgl2-object-program";
-import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "../shadows/entity-shadow-policy";
+import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "../shadows/shadow-policy";
 import { PORTAL_PROPAGATION_METADATA_CAPACITY_BYTES } from "../portal/portal-propagation-metadata";
 
 describe("createWebGL2ObjectProgram", () => {

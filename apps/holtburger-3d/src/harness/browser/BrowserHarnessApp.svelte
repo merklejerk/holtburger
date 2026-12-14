@@ -126,7 +126,7 @@
 	} from "../../lib/game/runtime/scene-target";
 	import { ActiveRegionStaticDetailOwner } from "../../lib/game/resolution/active-region-static-detail";
 	import {
-		type EntityShadowResourceDiagnostics,
+		type ShadowResourceDiagnostics,
 		type FrameSelectionMetrics,
 		type FrameSettings,
 		type RendererFrameDiagnosticsSnapshot,
@@ -142,10 +142,10 @@
 	import { PresentationAssetService } from "../../lib/game/runtime/presentation-asset-service";
 	import { validateRenderScale } from "../../lib/game/renderer/render-scale";
 	import {
-		createEntityShadowSettings,
-		type EntityShadowMode,
-		type EntityShadowSettings,
-	} from "../../lib/game/renderer/shadows/entity-shadow-policy";
+		createShadowSettings,
+		type ShadowMode,
+		type ShadowSettings,
+	} from "../../lib/game/renderer/shadows/shadow-policy";
 	import type { RenderExtent } from "../../lib/game/renderer/render-extent";
 	import type {
 		PortalExecutionProbeResult,
@@ -530,15 +530,15 @@
 		readonly setNameplateMaximumVisible: (maximumVisible: number) => void;
 		/** Change only the projected name-font cutoff without rebuilding entity content. */
 		readonly setNameplateMinimumLegiblePixels: (minimumPixels: number) => void;
-		/** Replace the complete validated entity-shadow policy without rebuilding content. */
-		readonly setEntityShadowSettings: (settings: EntityShadowSettings) => void;
+		/** Replace the complete validated shadow policy without rebuilding content. */
+		readonly setShadowSettings: (settings: ShadowSettings) => void;
 		/** Change the coupled per-view N/M budget without copying the full shadow policy. */
-		readonly setEntityShadowCasterBudget: (
+		readonly setShadowCasterBudget: (
 			maximumSelectedRoots: number,
 			maximumMappedRoots: number,
 		) => void;
 		/** Select one exhaustive shadow mode while retaining inactive appearance parameters. */
-		readonly setEntityShadowMode: (mode: EntityShadowMode) => void;
+		readonly setShadowMode: (mode: ShadowMode) => void;
 		/** Change offscreen visual animation cadence without changing semantic advancement. */
 		readonly setOffscreenAnimationSampleIntervalSeconds: (
 			intervalSeconds: number,
@@ -825,7 +825,7 @@
 		readonly portalTransitionPresentationFixture: PortalTransitionPresentationFixtureResult | null;
 		readonly frameSettings: FrameSettings;
 		/** Cold shadow-target ownership used by same-runtime toggle and resize fixtures. */
-		readonly entityShadowResources: EntityShadowResourceDiagnostics | null;
+		readonly shadowResources: ShadowResourceDiagnostics | null;
 		readonly textureFilteringCapabilities: TextureFilteringCapabilities | null;
 		/** Browser main-thread timing facts accumulated during this harness session. */
 		readonly timing: BrowserHarnessTiming;
@@ -3866,25 +3866,25 @@
 		runtime.setFrameSettings(frameSettings);
 	}
 
-	function setEntityShadowSettings(settings: EntityShadowSettings): void {
+	function setShadowSettings(settings: ShadowSettings): void {
 		if (!runtime) throw new Error("Browser harness runtime is not ready.");
 		frameSettings = {
 			...frameSettings,
-			entityShadows: createEntityShadowSettings(settings),
+			shadows: createShadowSettings(settings),
 		};
 		runtime.setFrameSettings(frameSettings);
 	}
 
-	function setEntityShadowMode(mode: EntityShadowMode): void {
-		setEntityShadowSettings({ ...frameSettings.entityShadows, mode });
+	function setShadowMode(mode: ShadowMode): void {
+		setShadowSettings({ ...frameSettings.shadows, mode });
 	}
 
-	function setEntityShadowCasterBudget(
+	function setShadowCasterBudget(
 		maximumSelectedRoots: number,
 		maximumMappedRoots: number,
 	): void {
-		setEntityShadowSettings({
-			...frameSettings.entityShadows,
+		setShadowSettings({
+			...frameSettings.shadows,
 			casterBudget: { maximumMappedRoots, maximumSelectedRoots },
 		});
 	}
@@ -4973,9 +4973,9 @@
 					setRenderScale,
 					setNameplateMaximumVisible,
 					setNameplateMinimumLegiblePixels,
-					setEntityShadowSettings,
-					setEntityShadowCasterBudget,
-					setEntityShadowMode,
+					setShadowSettings,
+					setShadowCasterBudget,
+					setShadowMode,
 					setOffscreenAnimationSampleIntervalSeconds,
 					setTextureFiltering,
 					resetTiming,
@@ -5026,7 +5026,7 @@
 							camera: cameraEvidence,
 							error,
 							frameSettings,
-							entityShadowResources: frameDiagnostics?.entityShadows ?? null,
+							shadowResources: frameDiagnostics?.shadows ?? null,
 							dynamicResources: frameDiagnostics?.dynamicResources ?? null,
 							entitySelection,
 							summons,

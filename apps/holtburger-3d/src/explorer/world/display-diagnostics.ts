@@ -19,9 +19,9 @@ import {
 import type { AmbientOcclusionSettings } from "../../lib/game/renderer/passes/ambient-occlusion-policy";
 import type { ColorGradeSettings } from "../../lib/game/renderer/passes/color-grade-policy";
 import {
-	createEntityShadowSettings,
-	type EntityShadowSettings,
-} from "../../lib/game/renderer/shadows/entity-shadow-policy";
+	createShadowSettings,
+	type ShadowSettings,
+} from "../../lib/game/renderer/shadows/shadow-policy";
 import type { NameplateCategory } from "../../lib/game/renderer/overlays/nameplate-policy";
 import type {
 	EnvCellRenderMode,
@@ -342,10 +342,10 @@ export class ExplorerDisplayDiagnosticsController {
 		this.setFrameSettings({ ...this.frameSettings, ambientOcclusion });
 	}
 
-	updateEntityShadowSettings(entityShadows: EntityShadowSettings): void {
+	updateShadowSettings(shadows: ShadowSettings): void {
 		this.setFrameSettings({
 			...this.frameSettings,
-			entityShadows: createEntityShadowSettings(entityShadows),
+			shadows: createShadowSettings(shadows),
 		});
 	}
 

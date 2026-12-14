@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-	DEFAULT_ENTITY_SHADOW_SETTINGS,
+	DEFAULT_SHADOW_SETTINGS,
 	MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER,
-} from "../shadows/entity-shadow-policy";
+} from "../shadows/shadow-policy";
 import { createEntityGroundingSelection } from "./entity-grounding";
 import {
 	applyWebGL2EntityGroundingUniforms,
@@ -17,7 +17,7 @@ describe("WebGL2 entity grounding uniforms", () => {
 			fixture.state,
 			fixture.uniforms,
 			createEntityGroundingSelection(),
-			DEFAULT_ENTITY_SHADOW_SETTINGS.indoorGrounding,
+			DEFAULT_SHADOW_SETTINGS.indoorGrounding,
 		);
 		expect(issued).toBe(entityGroundingUniformAttemptCount({ count: 0 }));
 		expect(fixture.calls).toEqual(["1i:count:0"]);
@@ -32,7 +32,7 @@ describe("WebGL2 entity grounding uniforms", () => {
 			fixture.state,
 			fixture.uniforms,
 			selection,
-			DEFAULT_ENTITY_SHADOW_SETTINGS.indoorGrounding,
+			DEFAULT_SHADOW_SETTINGS.indoorGrounding,
 		);
 		expect(issued).toBe(entityGroundingUniformAttemptCount(selection));
 		expect(fixture.calls[0]).toBe("1i:count:1");

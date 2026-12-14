@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Quat, Vec3 } from "../../math/types";
-import { DEFAULT_ENTITY_SHADOW_SETTINGS } from "./entity-shadow-policy";
+import { DEFAULT_SHADOW_SETTINGS } from "./shadow-policy";
 import {
 	buildOutdoorPssmCascades,
 	resolveOutdoorShadowProjection,
@@ -15,12 +15,12 @@ import {
 } from "./webgl2-pssm-receiver";
 
 describe("outdoor PSSM receiver GLSL", () => {
-	it("uses bounded PCF, camera-depth selection, and adjacent-cascade blending", () => {
+	it("uses shared soft raw-depth PCF, camera-depth selection, outer fade, and adjacent-cascade blending", () => {
 		expect(WEBGL2_OUTDOOR_PSSM_GLSL).toContain(
-			"uniform highp sampler2DArrayShadow uOutdoorPssmDepth",
+			"uniform highp sampler2DArray uOutdoorPssmDepth",
 		);
 		expect(WEBGL2_OUTDOOR_PSSM_GLSL).toContain(
-			"for (int y = -2; y <= 2; y += 1)",
+			"evaluateSoftRawDepthShadowLayer(",
 		);
 		expect(WEBGL2_OUTDOOR_PSSM_GLSL).toContain(
 			"cameraForwardDepth > uOutdoorPssmSplitFar[index]",
@@ -29,7 +29,7 @@ describe("outdoor PSSM receiver GLSL", () => {
 			"sampleOutdoorPssmCascade(cascade + 1",
 		);
 		expect(WEBGL2_OUTDOOR_PSSM_GLSL).toContain(
-			"return mix(1.0, visibility, uOutdoorPssmStrength)",
+			"return mix(1.0, visibility, uOutdoorPssmStrength * outerFade)",
 		);
 	});
 });
@@ -37,7 +37,7 @@ describe("outdoor PSSM receiver GLSL", () => {
 describe("bindWebGL2OutdoorPssmUniforms", () => {
 	it("uploads only live cascades into reusable fixed staging", () => {
 		const settings = {
-			...DEFAULT_ENTITY_SHADOW_SETTINGS.pssm,
+			...DEFAULT_SHADOW_SETTINGS.pssm,
 			cascadeCount: 2,
 			mapResolution: 512,
 			maximumDistance: 64,
@@ -54,7 +54,7 @@ describe("bindWebGL2OutdoorPssmUniforms", () => {
 			settings,
 			projection: resolveOutdoorShadowProjection(
 				new Vec3(0, 1, 0),
-				DEFAULT_ENTITY_SHADOW_SETTINGS.projection,
+				DEFAULT_SHADOW_SETTINGS.projection,
 			),
 		});
 		const frame: ActiveOutdoorPssmFrame = {
@@ -79,6 +79,8 @@ describe("bindWebGL2OutdoorPssmUniforms", () => {
 			) => calls.push(`${location.name}:length=${length}`),
 			uniform1i: (location: Location, value: number) =>
 				calls.push(`${location.name}:${value}`),
+			uniform3f: (location: Location, x: number, y: number, z: number) =>
+				calls.push(`${location.name}:${x},${y},${z}`),
 			uniformMatrix4fv: (
 				location: Location,
 				_transpose: boolean,
@@ -92,20 +94,27 @@ describe("bindWebGL2OutdoorPssmUniforms", () => {
 
 		bindWebGL2OutdoorPssmUniforms(gl, uniforms, frame, scratch);
 
+		const expectedOuterFadeStart =
+			cascades[1]!.splitFar * (1 - settings.outerFadeFraction);
 		expect(calls).toEqual([
 			`depth:${OUTDOOR_PSSM_TEXTURE_UNIT}`,
 			"cascadeCount:2",
 			"lightClip:length=32",
+			"lightDepthSpan:length=2",
 			"splitFar:length=2",
 			"transitionStart:length=2",
 			"texelSize:0.001953125",
 			`receiverDepthBias:${settings.receiverDepthBias}`,
 			`normalOffsetBias:${settings.normalOffsetBias}`,
-			`pcfRadius:${settings.pcfRadius}`,
+			`filterRadiusTexels:${settings.filterRadiusTexels}`,
+			`casterFade:${settings.casterFadeStartMeters},${settings.casterFadeEndMeters},${settings.casterFadeFloor}`,
+			`outerFadeStart:${expectedOuterFadeStart}`,
 			`strength:${settings.strength}`,
 		]);
 		expect(scratch.splitFar[0]).toBeCloseTo(cascades[0]!.splitFar);
 		expect(scratch.splitFar[1]).toBeCloseTo(cascades[1]!.splitFar);
+		expect(scratch.lightDepthSpan[0]).toBeCloseTo(cascades[0]!.lightDepthSpan);
+		expect(scratch.lightDepthSpan[1]).toBeCloseTo(cascades[1]!.lightDepthSpan);
 	});
 });
 
@@ -117,10 +126,13 @@ function receiverUniforms(): WebGL2OutdoorPssmUniforms {
 	const location = (name: string): Location => ({ name }) as Location;
 	return {
 		cascadeCount: location("cascadeCount"),
+		casterFade: location("casterFade"),
 		depth: location("depth"),
+		filterRadiusTexels: location("filterRadiusTexels"),
 		lightClip: location("lightClip"),
+		lightDepthSpan: location("lightDepthSpan"),
 		normalOffsetBias: location("normalOffsetBias"),
-		pcfRadius: location("pcfRadius"),
+		outerFadeStart: location("outerFadeStart"),
 		receiverDepthBias: location("receiverDepthBias"),
 		splitFar: location("splitFar"),
 		strength: location("strength"),

@@ -55,8 +55,9 @@
 	});
 
 	const metrics = $derived(diagnostics?.selectionMetrics ?? null);
-	const shadowTargets = $derived(
-		diagnostics?.entityShadows.outdoorTargets ?? null,
+	const shadowTargets = $derived(diagnostics?.shadows.outdoorTargets ?? null);
+	const staticShadowTargets = $derived(
+		diagnostics?.shadows.staticWorldTargets ?? null,
 	);
 
 	function requireReport(): ExplorerFrameDiagnosticReport {
@@ -255,6 +256,24 @@
 					>
 					<code
 						>{shadowTargets?.allocatedGenerationCount ?? 0} / {shadowTargets?.disposedGenerationCount ??
+							0}</code
+					>
+				</div>
+				<div class="explorer-param-row">
+					<span class="explorer-param-key"
+						>Static world shadow target (px / rings)</span
+					>
+					<code
+						>{staticShadowTargets?.resolution ?? "—"} / {staticShadowTargets?.ringCount ??
+							"—"}</code
+					>
+				</div>
+				<div class="explorer-param-row">
+					<span class="explorer-param-key"
+						>Static world cache hits / rebuilds</span
+					>
+					<code
+						>{staticShadowTargets?.cacheHitCount ?? 0} / {staticShadowTargets?.ringRebuildCount ??
 							0}</code
 					>
 				</div>

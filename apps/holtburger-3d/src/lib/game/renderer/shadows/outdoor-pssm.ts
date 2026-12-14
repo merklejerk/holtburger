@@ -12,7 +12,7 @@ import {
 	createOutdoorShadowProjectionSettings,
 	type OutdoorPssmSettings,
 	type OutdoorShadowProjectionSettings,
-} from "./entity-shadow-policy";
+} from "./shadow-policy";
 
 /** Anchor-relative camera facts required to construct directional shadow cascades. */
 export interface OutdoorPssmCamera {
@@ -174,6 +174,8 @@ export interface OutdoorPssmCascade {
 	readonly lightFrustum: Frustum;
 	/** World-space width and height represented by one depth texel. */
 	readonly texelWorldSize: number;
+	/** World-space light-ray depth span from near to far plane of this cascade. */
+	readonly lightDepthSpan: number;
 }
 
 type MutableOutdoorPssmCascade = {
@@ -349,13 +351,14 @@ export function buildOutdoorPssmCascades(
 			eye,
 			existing?.lightView,
 		);
+		const lightDepthSpan = Math.max(1, maximumForward - eyeForward);
 		const lightProjection = createOrthographicMat4(
 			-halfExtent,
 			halfExtent,
 			-halfExtent,
 			halfExtent,
 			0,
-			maximumForward - eyeForward,
+			lightDepthSpan,
 			existing?.lightProjection,
 		);
 		const lightClip = multiplyMat4(
@@ -384,6 +387,7 @@ export function buildOutdoorPssmCascades(
 			lightClip,
 			lightFrustum,
 			texelWorldSize,
+			lightDepthSpan,
 		};
 		if (existing) {
 			existing.index = index;
@@ -397,6 +401,7 @@ export function buildOutdoorPssmCascades(
 			existing.lightClip = lightClip;
 			existing.lightFrustum = lightFrustum;
 			existing.texelWorldSize = texelWorldSize;
+			existing.lightDepthSpan = lightDepthSpan;
 		}
 		out[index] = resolved;
 	}

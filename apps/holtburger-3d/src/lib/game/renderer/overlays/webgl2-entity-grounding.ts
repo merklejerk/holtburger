@@ -1,6 +1,6 @@
 import { requireWebGL2Uniform } from "../../webgl/shader-program";
-import type { IndoorGroundingSettings } from "../shadows/entity-shadow-policy";
-import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "../shadows/entity-shadow-policy";
+import type { IndoorGroundingSettings } from "../shadows/shadow-policy";
+import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "../shadows/shadow-policy";
 import type { EntityGroundingSelection } from "./entity-grounding";
 
 const EMPTY_ENTITY_GROUNDING_UNIFORM_ATTEMPTS = 1;

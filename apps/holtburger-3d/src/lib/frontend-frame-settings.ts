@@ -2,7 +2,7 @@ import { SHARED_FRONTEND_TUNING } from "./frontend-tuning.js";
 import { normalizedRgbaColor } from "./frontend-color.js";
 import { DEFAULT_AMBIENT_OCCLUSION_PARAMETERS } from "./game/renderer/passes/ambient-occlusion-policy.js";
 import { DEFAULT_COLOR_GRADE_PARAMETERS } from "./game/renderer/passes/color-grade-policy.js";
-import { DEFAULT_ENTITY_SHADOW_SETTINGS } from "./game/renderer/shadows/entity-shadow-policy.js";
+import { DEFAULT_SHADOW_SETTINGS } from "./game/renderer/shadows/shadow-policy.js";
 import type { NameplateSettings } from "./game/renderer/overlays/nameplate-policy";
 import type { HealthBarSettings } from "./game/renderer/overlays/entity-overlay-policy";
 import type { FrameSettings } from "./game/renderer/renderer";
@@ -72,7 +72,7 @@ export const SHARED_FRAME_SETTINGS = {
 		enabled: SHARED_FRONTEND_TUNING.rendering.colorGrade.enabledByDefault,
 		parameters: DEFAULT_COLOR_GRADE_PARAMETERS,
 	},
-	entityShadows: DEFAULT_ENTITY_SHADOW_SETTINGS,
+	shadows: DEFAULT_SHADOW_SETTINGS,
 	entitySelectionOutline: {
 		...SHARED_FRONTEND_TUNING.rendering.entitySelectionOutline,
 		colors: null,

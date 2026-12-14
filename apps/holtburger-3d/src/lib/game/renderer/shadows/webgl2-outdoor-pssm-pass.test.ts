@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AABB3, Mat4, Quat, Vec3 } from "../../math/types";
 import type { SceneNodeId } from "../../scene";
 import { createDynamicDepthTestFixture } from "../webgl2/dynamic-depth-test-fixture";
-import { DEFAULT_ENTITY_SHADOW_SETTINGS } from "./entity-shadow-policy";
+import { DEFAULT_SHADOW_SETTINGS } from "./shadow-policy";
 import type { OutdoorPssmCasterWorld } from "./outdoor-pssm-casters";
 import type { RenderContribution } from "../render-world";
 import type { WebGL2PssmCasterProgram } from "./webgl2-pssm-caster-program";
@@ -299,14 +299,14 @@ function createInput(sunVector: Vec3): WebGL2OutdoorPssmPassInput {
 			verticalFovDegrees: 60,
 		},
 		cameraFrustum: { cameraPosition: new Vec3(96, 8, -96), planes: [] },
-		casterBudget: DEFAULT_ENTITY_SHADOW_SETTINGS.casterBudget,
+		casterBudget: DEFAULT_SHADOW_SETTINGS.casterBudget,
 		frameHeight: 360,
 		frameWidth: 640,
-		projectionSettings: DEFAULT_ENTITY_SHADOW_SETTINGS.projection,
+		projectionSettings: DEFAULT_SHADOW_SETTINGS.projection,
 		selectedDynamicNodeIds: new Set(),
 		showRetailHiddenGeometry: false,
 		settings: {
-			...DEFAULT_ENTITY_SHADOW_SETTINGS.pssm,
+			...DEFAULT_SHADOW_SETTINGS.pssm,
 			cascadeCount: 2,
 			mapResolution: 256,
 			maximumDistance: 64,

@@ -1,6 +1,6 @@
 import { SHARED_FRAME_SETTINGS } from "../../lib/frontend-frame-settings.js";
 import type { WinterMode } from "../../lib/game/environment/winter-mode.js";
-import type { EntityShadowMode } from "../../lib/game/renderer/shadows/entity-shadow-modes.js";
+import type { ShadowMode } from "../../lib/game/renderer/shadows/shadow-modes.js";
 import type { TextureFilteringPolicy } from "../../lib/game/renderer/webgl2/texture-filtering-policy.js";
 
 /** Closed font choices for each UI role; `"theme"` inherits the active theme. */
@@ -27,7 +27,7 @@ export const SHARED_GRAPHICS_DEFAULTS = {
 	viewDistance: 6,
 	sealedInteriorAmbientLevel: SHARED_FRAME_SETTINGS.sealedInteriorAmbientLevel,
 	ambientOcclusionEnabled: SHARED_FRAME_SETTINGS.ambientOcclusion.enabled,
-	entityShadowMode: SHARED_FRAME_SETTINGS.entityShadows.mode,
+	shadowMode: SHARED_FRAME_SETTINGS.shadows.mode,
 	verticalFovDegrees: 75,
 	textureFiltering: SHARED_FRAME_SETTINGS.quality.textureFiltering,
 	renderScale: SHARED_FRAME_SETTINGS.quality.renderScale,
@@ -41,7 +41,7 @@ export interface SharedGraphicsSettings {
 	readonly viewDistance: number;
 	readonly ambientOcclusionEnabled: boolean;
 	readonly sealedInteriorAmbientLevel: number;
-	readonly entityShadowMode: EntityShadowMode;
+	readonly shadowMode: ShadowMode;
 	readonly verticalFovDegrees: number;
 	readonly textureFiltering: TextureFilteringPolicy;
 	readonly renderScale: number;

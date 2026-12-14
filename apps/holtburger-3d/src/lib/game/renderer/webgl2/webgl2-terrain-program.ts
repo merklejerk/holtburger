@@ -15,13 +15,18 @@ import {
 	WEBGL2_OUTDOOR_PSSM_GLSL,
 	type WebGL2OutdoorPssmUniforms,
 } from "../shadows/webgl2-pssm-receiver";
+import {
+	requireWebGL2OutdoorStaticShadowUniforms,
+	WEBGL2_OUTDOOR_STATIC_SHADOW_GLSL,
+	type WebGL2OutdoorStaticShadowUniforms,
+} from "../shadows/webgl2-static-shadow-receiver";
+import { WEBGL2_SHADOW_FILTER_GLSL } from "../shadows/webgl2-shadow-filter";
 
 /** Integer attribute carrying one authored terrain type code per terrain vertex. */
 export const TERRAIN_COLOR_CODE_ATTRIBUTE = 3;
 
-/** Mutually exclusive optional entity-shadow treatment compiled into one near-terrain program. */
-export type TerrainEntityShadowMode =
-	"none" | "pssm" | "directional" | "hybrid";
+/** Mutually exclusive optional outdoor-shadow treatment compiled into one near-terrain program. */
+type TerrainShadowMode = "none" | "pssm" | "directional" | "hybrid";
 
 const TERRAIN_VERTEX_SHADER = `#version 300 es
 // Guarantee bit-identical clip positions across near, shadow-variant, and far terrain programs
@@ -403,9 +408,9 @@ void main() {
 
 /** Build the ordinary or dedicated outdoor-shadow terrain vertex variant. */
 export function createTerrainVertexShader(
-	entityShadowMode: TerrainEntityShadowMode = "none",
+	shadowMode: TerrainShadowMode = "none",
 ): string {
-	if (entityShadowMode === "none") return TERRAIN_VERTEX_SHADER;
+	if (shadowMode === "none") return TERRAIN_VERTEX_SHADER;
 	return replaceRequiredShaderSection(
 		replaceRequiredShaderSection(
 			TERRAIN_VERTEX_SHADER,
@@ -427,13 +432,12 @@ export function createTerrainVertexShader(
 
 /** Build the ordinary or dedicated outdoor-shadow terrain fragment variant. */
 export function createTerrainFragmentShader(
-	entityShadowMode: TerrainEntityShadowMode = "none",
+	shadowMode: TerrainShadowMode = "none",
 ): string {
-	if (entityShadowMode === "none") return TERRAIN_FRAGMENT_SHADER;
-	const mapped = entityShadowMode === "pssm" || entityShadowMode === "hybrid";
-	const directional =
-		entityShadowMode === "directional" || entityShadowMode === "hybrid";
-	const shadowGlsl = `${mapped ? WEBGL2_OUTDOOR_PSSM_GLSL : ""}${directional ? WEBGL2_OUTDOOR_DIRECTIONAL_SHADOW_GLSL : ""}`;
+	if (shadowMode === "none") return TERRAIN_FRAGMENT_SHADER;
+	const mapped = shadowMode === "pssm" || shadowMode === "hybrid";
+	const directional = shadowMode === "directional" || shadowMode === "hybrid";
+	const shadowGlsl = `${mapped ? `${WEBGL2_SHADOW_FILTER_GLSL}\n${WEBGL2_OUTDOOR_PSSM_GLSL}\n${WEBGL2_OUTDOOR_STATIC_SHADOW_GLSL}` : ""}${directional ? WEBGL2_OUTDOOR_DIRECTIONAL_SHADOW_GLSL : ""}`;
 	const withGlsl = replaceRequiredShaderSection(
 		TERRAIN_FRAGMENT_SHADER,
 		`${WEBGL2_SCENE_LIGHTING_GLSL}\n\nin vec2 vGridUv;`,
@@ -446,11 +450,17 @@ export function createTerrainFragmentShader(
 		"in vec3 vAmbientSun;\nin vec3 vAmbientWithoutSun;",
 		"terrain outdoor-shadow ambient input",
 	);
-	const mappedVisibility = `evaluateOutdoorPssmVisibility(
+	const mappedVisibility = `min(
+		evaluateOutdoorPssmVisibility(
 			vViewDepth,
 			vAnchoredPosition,
 			vSurfaceNormal
-		)`;
+		),
+		evaluateOutdoorStaticShadowVisibility(
+			vAnchoredPosition,
+			vSurfaceNormal
+		)
+	)`;
 	const directionalVisibility = `evaluateOutdoorDirectionalShadowVisibility(
 			vAnchoredPosition,
 			safeNormal(vSurfaceNormal).y
@@ -498,6 +508,8 @@ export interface WebGL2NearTerrainProgram {
 	readonly outdoorDirectionalShadowUniforms: WebGL2OutdoorDirectionalShadowUniforms | null;
 	/** Present only on the dedicated outdoor receiver variant. */
 	readonly outdoorPssmUniforms: WebGL2OutdoorPssmUniforms | null;
+	/** Present alongside PSSM on the shared mapped outdoor receiver variant. */
+	readonly outdoorStaticShadowUniforms: WebGL2OutdoorStaticShadowUniforms | null;
 	readonly uniforms: {
 		readonly ambientColor: WebGLUniformLocation;
 		readonly dynamicLightCount: WebGLUniformLocation;
@@ -535,17 +547,17 @@ export interface WebGL2NearTerrainProgram {
 /** Compile the canonical terrain-composition draw program. */
 export function createWebGL2NearTerrainProgram(
 	gl: WebGL2RenderingContext,
-	entityShadowMode: TerrainEntityShadowMode = "none",
+	shadowMode: TerrainShadowMode = "none",
 ): WebGL2NearTerrainProgram {
 	const vertexShader = compileWebGL2Shader(
 		gl,
 		gl.VERTEX_SHADER,
-		createTerrainVertexShader(entityShadowMode),
+		createTerrainVertexShader(shadowMode),
 	);
 	const fragmentShader = compileWebGL2Shader(
 		gl,
 		gl.FRAGMENT_SHADER,
-		createTerrainFragmentShader(entityShadowMode),
+		createTerrainFragmentShader(shadowMode),
 	);
 	const program = gl.createProgram();
 	if (!program) {
@@ -564,12 +576,16 @@ export function createWebGL2NearTerrainProgram(
 		}
 		return {
 			outdoorDirectionalShadowUniforms:
-				entityShadowMode === "directional" || entityShadowMode === "hybrid"
+				shadowMode === "directional" || shadowMode === "hybrid"
 					? requireWebGL2OutdoorDirectionalShadowUniforms(gl, program)
 					: null,
 			outdoorPssmUniforms:
-				entityShadowMode === "pssm" || entityShadowMode === "hybrid"
+				shadowMode === "pssm" || shadowMode === "hybrid"
 					? requireWebGL2OutdoorPssmUniforms(gl, program)
+					: null,
+			outdoorStaticShadowUniforms:
+				shadowMode === "pssm" || shadowMode === "hybrid"
+					? requireWebGL2OutdoorStaticShadowUniforms(gl, program)
 					: null,
 			program,
 			uniforms: {

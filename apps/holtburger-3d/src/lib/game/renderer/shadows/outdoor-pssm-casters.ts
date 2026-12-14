@@ -11,7 +11,7 @@ import type { SceneNodeId } from "../../scene";
 import type { PreparedDynamicDepth } from "../webgl2/dynamic-depth-preparation";
 import type { RenderWorld } from "../render-world";
 import type { EntityShadowCasterShape } from "../overlays/entity-grounding";
-import type { OutdoorShadowCasterBudget } from "./entity-shadow-policy";
+import type { OutdoorShadowCasterBudget } from "./shadow-policy";
 
 /** RenderWorld operations needed by one independent outdoor caster query. */
 export type OutdoorPssmCasterWorld = Pick<

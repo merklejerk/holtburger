@@ -54,6 +54,7 @@ export class WebGL2OutdoorPssmReceiverPrograms {
 		return (this.#foggedBaked ??= createWebGL2ObjectProgram(this.#gl, {
 			distanceFog: true,
 			outdoorPssm: true,
+			outdoorStaticShadows: true,
 		}));
 	}
 
@@ -62,6 +63,7 @@ export class WebGL2OutdoorPssmReceiverPrograms {
 		return (this.#foggedInstanced ??= createWebGL2ObjectProgram(this.#gl, {
 			distanceFog: true,
 			outdoorPssm: true,
+			outdoorStaticShadows: true,
 			transformSource: "attribute",
 		}));
 	}
@@ -72,12 +74,14 @@ export class WebGL2OutdoorPssmReceiverPrograms {
 			return (this.#portalBlendedBaked ??= createWebGL2ObjectProgram(this.#gl, {
 				distanceFog: false,
 				outdoorPssm: true,
+				outdoorStaticShadows: true,
 				portalVisibility: true,
 			}));
 		}
 		return (this.#blendedBaked ??= createWebGL2ObjectProgram(this.#gl, {
 			distanceFog: false,
 			outdoorPssm: true,
+			outdoorStaticShadows: true,
 		}));
 	}
 
@@ -89,6 +93,7 @@ export class WebGL2OutdoorPssmReceiverPrograms {
 				{
 					distanceFog: false,
 					outdoorPssm: true,
+					outdoorStaticShadows: true,
 					portalVisibility: true,
 					transformSource: "attribute",
 				},
@@ -97,6 +102,7 @@ export class WebGL2OutdoorPssmReceiverPrograms {
 		return (this.#blendedInstanced ??= createWebGL2ObjectProgram(this.#gl, {
 			distanceFog: false,
 			outdoorPssm: true,
+			outdoorStaticShadows: true,
 			transformSource: "attribute",
 		}));
 	}

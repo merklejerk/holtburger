@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { transformPoint3 } from "../../math/matrices";
 import { Quat, Vec3 } from "../../math/types";
-import { DEFAULT_ENTITY_SHADOW_SETTINGS } from "./entity-shadow-policy";
+import { DEFAULT_SHADOW_SETTINGS } from "./shadow-policy";
 import {
 	buildOutdoorPssmCascades,
 	createPracticalCascadeSplits,
@@ -24,14 +24,14 @@ const CAMERA: OutdoorPssmCamera = {
 };
 
 const SETTINGS = {
-	...DEFAULT_ENTITY_SHADOW_SETTINGS.pssm,
+	...DEFAULT_SHADOW_SETTINGS.pssm,
 	cascadeCount: 2,
 	mapResolution: 1_024,
 	maximumDistance: 101,
 };
 
 const PROJECTION_SETTINGS = {
-	...DEFAULT_ENTITY_SHADOW_SETTINGS.projection,
+	...DEFAULT_SHADOW_SETTINGS.projection,
 	maximumCasterHeight: 20,
 	maximumCastLength: 20,
 };

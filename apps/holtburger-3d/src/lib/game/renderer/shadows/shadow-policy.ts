@@ -1,17 +1,17 @@
 import { SHARED_FRONTEND_TUNING } from "../../../frontend-tuning.js";
 import type { DynamicEntityPresentationClass } from "../../dynamic-entity-presentation-class";
-import type { ObjectPresentationFootprint } from "../render-world";
-import {
-	ENTITY_SHADOW_MODES,
-	type EntityShadowMode,
-} from "./entity-shadow-modes.js";
-export type { EntityShadowMode } from "./entity-shadow-modes.js";
+import type { SceneScope } from "../../scene";
+import { SHADOW_MODES, type ShadowMode } from "./shadow-modes.js";
+export type { ShadowMode } from "./shadow-modes.js";
 
-/** Complete cascade capacity compiled into the bounded outdoor shadow shader family. */
+/** Complete cascade capacity compiled into the bounded outdoor entity-shadow shader family. */
 export const MAX_OUTDOOR_PSSM_CASCADES = 2;
 
+/** Fixed concentric ring count compiled into the cached outdoor static-shadow shader family. */
+export const OUTDOOR_STATIC_SHADOW_RING_COUNT = 2;
+
 /** Smallest selectable square depth-map edge. */
-const MIN_OUTDOOR_PSSM_MAP_RESOLUTION = 256;
+const MIN_OUTDOOR_SHADOW_MAP_RESOLUTION = 256;
 
 /** Largest square depth-map edge guaranteed by baseline WebGL2. */
 export const MAX_OUTDOOR_PSSM_MAP_RESOLUTION = 2_048;
@@ -19,8 +19,11 @@ export const MAX_OUTDOOR_PSSM_MAP_RESOLUTION = 2_048;
 /** Largest camera interval covered by outdoor actor shadows. */
 const MAX_OUTDOOR_PSSM_DISTANCE = 2_048;
 
-/** Largest square PCF kernel radius compiled into receiver shaders. */
-export const MAX_OUTDOOR_PSSM_PCF_RADIUS = 2;
+/** Largest soft PCF filter radius in texels accepted for outdoor shadows. */
+const MAX_OUTDOOR_SHADOW_FILTER_RADIUS_TEXELS = 6;
+
+/** Largest horizontal world diameter covered by one cached static shadow ring. */
+const MAX_OUTDOOR_STATIC_SHADOW_DIAMETER = 2_048;
 
 /**
  * Conservative ceiling after the baseline-sized static and dynamic light arrays consume their
@@ -29,7 +32,7 @@ export const MAX_OUTDOOR_PSSM_PCF_RADIUS = 2;
 const MAX_BASELINE_WEBGL2_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER = 32;
 
 const configuredAnalyticCasterCapacity =
-	SHARED_FRONTEND_TUNING.rendering.entityShadows
+	SHARED_FRONTEND_TUNING.rendering.shadows
 		.maximumAnalyticShadowCastersPerReceiver;
 if (
 	!Number.isInteger(configuredAnalyticCasterCapacity) ||
@@ -46,7 +49,17 @@ if (
 export const MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER =
 	configuredAnalyticCasterCapacity;
 
-/** Complete runtime-adjustable outdoor directional-shadow policy. */
+/** Whether a shadow mode executes per-frame dynamic actor PSSM depth maps. */
+export function hasEntityPssmShadowMode(mode: ShadowMode): boolean {
+	return mode === "entities" || mode === "world";
+}
+
+/** Whether a shadow mode executes cached 2-ring outdoor static geometry shadow maps. */
+export function hasStaticWorldShadowMode(mode: ShadowMode): boolean {
+	return mode === "world";
+}
+
+/** Complete runtime-adjustable outdoor entity directional-shadow policy. */
 export interface OutdoorPssmSettings {
 	/** Number of ordered camera-depth partitions. */
 	readonly cascadeCount: number;
@@ -58,6 +71,8 @@ export interface OutdoorPssmSettings {
 	readonly splitLambda: number;
 	/** Fraction of each cascade interval blended into its successor. */
 	readonly transitionFraction: number;
+	/** Fraction of maximumDistance faded smoothly to unshadowed at the far boundary. */
+	readonly outerFadeFraction: number;
 	/** Constant receiver-side comparison bias in normalized light depth. */
 	readonly receiverDepthBias: number;
 	/** World-space receiver offset along its surface normal. */
@@ -66,8 +81,50 @@ export interface OutdoorPssmSettings {
 	readonly casterPolygonOffsetFactor: number;
 	/** Rasterizer polygon-offset constant units for caster depth. */
 	readonly casterPolygonOffsetUnits: number;
-	/** Square percentage-closer-filter radius in texels. */
-	readonly pcfRadius: number;
+	/** Soft tent-PCF filter radius in shadow-map texels (0 disables filtering). */
+	readonly filterRadiusTexels: number;
+	/** Receiver-to-caster world distance below which shadows retain full contact strength. */
+	readonly casterFadeStartMeters: number;
+	/** Receiver-to-caster world distance where shadows reach `casterFadeFloor`. */
+	readonly casterFadeEndMeters: number;
+	/** Minimum shadow attenuation retained beyond `casterFadeEndMeters`, in [0, 1]. */
+	readonly casterFadeFloor: number;
+	/** Maximum fractional attenuation of regional-sun diffuse. */
+	readonly strength: number;
+}
+
+/** Complete runtime-adjustable policy for cached 2-ring world-aligned outdoor static shadows. */
+export interface OutdoorStaticShadowSettings {
+	/** Square depth-map edge in pixels per ring. */
+	readonly mapResolution: number;
+	/** World-space diameter of Ring 0 (near, crisp, includes instanced foliage). */
+	readonly nearRingDiameter: number;
+	/** World-space diameter of Ring 1 (far, broad, baked opaque and alpha-test geometry). */
+	readonly farRingDiameter: number;
+	/** Fraction of each ring's radius reserved as recentering hysteresis margin. */
+	readonly hysteresisFraction: number;
+	/** Fraction of Ring 0's usable radius blended smoothly into Ring 1. */
+	readonly ringTransitionFraction: number;
+	/** Fraction of Ring 1's camera-centered usable radius faded smoothly at the outer edge. */
+	readonly outerFadeFraction: number;
+	/** Soft tent-PCF filter radius in shadow-map texels (0 disables filtering). */
+	readonly filterRadiusTexels: number;
+	/** Receiver-to-caster world distance below which shadows retain full contact strength. */
+	readonly casterFadeStartMeters: number;
+	/** Receiver-to-caster world distance where shadows reach `casterFadeFloor`. */
+	readonly casterFadeEndMeters: number;
+	/** Minimum shadow attenuation retained beyond `casterFadeEndMeters`, in [0, 1]. */
+	readonly casterFadeFloor: number;
+	/** Constant receiver-side comparison bias in normalized light depth. */
+	readonly receiverDepthBias: number;
+	/** World-space receiver offset along its surface normal. */
+	readonly normalOffsetBias: number;
+	/** Rasterizer polygon-offset slope factor for static caster depth. */
+	readonly casterPolygonOffsetFactor: number;
+	/** Rasterizer polygon-offset constant units for static caster depth. */
+	readonly casterPolygonOffsetUnits: number;
+	/** Minimum alpha threshold enforced on alpha-test and blended foliage shadow casters. */
+	readonly foliageAlphaCutoff: number;
 	/** Maximum fractional attenuation of regional-sun diffuse. */
 	readonly strength: number;
 }
@@ -76,9 +133,9 @@ export interface OutdoorPssmSettings {
 export interface OutdoorShadowProjectionSettings {
 	/** Minimum effective shadow elevation above the horizon; scene sunlight remains authored. */
 	readonly minimumLightElevationDegrees: number;
-	/** Maximum rigid caster height allowed to extend an outdoor shadow. */
+	/** Maximum rigid caster height allowed to extend an outdoor entity shadow. */
 	readonly maximumCasterHeight: number;
-	/** Maximum horizontal distance reached by an outdoor shadow. */
+	/** Maximum horizontal distance reached by an outdoor entity shadow. */
 	readonly maximumCastLength: number;
 }
 
@@ -133,14 +190,17 @@ export interface OutdoorDirectionalShadowSettings {
 	readonly tailStrength: number;
 }
 
-/** Complete entity-shadow presentation choice snapshotted with every frame. */
-export interface EntityShadowSettings {
-	/** Sole authority for disabled, analytic-only, or hybrid shadow scheduling. */
-	readonly mode: EntityShadowMode;
+/** Complete shadow presentation choice snapshotted with every frame. */
+export interface ShadowSettings {
+	/** Sole authority for disabled, simple, entity-map, or full world-shadow scheduling. */
+	readonly mode: ShadowMode;
 	/** Coupled per-view N/M limit; analytic capacity is the derived N-M remainder. */
 	readonly casterBudget: OutdoorShadowCasterBudget;
+	/** Per-frame dynamic actor PSSM settings. */
 	readonly pssm: OutdoorPssmSettings;
-	/** Sole projection authority shared by both outdoor shadow mechanisms. */
+	/** Cached 2-ring outdoor static-geometry shadow settings. */
+	readonly staticWorld: OutdoorStaticShadowSettings;
+	/** Sole projection authority shared by outdoor shadow mechanisms. */
 	readonly projection: OutdoorShadowProjectionSettings;
 	/** Radial indoor EnvCell grounding only. */
 	readonly indoorGrounding: IndoorGroundingSettings;
@@ -149,7 +209,7 @@ export interface EntityShadowSettings {
 }
 
 /** Validate and retain one coupled complete-root budget. */
-export function createOutdoorShadowCasterBudget(
+function createOutdoorShadowCasterBudget(
 	budget: OutdoorShadowCasterBudget,
 ): OutdoorShadowCasterBudget {
 	if (
@@ -186,14 +246,12 @@ export function isEntityShadowCasterClass(
 	);
 }
 
-/** Whether one static presentation is authored as an outdoor PSSM receiver. */
-export function isOutdoorPssmReceiverFootprint(
-	footprint: ObjectPresentationFootprint,
-): boolean {
-	return footprint.kind === "eligible" && footprint.objectClass === "building";
+/** Whether one static presentation scope participates in outdoor directional shadow reception. */
+export function isOutdoorShadowReceiverScope(scope: SceneScope): boolean {
+	return scope.kind === "outdoor";
 }
 
-/** Validate and retain one complete outdoor policy. */
+/** Validate and retain one complete outdoor entity PSSM policy. */
 export function createOutdoorPssmSettings(
 	settings: OutdoorPssmSettings,
 ): OutdoorPssmSettings {
@@ -206,16 +264,10 @@ export function createOutdoorPssmSettings(
 			`Outdoor shadow cascade count must be an integer from 1 through ${MAX_OUTDOOR_PSSM_CASCADES}.`,
 		);
 	}
-	if (
-		!Number.isInteger(settings.mapResolution) ||
-		settings.mapResolution < MIN_OUTDOOR_PSSM_MAP_RESOLUTION ||
-		settings.mapResolution > MAX_OUTDOOR_PSSM_MAP_RESOLUTION ||
-		(settings.mapResolution & (settings.mapResolution - 1)) !== 0
-	) {
-		throw new Error(
-			`Outdoor shadow map resolution must be a power-of-two integer from ${MIN_OUTDOOR_PSSM_MAP_RESOLUTION} through ${MAX_OUTDOOR_PSSM_MAP_RESOLUTION}.`,
-		);
-	}
+	validatePowerOfTwoResolution(
+		settings.mapResolution,
+		"Outdoor shadow map resolution",
+	);
 	finiteRange(
 		settings.maximumDistance,
 		0,
@@ -238,53 +290,76 @@ export function createOutdoorPssmSettings(
 		"Outdoor shadow transition fraction must be finite and within [0, 0.5].",
 	);
 	finiteRange(
-		settings.receiverDepthBias,
+		settings.outerFadeFraction,
 		0,
-		0.05,
+		0.5,
 		true,
-		"Outdoor shadow receiver depth bias must be finite and within [0, 0.05].",
+		"Outdoor shadow outer fade fraction must be finite and within [0, 0.5].",
+	);
+	validateMappedShadowSampling(settings, "Outdoor shadow");
+	return settings;
+}
+
+/** Validate and retain one complete cached 2-ring outdoor static-shadow policy. */
+export function createOutdoorStaticShadowSettings(
+	settings: OutdoorStaticShadowSettings,
+): OutdoorStaticShadowSettings {
+	validatePowerOfTwoResolution(
+		settings.mapResolution,
+		"Static shadow map resolution",
 	);
 	finiteRange(
-		settings.normalOffsetBias,
-		0,
-		4,
-		true,
-		"Outdoor shadow normal-offset bias must be finite and within [0, 4].",
-	);
-	finiteRange(
-		settings.casterPolygonOffsetFactor,
-		0,
-		8,
-		true,
-		"Outdoor shadow caster polygon-offset factor must be finite and within [0, 8].",
-	);
-	finiteRange(
-		settings.casterPolygonOffsetUnits,
-		0,
+		settings.nearRingDiameter,
 		16,
+		MAX_OUTDOOR_STATIC_SHADOW_DIAMETER,
 		true,
-		"Outdoor shadow caster polygon-offset units must be finite and within [0, 16].",
+		`Static shadow near ring diameter must be finite and within [16, ${MAX_OUTDOOR_STATIC_SHADOW_DIAMETER}].`,
 	);
-	if (
-		!Number.isInteger(settings.pcfRadius) ||
-		settings.pcfRadius < 0 ||
-		settings.pcfRadius > MAX_OUTDOOR_PSSM_PCF_RADIUS
-	) {
+	finiteRange(
+		settings.farRingDiameter,
+		16,
+		MAX_OUTDOOR_STATIC_SHADOW_DIAMETER,
+		true,
+		`Static shadow far ring diameter must be finite and within [16, ${MAX_OUTDOOR_STATIC_SHADOW_DIAMETER}].`,
+	);
+	if (settings.farRingDiameter <= settings.nearRingDiameter) {
 		throw new Error(
-			`Outdoor shadow PCF radius must be an integer from 0 through ${MAX_OUTDOOR_PSSM_PCF_RADIUS}.`,
+			"Static shadow far ring diameter must be strictly larger than near ring diameter.",
 		);
 	}
 	finiteRange(
-		settings.strength,
+		settings.hysteresisFraction,
+		0,
+		0.45,
+		false,
+		"Static shadow hysteresis fraction must be finite and in (0, 0.45].",
+	);
+	finiteRange(
+		settings.ringTransitionFraction,
+		0,
+		0.5,
+		true,
+		"Static shadow ring transition fraction must be finite and within [0, 0.5].",
+	);
+	finiteRange(
+		settings.outerFadeFraction,
+		0,
+		0.5,
+		false,
+		"Static shadow outer fade fraction must be finite and in (0, 0.5].",
+	);
+	validateMappedShadowSampling(settings, "Static shadow");
+	finiteRange(
+		settings.foliageAlphaCutoff,
 		0,
 		1,
-		true,
-		"Outdoor shadow strength must be finite and within [0, 1].",
+		false,
+		"Static shadow foliage alpha cutoff must be finite and in (0, 1].",
 	);
 	return settings;
 }
 
-/** Validate and retain the projection caps consumed by all outdoor entity shadows. */
+/** Validate and retain the projection caps consumed by outdoor shadows. */
 export function createOutdoorShadowProjectionSettings(
 	settings: OutdoorShadowProjectionSettings,
 ): OutdoorShadowProjectionSettings {
@@ -313,7 +388,7 @@ export function createOutdoorShadowProjectionSettings(
 }
 
 /** Validate and retain one complete analytic-grounding policy. */
-export function createIndoorGroundingSettings(
+function createIndoorGroundingSettings(
 	settings: IndoorGroundingSettings,
 ): IndoorGroundingSettings {
 	finiteRange(
@@ -381,7 +456,7 @@ export function createIndoorGroundingSettings(
 }
 
 /** Validate and retain the complete terrain-only analytic shadow policy. */
-export function createOutdoorDirectionalShadowSettings(
+function createOutdoorDirectionalShadowSettings(
 	settings: OutdoorDirectionalShadowSettings,
 ): OutdoorDirectionalShadowSettings {
 	finiteRange(
@@ -449,18 +524,115 @@ export function createOutdoorDirectionalShadowSettings(
 }
 
 /** Validate one complete settings value before renderer resource or shader code consumes it. */
-export function createEntityShadowSettings(
-	settings: EntityShadowSettings,
-): EntityShadowSettings {
-	if (!ENTITY_SHADOW_MODES.includes(settings.mode)) {
-		throw new Error("Entity shadow mode must be none, simple, or shadow-maps.");
+export function createShadowSettings(settings: ShadowSettings): ShadowSettings {
+	if (!SHADOW_MODES.includes(settings.mode)) {
+		throw new Error("Shadow mode must be none, simple, entities, or world.");
 	}
 	createOutdoorShadowCasterBudget(settings.casterBudget);
 	createOutdoorPssmSettings(settings.pssm);
+	createOutdoorStaticShadowSettings(settings.staticWorld);
 	createOutdoorShadowProjectionSettings(settings.projection);
 	createIndoorGroundingSettings(settings.indoorGrounding);
 	createOutdoorDirectionalShadowSettings(settings.outdoorDirectional);
 	return settings;
+}
+
+function validatePowerOfTwoResolution(resolution: number, label: string): void {
+	if (
+		!Number.isInteger(resolution) ||
+		resolution < MIN_OUTDOOR_SHADOW_MAP_RESOLUTION ||
+		resolution > MAX_OUTDOOR_PSSM_MAP_RESOLUTION ||
+		(resolution & (resolution - 1)) !== 0
+	) {
+		throw new Error(
+			`${label} must be a power-of-two integer from ${MIN_OUTDOOR_SHADOW_MAP_RESOLUTION} through ${MAX_OUTDOOR_PSSM_MAP_RESOLUTION}.`,
+		);
+	}
+}
+
+function validateMappedShadowSampling(
+	settings: Pick<
+		OutdoorPssmSettings,
+		| "receiverDepthBias"
+		| "normalOffsetBias"
+		| "casterPolygonOffsetFactor"
+		| "casterPolygonOffsetUnits"
+		| "filterRadiusTexels"
+		| "casterFadeStartMeters"
+		| "casterFadeEndMeters"
+		| "casterFadeFloor"
+		| "strength"
+	>,
+	label: string,
+): void {
+	finiteRange(
+		settings.receiverDepthBias,
+		0,
+		0.05,
+		true,
+		`${label} receiver depth bias must be finite and within [0, 0.05].`,
+	);
+	finiteRange(
+		settings.normalOffsetBias,
+		0,
+		4,
+		true,
+		`${label} normal-offset bias must be finite and within [0, 4].`,
+	);
+	finiteRange(
+		settings.casterPolygonOffsetFactor,
+		0,
+		8,
+		true,
+		`${label} caster polygon-offset factor must be finite and within [0, 8].`,
+	);
+	finiteRange(
+		settings.casterPolygonOffsetUnits,
+		0,
+		16,
+		true,
+		`${label} caster polygon-offset units must be finite and within [0, 16].`,
+	);
+	finiteRange(
+		settings.filterRadiusTexels,
+		0,
+		MAX_OUTDOOR_SHADOW_FILTER_RADIUS_TEXELS,
+		true,
+		`${label} filter radius must be finite and within [0, ${MAX_OUTDOOR_SHADOW_FILTER_RADIUS_TEXELS}].`,
+	);
+	finiteRange(
+		settings.casterFadeStartMeters,
+		0,
+		256,
+		true,
+		`${label} caster fade start must be finite and within [0, 256] meters.`,
+	);
+	finiteRange(
+		settings.casterFadeEndMeters,
+		0,
+		512,
+		false,
+		`${label} caster fade end must be finite and within (0, 512] meters.`,
+	);
+	if (settings.casterFadeEndMeters <= settings.casterFadeStartMeters) {
+		throw new Error(
+			`${label} caster fade end must be strictly greater than caster fade start.`,
+		);
+	}
+	finiteRange(
+		settings.casterFadeFloor,
+		0,
+		1,
+		true,
+		`${label} caster fade floor must be finite and within [0, 1].`,
+	);
+	finiteRange(
+		settings.strength,
+		0,
+		1,
+		true,
+		`${label} strength must be finite and within [0, 1].`,
+	);
 }
 
 function finiteRange(
@@ -479,13 +651,14 @@ function finiteRange(
 	}
 }
 
-const tuning = SHARED_FRONTEND_TUNING.rendering.entityShadows;
+const tuning = SHARED_FRONTEND_TUNING.rendering.shadows;
 
-/** Validated default-hybrid entity-shadow settings used by every frontend composition. */
-export const DEFAULT_ENTITY_SHADOW_SETTINGS = createEntityShadowSettings({
+/** Validated default shadow settings used by every frontend composition. */
+export const DEFAULT_SHADOW_SETTINGS = createShadowSettings({
 	mode: tuning.defaultMode,
 	casterBudget: createOutdoorShadowCasterBudget(tuning.casterBudget),
 	pssm: createOutdoorPssmSettings(tuning.pssm),
+	staticWorld: createOutdoorStaticShadowSettings(tuning.staticWorld),
 	projection: createOutdoorShadowProjectionSettings(tuning.projection),
 	indoorGrounding: createIndoorGroundingSettings(tuning.indoorGrounding),
 	outdoorDirectional: createOutdoorDirectionalShadowSettings(

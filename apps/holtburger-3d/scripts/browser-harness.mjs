@@ -429,6 +429,7 @@ function parseArgs(args) {
 		ambientOcclusion: null,
 		ambientOcclusionCycle: false,
 		ambientOcclusionCoverage: false,
+		shadowMode: null,
 		entityShadows: null,
 		entityShadowSelectedRoots: null,
 		entityShadowMappedRoots: null,
@@ -946,6 +947,16 @@ function parseArgs(args) {
 			case "--ambient-occlusion-cycle":
 				parsed.ambientOcclusionCycle = true;
 				break;
+			case "--shadow-mode": {
+				const mode = requireValue(args, ++index, arg);
+				if (!["none", "simple", "entities", "world"].includes(mode)) {
+					throw new Error(
+						"--shadow-mode must be none, simple, entities, or world.",
+					);
+				}
+				parsed.shadowMode = mode;
+				break;
+			}
 			case "--entity-shadows": {
 				const source = requireValue(args, ++index, arg);
 				try {
@@ -1605,16 +1616,18 @@ Options:
                          full-resolution opaque-depth census. Implies --ambient-occlusion.
   --ambient-occlusion-cycle
                          Exercise on, off, on policy and scratch ownership without reloading.
+  --shadow-mode <none|simple|entities|world>
+                         Override the shadow mode without reloading content.
   --entity-shadows <json>
-                         Replace the complete entity-shadow policy. Copy frameSettings.entityShadows
+                         Replace the complete shadow policy. Copy frameSettings.shadows
                          from harness output, then edit values for a reproducible capture.
-  --entity-shadow-cycle Exercise none, simple, shadow-maps, and target resize without reloading.
+  --entity-shadow-cycle Exercise none, simple, entities, and target resize without reloading.
   --entity-shadow-selected-roots <n>
                          Override the per-view selected-root budget (N).
   --entity-shadow-mapped-roots <n>
                          Override the per-view mapped-root budget (M); requires selected roots.
   --entity-shadow-benchmark-pairs <n>
-                         Measure alternating none/shadow-maps windows in one settled session.
+                         Measure alternating none/entities windows in one settled session.
                          Requires --gpu and positive --measure-ms; add --profile-renderer for
                          attributed CPU/GPU samples or omit it to measure profiler overhead.
   --mode-cycle           Exercise portal, flat, portal, flat frames without reloading content.
@@ -2016,7 +2029,7 @@ function briefHarnessReport(result) {
 		presentationProfile: result.state.presentationProfile,
 		gpuSurfaces: result.gpuSurfaces,
 		frameSettings: result.state.frameSettings,
-		entityShadowResources: result.state.entityShadowResources,
+		shadowResources: result.state.shadowResources,
 		portalScopeAtlasExecutorFixture: result.state.portalScopeAtlasExecutor,
 		portalExecution: result.portalExecution,
 		initialMetrics: result.initialState.metrics,
@@ -2027,8 +2040,8 @@ function briefHarnessReport(result) {
 			(state) => state.metrics,
 		),
 		entityShadowCycle: result.entityShadowCycleStates.map((state) => ({
-			mode: state.frameSettings.entityShadows.mode,
-			resources: state.entityShadowResources,
+			mode: state.frameSettings.shadows.mode,
+			resources: state.shadowResources,
 		})),
 		entityShadowBenchmark: result.entityShadowBenchmark,
 		filteringCycle: result.filteringCycleStates.map(
@@ -3854,12 +3867,12 @@ function assertEntityShadowCycle(initialState, states) {
 			`Entity-shadow cycle produced ${states.length} snapshots, expected 5.`,
 		);
 	}
-	const initial = initialState.entityShadowResources?.outdoorTargets;
-	const disabled = states[0]?.entityShadowResources?.outdoorTargets;
-	const simple = states[1]?.entityShadowResources?.outdoorTargets;
-	const enabled = states[2]?.entityShadowResources?.outdoorTargets;
-	const reconfigured = states[3]?.entityShadowResources?.outdoorTargets;
-	const restored = states[4]?.entityShadowResources?.outdoorTargets;
+	const initial = initialState.shadowResources?.outdoorTargets;
+	const disabled = states[0]?.shadowResources?.outdoorTargets;
+	const simple = states[1]?.shadowResources?.outdoorTargets;
+	const enabled = states[2]?.shadowResources?.outdoorTargets;
+	const reconfigured = states[3]?.shadowResources?.outdoorTargets;
+	const restored = states[4]?.shadowResources?.outdoorTargets;
 	if (
 		!initial ||
 		!disabled ||
@@ -3870,7 +3883,7 @@ function assertEntityShadowCycle(initialState, states) {
 	) {
 		throw new Error("Entity-shadow cycle did not publish target diagnostics.");
 	}
-	if (states[0].frameSettings.entityShadows.mode !== "none") {
+	if (states[0].frameSettings.shadows.mode !== "none") {
 		throw new Error("Entity-shadow disable step retained a non-none policy.");
 	}
 	if (
@@ -3883,7 +3896,7 @@ function assertEntityShadowCycle(initialState, states) {
 		);
 	}
 	if (
-		states[1].frameSettings.entityShadows.mode !== "simple" ||
+		states[1].frameSettings.shadows.mode !== "simple" ||
 		simple.activeBytes !== 0 ||
 		simple.activeFramebufferCount !== 0 ||
 		simple.activeTextureCount !== 0
@@ -3892,8 +3905,8 @@ function assertEntityShadowCycle(initialState, states) {
 			`Entity-shadow simple step retained PSSM targets: ${JSON.stringify(simple)}.`,
 		);
 	}
-	if (states[2].frameSettings.entityShadows.mode !== "shadow-maps") {
-		throw new Error("Entity-shadow hybrid step did not select shadow-maps.");
+	if (states[2].frameSettings.shadows.mode !== "entities") {
+		throw new Error("Entity-shadow hybrid step did not select entities.");
 	}
 	if (
 		initial.activeBytes > 0 &&
@@ -3922,7 +3935,7 @@ function assertEntityShadowCycle(initialState, states) {
 	}
 	if (
 		restored.resolution !==
-			initialState.frameSettings.entityShadows.pssm.mapResolution ||
+			initialState.frameSettings.shadows.pssm.mapResolution ||
 		restored.allocatedGenerationCount <=
 			reconfigured.allocatedGenerationCount ||
 		restored.disposedGenerationCount <= reconfigured.disposedGenerationCount
@@ -4301,10 +4314,17 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 				[options.renderScale],
 			);
 		}
+		if (options.shadowMode !== null) {
+			await evaluate(
+				client,
+				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowMode",
+				[options.shadowMode],
+			);
+		}
 		if (options.entityShadows !== null) {
 			await evaluate(
 				client,
-				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowSettings",
+				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowSettings",
 				[options.entityShadows],
 			);
 		}
@@ -4322,7 +4342,7 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 			}
 			await evaluate(
 				client,
-				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowCasterBudget",
+				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowCasterBudget",
 				[options.entityShadowSelectedRoots, options.entityShadowMappedRoots],
 			);
 		}
@@ -4993,7 +5013,7 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 				[],
 			);
 			const initialOutdoorTargets =
-				entityShadowCycleInitialState.entityShadowResources?.outdoorTargets;
+				entityShadowCycleInitialState.shadowResources?.outdoorTargets;
 			if (!initialOutdoorTargets || initialOutdoorTargets.activeBytes <= 0) {
 				throw new Error(
 					"Entity-shadow cycle requires an initial frame with active outdoor shadow targets.",
@@ -5002,7 +5022,7 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 			for (const mode of ["none", "simple"]) {
 				await evaluate(
 					client,
-					"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowMode",
+					"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowMode",
 					[mode],
 				);
 				entityShadowCycleStates.push(
@@ -5015,8 +5035,8 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 			}
 			await evaluate(
 				client,
-				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowMode",
-				["shadow-maps"],
+				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowMode",
+				["entities"],
 			);
 			entityShadowCycleStates.push(
 				await waitForEntityShadowTargets(client, {
@@ -5024,12 +5044,12 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 					description: "shadow-map re-enable",
 					minimumAllocatedGenerationCount:
 						initialOutdoorTargets.allocatedGenerationCount + 1,
-					mode: "shadow-maps",
+					mode: "entities",
 					resolution: initialOutdoorTargets.resolution,
 				}),
 			);
 			const enabledState = entityShadowCycleStates[2];
-			const originalSettings = enabledState.frameSettings.entityShadows;
+			const originalSettings = enabledState.frameSettings.shadows;
 			const alternateResolution =
 				originalSettings.pssm.mapResolution === 256 ? 512 : 256;
 			for (const [description, settings] of [
@@ -5046,10 +5066,10 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 				["shadow-map restore", originalSettings],
 			]) {
 				const previousTargets =
-					entityShadowCycleStates.at(-1).entityShadowResources.outdoorTargets;
+					entityShadowCycleStates.at(-1).shadowResources.outdoorTargets;
 				await evaluate(
 					client,
-					"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowSettings",
+					"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowSettings",
 					[settings],
 				);
 				entityShadowCycleStates.push(
@@ -5058,7 +5078,7 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 						description,
 						minimumAllocatedGenerationCount:
 							previousTargets.allocatedGenerationCount + 1,
-						mode: "shadow-maps",
+						mode: "entities",
 						resolution: settings.pssm.mapResolution,
 					}),
 				);
@@ -5489,11 +5509,11 @@ async function runHarness({ contentHostUrl, viteUrl }) {
 				client,
 				`(async () => {
 				const state = globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.state();
-				if (!state.frameProfile || !state.metrics || !state.dynamicResources || !state.entityShadowResources || !state.nameplates || !state.healthBars || !state.entityOverlays) throw new Error('Renderer diagnostic fixture is incomplete');
+				if (!state.frameProfile || !state.metrics || !state.dynamicResources || !state.shadowResources || !state.nameplates || !state.healthBars || !state.entityOverlays) throw new Error('Renderer diagnostic fixture is incomplete');
 				const { probeGpuSurfaces } = await import('/src/harness/browser/performance-surface-probe.ts');
 				return probeGpuSurfaces({
 					profile: state.frameProfile, profilingEnabled: true, selectionMetrics: state.metrics,
-					dynamicResources: state.dynamicResources, entityShadows: state.entityShadowResources,
+					dynamicResources: state.dynamicResources, shadows: state.shadowResources,
 					nameplates: state.nameplates, healthBars: state.healthBars, entityOverlays: state.entityOverlays,
 					compiledObjectDraws: state.compiledObjectDraws,
 				});
@@ -5641,8 +5661,8 @@ function entityShadowBenchmarkSample(state, pairIndex, orderIndex, mode) {
 		timing: state.timing,
 		frameProfile: state.frameProfile,
 		presentationProfile: state.presentationProfile,
-		effectiveSettings: state.frameSettings.entityShadows,
-		resources: state.entityShadowResources,
+		effectiveSettings: state.frameSettings.shadows,
+		resources: state.shadowResources,
 		outdoorPssm: state.outdoorPssm,
 		selectionMetrics: state.metrics,
 		workload: {
@@ -5659,13 +5679,12 @@ function entityShadowBenchmarkSample(state, pairIndex, orderIndex, mode) {
 async function runEntityShadowBenchmark(client, pairCount, measureMs) {
 	const samples = [];
 	for (let pairIndex = 0; pairIndex < pairCount; pairIndex += 1) {
-		const modes =
-			pairIndex % 2 === 0 ? ["none", "shadow-maps"] : ["shadow-maps", "none"];
+		const modes = pairIndex % 2 === 0 ? ["none", "world"] : ["world", "none"];
 		for (let orderIndex = 0; orderIndex < modes.length; orderIndex += 1) {
 			const mode = modes[orderIndex];
 			await evaluate(
 				client,
-				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowMode",
+				"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowMode",
 				[mode],
 			);
 			await delay(ENTITY_SHADOW_BENCHMARK_WARMUP_MS);
@@ -5690,8 +5709,8 @@ async function runEntityShadowBenchmark(client, pairCount, measureMs) {
 	// cost is under investigation so --cpu-profile produces directly relevant evidence.
 	await evaluate(
 		client,
-		"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setEntityShadowMode",
-		["shadow-maps"],
+		"globalThis.__HOLTBURGER_3D_BROWSER_HARNESS__.setShadowMode",
+		["world"],
 	);
 	await delay(ENTITY_SHADOW_BENCHMARK_WARMUP_MS);
 	return {
@@ -6167,7 +6186,7 @@ async function waitForEntityShadowTargets(
 				`Browser harness failed while awaiting ${description}: ${state.error}`,
 			);
 		}
-		const targets = state.entityShadowResources?.outdoorTargets;
+		const targets = state.shadowResources?.outdoorTargets;
 		const hasExpectedActivity = active
 			? targets?.activeBytes > 0 &&
 				targets.activeFramebufferCount === 1 &&
@@ -6176,7 +6195,7 @@ async function waitForEntityShadowTargets(
 				targets.activeFramebufferCount === 0 &&
 				targets.activeTextureCount === 0;
 		if (
-			state.frameSettings?.entityShadows?.mode === mode &&
+			state.frameSettings?.shadows?.mode === mode &&
 			hasExpectedActivity &&
 			targets.allocatedGenerationCount >= minimumAllocatedGenerationCount &&
 			(resolution === null || targets.resolution === resolution)

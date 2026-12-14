@@ -97,7 +97,7 @@ export function createExplorerFrameDiagnosticReport(
 		environment: input.environment,
 		frame: {
 			dynamicResources: input.frame.dynamicResources,
-			entityShadows: input.frame.entityShadows,
+			shadows: input.frame.shadows,
 			nameplates: input.frame.nameplates,
 			healthBars: input.frame.healthBars,
 			entityOverlays: input.frame.entityOverlays,

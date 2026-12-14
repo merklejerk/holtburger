@@ -64,13 +64,14 @@ import type { PreparedDynamicAppearance } from "./webgl2-dynamic-appearances";
 import type { DynamicBatchedRanges } from "./dynamic-batched-ranges";
 import type { WebGL2PortalScopeAtlasFrame } from "../portal/webgl2-portal-scope-atlas-pipeline";
 import type { WebGL2OutdoorPssmPass } from "../shadows/webgl2-outdoor-pssm-pass";
+import type { WebGL2OutdoorStaticShadowPassInput } from "../shadows/webgl2-outdoor-static-shadow-pass";
 import type { ResolvedOutdoorShadowProjection } from "../shadows/outdoor-pssm";
 import type {
 	EntityGroundingSelection,
 	EntityShadowCasterShape,
 	OutdoorDirectionalShadowSelection,
 } from "../overlays/entity-grounding";
-import type { EntityShadowSettings } from "../shadows/entity-shadow-policy";
+import type { ShadowSettings } from "../shadows/shadow-policy";
 import type { EntityBeaconSettings } from "../overlays/entity-beacon-policy";
 import type {
 	EntityBeaconDrawInstance,
@@ -274,8 +275,8 @@ export interface ObjectFrameInput {
 	readonly ordering: ObjectMaterialOrdering;
 	/** Retail draw eligibility retained through compilation for frame-time filtering. */
 	readonly retailVisibility: RetailGeometryVisibility;
-	/** Buildings provenance projected once; no draw consumer reconstructs it from source labels. */
-	readonly receivesOutdoorPssm: boolean;
+	/** Outdoor scope provenance projected once; no draw consumer reconstructs it from source labels. */
+	readonly receivesOutdoorShadows: boolean;
 	/** Landblock-space ordering facts; the brand holds every producer to that frame. */
 	readonly transparentSort: {
 		readonly stableId: string;
@@ -340,7 +341,7 @@ export function createObjectSubmission(
 		material: object.material,
 		ordering: object.ordering,
 		retailVisibility: object.retailVisibility,
-		receivesOutdoorPssm: object.receivesOutdoorPssm,
+		receivesOutdoorShadows: object.receivesOutdoorShadows,
 		renderScopeKey: object.renderScopeKey,
 		source: object.source,
 		transparentSort: object.transparentSort,
@@ -446,8 +447,8 @@ interface PreparedEntityAnalyticShadows {
 		OutdoorDirectionalShadowSelection
 	>;
 	readonly outdoorEnabled: boolean;
-	readonly indoorSettings: EntityShadowSettings["indoorGrounding"];
-	readonly outdoorSettings: EntityShadowSettings["outdoorDirectional"];
+	readonly indoorSettings: ShadowSettings["indoorGrounding"];
+	readonly outdoorSettings: ShadowSettings["outdoorDirectional"];
 }
 
 /** Depth and portal route shared by both components of one entity's overlay. */
@@ -579,6 +580,8 @@ export interface PreparedView
 export interface PreparedOutdoorShadowView {
 	/** Selected mapped casters and cascades, or null for the simple analytic policy. */
 	readonly maps: ReturnType<WebGL2OutdoorPssmPass["prepare"]>;
+	/** Cached 2-ring outdoor static shadow schedule, or null unless world mode is active. */
+	readonly staticWorld: WebGL2OutdoorStaticShadowPassInput | null;
 	/** Projection shared by mapped and analytic consumers of this view. */
 	readonly projection: ResolvedOutdoorShadowProjection;
 	/** Whole-root analytic tier chosen during mapped caster preparation. */

@@ -17,7 +17,7 @@
 		EnvCellRenderMode,
 		RenderLayerVisibility,
 	} from "../../lib/game/renderer/renderer";
-	import type { EntityShadowSettings } from "../../lib/game/renderer/shadows/entity-shadow-policy";
+	import type { ShadowSettings } from "../../lib/game/renderer/shadows/shadow-policy";
 	import { LandblockLayerKind } from "../../lib/game/runtime/scene-interest";
 	import ExplorerControlGroup from "./ExplorerControlGroup.svelte";
 	import ExplorerGradingPanel from "./ExplorerGradingPanel.svelte";
@@ -54,10 +54,8 @@
 		readonly updateAmbientOcclusionSettings: (
 			settings: AmbientOcclusionSettings,
 		) => void;
-		readonly entityShadows: EntityShadowSettings;
-		readonly updateEntityShadowSettings: (
-			settings: EntityShadowSettings,
-		) => void;
+		readonly shadows: ShadowSettings;
+		readonly updateShadowSettings: (settings: ShadowSettings) => void;
 		readonly colorGrade: ColorGradeSettings;
 		readonly updateColorGrade: (settings: ColorGradeSettings) => void;
 	}
@@ -81,8 +79,8 @@
 		updateNameplateCategory,
 		ambientOcclusion,
 		updateAmbientOcclusionSettings,
-		entityShadows,
-		updateEntityShadowSettings,
+		shadows,
+		updateShadowSettings,
 		colorGrade,
 		updateColorGrade,
 	}: Props = $props();
@@ -287,10 +285,10 @@
 				</label>
 			</ExplorerControlGroup>
 
-			<ExplorerControlGroup title="Entity shadows" disabled={!runtimeReady}>
+			<ExplorerControlGroup title="Shadows" disabled={!runtimeReady}>
 				<ExplorerShadowControls
-					settings={entityShadows}
-					updateSettings={updateEntityShadowSettings}
+					settings={shadows}
+					updateSettings={updateShadowSettings}
 				/>
 			</ExplorerControlGroup>
 		</div>

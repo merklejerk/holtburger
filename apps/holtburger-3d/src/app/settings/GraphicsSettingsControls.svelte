@@ -6,7 +6,7 @@
 		SHARED_GRAPHICS_RANGES,
 		type SharedGraphicsSettings,
 	} from "./shared-settings-contract";
-	import { ENTITY_SHADOW_MODES } from "../../lib/game/renderer/shadows/entity-shadow-modes";
+	import { SHADOW_MODES } from "../../lib/game/renderer/shadows/shadow-modes";
 	import {
 		WINTER_MODES,
 		type WinterMode,
@@ -202,22 +202,24 @@
 				</select>
 			</label>
 			<label
-				>Entity shadows
+				>Shadows
 				<select
-					value={graphics.entityShadowMode}
+					value={graphics.shadowMode}
 					onchange={(event) =>
 						onGraphicsChange({
 							...graphics,
-							entityShadowMode: event.currentTarget
-								.value as SharedGraphicsSettings["entityShadowMode"],
+							shadowMode: event.currentTarget
+								.value as SharedGraphicsSettings["shadowMode"],
 						})}
 				>
-					{#each ENTITY_SHADOW_MODES as mode}<option value={mode}
+					{#each SHADOW_MODES as mode}<option value={mode}
 							>{mode === "none"
 								? "Off"
 								: mode === "simple"
 									? "Simple"
-									: "Shadow maps"}</option
+									: mode === "entities"
+										? "Entities"
+										: "World"}</option
 						>{/each}
 				</select>
 			</label>

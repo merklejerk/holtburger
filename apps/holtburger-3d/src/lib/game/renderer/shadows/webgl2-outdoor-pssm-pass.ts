@@ -11,7 +11,7 @@ import type {
 	OutdoorPssmSettings,
 	OutdoorShadowCasterBudget,
 	OutdoorShadowProjectionSettings,
-} from "./entity-shadow-policy";
+} from "./shadow-policy";
 import {
 	buildOutdoorPssmCascades,
 	hasOutdoorShadowLight,

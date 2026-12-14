@@ -19,6 +19,12 @@ import {
 	type WebGL2OutdoorPssmUniforms,
 } from "../shadows/webgl2-pssm-receiver";
 import {
+	requireWebGL2OutdoorStaticShadowUniforms,
+	WEBGL2_OUTDOOR_STATIC_SHADOW_GLSL,
+	type WebGL2OutdoorStaticShadowUniforms,
+} from "../shadows/webgl2-static-shadow-receiver";
+import { WEBGL2_SHADOW_FILTER_GLSL } from "../shadows/webgl2-shadow-filter";
+import {
 	requireWebGL2EntityGroundingUniforms,
 	WEBGL2_ENTITY_GROUNDING_GLSL,
 	type WebGL2EntityGroundingUniforms,
@@ -91,6 +97,7 @@ export function createObjectVertexShader(
 	outdoorPssm = false,
 	groundingMode: ObjectGroundingMode = "none",
 	materialSource: ObjectMaterialSource = "uniform",
+	outdoorStaticShadows = false,
 ): string {
 	const fogDeclarations = distanceFog
 		? `
@@ -122,10 +129,10 @@ layout(location = 7) in vec4 aInstanceColor;`
 			: transformSource === "attribute"
 				? "aInstanceColor"
 				: "vec4(1.0)";
-	const pssmDeclarations = outdoorPssm
+	const receivesOutdoorShadow = outdoorPssm || outdoorStaticShadows;
+	const pssmDeclarations = receivesOutdoorShadow
 		? `
-out float vOutdoorPssmViewDepth;
-out vec3 vOutdoorPssmPosition;
+${outdoorPssm ? "out float vOutdoorPssmViewDepth;\n" : ""}out vec3 vOutdoorPssmPosition;
 out vec3 vOutdoorPssmNormal;
 out vec3 vLightingWithoutSun;`
 		: "";
@@ -143,7 +150,7 @@ out float vGroundingUpFacing;`
 		vec3(0.0, 1.0, 0.0)
 	);`
 			: "";
-	const lightingCalculation = outdoorPssm
+	const lightingCalculation = receivesOutdoorShadow
 		? `vec3 worldNormal = mat3(${transform}) * aNormal;
 	vec3 unitNormal = safeNormal(worldNormal);
 	vWorldUp = unitNormal.y;
@@ -152,8 +159,7 @@ out float vGroundingUpFacing;`
 		+ evaluateRuntimeLights(anchoredPosition, unitNormal);
 	vLightingWithoutSun = min(lightingWithoutSun, vec3(1.0));
 	vLighting = min(lightingWithoutSun + evaluateSun(worldNormal), vec3(1.0));
-	vec4 viewPosition = uView * vec4(anchoredPosition, 1.0);
-	vOutdoorPssmViewDepth = -viewPosition.z;
+	${outdoorPssm ? "vec4 viewPosition = uView * vec4(anchoredPosition, 1.0);\n\tvOutdoorPssmViewDepth = -viewPosition.z;" : ""}
 	vOutdoorPssmPosition = anchoredPosition;
 	vOutdoorPssmNormal = worldNormal;`
 		: `vec3 worldNormal = mat3(${transform}) * aNormal;
@@ -218,12 +224,15 @@ export function createObjectFragmentShader(
 	distanceFog: boolean,
 	outdoorPssm = false,
 	groundingMode: ObjectGroundingMode = "none",
+	outdoorStaticShadows = false,
 ): string {
 	return createObjectFragmentShaderVariant(
 		distanceFog,
 		false,
 		outdoorPssm,
 		groundingMode,
+		false,
+		outdoorStaticShadows,
 	);
 }
 
@@ -232,12 +241,15 @@ export function createPortalObjectFragmentShader(
 	distanceFog: boolean,
 	outdoorPssm = false,
 	groundingMode: ObjectGroundingMode = "none",
+	outdoorStaticShadows = false,
 ): string {
 	return createObjectFragmentShaderVariant(
 		distanceFog,
 		true,
 		outdoorPssm,
 		groundingMode,
+		false,
+		outdoorStaticShadows,
 	);
 }
 
@@ -247,6 +259,7 @@ function createObjectFragmentShaderVariant(
 	outdoorPssm: boolean,
 	groundingMode: ObjectGroundingMode,
 	materialTable = false,
+	outdoorStaticShadows = false,
 ): string {
 	const fogDeclarations = distanceFog
 		? `
@@ -266,22 +279,35 @@ ${WEBGL2_DISTANCE_FOG_GLSL}`
 	const portalApplication = portalVisibility
 		? "if (!portalDeferredFragmentVisible()) discard;"
 		: "";
-	const pssmDeclarations = outdoorPssm
-		? `${WEBGL2_OUTDOOR_PSSM_GLSL}
-in float vOutdoorPssmViewDepth;
-in vec3 vOutdoorPssmPosition;
+	const receivesOutdoorShadow = outdoorPssm || outdoorStaticShadows;
+	const pssmDeclarations = receivesOutdoorShadow
+		? `${WEBGL2_SHADOW_FILTER_GLSL}
+${outdoorPssm ? WEBGL2_OUTDOOR_PSSM_GLSL : ""}
+${outdoorStaticShadows ? WEBGL2_OUTDOOR_STATIC_SHADOW_GLSL : ""}
+${outdoorPssm ? "in float vOutdoorPssmViewDepth;\n" : ""}in vec3 vOutdoorPssmPosition;
 in vec3 vOutdoorPssmNormal;
 in vec3 vLightingWithoutSun;`
 		: "";
-	const lighting = outdoorPssm
-		? `mix(
-		vLightingWithoutSun,
-		vLighting,
-		evaluateOutdoorPssmVisibility(
+	const pssmVisibilityExpr = `evaluateOutdoorPssmVisibility(
 			vOutdoorPssmViewDepth,
 			vOutdoorPssmPosition,
 			vOutdoorPssmNormal
-		)
+		)`;
+	const staticVisibilityExpr = `evaluateOutdoorStaticShadowVisibility(
+			vOutdoorPssmPosition,
+			vOutdoorPssmNormal
+		)`;
+	const combinedShadowVisibility =
+		outdoorPssm && outdoorStaticShadows
+			? `min(${pssmVisibilityExpr}, ${staticVisibilityExpr})`
+			: outdoorPssm
+				? pssmVisibilityExpr
+				: staticVisibilityExpr;
+	const lighting = receivesOutdoorShadow
+		? `mix(
+		vLightingWithoutSun,
+		vLighting,
+		${combinedShadowVisibility}
 	)`
 		: "vLighting";
 	const groundingDeclarations =
@@ -547,6 +573,8 @@ interface WebGL2ObjectProgramCommon {
 	readonly portalVisibilityUniforms: WebGL2PortalDeferredVisibilityUniforms | null;
 	/** Present only on the dedicated outdoor receiver variant. */
 	readonly outdoorPssmUniforms: WebGL2OutdoorPssmUniforms | null;
+	/** Present on outdoor receivers that sample the cached 2-ring static shadow map. */
+	readonly outdoorStaticShadowUniforms: WebGL2OutdoorStaticShadowUniforms | null;
 	/** Present only on the dedicated EnvCell-shell grounding variant. */
 	readonly entityGroundingUniforms: WebGL2EntityGroundingUniforms | null;
 	readonly uniforms: {
@@ -663,6 +691,7 @@ interface WebGL2ObjectProgramOptions {
 	readonly distanceFog: boolean;
 	readonly groundingMode: ObjectGroundingMode;
 	readonly outdoorPssm: boolean;
+	readonly outdoorStaticShadows: boolean;
 	readonly portalVisibility: boolean;
 }
 
@@ -694,6 +723,7 @@ export function createWebGL2ObjectProgram(
 		readonly distanceFog: true;
 		readonly groundingMode?: ObjectGroundingMode;
 		readonly outdoorPssm?: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility?: false;
 		readonly materialSource?: "uniform";
 		readonly transformSource?: "uniform";
@@ -706,6 +736,7 @@ export function createWebGL2ObjectProgram(
 		readonly distanceFog: false;
 		readonly groundingMode?: ObjectGroundingMode;
 		readonly outdoorPssm?: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility?: false;
 		readonly materialSource?: "uniform";
 		readonly transformSource?: "uniform";
@@ -717,6 +748,7 @@ export function createWebGL2ObjectProgram(
 	options: {
 		readonly distanceFog: true;
 		readonly outdoorPssm?: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility?: false;
 		readonly materialSource?: "uniform";
 		readonly transformSource: "attribute";
@@ -728,6 +760,7 @@ export function createWebGL2ObjectProgram(
 	options: {
 		readonly distanceFog: false;
 		readonly outdoorPssm?: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility?: false;
 		readonly materialSource?: "uniform";
 		readonly transformSource: "attribute";
@@ -740,6 +773,7 @@ export function createWebGL2ObjectProgram(
 		readonly distanceFog: false;
 		readonly groundingMode?: ObjectGroundingMode;
 		readonly outdoorPssm?: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility: true;
 		readonly materialSource?: "uniform";
 		readonly transformSource?: "uniform";
@@ -751,17 +785,19 @@ export function createWebGL2ObjectProgram(
 	options: {
 		readonly distanceFog: false;
 		readonly outdoorPssm?: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility: true;
 		readonly materialSource?: "uniform";
 		readonly transformSource: "attribute";
 	},
 ): WebGL2InstancedObjectProgram;
-/** Compile merged dynamic color against composed depth with optional distance fog. */
+/** Compile merged dynamic color against composed depth with optional distance fog and static shadows. */
 export function createWebGL2ObjectProgram(
 	gl: WebGL2RenderingContext,
 	options: {
 		readonly distanceFog: boolean;
 		readonly outdoorPssm: false;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility: false;
 		readonly transformSource: "pose-table";
 		readonly materialSource: "table";
@@ -773,6 +809,7 @@ export function createWebGL2ObjectProgram(
 	options: {
 		readonly distanceFog: boolean;
 		readonly outdoorPssm: boolean;
+		readonly outdoorStaticShadows?: boolean;
 		readonly portalVisibility: boolean;
 		readonly transformSource: "uniform";
 		readonly materialSource: "table";
@@ -793,26 +830,28 @@ export function createWebGL2ObjectProgram(
 	const distanceFog = options.distanceFog ?? true;
 	const portalVisibility = options.portalVisibility ?? false;
 	const outdoorPssm = options.outdoorPssm ?? false;
+	const outdoorStaticShadows = options.outdoorStaticShadows ?? false;
 	const groundingMode = options.groundingMode ?? "none";
 	const transformSource = options.transformSource ?? "uniform";
 	const materialSource = options.materialSource ?? "uniform";
 	if (
 		groundingMode === "env-cell-shell" &&
-		(outdoorPssm || transformSource !== "uniform")
+		(outdoorPssm || outdoorStaticShadows || transformSource !== "uniform")
 	) {
 		throw new Error(
-			"EnvCell grounding requires a baked non-PSSM object program.",
+			"EnvCell grounding requires a baked non-shadow-receiving object program.",
 		);
 	}
 	const program = linkWebGL2Program(
 		gl,
-		`object transform=${transformSource} material=${materialSource} fog=${distanceFog} portal=${portalVisibility} pssm=${outdoorPssm} grounding=${groundingMode}`,
+		`object transform=${transformSource} material=${materialSource} fog=${distanceFog} portal=${portalVisibility} pssm=${outdoorPssm} staticShadows=${outdoorStaticShadows} grounding=${groundingMode}`,
 		createObjectVertexShader(
 			distanceFog,
 			transformSource,
 			outdoorPssm,
 			groundingMode,
 			materialSource,
+			outdoorStaticShadows,
 		),
 		createObjectFragmentShaderVariant(
 			distanceFog,
@@ -820,6 +859,7 @@ export function createWebGL2ObjectProgram(
 			outdoorPssm,
 			groundingMode,
 			materialSource === "table",
+			outdoorStaticShadows,
 		),
 	);
 	try {
@@ -882,6 +922,9 @@ export function createWebGL2ObjectProgram(
 		const outdoorPssmUniforms = outdoorPssm
 			? requireWebGL2OutdoorPssmUniforms(gl, program)
 			: null;
+		const outdoorStaticShadowUniforms = outdoorStaticShadows
+			? requireWebGL2OutdoorStaticShadowUniforms(gl, program)
+			: null;
 		const entityGroundingUniforms =
 			groundingMode === "env-cell-shell"
 				? requireWebGL2EntityGroundingUniforms(gl, program)
@@ -890,6 +933,7 @@ export function createWebGL2ObjectProgram(
 			program,
 			entityGroundingUniforms,
 			outdoorPssmUniforms,
+			outdoorStaticShadowUniforms,
 			portalVisibilityUniforms,
 		};
 		let objectProgram:

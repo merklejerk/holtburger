@@ -7,9 +7,9 @@ import type {
 	SceneTopologyView,
 } from "../../scene";
 import {
-	DEFAULT_ENTITY_SHADOW_SETTINGS,
+	DEFAULT_SHADOW_SETTINGS,
 	MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER,
-} from "../shadows/entity-shadow-policy";
+} from "../shadows/shadow-policy";
 import {
 	resolveEntityShadowCaster,
 	createEntityGroundingSelection,
@@ -62,12 +62,12 @@ const TOPOLOGY = {
 	],
 } satisfies SceneTopologyView;
 const ISLANDS = indexIndoorVisibilityIslands(TOPOLOGY);
-const SETTINGS = DEFAULT_ENTITY_SHADOW_SETTINGS.indoorGrounding;
+const SETTINGS = DEFAULT_SHADOW_SETTINGS.indoorGrounding;
 const OUTDOOR_SETTINGS =
-	SHARED_FRONTEND_TUNING.rendering.entityShadows.outdoorDirectional;
+	SHARED_FRONTEND_TUNING.rendering.shadows.outdoorDirectional;
 const PROJECTION = resolveOutdoorShadowProjection(
 	new Vec3(1, 1, 0),
-	DEFAULT_ENTITY_SHADOW_SETTINGS.projection,
+	DEFAULT_SHADOW_SETTINGS.projection,
 );
 
 describe("entity grounding", () => {

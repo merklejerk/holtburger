@@ -23,9 +23,15 @@ import {
 } from "./webgl2-far-terrain-program";
 import { terrainLandblockIntersectsShadowDistance } from "../shadows/outdoor-pssm";
 import {
+	bindWebGL2InactiveOutdoorPssmUniforms,
 	bindWebGL2OutdoorPssmUniforms,
 	OUTDOOR_PSSM_TEXTURE_UNIT,
 } from "../shadows/webgl2-pssm-receiver";
+import {
+	bindWebGL2InactiveOutdoorStaticShadowUniforms,
+	bindWebGL2OutdoorStaticShadowUniforms,
+	OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT,
+} from "../shadows/webgl2-static-shadow-receiver";
 import { bindWebGL2OutdoorDirectionalShadowUniforms } from "../shadows/webgl2-outdoor-directional-shadow";
 import type { LandblockLights } from "../../environment/outdoor-light-index";
 import {
@@ -231,7 +237,8 @@ export class TerrainPassExecutor {
 		directional: boolean,
 	): WebGL2NearTerrainProgram {
 		const outdoorPssm = this.#objectShadowPass.activeOutdoorPssmFrame;
-		const mapped = outdoorPssm !== null;
+		const outdoorStatic = this.#objectShadowPass.activeOutdoorStaticShadowFrame;
+		const mapped = outdoorPssm !== null || outdoorStatic !== null;
 		const receiverPrograms = this.#objectShadowPass.outdoorPssmReceiverPrograms;
 		const selected = mapped
 			? directional
@@ -269,20 +276,52 @@ export class TerrainPassExecutor {
 			shading.anchorOrigin,
 			this.#objectShadowPass.dynamicLightScratch,
 		);
-		if (outdoorPssm) {
+		if (mapped) {
 			const pssmUniforms = selected.outdoorPssmUniforms;
-			if (!pssmUniforms) {
-				throw new Error("Active outdoor PSSM selected plain terrain program.");
+			const staticUniforms = selected.outdoorStaticShadowUniforms;
+			if (!pssmUniforms || !staticUniforms) {
+				throw new Error(
+					"Active outdoor shadows selected a plain terrain program.",
+				);
 			}
-			bindWebGL2OutdoorPssmUniforms(
-				gl,
-				pssmUniforms,
-				outdoorPssm,
-				this.#objectShadowPass.outdoorPssmUniformScratch,
-			);
-			gl.activeTexture(gl.TEXTURE0 + OUTDOOR_PSSM_TEXTURE_UNIT);
-			gl.bindTexture(gl.TEXTURE_2D_ARRAY, outdoorPssm.targets.depth);
-			gl.bindSampler(OUTDOOR_PSSM_TEXTURE_UNIT, null);
+			if (outdoorPssm) {
+				bindWebGL2OutdoorPssmUniforms(
+					gl,
+					pssmUniforms,
+					outdoorPssm,
+					this.#objectShadowPass.outdoorPssmUniformScratch,
+				);
+				gl.activeTexture(gl.TEXTURE0 + OUTDOOR_PSSM_TEXTURE_UNIT);
+				gl.bindTexture(gl.TEXTURE_2D_ARRAY, outdoorPssm.targets.depth);
+				gl.bindSampler(OUTDOOR_PSSM_TEXTURE_UNIT, null);
+			} else {
+				bindWebGL2InactiveOutdoorPssmUniforms(gl, pssmUniforms);
+				gl.activeTexture(gl.TEXTURE0 + OUTDOOR_PSSM_TEXTURE_UNIT);
+				gl.bindTexture(
+					gl.TEXTURE_2D_ARRAY,
+					this.#objectShadowPass.requireNeutralShadowDepthArray(),
+				);
+				gl.bindSampler(OUTDOOR_PSSM_TEXTURE_UNIT, null);
+			}
+			if (outdoorStatic) {
+				bindWebGL2OutdoorStaticShadowUniforms(
+					gl,
+					staticUniforms,
+					outdoorStatic,
+					this.#objectShadowPass.outdoorStaticShadowUniformScratch,
+				);
+				gl.activeTexture(gl.TEXTURE0 + OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT);
+				gl.bindTexture(gl.TEXTURE_2D_ARRAY, outdoorStatic.targets.depth);
+				gl.bindSampler(OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT, null);
+			} else {
+				bindWebGL2InactiveOutdoorStaticShadowUniforms(gl, staticUniforms);
+				gl.activeTexture(gl.TEXTURE0 + OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT);
+				gl.bindTexture(
+					gl.TEXTURE_2D_ARRAY,
+					this.#objectShadowPass.requireNeutralShadowDepthArray(),
+				);
+				gl.bindSampler(OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT, null);
+			}
 			gl.activeTexture(gl.TEXTURE0);
 		}
 		this.#beginTerrainLightMasks(selected);
@@ -409,13 +448,18 @@ export class TerrainPassExecutor {
 				: undefined;
 		if (outdoorDirectional && outdoorDirectional.count > 0) return false;
 		const activePssm = this.#objectShadowPass.activeOutdoorPssmFrame;
+		const activeStatic = this.#objectShadowPass.activeOutdoorStaticShadowFrame;
+		const shadowDistance = Math.max(
+			activePssm?.settings.maximumDistance ?? 0,
+			activeStatic?.maximumDistance ?? 0,
+		);
 		if (
-			activePssm &&
+			shadowDistance > 0 &&
 			terrainLandblockIntersectsShadowDistance(
 				terrain.drawUnit.coordinates,
 				view.anchorCoordinates,
 				view.cameraPosition,
-				activePssm.settings.maximumDistance,
+				shadowDistance,
 			)
 		) {
 			return false;

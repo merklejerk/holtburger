@@ -51,7 +51,10 @@ export function repairSettingsEntry(
 	}
 	const value =
 		label === "user.graphics" && isRecord(envelope.data.value)
-			? stripRetiredField(envelope.data.value, "alwaysShowEntityNameplates")
+			? stripRetiredField(
+					stripRetiredField(envelope.data.value, "alwaysShowEntityNameplates"),
+					"entityShadowMode",
+				)
 			: envelope.data.value;
 	const repaired = repairSettingsValue(value, schema, defaults, label);
 	return {

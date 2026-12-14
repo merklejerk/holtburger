@@ -53,8 +53,8 @@ import {
 } from "../overlays/entity-grounding";
 import {
 	isEntityShadowCasterClass,
-	isOutdoorPssmReceiverFootprint,
-} from "../shadows/entity-shadow-policy";
+	isOutdoorShadowReceiverScope,
+} from "../shadows/shadow-policy";
 import type { LandblockOwnerId } from "../../game-types";
 import {
 	bucketObjectSubmissions,
@@ -478,8 +478,8 @@ export class SceneContributionCompilerAndSelector {
 		const labels: PreparedLabelComponent[] = [];
 		const bars: PreparedBarComponent[] = [];
 		const beacons: PreparedEntityBeacon[] = [];
-		const entityShadowsEnabled = frameSettings.entityShadows.mode !== "none";
-		const simpleOutdoorShadows = frameSettings.entityShadows.mode === "simple";
+		const entityShadowsEnabled = frameSettings.shadows.mode !== "none";
+		const simpleOutdoorShadows = frameSettings.shadows.mode === "simple";
 		const storage = prepared.submissionStorage;
 		objectShadowPass.entityGroundingCasters.length = 0;
 		objectShadowPass.outdoorDirectionalCasters.length = 0;
@@ -510,12 +510,9 @@ export class SceneContributionCompilerAndSelector {
 				if (!this.retainsObjectFootprint(contribution.footprint, prepared)) {
 					continue;
 				}
-				// A static publication has exactly one submission set; its culling group is fixed
-				// for the renderable's lifetime and serves as the variant name.
-				const compiled = this.#compiledDraws.resolveNodeSubmissions(
-					contribution.renderable,
-					contribution.cullingGroup,
-					() => this.compileStaticNodeSubmissions(nodeId, contribution),
+				const compiled = this.resolveStaticNodeSubmissions(
+					nodeId,
+					contribution,
 				);
 				this.#diagnostics.metrics.visibleStaticNodeCount += 1;
 				if (compiled.source === "env-cell-resident") {
@@ -710,7 +707,7 @@ export class SceneContributionCompilerAndSelector {
 										spatialMembership: facts.spatialMembership,
 									},
 									objectShadowPass.indoorVisibilityIslands,
-									frameSettings.entityShadows.indoorGrounding,
+									frameSettings.shadows.indoorGrounding,
 								)
 							: null;
 					if (caster?.indoorGrounding) {
@@ -723,7 +720,7 @@ export class SceneContributionCompilerAndSelector {
 							createOutdoorDirectionalShadowCaster(
 								caster.shape,
 								shadows.projection,
-								frameSettings.entityShadows.outdoorDirectional,
+								frameSettings.shadows.outdoorDirectional,
 							),
 						);
 					}
@@ -883,7 +880,7 @@ export class SceneContributionCompilerAndSelector {
 						createOutdoorDirectionalShadowCaster(
 							shape,
 							shadows.projection,
-							frameSettings.entityShadows.outdoorDirectional,
+							frameSettings.shadows.outdoorDirectional,
 						),
 					);
 				}
@@ -982,8 +979,8 @@ export class SceneContributionCompilerAndSelector {
 						indoorByScopeKey: storage.indoorByScopeKey,
 						outdoorByLandblockId: storage.outdoorByLandblockId,
 						outdoorEnabled: outdoorDirectionalEnabled,
-						outdoorSettings: frameSettings.entityShadows.outdoorDirectional,
-						indoorSettings: frameSettings.entityShadows.indoorGrounding,
+						outdoorSettings: frameSettings.shadows.outdoorDirectional,
+						indoorSettings: frameSettings.shadows.indoorGrounding,
 					}
 				: null,
 			dynamicOpaque,
@@ -1106,7 +1103,7 @@ export class SceneContributionCompilerAndSelector {
 					localToLandblock: node.placement.localToLandblock,
 					material: resolved.drawUnit.material,
 					ordering: resolved.drawUnit.ordering,
-					receivesOutdoorPssm: false,
+					receivesOutdoorShadows: false,
 					retailVisibility: "normally-visible",
 					renderScopeKey: scopeKey(scope),
 					source: "env-cell-shell",
@@ -1122,6 +1119,18 @@ export class SceneContributionCompilerAndSelector {
 			source: "env-cell-shell",
 			visibleLayerKey: `${envCellScopeKey}/env-cell-shell`,
 		};
+	}
+
+	/** Resolve or lazily compile one static publication so color and shadow passes share it. */
+	resolveStaticNodeSubmissions(
+		nodeId: SceneNodeId,
+		contribution: Extract<RenderContribution, { kind: "static-object" }>,
+	): CompiledStaticNodeSubmissions {
+		return this.#compiledDraws.resolveNodeSubmissions(
+			contribution.renderable,
+			contribution.cullingGroup,
+			() => this.compileStaticNodeSubmissions(nodeId, contribution),
+		);
 	}
 
 	/**
@@ -1153,9 +1162,7 @@ export class SceneContributionCompilerAndSelector {
 		);
 		const scope = node.placement.scope;
 		const renderScopeKey = scopeKey(scope);
-		const receivesOutdoorPssm = isOutdoorPssmReceiverFootprint(
-			contribution.footprint,
-		);
+		const receivesOutdoorShadows = isOutdoorShadowReceiverScope(scope);
 		for (const resolved of node.drawUnits) {
 			const { drawUnit } = resolved;
 			const object = this.compileStaticSubmission(drawUnit, {
@@ -1169,7 +1176,7 @@ export class SceneContributionCompilerAndSelector {
 				localToLandblock: node.placement.localToLandblock,
 				material: drawUnit.material,
 				ordering: drawUnit.ordering,
-				receivesOutdoorPssm,
+				receivesOutdoorShadows,
 				retailVisibility: drawUnit.retailVisibility,
 				renderScopeKey,
 				source,
@@ -1227,7 +1234,7 @@ export class SceneContributionCompilerAndSelector {
 					localToLandblock: node.placement.localToLandblock,
 					material: draw.material,
 					ordering: "transparent",
-					receivesOutdoorPssm,
+					receivesOutdoorShadows,
 					retailVisibility: draw.retailVisibility,
 					renderScopeKey,
 					source,

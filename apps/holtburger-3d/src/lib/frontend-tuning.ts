@@ -550,10 +550,10 @@ export const SHARED_FRONTEND_TUNING = {
 			/** Renderer-owned camera-distance interval over which AO becomes neutral. */
 			distanceFade: { fullStrengthUntil: 64, disabledAt: 128 },
 		},
-		/** Accepted entity-shadow quality and appearance defaults. */
-		entityShadows: {
-			/** Bounded hybrid shadows outdoors plus radial grounding indoors. */
-			defaultMode: "shadow-maps" as const,
+		/** Accepted shadow quality and appearance defaults. */
+		shadows: {
+			/** Full outdoor world + entity shadows plus indoor radial grounding. */
+			defaultMode: "world" as const,
 			/** Build-time analytic-caster capacity shared by every terrain and EnvCell receiver. */
 			maximumAnalyticShadowCastersPerReceiver: 8,
 			/** Manually calibrated per-view complete-root budgets. */
@@ -567,12 +567,34 @@ export const SHARED_FRONTEND_TUNING = {
 				maximumDistance: 128,
 				splitLambda: 0.65,
 				transitionFraction: 0.1,
+				outerFadeFraction: 0.2,
 				receiverDepthBias: 0.001,
 				normalOffsetBias: 0.15,
 				casterPolygonOffsetFactor: 1.1,
 				casterPolygonOffsetUnits: 2,
-				pcfRadius: 1,
+				filterRadiusTexels: 1.25,
+				casterFadeStartMeters: 1.5,
+				casterFadeEndMeters: 12.0,
+				casterFadeFloor: 0.3,
 				strength: 0.8,
+			},
+			staticWorld: {
+				mapResolution: 1_024,
+				nearRingDiameter: 192,
+				farRingDiameter: 640,
+				hysteresisFraction: 0.25,
+				ringTransitionFraction: 0.2,
+				outerFadeFraction: 0.3,
+				filterRadiusTexels: 1.6,
+				casterFadeStartMeters: 4.0,
+				casterFadeEndMeters: 40.0,
+				casterFadeFloor: 0.25,
+				receiverDepthBias: 0.0008,
+				normalOffsetBias: 0.25,
+				casterPolygonOffsetFactor: 1.5,
+				casterPolygonOffsetUnits: 2.5,
+				foliageAlphaCutoff: 0.35,
+				strength: 0.75,
 			},
 			projection: {
 				minimumLightElevationDegrees: 33,

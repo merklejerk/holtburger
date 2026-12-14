@@ -43,7 +43,7 @@ import { scopeKey } from "../scene/scope";
 import type { DynamicEntityPresentationClass } from "../dynamic-entity-presentation-class";
 import type { NameplateContent } from "../systems/dynamic-presentation-source";
 import type { NameplateSourceVisual } from "./overlays/nameplate-policy";
-import { isEntityShadowCasterClass } from "./shadows/entity-shadow-policy";
+import { isEntityShadowCasterClass } from "./shadows/shadow-policy";
 
 const OUTDOOR_SCOPE = [{ kind: "outdoor" }] as const;
 const isDynamicCullingGroup: SceneCullingGroupFilter = (group) =>
@@ -101,6 +101,13 @@ interface RenderWorldSystems {
 		getDrawUnit(nodeId: SceneNodeId): TerrainDrawUnit | null;
 	};
 	readonly staticObjects: {
+		getOutdoorStaticRevision?(): number;
+		hasOutdoorStaticMutationInDisk?(
+			sinceRevision: number,
+			centerSceneX: number,
+			centerSceneZ: number,
+			radius: number,
+		): boolean;
 		getRenderable(nodeId: SceneNodeId): StaticObjectRenderable | null;
 	};
 	readonly dynamics: {
@@ -310,6 +317,76 @@ export class RenderWorld {
 			this.#isShadowCaster,
 			out,
 		);
+	}
+
+	/** Monotonic revision of outdoor static layers (buildings, objects, generated scenery). */
+	getOutdoorStaticRevision(): number {
+		return this.#systems.staticObjects.getOutdoorStaticRevision?.() ?? 0;
+	}
+
+	/** Whether any outdoor static mutation after `sinceRevision` intersects a scene-space disk. */
+	hasOutdoorStaticMutationInDisk(
+		sinceRevision: number,
+		centerSceneX: number,
+		centerSceneZ: number,
+		radius: number,
+	): boolean {
+		const check = this.#systems.staticObjects.hasOutdoorStaticMutationInDisk;
+		if (check) {
+			return check.call(
+				this.#systems.staticObjects,
+				sinceRevision,
+				centerSceneX,
+				centerSceneZ,
+				radius,
+			);
+		}
+		return this.getOutdoorStaticRevision() > sinceRevision;
+	}
+
+	/**
+	 * Query outdoor static shadow casters and terrain bounds intersecting one light column.
+	 *
+	 * Populates caller-owned flat parallel scratch arrays to avoid per-rebuild wrapper allocations
+	 * while copying node identities out of the SceneGraph's reused buffer.
+	 */
+	queryOutdoorStaticShadowColumn(
+		frustum: Frustum,
+		anchorLandblockId: LandblockOwnerId,
+		cullingGroupFilter: SceneCullingGroupFilter,
+		out: {
+			readonly staticNodeIds: SceneNodeId[];
+			readonly boundsLandblockIds: LandblockOwnerId[];
+			readonly boundsBoxes: AABB3[];
+		},
+	): void {
+		const visible = this.#systems.scene.queryScopesFrustum(
+			frustum,
+			anchorLandblockId,
+			OUTDOOR_SCOPE,
+			(group) =>
+				group === LandblockLayerKind.Terrain || cullingGroupFilter(group),
+			null,
+		);
+		out.staticNodeIds.length = 0;
+		out.boundsLandblockIds.length = 0;
+		out.boundsBoxes.length = 0;
+		for (const nodeId of visible.entries) {
+			const group = this.#systems.scene.getCullingGroup(nodeId);
+			const resolved = this.#systems.scene.readResolvedState(nodeId);
+			const localBounds = this.#systems.scene.readLocalBounds(nodeId);
+			if (resolved && localBounds) {
+				out.boundsLandblockIds.push(resolved.placement.landblockId);
+				out.boundsBoxes.push(localBounds);
+			}
+			if (
+				group === LandblockLayerKind.Buildings ||
+				group === LandblockLayerKind.Objects ||
+				group === LandblockLayerKind.Generated
+			) {
+				out.staticNodeIds.push(nodeId);
+			}
+		}
 	}
 
 	queryScopeWindowSelectionScene(

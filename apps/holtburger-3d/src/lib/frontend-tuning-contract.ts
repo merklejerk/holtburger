@@ -6,12 +6,13 @@ import type { AmbientOcclusionParameters } from "./game/renderer/passes/ambient-
 import type { ColorGradeParameters } from "./game/renderer/passes/color-grade-policy";
 import type {
 	IndoorGroundingSettings,
-	EntityShadowMode,
+	ShadowMode,
 	OutdoorShadowCasterBudget,
 	OutdoorPssmSettings,
+	OutdoorStaticShadowSettings,
 	OutdoorShadowProjectionSettings,
 	OutdoorDirectionalShadowSettings,
-} from "./game/renderer/shadows/entity-shadow-policy";
+} from "./game/renderer/shadows/shadow-policy";
 import type {
 	NameplateAppearance,
 	NameplateSettings,
@@ -239,16 +240,18 @@ interface FrontendAmbientOcclusionTuning extends AmbientOcclusionParameters {
 	};
 }
 
-/** Build-time and runtime entity-shadow defaults authored as one policy. */
-interface FrontendEntityShadowTuning {
+/** Build-time and runtime shadow defaults authored as one policy. */
+interface FrontendShadowTuning {
 	/** Shadow mode installed into new frame settings. */
-	readonly defaultMode: EntityShadowMode;
+	readonly defaultMode: ShadowMode;
 	/** Build-time analytic-caster capacity per receiver. */
 	readonly maximumAnalyticShadowCastersPerReceiver: number;
 	/** Complete-root N/M defaults retained together for manual calibration. */
 	readonly casterBudget: OutdoorShadowCasterBudget;
-	/** Outdoor parallel-split shadow-map policy. */
+	/** Outdoor parallel-split entity shadow-map policy. */
 	readonly pssm: OutdoorPssmSettings;
+	/** Cached 2-ring outdoor static-geometry shadow policy. */
+	readonly staticWorld: OutdoorStaticShadowSettings;
 	/** Shared bounded projection policy for mapped and analytic outdoor shadows. */
 	readonly projection: OutdoorShadowProjectionSettings;
 	/** Analytic actor-grounding policy. */
@@ -319,8 +322,8 @@ interface FrontendRenderingTuning {
 	readonly colorGrade: FrontendColorGradeTuning;
 	/** Shared ambient-occlusion defaults and resource controls. */
 	readonly ambientOcclusion: FrontendAmbientOcclusionTuning;
-	/** Shared entity-shadow quality and appearance defaults. */
-	readonly entityShadows: FrontendEntityShadowTuning;
+	/** Shared shadow quality and appearance defaults. */
+	readonly shadows: FrontendShadowTuning;
 	/** Global authored-weather opacity policy. */
 	readonly weather: {
 		/** Multiplier applied to authored weather-object opacity. */

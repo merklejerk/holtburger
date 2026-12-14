@@ -630,7 +630,7 @@ export class WebGL2DeviceAndTargetPool implements RenderTargetMetricsSources {
 					localToLandblock,
 					material: drawUnit.material,
 					ordering: drawUnit.ordering,
-					receivesOutdoorPssm: false,
+					receivesOutdoorShadows: false,
 					retailVisibility: drawUnit.retailVisibility,
 					renderScopeKey,
 					source,

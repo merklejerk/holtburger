@@ -17,7 +17,7 @@ import {
 	MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER,
 	type IndoorGroundingSettings,
 	type OutdoorDirectionalShadowSettings,
-} from "../shadows/entity-shadow-policy";
+} from "../shadows/shadow-policy";
 import {
 	outdoorShadowCastLength,
 	type ResolvedOutdoorShadowProjection,

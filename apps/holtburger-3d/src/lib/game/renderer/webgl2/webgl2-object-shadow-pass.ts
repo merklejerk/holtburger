@@ -43,15 +43,25 @@ import {
 	WebGL2OutdoorPssmPass,
 	type ActiveOutdoorPssmFrame,
 } from "../shadows/webgl2-outdoor-pssm-pass";
+import { WebGL2OutdoorStaticShadowPass } from "../shadows/webgl2-outdoor-static-shadow-pass";
 import {
 	hasOutdoorShadowLight,
 	resolveOutdoorShadowProjection,
 } from "../shadows/outdoor-pssm";
 import {
+	bindWebGL2InactiveOutdoorPssmUniforms,
 	bindWebGL2OutdoorPssmUniforms,
 	createWebGL2OutdoorPssmUniformScratch,
 	OUTDOOR_PSSM_TEXTURE_UNIT,
 } from "../shadows/webgl2-pssm-receiver";
+import {
+	bindWebGL2InactiveOutdoorStaticShadowUniforms,
+	bindWebGL2OutdoorStaticShadowUniforms,
+	createWebGL2OutdoorStaticShadowUniformScratch,
+	OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT,
+	type ActiveOutdoorStaticShadowFrame,
+} from "../shadows/webgl2-static-shadow-receiver";
+import { createNeutralShadowDepthArray } from "../shadows/webgl2-pssm-shadow-targets";
 import { WebGL2OutdoorPssmReceiverPrograms } from "../shadows/webgl2-pssm-receiver-programs";
 import { WebGL2EntityGroundingPrograms } from "../overlays/webgl2-entity-grounding-programs";
 import {
@@ -66,7 +76,11 @@ import {
 	type IndoorGroundingCell,
 	type OutdoorDirectionalShadowCaster,
 } from "../overlays/entity-grounding";
-import type { EntityShadowSettings } from "../shadows/entity-shadow-policy";
+import {
+	hasEntityPssmShadowMode,
+	hasStaticWorldShadowMode,
+	type ShadowSettings,
+} from "../shadows/shadow-policy";
 import {
 	createWebGL2ObjectProgram,
 	OBJECT_TEXTURE_UNITS,
@@ -81,7 +95,7 @@ import {
 } from "./webgl2-object-program";
 import { bindWebGL2ObjectInstanceRange } from "./webgl2-instance-buffer";
 import type { WebGL2PortalScopeAtlasPipeline } from "../portal/webgl2-portal-scope-atlas-pipeline";
-import type { FrameInput } from "../renderer";
+import type { FrameInput, RenderLayerVisibility } from "../renderer";
 import type { RenderWorld } from "../render-world";
 import type { WebGL2DeviceAndTargetPool } from "./webgl2-device-targets";
 import type { RendererFrameDiagnosticsAndProfiler } from "./webgl2-frame-diagnostics";
@@ -127,8 +141,14 @@ export class ObjectAndShadowPassExecutor {
 	/** Allocated only when a merged color root is first prepared. */
 	#dynamicOpaqueProgram:
 		WebGL2DynamicObjectProgram | WebGL2FogDynamicObjectProgram | null = null;
+	/** Static-shadow-receiving dynamic opaque variant, allocated only while world shadows run. */
+	#dynamicOpaqueStaticShadowProgram:
+		WebGL2DynamicObjectProgram | WebGL2FogDynamicObjectProgram | null = null;
 	/** One unfogged depth-tested program shared by every admitted ordered entity range. */
 	#dynamicBlendedProgram:
+		WebGL2DynamicObjectProgram | WebGL2FogDynamicObjectProgram | null = null;
+	/** Static-shadow-receiving dynamic blended variant, allocated only while world shadows run. */
+	#dynamicBlendedStaticShadowProgram:
 		WebGL2DynamicObjectProgram | WebGL2FogDynamicObjectProgram | null = null;
 	/** Complete float-compatible fallback for every statically active object sampler. */
 	readonly objectFallbackBinding: PreparedObjectTextureBinding<
@@ -144,11 +164,19 @@ export class ObjectAndShadowPassExecutor {
 	readonly dynamicLightScratch = createDynamicLightScratch();
 	/** Lazy-resource outdoor actor depth schedule reading the shared dynamic pose pages. */
 	readonly #outdoorPssmPass: WebGL2OutdoorPssmPass;
+	/** Lazy-resource cached 2-ring outdoor static shadow pass. */
+	readonly #outdoorStaticShadowPass: WebGL2OutdoorStaticShadowPass;
 	readonly outdoorPssmReceiverPrograms: WebGL2OutdoorPssmReceiverPrograms;
 	readonly #entityGroundingPrograms: WebGL2EntityGroundingPrograms;
 	readonly outdoorPssmUniformScratch = createWebGL2OutdoorPssmUniformScratch();
-	/** Current sequential view's receiver state; null prevents every inactive sample path. */
+	readonly outdoorStaticShadowUniformScratch =
+		createWebGL2OutdoorStaticShadowUniformScratch();
+	/** Lazily allocated 1x1x1 depth-1.0 shadow array for inactive channels of shared receivers. */
+	#neutralShadowDepthArray: WebGLTexture | null = null;
+	/** Current sequential view's entity shadow state; null skips entity PSSM sampling. */
 	#activeOutdoorPssmFrame: ActiveOutdoorPssmFrame | null = null;
+	/** Current sequential view's static world shadow state; null skips static shadow sampling. */
+	#activeOutdoorStaticShadowFrame: ActiveOutdoorStaticShadowFrame | null = null;
 	/** Reused frame-hot storage for analytic candidate collection and receiver selection. */
 	readonly entityGroundingCasters: EntityGroundingCaster[] = [];
 	readonly outdoorDirectionalCasters: OutdoorDirectionalShadowCaster[] = [];
@@ -220,14 +248,38 @@ export class ObjectAndShadowPassExecutor {
 			}),
 			texture: createObjectFallbackTexture(gl),
 		};
+		this.#outdoorStaticShadowPass = new WebGL2OutdoorStaticShadowPass(
+			gl,
+			world,
+			{
+				objectFallbackBinding: this.objectFallbackBinding,
+				resolveStaticNodeSubmissions: (nodeId, contribution) =>
+					sceneCompiler.resolveStaticNodeSubmissions(nodeId, contribution),
+			},
+		);
 	}
 
 	get activeOutdoorPssmFrame(): ActiveOutdoorPssmFrame | null {
 		return this.#activeOutdoorPssmFrame;
 	}
 
+	get activeOutdoorStaticShadowFrame(): ActiveOutdoorStaticShadowFrame | null {
+		return this.#activeOutdoorStaticShadowFrame;
+	}
+
 	get outdoorPssmPass(): WebGL2OutdoorPssmPass {
 		return this.#outdoorPssmPass;
+	}
+
+	get outdoorStaticShadowPass(): WebGL2OutdoorStaticShadowPass {
+		return this.#outdoorStaticShadowPass;
+	}
+
+	/** Lazily allocated 1x1x1 depth-1.0 shadow array for inactive receiver channels. */
+	requireNeutralShadowDepthArray(): WebGLTexture {
+		return (this.#neutralShadowDepthArray ??= createNeutralShadowDepthArray(
+			this.#deviceTargets.gl,
+		));
 	}
 
 	get frameInstances(): FrameInstanceStreamArena {
@@ -251,11 +303,25 @@ export class ObjectAndShadowPassExecutor {
 			{
 				distanceFog: true,
 				outdoorPssm: false,
+				outdoorStaticShadows: false,
 				portalVisibility: false,
 				transformSource: "pose-table",
 				materialSource: "table",
 			},
 		));
+	}
+
+	requireDynamicOpaqueStaticShadowProgram():
+		WebGL2DynamicObjectProgram | WebGL2FogDynamicObjectProgram {
+		return (this.#dynamicOpaqueStaticShadowProgram ??=
+			createWebGL2ObjectProgram(this.#deviceTargets.gl, {
+				distanceFog: true,
+				outdoorPssm: false,
+				outdoorStaticShadows: true,
+				portalVisibility: false,
+				transformSource: "pose-table",
+				materialSource: "table",
+			}));
 	}
 
 	requireDynamicBlendedProgram():
@@ -265,11 +331,25 @@ export class ObjectAndShadowPassExecutor {
 			{
 				distanceFog: false,
 				outdoorPssm: false,
+				outdoorStaticShadows: false,
 				portalVisibility: false,
 				transformSource: "pose-table",
 				materialSource: "table",
 			},
 		));
+	}
+
+	requireDynamicBlendedStaticShadowProgram():
+		WebGL2DynamicObjectProgram | WebGL2FogDynamicObjectProgram {
+		return (this.#dynamicBlendedStaticShadowProgram ??=
+			createWebGL2ObjectProgram(this.#deviceTargets.gl, {
+				distanceFog: false,
+				outdoorPssm: false,
+				outdoorStaticShadows: true,
+				portalVisibility: false,
+				transformSource: "pose-table",
+				materialSource: "table",
+			}));
 	}
 
 	beginFrame(): void {
@@ -280,27 +360,37 @@ export class ObjectAndShadowPassExecutor {
 		this.#outdoorPssmPass.disable();
 	}
 
+	disableOutdoorStaticShadows(): void {
+		this.#outdoorStaticShadowPass.disable();
+	}
+
+	invalidateStaticShadowCache(): void {
+		this.#outdoorStaticShadowPass.invalidateCache();
+	}
+
 	resetActiveOutdoorPssmFrame(): void {
 		this.#activeOutdoorPssmFrame = null;
+		this.#activeOutdoorStaticShadowFrame = null;
 	}
 
 	/** Select one view's shadow inputs without drawing or changing active receiver state. */
 	prepareOutdoorShadows(
 		prepared: PreparedViewGeometry,
-		entityShadows: EntityShadowSettings,
+		shadows: ShadowSettings,
+		layerVisibility: RenderLayerVisibility,
 		showRetailHiddenGeometry: boolean,
 		shading: SceneShading,
 	): PreparedOutdoorShadowView | null {
-		if (entityShadows.mode === "none") return null;
-		if (entityShadows.mode === "simple") {
-			if (!hasOutdoorShadowLight(shading.lighting.terrain.sunVector))
-				return null;
+		if (shadows.mode === "none") return null;
+		if (!hasOutdoorShadowLight(shading.lighting.terrain.sunVector)) return null;
+		if (!hasEntityPssmShadowMode(shadows.mode)) {
 			const projection = resolveOutdoorShadowProjection(
 				shading.lighting.terrain.sunVector,
-				entityShadows.projection,
+				shadows.projection,
 			);
 			return {
 				maps: null,
+				staticWorld: null,
 				projection,
 				analyticCasters: [],
 			};
@@ -320,13 +410,13 @@ export class ObjectAndShadowPassExecutor {
 				verticalFovDegrees: prepared.camera.fov,
 			},
 			cameraFrustum: prepared.frustum,
-			casterBudget: entityShadows.casterBudget,
+			casterBudget: shadows.casterBudget,
 			frameHeight,
 			frameWidth,
 			selectedDynamicNodeIds: this.#sceneCompiler.selectedDynamicNodeIds,
 			showRetailHiddenGeometry,
-			projectionSettings: entityShadows.projection,
-			settings: entityShadows.pssm,
+			projectionSettings: shadows.projection,
+			settings: shadows.pssm,
 			sunVector: shading.lighting.terrain.sunVector,
 		});
 		if (preparedShadows !== null) {
@@ -334,28 +424,65 @@ export class ObjectAndShadowPassExecutor {
 				for (const caster of batch.casters)
 					this.#sceneCompiler.poseUploadParts.set(caster.nodeId, caster.parts);
 		}
-		return preparedShadows === null
-			? null
-			: {
-					maps: preparedShadows,
-					projection: preparedShadows.projection,
-					analyticCasters: preparedShadows.storage.analyticCasters,
-				};
+		const wantStaticWorld = hasStaticWorldShadowMode(shadows.mode);
+		if (preparedShadows === null && !wantStaticWorld) return null;
+		const projection =
+			preparedShadows?.projection ??
+			resolveOutdoorShadowProjection(
+				shading.lighting.terrain.sunVector,
+				shadows.projection,
+			);
+		const staticWorld = wantStaticWorld
+			? {
+					anchorLandblockId: prepared.anchorLandblockId,
+					anchorOrigin: shading.anchorOrigin,
+					cameraPosition: prepared.cameraPosition,
+					directionTowardSun: projection.directionTowardSun,
+					maximumCastLength: projection.maximumProjectedCastLength,
+					frameWidth,
+					frameHeight,
+					layerVisibility,
+					settings: shadows.staticWorld,
+					showRetailHiddenGeometry,
+				}
+			: null;
+		return {
+			maps: preparedShadows,
+			staticWorld,
+			projection,
+			analyticCasters: preparedShadows?.storage.analyticCasters ?? [],
+		};
 	}
 
-	/** Execute selected mapped casters only; selection has already completed. */
+	/** Execute selected mapped entity casters and refresh dirty cached static shadow rings. */
 	executeOutdoorShadows(prepared: PreparedOutdoorShadowView | null): void {
 		this.#activeOutdoorPssmFrame = null;
-		if (prepared === null || prepared.maps === null) return;
-		const { maps } = prepared;
+		this.#activeOutdoorStaticShadowFrame = null;
+		if (prepared === null) return;
 
-		this.#diagnostics.profiler?.setGpuSystem("shadowMaps");
-		this.#activeOutdoorPssmFrame = this.#outdoorPssmPass.render(maps);
-
-		if (this.#activeOutdoorPssmFrame) {
+		let touchedGpuState = false;
+		if (prepared.maps !== null) {
+			this.#diagnostics.profiler?.setGpuSystem("shadowMaps");
+			this.#activeOutdoorPssmFrame = this.#outdoorPssmPass.render(
+				prepared.maps,
+			);
+			touchedGpuState ||= this.#activeOutdoorPssmFrame !== null;
+			this.#diagnostics.profiler?.setGpuSystem("other");
+		}
+		if (prepared.staticWorld !== null) {
+			const result = this.#outdoorStaticShadowPass.updateAndResolve(
+				prepared.staticWorld,
+				() => this.#diagnostics.profiler?.setGpuSystem("shadowMaps"),
+			);
+			this.#activeOutdoorStaticShadowFrame = result.frame;
+			if (result.rebuilt) {
+				touchedGpuState = true;
+				this.#diagnostics.profiler?.setGpuSystem("other");
+			}
+		}
+		if (touchedGpuState) {
 			this.#deviceTargets.deviceState.invalidate();
 		}
-		this.#diagnostics.profiler?.setGpuSystem("other");
 	}
 
 	/** Partition one prepared physical object population for both opaque and deferred consumers. */
@@ -586,17 +713,20 @@ export class ObjectAndShadowPassExecutor {
 				view.entityAnalyticShadows?.indoorByScopeKey.has(
 					object.renderScopeKey,
 				) === true;
-			const receivesOutdoorPssm =
-				this.#activeOutdoorPssmFrame !== null && object.receivesOutdoorPssm;
+			const hasOutdoorMappedShadows =
+				this.#activeOutdoorPssmFrame !== null ||
+				this.#activeOutdoorStaticShadowFrame !== null;
+			const receivesOutdoorShadows =
+				hasOutdoorMappedShadows && object.receivesOutdoorShadows;
 			const program = object.compatibility.geometry.staticMaterials
 				? this.requireStaticTableProgram(
 						/* distanceFog */ true,
 						/* portalVisibility */ false,
-						receivesOutdoorPssm,
+						receivesOutdoorShadows,
 					)
 				: receivesIndoorGrounding
 					? this.#entityGroundingPrograms.fogged()
-					: receivesOutdoorPssm
+					: receivesOutdoorShadows
 						? object.drawKind === "instanced"
 							? this.outdoorPssmReceiverPrograms.foggedInstanced()
 							: this.outdoorPssmReceiverPrograms.foggedBaked()
@@ -623,7 +753,10 @@ export class ObjectAndShadowPassExecutor {
 	/** Execute preselected physical color spans using the frame's already-uploaded pose pages. */
 	drawDynamicOpaque(view: PreparedView, shading: SceneShading): void {
 		if (view.dynamicOpaque.length === 0) return;
-		const program = this.#dynamicOpaqueProgram;
+		const program =
+			this.#activeOutdoorStaticShadowFrame !== null
+				? this.requireDynamicOpaqueStaticShadowProgram()
+				: this.#dynamicOpaqueProgram;
 		if (program === null)
 			throw new Error("Merged opaque color was not prepared before execution.");
 
@@ -687,20 +820,23 @@ export class ObjectAndShadowPassExecutor {
 				view.entityAnalyticShadows?.indoorByScopeKey.has(
 					object.renderScopeKey,
 				) === true;
-			const receivesOutdoorPssm =
-				this.#activeOutdoorPssmFrame !== null && object.receivesOutdoorPssm;
+			const hasOutdoorMappedShadows =
+				this.#activeOutdoorPssmFrame !== null ||
+				this.#activeOutdoorStaticShadowFrame !== null;
+			const receivesOutdoorShadows =
+				hasOutdoorMappedShadows && object.receivesOutdoorShadows;
 			let program: AnyObjectProgram;
 			if (object.compatibility.geometry.staticMaterials) {
 				program = this.requireStaticTableProgram(
 					/* distanceFog */ false,
 					portalPipeline !== null,
-					receivesOutdoorPssm,
+					receivesOutdoorShadows,
 				);
 			} else if (receivesIndoorGrounding) {
 				program = this.#entityGroundingPrograms.blended(
 					portalPipeline !== null,
 				);
-			} else if (receivesOutdoorPssm) {
+			} else if (receivesOutdoorShadows) {
 				program =
 					object.drawKind === "instanced"
 						? this.outdoorPssmReceiverPrograms.blendedInstanced(
@@ -745,7 +881,11 @@ export class ObjectAndShadowPassExecutor {
 		view: PreparedView,
 		shading: SceneShading,
 	): void {
-		const { program, range } = object;
+		const { range } = object;
+		const program =
+			this.#activeOutdoorStaticShadowFrame !== null
+				? this.requireDynamicBlendedStaticShadowProgram()
+				: object.program;
 		const state = this.#deviceTargets.deviceState;
 		state.applyProgram(program.program);
 		if (state.applyViewStamp(view))
@@ -1087,19 +1227,46 @@ export class ObjectAndShadowPassExecutor {
 		const pssmUniforms = program.outdoorPssmUniforms;
 		if (pssmUniforms) {
 			const active = this.#activeOutdoorPssmFrame;
-			if (!active) {
-				throw new Error("Outdoor PSSM receiver program has no active frame.");
+			if (active) {
+				bindWebGL2OutdoorPssmUniforms(
+					gl,
+					pssmUniforms,
+					active,
+					this.outdoorPssmUniformScratch,
+				);
+				this.#deviceTargets.deviceState.applyTextureArrayUnit(
+					OUTDOOR_PSSM_TEXTURE_UNIT,
+					active.targets.depth,
+				);
+			} else {
+				bindWebGL2InactiveOutdoorPssmUniforms(gl, pssmUniforms);
+				this.#deviceTargets.deviceState.applyTextureArrayUnit(
+					OUTDOOR_PSSM_TEXTURE_UNIT,
+					this.requireNeutralShadowDepthArray(),
+				);
 			}
-			bindWebGL2OutdoorPssmUniforms(
-				gl,
-				pssmUniforms,
-				active,
-				this.outdoorPssmUniformScratch,
-			);
-			this.#deviceTargets.deviceState.applyTextureArrayUnit(
-				OUTDOOR_PSSM_TEXTURE_UNIT,
-				active.targets.depth,
-			);
+		}
+		const staticShadowUniforms = program.outdoorStaticShadowUniforms;
+		if (staticShadowUniforms) {
+			const activeStatic = this.#activeOutdoorStaticShadowFrame;
+			if (activeStatic) {
+				bindWebGL2OutdoorStaticShadowUniforms(
+					gl,
+					staticShadowUniforms,
+					activeStatic,
+					this.outdoorStaticShadowUniformScratch,
+				);
+				this.#deviceTargets.deviceState.applyTextureArrayUnit(
+					OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT,
+					activeStatic.targets.depth,
+				);
+			} else {
+				bindWebGL2InactiveOutdoorStaticShadowUniforms(gl, staticShadowUniforms);
+				this.#deviceTargets.deviceState.applyTextureArrayUnit(
+					OUTDOOR_STATIC_SHADOW_TEXTURE_UNIT,
+					this.requireNeutralShadowDepthArray(),
+				);
+			}
 		}
 		if ("fogUniforms" in program) {
 			gl.uniform3f(
@@ -1252,18 +1419,19 @@ export class ObjectAndShadowPassExecutor {
 	requireStaticTableProgram(
 		distanceFog: boolean,
 		portalVisibility: boolean,
-		outdoorPssm: boolean,
+		outdoorShadows: boolean,
 	): WebGL2StaticTableObjectProgram | WebGL2FogStaticTableObjectProgram {
 		const key =
 			Number(distanceFog) |
 			(Number(portalVisibility) << 1) |
-			(Number(outdoorPssm) << 2);
+			(Number(outdoorShadows) << 2);
 		let program = this.#staticTablePrograms.get(key);
 		if (!program) {
 			program = createWebGL2ObjectProgram(this.#deviceTargets.gl, {
 				distanceFog,
 				portalVisibility,
-				outdoorPssm,
+				outdoorPssm: outdoorShadows,
+				outdoorStaticShadows: outdoorShadows,
 				transformSource: "uniform",
 				materialSource: "table",
 			});
@@ -1286,9 +1454,15 @@ export class ObjectAndShadowPassExecutor {
 		if (this.#dynamicOpaqueProgram !== null)
 			gl.deleteProgram(this.#dynamicOpaqueProgram.program);
 		this.#dynamicOpaqueProgram = null;
+		if (this.#dynamicOpaqueStaticShadowProgram !== null)
+			gl.deleteProgram(this.#dynamicOpaqueStaticShadowProgram.program);
+		this.#dynamicOpaqueStaticShadowProgram = null;
 		if (this.#dynamicBlendedProgram !== null)
 			gl.deleteProgram(this.#dynamicBlendedProgram.program);
 		this.#dynamicBlendedProgram = null;
+		if (this.#dynamicBlendedStaticShadowProgram !== null)
+			gl.deleteProgram(this.#dynamicBlendedStaticShadowProgram.program);
+		this.#dynamicBlendedStaticShadowProgram = null;
 	}
 
 	destroy(): void {
@@ -1312,6 +1486,11 @@ export class ObjectAndShadowPassExecutor {
 		this.#staticTablePrograms.clear();
 		this.#entityGroundingPrograms.destroy();
 		this.#outdoorPssmPass.destroy();
+		this.#outdoorStaticShadowPass.destroy();
+		if (this.#neutralShadowDepthArray) {
+			gl.deleteTexture(this.#neutralShadowDepthArray);
+		}
+		this.#neutralShadowDepthArray = null;
 		this.#frameInstances.destroy();
 	}
 }
@@ -1368,7 +1547,7 @@ function frameTemplateDrawIdentityEquals(
 		left.landblockId === right.landblockId &&
 		areStaticObjectDrawsCompatible(left.compatibility, right.compatibility) &&
 		left.source === right.source &&
-		left.receivesOutdoorPssm === right.receivesOutdoorPssm &&
+		left.receivesOutdoorShadows === right.receivesOutdoorShadows &&
 		left.renderScopeKey === right.renderScopeKey &&
 		left.geometry === right.geometry &&
 		left.indexStart === right.indexStart &&
@@ -1408,7 +1587,7 @@ function objectInstanceBatchKey(
 		);
 	}
 	if (cohort === "ignore") return object.batchKey;
-	return `${object.ordering}\0${object.source}\0${object.receivesOutdoorPssm ? "pssm" : "plain"}\0${object.renderScopeKey}\0${object.landblockId}\0${object.geometry}\0${object.indexStart}\0${object.indexCount}\0${instances.transparentCohortKey}`;
+	return `${object.ordering}\0${object.source}\0${object.receivesOutdoorShadows ? "shadowed" : "plain"}\0${object.renderScopeKey}\0${object.landblockId}\0${object.geometry}\0${object.indexStart}\0${object.indexCount}\0${instances.transparentCohortKey}`;
 }
 
 function createObjectFallbackTexture(gl: WebGL2RenderingContext): WebGLTexture {

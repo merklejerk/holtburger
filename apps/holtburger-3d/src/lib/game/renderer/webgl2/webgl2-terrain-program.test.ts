@@ -3,7 +3,7 @@ import {
 	createTerrainFragmentShader,
 	createTerrainVertexShader,
 } from "./webgl2-terrain-program";
-import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "../shadows/entity-shadow-policy";
+import { MAX_ENTITY_ANALYTIC_SHADOW_CASTERS_PER_RECEIVER } from "../shadows/shadow-policy";
 
 describe("near terrain outdoor PSSM variant", () => {
 	it("leaves the ordinary terrain source free of receiver work", () => {
@@ -48,9 +48,10 @@ describe("near terrain outdoor PSSM variant", () => {
 		).toBeLessThan(fragment.indexOf("color = applyDistanceFog"));
 	});
 
-	it("composes mapped and analytic tiers as strongest regional-sun occlusion", () => {
+	it("composes mapped entity, static world, and analytic tiers as strongest regional-sun occlusion", () => {
 		const fragment = createTerrainFragmentShader("hybrid");
-		expect(fragment).toContain("min(evaluateOutdoorPssmVisibility(");
+		expect(fragment).toContain("evaluateOutdoorPssmVisibility(");
+		expect(fragment).toContain("evaluateOutdoorStaticShadowVisibility(");
 		expect(fragment).toContain(
 			"), evaluateOutdoorDirectionalShadowVisibility(",
 		);

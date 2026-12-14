@@ -758,16 +758,19 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             );
         }
         ClientViewEvent::BusyOperationFinished { operation, result } => {
-            let (succeeded, error, timed_out) = match result {
+            let (succeeded, error, weenie_error, timed_out) = match result {
                 BusyOperationResult::Completed { error, parameter } => {
                     let ok = *error == holtburger_protocol::errors::WeenieError::None;
                     let msg = (!ok).then(|| {
                         holtburger_core::errors::format_weenie_error(*error, parameter.as_deref())
                     });
-                    (ok, msg, false)
+                    let code = (!ok).then(|| format!("{error:?}"));
+                    (ok, msg, code, false)
                 }
-                BusyOperationResult::Failed { message } => (false, Some(message.clone()), false),
-                BusyOperationResult::TimedOut => (false, Some("timed out".into()), true),
+                BusyOperationResult::Failed { message } => {
+                    (false, Some(message.clone()), None, false)
+                }
+                BusyOperationResult::TimedOut => (false, Some("timed out".into()), None, true),
             };
             log.push(
                 ApiEventTopic::Busy,
@@ -775,6 +778,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     operation: *operation,
                     succeeded,
                     error,
+                    weenie_error,
                     timed_out,
                 },
             );
@@ -796,15 +800,26 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                         *error,
                         parameter.as_deref(),
                     ),
+                    weenie_error: (*error != holtburger_protocol::errors::WeenieError::None)
+                        .then(|| format!("{error:?}")),
                 },
             );
         }
         ClientViewEvent::ActionResult { source, reason } => {
+            let weenie_error = match reason {
+                holtburger_core::ActionResultReason::Weenie(error, _)
+                    if *error != holtburger_protocol::errors::WeenieError::None =>
+                {
+                    Some(format!("{error:?}"))
+                }
+                _ => None,
+            };
             log.push(
                 ApiEventTopic::Errors,
                 ApiEvent::ErrorNotice {
                     source: format!("{source:?}").to_lowercase(),
                     message: holtburger_core::errors::format_action_result_message(reason),
+                    weenie_error,
                 },
             );
         }
@@ -814,6 +829,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEvent::ErrorNotice {
                     source: "chat".into(),
                     message: message.clone(),
+                    weenie_error: None,
                 },
             );
         }
@@ -1007,6 +1023,12 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEvent::VendorTradeFinished {
                     result: project_vendor_trade_result(result),
                 },
+            );
+        }
+        ClientViewEvent::WorldContainerClosed { guid } => {
+            log.push(
+                ApiEventTopic::Inventory,
+                ApiEvent::WorldContainerClosed { guid: *guid },
             );
         }
         ClientViewEvent::Chat {

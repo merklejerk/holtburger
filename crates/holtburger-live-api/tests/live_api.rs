@@ -5720,6 +5720,292 @@ async fn use_entity_settled_on_locked_door_reports_typed_locked_outcome() {
     );
 }
 
+#[tokio::test]
+async fn close_container_settled_waits_for_confirmation_and_handles_already_closed() {
+    let container_guid = Guid(0x701A_E020);
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        let origin = world_pos(0x01AE_01EA, 10.0, 10.0, 0.0);
+        client.seed_synthetic_player(player, "Crafter", origin);
+        let world = client.world_mut();
+        let mut container = Entity::new(container_guid, "Wheelbarrow".into(), origin);
+        container.flags = ObjectDescriptionFlag::OPENABLE;
+        world.add_entity(container);
+        world.confirm_world_container(container_guid);
+    });
+    let engine = engine_default(&fixture.handle);
+
+    // 1. Open container waits for `WorldContainerClosed` confirmation before settling.
+    let tx = fixture.event_tx.clone();
+    let confirm = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = tx.send(ClientViewEvent::WorldContainerClosed {
+            guid: container_guid,
+        });
+    });
+    let resp = engine
+        .execute(
+            ApiCommand::CloseContainer {
+                guid: container_guid,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    confirm.await.unwrap();
+    assert!(resp.accepted);
+    assert!(resp.settled);
+    assert!(!resp.timed_out);
+    match resp.outcome {
+        Some(CommandOutcome::CloseContainer(outcome)) => {
+            assert_eq!(outcome.guid, container_guid);
+            assert_eq!(outcome.settled_by, "closed");
+        }
+        other => panic!("expected CloseContainer outcome, got {other:?}"),
+    }
+
+    // 2. Closing a container that is neither open nor closing settles immediately as `already-closed`.
+    let already_closed_guid = Guid(0x701A_E021);
+    let resp2 = engine
+        .execute(
+            ApiCommand::CloseContainer {
+                guid: already_closed_guid,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(resp2.settled);
+    match resp2.outcome {
+        Some(CommandOutcome::CloseContainer(outcome)) => {
+            assert_eq!(outcome.guid, already_closed_guid);
+            assert_eq!(outcome.settled_by, "already-closed");
+        }
+        other => panic!("expected already-closed CloseContainer outcome, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn use_entity_portal_surfaces_structured_weenie_error_for_busy_and_detached_rejections() {
+    use holtburger_core::{BusyOperationKind, BusyOperationResult};
+    use holtburger_protocol::errors::WeenieError;
+
+    let portal_guid = Guid(0x78A0_2091);
+    let make_fixture = || {
+        spawn_synthetic_client_with(|client| {
+            let player = client.world_mut().player.guid;
+            let origin = world_pos(0x00A9_0100, 10.0, 10.0, 0.0);
+            client.seed_synthetic_player(player, "Quester", origin);
+            let mut portal = Entity::new(portal_guid, "Mite Maze".into(), origin);
+            portal.flags = ObjectDescriptionFlag::PORTAL;
+            client.world_mut().add_entity(portal);
+        })
+    };
+
+    // 1. BusyOperationFinished carrying WeenieError exposes structured weenieError.
+    let fixture = make_fixture();
+    let engine = engine_default(&fixture.handle);
+    let tx = fixture.event_tx.clone();
+    let emit = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Completed {
+                error: WeenieError::YouMustCompleteQuestToUsePortal,
+                parameter: None,
+            },
+        });
+    });
+    let resp = engine
+        .execute(
+            ApiCommand::UseEntity {
+                guid: portal_guid,
+                unrestricted: false,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit.await.unwrap();
+    assert!(resp.settled);
+    match resp.outcome {
+        Some(CommandOutcome::Busy(busy)) => {
+            assert!(!busy.succeeded);
+            assert_eq!(
+                busy.weenie_error.as_deref(),
+                Some("YouMustCompleteQuestToUsePortal")
+            );
+            assert!(
+                busy.error
+                    .as_deref()
+                    .is_some_and(|msg| msg.to_ascii_lowercase().contains("quest")),
+                "expected quest error text, got {:?}",
+                busy.error
+            );
+        }
+        other => panic!("expected Busy outcome, got {other:?}"),
+    }
+
+    // 2. Detached WeenieError arriving right after UseDone(None) fails fast on portal use.
+    let fixture2 = make_fixture();
+    let engine2 = engine_default(&fixture2.handle);
+    let tx2 = fixture2.event_tx.clone();
+    let emit2 = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = tx2.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Completed {
+                error: WeenieError::None,
+                parameter: None,
+            },
+        });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = tx2.send(ClientViewEvent::WeenieError {
+            error: WeenieError::YouMustCompleteQuestToUsePortal,
+            parameter: None,
+        });
+    });
+    let resp2 = engine2
+        .execute(
+            ApiCommand::UseEntity {
+                guid: portal_guid,
+                unrestricted: false,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit2.await.unwrap();
+    assert!(resp2.settled);
+    match resp2.outcome {
+        Some(CommandOutcome::Busy(busy)) => {
+            assert!(!busy.succeeded);
+            assert_eq!(
+                busy.weenie_error.as_deref(),
+                Some("YouMustCompleteQuestToUsePortal")
+            );
+            assert_eq!(busy.teleported, None);
+        }
+        other => panic!("expected failed portal Busy outcome, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn cast_spell_teleport_spells_settle_on_in_world_arrival() {
+    use holtburger_core::client::types::SpellCastAim;
+    use holtburger_core::{
+        BusyOperationKind, BusyOperationResult, ClientLifecycleState, ClientWorldActivationCause,
+    };
+    use holtburger_protocol::errors::WeenieError;
+    use holtburger_world::spell::{MagicSchool, SpellExtrasInfo, SpellInfo};
+
+    let make_spell = |name: &str, meta_spell_type: u32| SpellInfo {
+        name: name.into(),
+        description: String::new(),
+        school: MagicSchool::ItemEnchantment,
+        icon_id: 0,
+        category: 0,
+        bitfield: 0x8, // self-targeted
+        base_mana: 10,
+        base_range_constant: 0.0,
+        base_range_mod: 0.0,
+        power: 1,
+        spell_economy_mod: 1.0,
+        formula_version: 1,
+        component_loss: 0.0,
+        meta_spell_type,
+        meta_spell_id: 0,
+        extras: SpellExtrasInfo::None,
+        components: [0; 8],
+        caster_effect: 0,
+        target_effect: 0,
+        fizzle_effect: 0,
+        recovery_interval: 0.0,
+        recovery_amount: 0.0,
+        display_order: 0,
+        non_component_target_type: 0,
+        mana_mod: 0,
+    };
+
+    for (spell_id, name, meta_spell_type, send_use_done_first) in [
+        (5175_u32, "Facility Hub Recall", 8_u32, false),
+        (2645_u32, "Portal Recall", 6_u32, true),
+    ] {
+        let fixture = spawn_synthetic_client_with(move |client| {
+            let player = client.world_mut().player.guid;
+            let origin = world_pos(0x00A9_0100, 10.0, 10.0, 0.0);
+            client.seed_synthetic_player(player, "Mage", origin);
+            let mut catalog = (*client.world_mut().spell_catalog).clone();
+            catalog
+                .spells
+                .insert(spell_id, make_spell(name, meta_spell_type));
+            client.world_mut().spell_catalog = std::sync::Arc::new(catalog);
+            client.world_mut().player.spells.insert(spell_id, 1.0);
+        });
+        let engine = engine_default(&fixture.handle);
+        let tx = fixture.event_tx.clone();
+        let emit = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if send_use_done_first {
+                let _ = tx.send(ClientViewEvent::BusyOperationFinished {
+                    operation: BusyOperationKind::SpellCast,
+                    result: BusyOperationResult::Completed {
+                        error: WeenieError::None,
+                        parameter: None,
+                    },
+                });
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let _ = tx.send(ClientViewEvent::LifecycleChanged(
+                ClientLifecycleState::PortalSpace {
+                    world_generation: 2,
+                    cause: ClientWorldActivationCause::Teleport,
+                },
+            ));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = tx.send(ClientViewEvent::LifecycleChanged(
+                ClientLifecycleState::InWorld,
+            ));
+        });
+        let resp = engine
+            .execute(
+                ApiCommand::CastSpell(holtburger_live_api::CastSpellCommand {
+                    spell_id,
+                    aim: SpellCastAim::Normal { selection: None },
+                }),
+                WaitPolicy {
+                    until: WaitUntil::Settled,
+                    timeout_ms: Some(2_000),
+                },
+            )
+            .await
+            .unwrap();
+        emit.await.unwrap();
+        assert!(resp.settled, "spell {spell_id} ({name}) should settle");
+        assert!(!resp.timed_out, "spell {spell_id} ({name}) timed out");
+        match resp.outcome {
+            Some(CommandOutcome::Busy(busy)) => {
+                assert!(busy.succeeded, "spell {spell_id} ({name}) should succeed");
+                assert_eq!(busy.teleported, Some(true));
+                assert_eq!(busy.error, None);
+            }
+            other => panic!("expected succeeded teleport Busy outcome for {name}, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn openapi_snapshot_is_up_to_date() {
     let generated = holtburger_live_api::render_openapi_json();

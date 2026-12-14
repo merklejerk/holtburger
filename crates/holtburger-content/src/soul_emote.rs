@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Default)]
 pub struct SoulEmoteCatalog {
     tokens: BTreeMap<String, SoulEmoteToken>,
+    /// Unambiguous ASCII-whitespace-stripped fallback keys pointing into `tokens`.
+    /// `None` marks keys that collide across distinct poses and therefore must not resolve.
+    compact_tokens: BTreeMap<String, Option<String>>,
     poses: BTreeMap<String, SoulEmotePose>,
 }
 
@@ -63,6 +66,33 @@ impl SoulEmoteCatalog {
                 );
             }
         }
+        // RETAIL DIVERGENCE: retail ChatPoseTable lookups match exact case-folded keys only,
+        // even though retail hand-authored space-stripped aliases for most multi-word emotes
+        // (e.g. `atease`, `blowkiss`, `claphands`, `scratchinghead`) while omitting a handful
+        // (`scratchhead`, `shakehead`, `warmhands`, `clappinghands`, `wavinghand`, `gettingangry`).
+        // Census (retail ChatPoseTable, 73 soul-emote poses): stripping ASCII whitespace produces
+        // zero cross-pose collisions; exact authored keys still take precedence, `tokens()` and
+        // `references()` remain lossless, and any ambiguous synthetic collision is refused.
+        for (key, entry) in &catalog.tokens {
+            let compact = compact_ascii_token(key);
+            if compact == *key || catalog.tokens.contains_key(&compact) {
+                continue;
+            }
+            match catalog.compact_tokens.get_mut(&compact) {
+                None => {
+                    catalog.compact_tokens.insert(compact, Some(key.clone()));
+                }
+                Some(existing) => {
+                    let same_pose = existing
+                        .as_deref()
+                        .and_then(|prev| catalog.tokens.get(prev))
+                        .is_some_and(|prev| prev.pose == entry.pose);
+                    if !same_pose {
+                        *existing = None;
+                    }
+                }
+            }
+        }
         Ok(catalog)
     }
 
@@ -81,7 +111,13 @@ impl SoulEmoteCatalog {
     }
 
     pub fn token(&self, token: &str) -> Option<&SoulEmoteToken> {
-        self.tokens.get(&token.to_ascii_lowercase())
+        let folded = token.to_ascii_lowercase();
+        if let Some(exact) = self.tokens.get(&folded) {
+            return Some(exact);
+        }
+        let compact = compact_ascii_token(&folded);
+        let canonical_key = self.compact_tokens.get(&compact)?.as_deref()?;
+        self.tokens.get(canonical_key)
     }
 
     pub fn pose(&self, pose: &str) -> Option<&SoulEmotePose> {
@@ -118,6 +154,13 @@ impl SoulEmoteCatalog {
         }
         references.into_values().collect()
     }
+}
+
+fn compact_ascii_token(token: &str) -> String {
+    token
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect()
 }
 
 /// One authored alias and its resolved canonical pose spelling.
@@ -240,6 +283,41 @@ mod tests {
         assert_eq!(references[0].id, "wave");
         assert_eq!(references[0].aliases, ["Hi", "wave"]);
         assert!(catalog.resolve("missing").is_none());
+    }
+
+    #[test]
+    fn space_stripped_fallback_resolves_unique_multi_word_aliases_and_rejects_ambiguity() {
+        let table = ChatPoseTable {
+            chat_pose_hash: HashMap::from([
+                ("scratch head".into(), "ScratchHead".into()),
+                ("shake head".into(), "ShakeHead".into()),
+                ("foo bar".into(), "PoseA".into()),
+                ("fo obar".into(), "PoseB".into()),
+            ]),
+            chat_emote_hash: HashMap::from([(
+                "ScratchHead".into(),
+                ChatEmoteData {
+                    my_emote: "You scratch your head.".into(),
+                    other_emote: "scratches their head.".into(),
+                },
+            )]),
+            ..Default::default()
+        };
+        let catalog = SoulEmoteCatalog::from_asset(&table).unwrap();
+        let resolved = catalog
+            .resolve("scratchhead")
+            .expect("space-stripped alias should resolve");
+        assert_eq!(resolved.token, "scratch head");
+        assert_eq!(resolved.pose, "ScratchHead");
+        assert_eq!(
+            catalog.resolve("ShakeHead").map(|r| r.pose),
+            Some("ShakeHead")
+        );
+        // Lossless authored alias index is unchanged.
+        assert!(!catalog.tokens().contains_key("scratchhead"));
+        // Cross-pose compact collision is refused instead of guessing.
+        assert!(catalog.resolve("foobar").is_none());
+        assert_eq!(catalog.resolve("foo bar").map(|r| r.pose), Some("PoseA"));
     }
 
     #[test]

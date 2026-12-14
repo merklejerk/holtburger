@@ -105,6 +105,12 @@ impl ClientRuntime {
         Ok(())
     }
 
+    fn emit_world_container_closed(&self, guid: Guid) {
+        let _ = self
+            .client_view_event_tx
+            .send(ClientViewEvent::WorldContainerClosed { guid });
+    }
+
     // RETAIL DIVERGENCE: hides the panel through UseObject, while switches roots through
     // NoLongerViewingContents. Use can activate a hidden hook's item instead of closing it.
     // All our close paths use the explicit viewer close supported by ACE retail container-view
@@ -112,6 +118,9 @@ impl ClientRuntime {
     // teleport, and root transfer.
     pub(in crate::client) async fn close_container(&mut self, root: Guid) -> Result<()> {
         if self.world.world_container().root() != Some(root) {
+            if !self.character.closing_containers.contains_key(&root) {
+                self.emit_world_container_closed(root);
+            }
             return Ok(());
         }
         self.world.close_world_container();
@@ -125,6 +134,7 @@ impl ClientRuntime {
             ClientState::Disconnected | ClientState::CharacterSelection
         ) {
             self.publish_entity_facts();
+            self.emit_world_container_closed(root);
             return Ok(());
         }
         self.character
@@ -139,6 +149,7 @@ impl ClientRuntime {
             .await;
         if result.is_err() {
             self.character.closing_containers.remove(&root);
+            self.emit_world_container_closed(root);
         }
         self.publish_entity_facts();
         result
@@ -169,14 +180,27 @@ impl ClientRuntime {
     }
 
     pub(in crate::client) fn poll_container_close_timeout(&mut self, now: Instant) {
-        let previous = self.character.closing_containers.len();
-        self.character
+        let expired: Vec<Guid> = self
+            .character
             .closing_containers
-            .retain(|_, deadline| now < *deadline);
-        if self.character.closing_containers.len() != previous {
-            self.emit_action_result(ActionResultSource::Client, ActionResultReason::General(
-                "Container close was not confirmed. Access remains closed; you may try using the container again.".into(),
-            ));
+            .iter()
+            .filter_map(|(&guid, &deadline)| (now >= deadline).then_some(guid))
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        for guid in &expired {
+            self.character.closing_containers.remove(guid);
+        }
+        self.emit_action_result(
+            ActionResultSource::Client,
+            ActionResultReason::General(
+                "Container close was not confirmed. Access remains closed; you may try using the container again."
+                    .into(),
+            ),
+        );
+        for guid in expired {
+            self.emit_world_container_closed(guid);
         }
     }
 
@@ -254,6 +278,7 @@ impl ClientRuntime {
                     self.character
                         .closing_containers
                         .remove(&data.container_guid);
+                    self.emit_world_container_closed(data.container_guid);
                 }
                 GameEvent::ApproachVendor(_) => {
                     if let Some(root) = self.world.world_container().root() {
@@ -1078,5 +1103,45 @@ mod tests {
             assert_eq!(client.world.world_container().root(), Some(ROOT));
             assert!(client.world.vendor.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn container_close_emits_world_container_closed_on_server_ack_and_noop() {
+        let mut client = fixture();
+        let mut events = client.subscribe_client_view_events();
+
+        // Already-closed container emits WorldContainerClosed immediately.
+        client.close_container(ROOT).await.unwrap();
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+                event,
+                ClientViewEvent::WorldContainerClosed { guid } if guid == ROOT
+            ))
+        );
+
+        // Open container waits until CloseGroundContainer arrives before emitting.
+        use_root(&mut client, ROOT).await;
+        receive(&mut client, roster(ROOT, &[])).await;
+        assert_eq!(client.world.world_container().root(), Some(ROOT));
+        while events.try_recv().is_ok() {}
+
+        client.close_container(ROOT).await.unwrap();
+        assert!(
+            !std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, ClientViewEvent::WorldContainerClosed { .. }))
+        );
+        receive(
+            &mut client,
+            GameEvent::CloseGroundContainer(Box::new(CloseGroundContainerEventData {
+                container_guid: ROOT,
+            })),
+        )
+        .await;
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+                event,
+                ClientViewEvent::WorldContainerClosed { guid } if guid == ROOT
+            ))
+        );
     }
 }

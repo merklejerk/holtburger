@@ -1001,6 +1001,7 @@ Delivered in order via `GET /v1/events?since=<seq>&waitMs=<ms>` or subscribed ov
 | `operation` | [`BusyOperationKind`](#busyoperationkind) | Yes | — |
 | `succeeded` | `boolean` | Yes | — |
 | `timedOut` | `boolean` | Yes | — |
+| `weenieError` | `string` \| `null` | No | — |
 
 ### `confirmation-changed`
 
@@ -1014,6 +1015,13 @@ Delivered in order via `GET /v1/events?since=<seq>&waitMs=<ms>` or subscribed ov
 | ----- | ---- | -------- | ----------- |
 | `message` | `string` | Yes | — |
 | `source` | `string` | Yes | — |
+| `weenieError` | `string` \| `null` | No | — |
+
+### `world-container-closed`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `guid` | [`Guid`](#guid) | Yes | — |
 
 ### `vitals-updated`
 
@@ -1650,11 +1658,13 @@ Settlement outcome of a busy operation (`use-entity`, `cast-spell`, `recall`, `s
 | ----- | ---- | -------- | ----------- |
 | `error` | `string` \| `null` | No | — |
 | `locked` | `boolean` \| `null` | No | Present and `true` when `use-entity` failed because the target door or container is locked. |
+| `messages` | `string`[] | No | Server system/portal messages observed while this busy operation was in flight. |
 | `openedContainer` | `boolean` \| `null` | No | Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused or did not open it. |
 | `operation` | [`BusyOperationKind`](#busyoperationkind) | Yes | — |
 | `succeeded` | `boolean` | Yes | — |
 | `teleported` | `boolean` \| `null` | No | — |
 | `timedOut` | `boolean` | Yes | — |
+| `weenieError` | `string` \| `null` | No | Protocol refusal variant name when the server rejected the operation with a `WeenieError` (for example `"YouMustCompleteQuestToUsePortal"` or `"YoureTooBusy"`). |
 
 ### CellPortalView
 
@@ -1905,6 +1915,15 @@ Replacement activation causes proven by the protocol/retail trace.
 
 **Values:** `"initial-entry"`, `"teleport"`
 
+### CloseContainerOutcome
+
+Settlement outcome of `close-container`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `guid` | [`Guid`](#guid) | Yes | — |
+| `settledBy` | `string` | Yes | `"closed"`, `"already-closed"`, or `"aborted"`. |
+
 ### CombatFeedbackDetail
 
 Typed combat feedback payload emitted by `ApiEvent::CombatFeedback`.
@@ -1959,6 +1978,7 @@ Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait
 - `item-use`
 - `vendor-trade`
 - `auto-merge`
+- `close-container`
 - `navigation`
 - `jump`
 - `lifecycle`
@@ -3908,13 +3928,14 @@ Optional waiting behavior for `POST /v1/command` and WS `command` frames.
 
  Commands with async runtime/server settlement under `until = "settled"` are `select-character`,
  `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,
- `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/
- `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands
- return `settled: false` immediately upon admission (`outcome: null`).
+ `close-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/
+ `follow-path`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and
+ `vendor-trade`; other commands return `settled: false` immediately upon admission
+ (`outcome: null`).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `timeoutMs` | `integer` (uint32) \| `null` | No | Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes ~16-19s) and `10_000` for all other commands. |
+| `timeoutMs` | `integer` (uint32) \| `null` | No | Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When omitted, defaults to `25_000` for `recall` and teleport `cast-spell`s (whose channel / portal transition can take ~16-19s) and `10_000` for all other commands. |
 | `until` | [`WaitUntil`](#waituntil) | No | Default `"accepted"` |
 
 ### WaitUntil

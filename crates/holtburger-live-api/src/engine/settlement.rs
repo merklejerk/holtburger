@@ -22,10 +22,11 @@ use crate::event_log::project_lifecycle;
 use crate::hooks::{ApiError, ApiResult};
 use crate::types::{
     ApiCommand, ApiEvent, ApiEventEnvelope, AppraisalOutcome, BusyOperationOutcome,
-    CombatModeOutcome, CommandOutcome, CommandResponse, DEFAULT_RECALL_WAIT_TIMEOUT_MS,
-    DEFAULT_WAIT_TIMEOUT_MS, EquipmentBindingSpec, EquipmentSetOutcome, InventoryItemDeltaView,
-    InventoryItemView, InventoryOutcome, ItemUseCompletionView, ItemUseOutcome, LifecycleOutcome,
-    LifecyclePhase, LifecyclePhaseView, RemovedInventoryItemView, WaitPolicy, WaitUntil,
+    CloseContainerOutcome, CombatModeOutcome, CommandOutcome, CommandResponse,
+    DEFAULT_RECALL_WAIT_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, EquipmentBindingSpec,
+    EquipmentSetOutcome, InventoryItemDeltaView, InventoryItemView, InventoryOutcome,
+    ItemUseCompletionView, ItemUseOutcome, LifecycleOutcome, LifecyclePhase, LifecyclePhaseView,
+    RemovedInventoryItemView, WaitPolicy, WaitUntil,
 };
 
 const PENDING_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(750);
@@ -33,6 +34,7 @@ const WORLD_CONTAINER_SPAWN_DRAIN_CAP: Duration = Duration::from_millis(1_500);
 const VENDOR_OPEN_DRAIN_CAP: Duration = Duration::from_millis(2_500);
 const DOOR_OPEN_DRAIN_CAP: Duration = Duration::from_millis(600);
 const DOOR_OPEN_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const PORTAL_USE_DRAIN_CAP: Duration = Duration::from_millis(400);
 const RECALL_LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Mutually exclusive post-`UseDone` world transition expected for a `use-entity` command.
@@ -43,12 +45,28 @@ const RECALL_LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// world-container open. Non-creature entities qualify as `WorldContainer` only when they are
 /// corpses or container-classified / `OPENABLE` storage objects (chests, quest containers, ground
 /// packs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum UseEntityExpectation {
+    #[default]
     None,
     Vendor,
+    Portal,
     WorldContainer,
     Door,
+}
+
+/// Pre-dispatch snapshot captured once from the live runtime before a settled command runs.
+#[derive(Default)]
+struct PreSettlementSnapshot {
+    pre_existing_pending: HashSet<Guid>,
+    before_carried: BTreeMap<Guid, InventoryItemView>,
+    split_source_wcid: Option<u32>,
+    use_entity_expectation: UseEntityExpectation,
+    before_entity_locked: bool,
+    expect_item_use_vendor: Option<Guid>,
+    before_world_generation: u64,
+    cast_spell_expects_teleport: bool,
+    close_container_already_closed: bool,
 }
 
 fn is_vendor_from(
@@ -79,6 +97,9 @@ fn classify_use_entity_expectation(
     }
     if entity_class.is_some_and(|c| c.is_creature()) {
         return UseEntityExpectation::None;
+    }
+    if entity_class == Some(EntityClass::Portal) {
+        return UseEntityExpectation::Portal;
     }
     let is_container_object = entity.is_some_and(|e| {
         matches!(
@@ -134,6 +155,22 @@ impl LiveApiEngine {
         };
         let is_recall = wait.until == WaitUntil::Settled
             && matches!(waiter_kind, Some(SettlementMatcher::Recall { .. }));
+        let cast_spell_id = match waiter_kind {
+            Some(SettlementMatcher::CastSpell { spell_id, .. })
+                if wait.until == WaitUntil::Settled =>
+            {
+                Some(spell_id)
+            }
+            _ => None,
+        };
+        let close_container_guid = match waiter_kind {
+            Some(SettlementMatcher::CloseContainer { guid, .. })
+                if wait.until == WaitUntil::Settled =>
+            {
+                Some(guid)
+            }
+            _ => None,
+        };
         let needs_trace =
             needs_spawn_drain || use_entity_guid.is_some() || item_use_vendor_guid.is_some();
         let split_source = match waiter_kind {
@@ -143,67 +180,59 @@ impl LiveApiEngine {
             }) => Some(item),
             _ => None,
         };
-        let (
-            pre_existing_pending,
-            before_carried,
-            split_source_wcid,
-            use_entity_expectation,
-            before_entity_locked,
-            expect_item_use_vendor,
-            before_world_generation,
-        ) = if needs_carried_diff
+        let pre = if needs_carried_diff
             || use_entity_guid.is_some()
             || item_use_vendor_guid.is_some()
             || is_recall
+            || cast_spell_id.is_some()
+            || close_container_guid.is_some()
         {
             self.read_runtime(move |ctx| {
                 let world = ctx.world();
-                let pending = if needs_spawn_drain {
-                    pending_carried_entity_guids(world)
-                } else {
-                    HashSet::new()
-                };
-                let carried = if needs_carried_diff {
-                    snapshot_carried_items(world)
-                } else {
-                    BTreeMap::new()
-                };
-                let wcid = split_source
-                    .and_then(|guid| world.get_visible_entity(guid))
-                    .and_then(|entity| entity.wcid);
-                let use_expectation = use_entity_guid.map_or(UseEntityExpectation::None, |guid| {
-                    classify_use_entity_expectation(world, guid)
-                });
-                let before_locked = use_entity_guid.is_some_and(|guid| {
-                    world
-                        .client_entity_facts(guid)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|facts| facts.is_locked == Some(true))
-                });
-                let item_use_vendor =
-                    item_use_vendor_guid.filter(|&guid| is_vendor_entity(world, guid));
-                (
-                    pending,
-                    carried,
-                    wcid,
-                    use_expectation,
-                    before_locked,
-                    item_use_vendor,
-                    ctx.world_generation(),
-                )
+                PreSettlementSnapshot {
+                    pre_existing_pending: if needs_spawn_drain {
+                        pending_carried_entity_guids(world)
+                    } else {
+                        HashSet::new()
+                    },
+                    before_carried: if needs_carried_diff {
+                        snapshot_carried_items(world)
+                    } else {
+                        BTreeMap::new()
+                    },
+                    split_source_wcid: split_source
+                        .and_then(|guid| world.get_visible_entity(guid))
+                        .and_then(|entity| entity.wcid),
+                    use_entity_expectation: use_entity_guid
+                        .map_or(UseEntityExpectation::None, |guid| {
+                            classify_use_entity_expectation(world, guid)
+                        }),
+                    before_entity_locked: use_entity_guid.is_some_and(|guid| {
+                        world
+                            .client_entity_facts(guid)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|facts| facts.is_locked == Some(true))
+                    }),
+                    expect_item_use_vendor: item_use_vendor_guid
+                        .filter(|&guid| is_vendor_entity(world, guid)),
+                    before_world_generation: ctx.world_generation(),
+                    cast_spell_expects_teleport: cast_spell_id.is_some_and(|spell_id| {
+                        world
+                            .spell_catalog
+                            .spells
+                            .get(&spell_id)
+                            .is_some_and(holtburger_world::spell::SpellInfo::is_teleport_spell)
+                    }),
+                    close_container_already_closed: close_container_guid.is_some_and(|guid| {
+                        world.world_container().root() != Some(guid)
+                            && !ctx.is_world_container_closing(guid)
+                    }),
+                }
             })
             .await?
         } else {
-            (
-                HashSet::new(),
-                BTreeMap::new(),
-                None,
-                UseEntityExpectation::None,
-                false,
-                None,
-                0,
-            )
+            PreSettlementSnapshot::default()
         };
 
         // Subscribe BEFORE enqueueing the command so fast synchronous completions cannot race.
@@ -230,7 +259,17 @@ impl LiveApiEngine {
         }
 
         let mut matcher = waiter_kind.expect("checked is_some above");
-        let default_timeout_ms = if is_recall {
+        match &mut matcher {
+            SettlementMatcher::CastSpell {
+                expects_teleport, ..
+            } => *expects_teleport = pre.cast_spell_expects_teleport,
+            SettlementMatcher::CloseContainer { already_closed, .. } => {
+                *already_closed = pre.close_container_already_closed;
+            }
+            _ => {}
+        }
+        let awaits_portal_arrival = is_recall || pre.cast_spell_expects_teleport;
+        let default_timeout_ms = if awaits_portal_arrival {
             DEFAULT_RECALL_WAIT_TIMEOUT_MS
         } else {
             DEFAULT_WAIT_TIMEOUT_MS
@@ -250,7 +289,7 @@ impl LiveApiEngine {
                 ));
             }
             let remaining = deadline.saturating_duration_since(now);
-            let step_timeout = if is_recall {
+            let step_timeout = if awaits_portal_arrival {
                 remaining.min(RECALL_LIFECYCLE_POLL_INTERVAL)
             } else {
                 remaining
@@ -266,7 +305,7 @@ impl LiveApiEngine {
                                 SettlementMatcher::ItemUse { .. },
                                 CommandOutcome::ItemUse(item_use),
                             ) => {
-                                if let Some(vendor_guid) = expect_item_use_vendor
+                                if let Some(vendor_guid) = pre.expect_item_use_vendor
                                     && matches!(
                                         item_use.completion,
                                         ItemUseCompletionView::Completed {
@@ -289,14 +328,18 @@ impl LiveApiEngine {
                                         .drain_pending_carried_spawns(
                                             rx,
                                             deadline,
-                                            &pre_existing_pending,
+                                            &pre.pre_existing_pending,
                                             &mut trace,
                                             latest_seq,
                                         )
                                         .await?;
                                 }
-                                self.finalize_item_use_outcome(item_use, &before_carried, &trace)
-                                    .await?;
+                                self.finalize_item_use_outcome(
+                                    item_use,
+                                    &pre.before_carried,
+                                    &trace,
+                                )
+                                .await?;
                             }
                             (
                                 SettlementMatcher::Inventory {
@@ -309,7 +352,7 @@ impl LiveApiEngine {
                                     .drain_pending_carried_spawns(
                                         rx,
                                         deadline,
-                                        &pre_existing_pending,
+                                        &pre.pre_existing_pending,
                                         &mut trace,
                                         latest_seq,
                                     )
@@ -317,8 +360,8 @@ impl LiveApiEngine {
                                 let (source_stack, created) = self
                                     .resolve_split_outcome(
                                         *item,
-                                        split_source_wcid,
-                                        &before_carried,
+                                        pre.split_source_wcid,
+                                        &pre.before_carried,
                                         &trace,
                                     )
                                     .await?;
@@ -333,14 +376,16 @@ impl LiveApiEngine {
                                     .read_runtime(|ctx| snapshot_carried_items(ctx.world()))
                                     .await?;
                                 let (_, updated, removed) =
-                                    diff_carried_items(&before_carried, &after_carried);
+                                    diff_carried_items(&pre.before_carried, &after_carried);
                                 auto_merge.updated_items = updated;
                                 auto_merge.removed_items = removed;
                             }
                             (SettlementMatcher::UseEntity { guid }, CommandOutcome::Busy(busy)) => {
                                 drain_buffered_events(rx, &mut trace, &mut latest_seq);
                                 let target_guid = *guid;
-                                if use_entity_expectation == UseEntityExpectation::WorldContainer {
+                                if pre.use_entity_expectation
+                                    == UseEntityExpectation::WorldContainer
+                                {
                                     let opened = self
                                         .read_runtime(move |ctx| {
                                             ctx.world().world_container().root()
@@ -387,12 +432,12 @@ impl LiveApiEngine {
                                         target_guid,
                                         busy,
                                         &trace,
-                                        before_entity_locked,
+                                        pre.before_entity_locked,
                                         after_locked,
                                         is_pickable_lock,
                                     );
                                 }
-                                match use_entity_expectation {
+                                match pre.use_entity_expectation {
                                     UseEntityExpectation::WorldContainer => {
                                         if busy.opened_container == Some(false) && busy.succeeded {
                                             busy.succeeded = false;
@@ -404,7 +449,7 @@ impl LiveApiEngine {
                                     }
                                     UseEntityExpectation::Door => {
                                         if busy.succeeded
-                                            && !before_entity_locked
+                                            && !pre.before_entity_locked
                                             && busy.locked != Some(true)
                                             && busy.teleported != Some(true)
                                         {
@@ -432,7 +477,31 @@ impl LiveApiEngine {
                                                 .await?;
                                         }
                                     }
+                                    UseEntityExpectation::Portal => {
+                                        if busy.succeeded
+                                            && busy.teleported != Some(true)
+                                            && !trace.has_portal_use_signal()
+                                        {
+                                            latest_seq = self
+                                                .drain_portal_use_result(
+                                                    rx, deadline, &mut trace, latest_seq,
+                                                )
+                                                .await?;
+                                        }
+                                        apply_use_entity_portal_outcome(busy, &trace);
+                                    }
                                     UseEntityExpectation::None => {}
+                                }
+                                if !busy.succeeded
+                                    && busy.weenie_error.is_none()
+                                    && let Some(err) = trace.last_wire_error()
+                                    && busy.error.as_deref() == Some(err.message.as_str())
+                                {
+                                    busy.weenie_error = err.weenie_error.clone();
+                                }
+                                busy.messages = trace.messages.clone();
+                                if pre.use_entity_expectation == UseEntityExpectation::Portal {
+                                    busy.messages.extend(trace.magic_messages.iter().cloned());
                                 }
                             }
                             (
@@ -457,7 +526,7 @@ impl LiveApiEngine {
                         .try_poll_fallback_settlement(
                             &matcher,
                             Some(&envelope.event),
-                            before_world_generation,
+                            pre.before_world_generation,
                         )
                         .await?
                     {
@@ -466,7 +535,7 @@ impl LiveApiEngine {
                 }
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => {
                     if let Some(outcome) = self
-                        .try_poll_fallback_settlement(&matcher, None, before_world_generation)
+                        .try_poll_fallback_settlement(&matcher, None, pre.before_world_generation)
                         .await?
                     {
                         return Ok(settled_response(
@@ -477,9 +546,10 @@ impl LiveApiEngine {
                     }
                     continue;
                 }
-                Err(_) if is_recall && tokio::time::Instant::now() < deadline => {
-                    if let Some(outcome) =
-                        self.poll_recall_lifecycle(before_world_generation).await?
+                Err(_) if awaits_portal_arrival && tokio::time::Instant::now() < deadline => {
+                    if let Some(outcome) = self
+                        .poll_portal_arrival(&matcher, pre.before_world_generation)
+                        .await?
                     {
                         return Ok(settled_response(
                             correlation_id,
@@ -533,19 +603,40 @@ impl LiveApiEngine {
                 Ok(None)
             }
             // If `PortalSpace` was dropped by broadcast lag, a subsequent `InWorld` lifecycle
-            // event (or lagged poll) with an incremented world generation still proves recall
-            // arrival.
+            // event (or lagged poll) with an incremented world generation still proves portal
+            // arrival for both `recall` and teleport `cast-spell`.
             SettlementMatcher::Recall { .. }
-                if trigger.is_none_or(|ev| {
-                    matches!(
-                        ev,
-                        ApiEvent::LifecycleChanged {
-                            lifecycle: LifecyclePhaseView::InWorld,
-                        }
-                    )
-                }) =>
+            | SettlementMatcher::CastSpell {
+                expects_teleport: true,
+                ..
+            } if trigger.is_none_or(|ev| {
+                matches!(
+                    ev,
+                    ApiEvent::LifecycleChanged {
+                        lifecycle: LifecyclePhaseView::InWorld,
+                    }
+                )
+            }) =>
             {
-                self.poll_recall_lifecycle(before_world_generation).await
+                self.poll_portal_arrival(matcher, before_world_generation)
+                    .await
+            }
+            SettlementMatcher::CloseContainer {
+                guid,
+                already_closed,
+            } if trigger.is_none() => {
+                let target_guid = *guid;
+                let closed = self
+                    .read_runtime(move |ctx| {
+                        ctx.world().world_container().root() != Some(target_guid)
+                            && !ctx.is_world_container_closing(target_guid)
+                    })
+                    .await?;
+                if closed {
+                    Ok(Some(close_container_outcome(target_guid, *already_closed)))
+                } else {
+                    Ok(None)
+                }
             }
             _ => Ok(None),
         }
@@ -762,30 +853,99 @@ impl LiveApiEngine {
         Ok(latest_seq)
     }
 
-    /// Checks live runtime `world_generation` and `lifecycle` so `recall --settled` still settles
-    /// cleanly even if a busy town portal arrival lags the broadcast event stream.
-    async fn poll_recall_lifecycle(
+    /// Waits briefly after `UseDone` on a portal for either `PortalSpace` (async cross-landblock
+    /// teleport) or a trailing wire/chat refusal notice.
+    async fn drain_portal_use_result(
         &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        trace: &mut SettlementTrace,
+        mut latest_seq: u64,
+    ) -> ApiResult<u64> {
+        drain_buffered_events(rx, trace, &mut latest_seq);
+        if trace.has_portal_use_signal() {
+            return Ok(latest_seq);
+        }
+        let drain_deadline =
+            command_deadline.min(tokio::time::Instant::now() + PORTAL_USE_DRAIN_CAP);
+        let mut lagged_in_portal_space = false;
+        DrainContext {
+            rx,
+            deadline: drain_deadline,
+            trace,
+            latest_seq: &mut latest_seq,
+        }
+        .until(
+            &mut lagged_in_portal_space,
+            |_, _, trace| trace.has_portal_use_signal(),
+            || {
+                self.read_runtime(|ctx| {
+                    matches!(
+                        project_lifecycle(&ctx.lifecycle()),
+                        LifecyclePhaseView::PortalSpace { .. }
+                    )
+                })
+            },
+            |lagged, in_portal_space| {
+                *lagged = in_portal_space;
+                in_portal_space
+            },
+        )
+        .await?;
+        if lagged_in_portal_space {
+            trace.portal_space_entered = true;
+        }
+        Ok(latest_seq)
+    }
+
+    /// Checks live runtime `world_generation` and `lifecycle` so `recall` and teleport
+    /// `cast-spell` still settle cleanly even if a busy town portal arrival lags the event stream.
+    async fn poll_portal_arrival(
+        &self,
+        matcher: &SettlementMatcher,
         before_world_generation: u64,
     ) -> ApiResult<Option<CommandOutcome>> {
+        let is_spell = matches!(matcher, SettlementMatcher::CastSpell { .. });
         self.read_runtime(move |ctx| {
             let lifecycle = project_lifecycle(&ctx.lifecycle());
             match lifecycle {
                 LifecyclePhaseView::InWorld
                     if ctx.world_generation() != before_world_generation =>
                 {
-                    Some(CommandOutcome::Lifecycle(LifecycleOutcome {
-                        lifecycle: LifecyclePhase::InWorld,
-                        rejection: None,
-                    }))
+                    if is_spell {
+                        Some(CommandOutcome::Busy(busy_outcome(
+                            BusyOperationKind::SpellCast,
+                            true,
+                            None,
+                            None,
+                            false,
+                            Some(true),
+                        )))
+                    } else {
+                        Some(CommandOutcome::Lifecycle(LifecycleOutcome {
+                            lifecycle: LifecyclePhase::InWorld,
+                            rejection: None,
+                        }))
+                    }
                 }
                 LifecyclePhaseView::LoggingOut
                 | LifecyclePhaseView::CharacterSelection { .. }
                 | LifecyclePhaseView::Exiting { .. } => {
-                    Some(CommandOutcome::Lifecycle(LifecycleOutcome {
-                        lifecycle: lifecycle.phase(),
-                        rejection: Some("recall aborted by lifecycle transition".into()),
-                    }))
+                    if is_spell {
+                        Some(CommandOutcome::Busy(busy_outcome(
+                            BusyOperationKind::SpellCast,
+                            false,
+                            Some("spell teleport aborted by lifecycle transition".into()),
+                            None,
+                            false,
+                            None,
+                        )))
+                    } else {
+                        Some(CommandOutcome::Lifecycle(LifecycleOutcome {
+                            lifecycle: lifecycle.phase(),
+                            rejection: Some("recall aborted by lifecycle transition".into()),
+                        }))
+                    }
                 }
                 _ => None,
             }
@@ -909,17 +1069,39 @@ impl DrainContext<'_> {
     }
 }
 
+struct ObservedErrorNotice {
+    source: String,
+    message: String,
+    weenie_error: Option<String>,
+}
+
 #[derive(Default)]
 struct SettlementTrace {
     messages: Vec<String>,
-    error_notices: Vec<String>,
+    magic_messages: Vec<String>,
+    error_notices: Vec<ObservedErrorNotice>,
     locked_sound_guids: HashSet<Guid>,
     spawned_guids: Vec<Guid>,
     despawned_guids: Vec<Guid>,
     vendor_updated_guid: Option<Guid>,
+    portal_space_entered: bool,
 }
 
 impl SettlementTrace {
+    fn last_wire_error(&self) -> Option<&ObservedErrorNotice> {
+        self.error_notices
+            .iter()
+            .rev()
+            .find(|notice| notice.source != "chat" && notice.source != "client")
+    }
+
+    fn has_portal_use_signal(&self) -> bool {
+        self.portal_space_entered
+            || self.last_wire_error().is_some()
+            || !self.messages.is_empty()
+            || !self.magic_messages.is_empty()
+    }
+
     fn observe(&mut self, event: &ApiEvent) {
         match event {
             ApiEvent::Chat {
@@ -929,8 +1111,28 @@ impl SettlementTrace {
             } if matches!(channel.as_str(), "craft" | "salvaging" | "system") => {
                 self.messages.push(message.clone());
             }
-            ApiEvent::ErrorNotice { message, .. } => {
-                self.error_notices.push(message.clone());
+            ApiEvent::Chat {
+                channel,
+                speaker: None,
+                message,
+            } if channel == "magic" => {
+                self.magic_messages.push(message.clone());
+            }
+            ApiEvent::ErrorNotice {
+                source,
+                message,
+                weenie_error,
+            } => {
+                self.error_notices.push(ObservedErrorNotice {
+                    source: source.clone(),
+                    message: message.clone(),
+                    weenie_error: weenie_error.clone(),
+                });
+            }
+            ApiEvent::LifecycleChanged {
+                lifecycle: LifecyclePhaseView::PortalSpace { .. },
+            } => {
+                self.portal_space_entered = true;
             }
             ApiEvent::SoundCue { guid, sound_id, .. }
                 if *sound_id
@@ -958,6 +1160,40 @@ fn is_lock_rejection_message(message: &str) -> bool {
     message.to_ascii_lowercase().contains("is locked")
 }
 
+/// Promotes observed portal transitions or portal rejections (detached `WeenieError` / wire
+/// `ErrorNotice` / server system or magic notice) onto `BusyOperationOutcome` for `use-entity`.
+fn apply_use_entity_portal_outcome(busy: &mut BusyOperationOutcome, trace: &SettlementTrace) {
+    if trace.portal_space_entered {
+        busy.teleported = Some(true);
+        return;
+    }
+    if busy.teleported == Some(true) || busy.timed_out {
+        return;
+    }
+    if let Some(err) = trace.last_wire_error() {
+        if busy.succeeded {
+            busy.succeeded = false;
+            busy.error = Some(err.message.clone());
+            busy.weenie_error = err
+                .weenie_error
+                .clone()
+                .or_else(|| busy.weenie_error.take());
+        } else if busy.weenie_error.is_none() {
+            busy.weenie_error = err.weenie_error.clone();
+        }
+        return;
+    }
+    if busy.succeeded
+        && let Some(msg) = trace
+            .magic_messages
+            .last()
+            .or_else(|| trace.messages.last())
+    {
+        busy.succeeded = false;
+        busy.error = Some(msg.clone());
+    }
+}
+
 /// Promotes observed lock rejections (`OpenFailDueToLock` sound cue, newly observed lock fact,
 /// or a server/client `"is locked"` notice) onto `BusyOperationOutcome.locked` for `use-entity`.
 fn apply_use_entity_lock_outcome(
@@ -977,7 +1213,7 @@ fn apply_use_entity_lock_outcome(
                 .error_notices
                 .iter()
                 .rev()
-                .map(String::as_str)
+                .map(|notice| notice.message.as_str())
                 .find(|msg| is_lock_rejection_message(msg))
         })
         .or_else(|| {
@@ -1107,10 +1343,52 @@ fn pending_container_entity_guids(
     pending
 }
 
+fn close_container_outcome(guid: Guid, already_closed: bool) -> CommandOutcome {
+    CommandOutcome::CloseContainer(CloseContainerOutcome {
+        guid,
+        settled_by: if already_closed {
+            "already-closed"
+        } else {
+            "closed"
+        }
+        .into(),
+    })
+}
+
+fn busy_outcome(
+    operation: BusyOperationKind,
+    succeeded: bool,
+    error: Option<String>,
+    weenie_error: Option<String>,
+    timed_out: bool,
+    teleported: Option<bool>,
+) -> BusyOperationOutcome {
+    BusyOperationOutcome {
+        operation,
+        succeeded,
+        error,
+        weenie_error,
+        timed_out,
+        teleported,
+        opened_container: None,
+        locked: None,
+        messages: Vec::new(),
+    }
+}
+
 pub(super) enum SettlementMatcher {
-    Busy(BusyOperationKind),
+    CastSpell {
+        spell_id: u32,
+        expects_teleport: bool,
+        entered_portal_space: bool,
+        cast_finished: bool,
+    },
     UseEntity {
         guid: Guid,
+    },
+    CloseContainer {
+        guid: Guid,
+        already_closed: bool,
     },
     ItemUse {
         target_vendor: Option<Guid>,
@@ -1144,8 +1422,17 @@ pub(super) enum SettlementMatcher {
 
 pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatcher> {
     match command {
-        ApiCommand::CastSpell { .. } => Some(SettlementMatcher::Busy(BusyOperationKind::SpellCast)),
+        ApiCommand::CastSpell(cmd) => Some(SettlementMatcher::CastSpell {
+            spell_id: cmd.spell_id,
+            expects_teleport: false,
+            entered_portal_space: false,
+            cast_finished: false,
+        }),
         ApiCommand::UseEntity { guid, .. } => Some(SettlementMatcher::UseEntity { guid: *guid }),
+        ApiCommand::CloseContainer { guid } => Some(SettlementMatcher::CloseContainer {
+            guid: *guid,
+            already_closed: false,
+        }),
         ApiCommand::UseItem { source, target } => Some(SettlementMatcher::ItemUse {
             target_vendor: target.is_none().then_some(*source),
         }),
@@ -1186,84 +1473,183 @@ pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatch
     }
 }
 
-fn expected_busy_operation(matcher: &SettlementMatcher) -> Option<BusyOperationKind> {
-    match matcher {
-        SettlementMatcher::Busy(expected) => Some(*expected),
-        SettlementMatcher::UseEntity { .. } => Some(BusyOperationKind::Use),
-        _ => None,
-    }
-}
-
 fn match_settlement(
     matcher: &mut SettlementMatcher,
     correlation_id: Option<u64>,
     envelope: &ApiEventEnvelope,
 ) -> Option<CommandOutcome> {
-    if let Some(expected) = expected_busy_operation(matcher) {
-        match &envelope.event {
+    match (matcher, &envelope.event) {
+        (
+            SettlementMatcher::CastSpell {
+                expects_teleport,
+                entered_portal_space,
+                cast_finished,
+                ..
+            },
+            event,
+        ) => match event {
             ApiEvent::BusyOperationFinished {
-                operation,
+                operation: BusyOperationKind::SpellCast,
                 succeeded,
                 error,
+                weenie_error,
                 timed_out,
-            } if *operation == expected => {
-                return Some(CommandOutcome::Busy(BusyOperationOutcome {
-                    operation: *operation,
-                    succeeded: *succeeded,
-                    error: error.clone(),
-                    timed_out: *timed_out,
-                    teleported: None,
-                    opened_container: None,
-                    locked: None,
-                }));
+            } => {
+                if *expects_teleport && *succeeded && !*entered_portal_space {
+                    *cast_finished = true;
+                    return None;
+                }
+                Some(CommandOutcome::Busy(busy_outcome(
+                    BusyOperationKind::SpellCast,
+                    *succeeded,
+                    error.clone(),
+                    weenie_error.clone(),
+                    *timed_out,
+                    None,
+                )))
             }
-            ApiEvent::ErrorNotice { source, message }
-                if expected == BusyOperationKind::SpellCast && source == "client" =>
+            ApiEvent::ErrorNotice {
+                source,
+                message,
+                weenie_error,
+            } if source == "client" => Some(CommandOutcome::Busy(busy_outcome(
+                BusyOperationKind::SpellCast,
+                false,
+                Some(message.clone()),
+                weenie_error.clone(),
+                false,
+                None,
+            ))),
+            ApiEvent::ErrorNotice {
+                source,
+                message,
+                weenie_error,
+            } if *expects_teleport
+                && *cast_finished
+                && !*entered_portal_space
+                && source != "chat"
+                && weenie_error.is_some() =>
             {
-                return Some(CommandOutcome::Busy(BusyOperationOutcome {
-                    operation: expected,
-                    succeeded: false,
-                    error: Some(message.clone()),
-                    timed_out: false,
-                    teleported: None,
-                    opened_container: None,
-                    locked: None,
-                }));
+                Some(CommandOutcome::Busy(busy_outcome(
+                    BusyOperationKind::SpellCast,
+                    false,
+                    Some(message.clone()),
+                    weenie_error.clone(),
+                    false,
+                    None,
+                )))
             }
             ApiEvent::LifecycleChanged {
                 lifecycle: LifecyclePhaseView::PortalSpace { .. },
             } => {
-                return Some(CommandOutcome::Busy(BusyOperationOutcome {
-                    operation: expected,
-                    succeeded: expected == BusyOperationKind::Use,
-                    error: (expected != BusyOperationKind::Use)
-                        .then(|| "operation interrupted by portal transition".into()),
-                    timed_out: false,
-                    teleported: Some(true),
-                    opened_container: None,
-                    locked: None,
-                }));
+                if *expects_teleport {
+                    *entered_portal_space = true;
+                    None
+                } else {
+                    Some(CommandOutcome::Busy(busy_outcome(
+                        BusyOperationKind::SpellCast,
+                        false,
+                        Some("operation interrupted by portal transition".into()),
+                        None,
+                        false,
+                        Some(true),
+                    )))
+                }
+            }
+            ApiEvent::LifecycleChanged {
+                lifecycle: LifecyclePhaseView::InWorld,
+            } if *expects_teleport && *entered_portal_space => {
+                Some(CommandOutcome::Busy(busy_outcome(
+                    BusyOperationKind::SpellCast,
+                    true,
+                    None,
+                    None,
+                    false,
+                    Some(true),
+                )))
             }
             ApiEvent::LifecycleChanged {
                 lifecycle:
                     LifecyclePhaseView::LoggingOut
                     | LifecyclePhaseView::CharacterSelection { .. }
                     | LifecyclePhaseView::Exiting { .. },
-            } => {
-                return Some(CommandOutcome::Busy(BusyOperationOutcome {
-                    operation: expected,
-                    succeeded: false,
-                    error: Some("operation aborted by lifecycle transition".into()),
-                    timed_out: false,
-                    teleported: None,
-                    opened_container: None,
-                    locked: None,
-                }));
-            }
-            _ => return None,
-        }
-    }
-    match (matcher, &envelope.event) {
+            } => Some(CommandOutcome::Busy(busy_outcome(
+                BusyOperationKind::SpellCast,
+                false,
+                Some(
+                    if *entered_portal_space {
+                        "spell teleport aborted during portal transition"
+                    } else {
+                        "operation aborted by lifecycle transition"
+                    }
+                    .into(),
+                ),
+                None,
+                false,
+                (*entered_portal_space).then_some(true),
+            ))),
+            _ => None,
+        },
+        (SettlementMatcher::UseEntity { .. }, event) => match event {
+            ApiEvent::BusyOperationFinished {
+                operation: BusyOperationKind::Use,
+                succeeded,
+                error,
+                weenie_error,
+                timed_out,
+            } => Some(CommandOutcome::Busy(busy_outcome(
+                BusyOperationKind::Use,
+                *succeeded,
+                error.clone(),
+                weenie_error.clone(),
+                *timed_out,
+                None,
+            ))),
+            ApiEvent::LifecycleChanged {
+                lifecycle: LifecyclePhaseView::PortalSpace { .. },
+            } => Some(CommandOutcome::Busy(busy_outcome(
+                BusyOperationKind::Use,
+                true,
+                None,
+                None,
+                false,
+                Some(true),
+            ))),
+            ApiEvent::LifecycleChanged {
+                lifecycle:
+                    LifecyclePhaseView::LoggingOut
+                    | LifecyclePhaseView::CharacterSelection { .. }
+                    | LifecyclePhaseView::Exiting { .. },
+            } => Some(CommandOutcome::Busy(busy_outcome(
+                BusyOperationKind::Use,
+                false,
+                Some("operation aborted by lifecycle transition".into()),
+                None,
+                false,
+                None,
+            ))),
+            _ => None,
+        },
+        (
+            SettlementMatcher::CloseContainer {
+                guid,
+                already_closed,
+            },
+            ApiEvent::WorldContainerClosed { guid: event_guid },
+        ) if event_guid == guid => Some(close_container_outcome(*guid, *already_closed)),
+        (
+            SettlementMatcher::CloseContainer { guid, .. },
+            ApiEvent::LifecycleChanged {
+                lifecycle:
+                    LifecyclePhaseView::PortalSpace { .. }
+                    | LifecyclePhaseView::LoggingOut
+                    | LifecyclePhaseView::CharacterSelection { .. }
+                    | LifecyclePhaseView::Exiting { .. },
+            },
+        ) => Some(CommandOutcome::CloseContainer(CloseContainerOutcome {
+            guid: *guid,
+            settled_by: "aborted".into(),
+        })),
         (SettlementMatcher::ItemUse { .. }, ApiEvent::ItemUseFinished { sequence, outcome })
             if correlation_id == Some(u64::from(*sequence)) =>
         {
@@ -1345,20 +1731,23 @@ fn match_settlement(
                 error: None,
             }))
         }
-        (SettlementMatcher::Inventory { item, .. }, ApiEvent::ErrorNotice { source, message })
-            if source != "chat" =>
-        {
-            Some(CommandOutcome::Inventory(InventoryOutcome {
-                item: *item,
-                settled_by: "rejected".into(),
-                source_stack_count: None,
-                created_item: None,
-                error: Some(message.clone()),
-            }))
-        }
+        (
+            SettlementMatcher::Inventory { item, .. },
+            ApiEvent::ErrorNotice {
+                source, message, ..
+            },
+        ) if source != "chat" => Some(CommandOutcome::Inventory(InventoryOutcome {
+            item: *item,
+            settled_by: "rejected".into(),
+            source_stack_count: None,
+            created_item: None,
+            error: Some(message.clone()),
+        })),
         (
             SettlementMatcher::EquipmentSet { bindings },
-            ApiEvent::ErrorNotice { source, message },
+            ApiEvent::ErrorNotice {
+                source, message, ..
+            },
         ) if source != "chat" => Some(CommandOutcome::EquipmentSet(EquipmentSetOutcome {
             settled_by: "rejected".into(),
             satisfied: 0,
@@ -1706,7 +2095,12 @@ mod tests {
 
     #[test]
     fn cast_spell_settlement_fails_fast_on_client_error_notice() {
-        let mut matcher = SettlementMatcher::Busy(BusyOperationKind::SpellCast);
+        let mut matcher = SettlementMatcher::CastSpell {
+            spell_id: 1,
+            expects_teleport: false,
+            entered_portal_space: false,
+            cast_finished: false,
+        };
         let envelope = ApiEventEnvelope {
             seq: 1,
             timestamp_ms: 0,
@@ -1714,6 +2108,7 @@ mod tests {
             event: ApiEvent::ErrorNotice {
                 source: "client".into(),
                 message: "Select a target before casting this spell.".into(),
+                weenie_error: None,
             },
         };
         let outcome = match_settlement(&mut matcher, None, &envelope);
@@ -1827,5 +2222,164 @@ mod tests {
             classify_use_entity_expectation(&world, slumlord_guid),
             UseEntityExpectation::None
         );
+
+        let portal_guid = Guid(0x77F9_0013);
+        let mut portal = Entity::new(portal_guid, "Mite Maze".into(), WorldPosition::default());
+        portal.flags = ObjectDescriptionFlag::PORTAL;
+        world.entities.insert(portal);
+        assert_eq!(
+            classify_use_entity_expectation(&world, portal_guid),
+            UseEntityExpectation::Portal
+        );
+    }
+
+    #[test]
+    fn teleport_and_non_teleport_cast_spell_settlement_match_lifecycle_expectations() {
+        let env = |event: ApiEvent| ApiEventEnvelope {
+            seq: 1,
+            timestamp_ms: 0,
+            topic: crate::types::ApiEventTopic::Lifecycle,
+            event,
+        };
+
+        // 1. PortalSending (immediate teleport before UseDone) settles on InWorld with succeeded: true.
+        let mut sending = SettlementMatcher::CastSpell {
+            spell_id: 5175,
+            expects_teleport: true,
+            entered_portal_space: false,
+            cast_finished: false,
+        };
+        assert!(
+            match_settlement(
+                &mut sending,
+                None,
+                &env(ApiEvent::LifecycleChanged {
+                    lifecycle: LifecyclePhaseView::PortalSpace {
+                        world_generation: 2,
+                        cause: holtburger_core::ClientWorldActivationCause::Teleport,
+                    },
+                }),
+            )
+            .is_none()
+        );
+        match match_settlement(
+            &mut sending,
+            None,
+            &env(ApiEvent::LifecycleChanged {
+                lifecycle: LifecyclePhaseView::InWorld,
+            }),
+        ) {
+            Some(CommandOutcome::Busy(busy)) => {
+                assert!(busy.succeeded);
+                assert_eq!(busy.teleported, Some(true));
+                assert_eq!(busy.error, None);
+            }
+            other => panic!("expected succeeded teleport Busy outcome, got {other:?}"),
+        }
+
+        // 2. PortalRecall (UseDone arrives 2s before PortalSpace) waits through PortalSpace -> InWorld.
+        let mut recall = SettlementMatcher::CastSpell {
+            spell_id: 2645,
+            expects_teleport: true,
+            entered_portal_space: false,
+            cast_finished: false,
+        };
+        assert!(
+            match_settlement(
+                &mut recall,
+                None,
+                &env(ApiEvent::BusyOperationFinished {
+                    operation: BusyOperationKind::SpellCast,
+                    succeeded: true,
+                    error: None,
+                    weenie_error: None,
+                    timed_out: false,
+                }),
+            )
+            .is_none()
+        );
+        assert!(
+            match_settlement(
+                &mut recall,
+                None,
+                &env(ApiEvent::LifecycleChanged {
+                    lifecycle: LifecyclePhaseView::PortalSpace {
+                        world_generation: 2,
+                        cause: holtburger_core::ClientWorldActivationCause::Teleport,
+                    },
+                }),
+            )
+            .is_none()
+        );
+        match match_settlement(
+            &mut recall,
+            None,
+            &env(ApiEvent::LifecycleChanged {
+                lifecycle: LifecyclePhaseView::InWorld,
+            }),
+        ) {
+            Some(CommandOutcome::Busy(busy)) => {
+                assert!(busy.succeeded);
+                assert_eq!(busy.teleported, Some(true));
+            }
+            other => panic!("expected succeeded PortalRecall Busy outcome, got {other:?}"),
+        }
+
+        // 3. Failed PortalRecall (e.g. unlinked portal) fails fast with weenie_error.
+        let mut failed_recall = SettlementMatcher::CastSpell {
+            spell_id: 2645,
+            expects_teleport: true,
+            entered_portal_space: false,
+            cast_finished: false,
+        };
+        match match_settlement(
+            &mut failed_recall,
+            None,
+            &env(ApiEvent::BusyOperationFinished {
+                operation: BusyOperationKind::SpellCast,
+                succeeded: false,
+                error: Some("You must link to a portal to recall it!".into()),
+                weenie_error: Some("YouMustLinkToPortalToRecall".into()),
+                timed_out: false,
+            }),
+        ) {
+            Some(CommandOutcome::Busy(busy)) => {
+                assert!(!busy.succeeded);
+                assert_eq!(
+                    busy.weenie_error.as_deref(),
+                    Some("YouMustLinkToPortalToRecall")
+                );
+                assert_eq!(busy.teleported, None);
+            }
+            other => panic!("expected failed PortalRecall Busy outcome, got {other:?}"),
+        }
+
+        // 4. Non-teleport spell interrupted by PortalSpace still reports failure.
+        let mut combat_spell = SettlementMatcher::CastSpell {
+            spell_id: 26,
+            expects_teleport: false,
+            entered_portal_space: false,
+            cast_finished: false,
+        };
+        match match_settlement(
+            &mut combat_spell,
+            None,
+            &env(ApiEvent::LifecycleChanged {
+                lifecycle: LifecyclePhaseView::PortalSpace {
+                    world_generation: 2,
+                    cause: holtburger_core::ClientWorldActivationCause::Teleport,
+                },
+            }),
+        ) {
+            Some(CommandOutcome::Busy(busy)) => {
+                assert!(!busy.succeeded);
+                assert_eq!(
+                    busy.error.as_deref(),
+                    Some("operation interrupted by portal transition")
+                );
+                assert_eq!(busy.teleported, Some(true));
+            }
+            other => panic!("expected interrupted non-teleport Busy outcome, got {other:?}"),
+        }
     }
 }

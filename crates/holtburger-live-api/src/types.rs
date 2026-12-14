@@ -1776,17 +1776,18 @@ pub enum ApiPreviewResponse {
 ///
 /// Commands with async runtime/server settlement under `until = "settled"` are `select-character`,
 /// `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,
-/// `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/
-/// `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands
-/// return `settled: false` immediately upon admission (`outcome: null`).
+/// `close-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/
+/// `follow-path`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and
+/// `vendor-trade`; other commands return `settled: false` immediately upon admission
+/// (`outcome: null`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitPolicy {
     #[serde(default)]
     pub until: WaitUntil,
     /// Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When
-    /// omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes
-    /// ~16-19s) and `10_000` for all other commands.
+    /// omitted, defaults to `25_000` for `recall` and teleport `cast-spell`s (whose channel /
+    /// portal transition can take ~16-19s) and `10_000` for all other commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u32>,
 }
@@ -2104,6 +2105,10 @@ pub struct BusyOperationOutcome {
     pub operation: BusyOperationKind,
     pub succeeded: bool,
     pub error: Option<String>,
+    /// Protocol refusal variant name when the server rejected the operation with a `WeenieError`
+    /// (for example `"YouMustCompleteQuestToUsePortal"` or `"YoureTooBusy"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weenie_error: Option<String>,
     pub timed_out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teleported: Option<bool>,
@@ -2115,6 +2120,9 @@ pub struct BusyOperationOutcome {
     /// Present and `true` when `use-entity` failed because the target door or container is locked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
+    /// Server system/portal messages observed while this busy operation was in flight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
 }
 
 /// Subject classification of a flattened `ObjectInspectionView`.
@@ -2331,6 +2339,15 @@ pub struct EquipmentSetOutcome {
     pub error: Option<String>,
 }
 
+/// Settlement outcome of `close-container`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseContainerOutcome {
+    pub guid: Guid,
+    /// `"closed"`, `"already-closed"`, or `"aborted"`.
+    pub settled_by: String,
+}
+
 /// Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait.until = "settled"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -2340,6 +2357,7 @@ pub enum CommandOutcome {
     ItemUse(ItemUseOutcome),
     VendorTrade(VendorTradeResultView),
     AutoMerge(AutoMergeOutcome),
+    CloseContainer(CloseContainerOutcome),
     Navigation(LocalNavigationFinished),
     Jump(TargetedJumpFinished),
     Lifecycle(LifecycleOutcome),
@@ -2548,6 +2566,8 @@ pub enum ApiEvent {
         operation: BusyOperationKind,
         succeeded: bool,
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weenie_error: Option<String>,
         timed_out: bool,
     },
     #[serde(rename_all = "camelCase")]
@@ -2558,6 +2578,12 @@ pub enum ApiEvent {
     ErrorNotice {
         source: String,
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weenie_error: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    WorldContainerClosed {
+        guid: Guid,
     },
     VitalsUpdated,
     EnchantmentsUpdated,

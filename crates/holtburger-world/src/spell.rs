@@ -93,6 +93,12 @@ impl SpellInfo {
         self.bitfield & 0x4 != 0
     }
 
+    /// Whether this spell teleports the caster via a portal transition (`PortalRecall = 6`,
+    /// `PortalSending = 8`, `FellowPortalSending = 13`).
+    pub const fn is_teleport_spell(&self) -> bool {
+        matches!(self.meta_spell_type, 6 | 8 | 13)
+    }
+
     /// Conventional or nonstandard equipment cantrip tier when recognized.
     pub fn cantrip_tier(&self) -> Option<CantripTier> {
         classify_cantrip(&self.name, self.category, self.bitfield, self.power)

@@ -1397,6 +1397,10 @@ pub enum ClientViewEvent {
     },
     /// Terminal vendor receipt used to retire fulfilled draft sources.
     VendorTradeFinished(crate::client::vendor_transaction::VendorTradeResult),
+    /// Server confirmed (or local timeout/no-op retired) closing a world container.
+    WorldContainerClosed {
+        guid: Guid,
+    },
     /// Candidate housing quote; no inventory is transferred or reserved.
     HousingPaymentPreview(crate::client::housing_payment::HousingPreviewResult),
     /// Payment fulfillment or bounded uncertainty, correlated to its local submission.

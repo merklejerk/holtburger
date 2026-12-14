@@ -1499,6 +1499,12 @@
               },
               "timedOut": {
                 "type": "boolean"
+              },
+              "weenieError": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1542,12 +1548,34 @@
               },
               "source": {
                 "type": "string"
+              },
+              "weenieError": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
               "kind",
               "message",
               "source"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "guid": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "kind": {
+                "const": "world-container-closed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "guid",
+              "kind"
             ],
             "type": "object"
           },
@@ -3886,6 +3914,13 @@
               "null"
             ]
           },
+          "messages": {
+            "description": "Server system/portal messages observed while this busy operation was in flight.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "openedContainer": {
             "description": "Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the\n container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused\n or did not open it.",
             "type": [
@@ -3907,6 +3942,13 @@
           },
           "timedOut": {
             "type": "boolean"
+          },
+          "weenieError": {
+            "description": "Protocol refusal variant name when the server rejected the operation with a `WeenieError`\n (for example `\"YouMustCompleteQuestToUsePortal\"` or `\"YoureTooBusy\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -4924,6 +4966,23 @@
         ],
         "type": "string"
       },
+      "CloseContainerOutcome": {
+        "description": "Settlement outcome of `close-container`.",
+        "properties": {
+          "guid": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "settledBy": {
+            "description": "`\"closed\"`, `\"already-closed\"`, or `\"aborted\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "guid",
+          "settledBy"
+        ],
+        "type": "object"
+      },
       "CombatFeedbackDetail": {
         "description": "Typed combat feedback payload emitted by `ApiEvent::CombatFeedback`.",
         "oneOf": [
@@ -5273,6 +5332,23 @@
             "properties": {
               "kind": {
                 "const": "auto-merge",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CloseContainerOutcome"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "close-container",
                 "type": "string"
               }
             },
@@ -12781,10 +12857,10 @@
         "type": "string"
       },
       "WaitPolicy": {
-        "description": "Optional waiting behavior for `POST /v1/command` and WS `command` frames.\n\n Commands with async runtime/server settlement under `until = \"settled\"` are `select-character`,\n `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,\n `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/\n `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands\n return `settled: false` immediately upon admission (`outcome: null`).",
+        "description": "Optional waiting behavior for `POST /v1/command` and WS `command` frames.\n\n Commands with async runtime/server settlement under `until = \"settled\"` are `select-character`,\n `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,\n `close-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/\n `follow-path`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and\n `vendor-trade`; other commands return `settled: false` immediately upon admission\n (`outcome: null`).",
         "properties": {
           "timeoutMs": {
-            "description": "Optional timeout in milliseconds when `until = \"settled\"` (capped at `30_000`). When\n omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes\n ~16-19s) and `10_000` for all other commands.",
+            "description": "Optional timeout in milliseconds when `until = \"settled\"` (capped at `30_000`). When\n omitted, defaults to `25_000` for `recall` and teleport `cast-spell`s (whose channel /\n portal transition can take ~16-19s) and `10_000` for all other commands.",
             "format": "uint32",
             "minimum": 0,
             "type": [

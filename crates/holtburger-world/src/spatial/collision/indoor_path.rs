@@ -11,7 +11,8 @@ use holtburger_content::{CellCollisionPortalTarget, CellVolume};
 
 use super::door_obstacle::{
     AnchoredDoorObstacle, AnchoredObstacleVolume, DoorApproachPrefix, PASS2_DOOR_TIEBREAK_M,
-    PathDoorObstacle, PathSolidObstacle, blocking_door_on_segment, door_approach_prefix,
+    PathDoorObstacle, PathSolidObstacle, blocking_door_on_segment,
+    blocking_door_on_segment_ignoring_point_doors, door_approach_prefix, point_hits_door,
     point_hits_solid_obstacle, segment_enters_circle_2d, segment_point_distance_2d_sq,
     solid_obstacle_blocks_segment,
 };
@@ -1108,6 +1109,26 @@ impl<'a> Solver<'a> {
         )
     }
 
+    fn blocking_door_on_segment_ignoring_point_doors(
+        &self,
+        a: Vector3,
+        b: Vector3,
+        ignored_point: Option<Vector3>,
+    ) -> Option<Guid> {
+        blocking_door_on_segment_ignoring_point_doors(
+            &self.doors,
+            a,
+            b,
+            self.clearance_radius,
+            STANDING_HEADROOM_M,
+            ignored_point,
+        )
+    }
+
+    fn point_hits_door(&self, p: Vector3) -> bool {
+        point_hits_door(&self.doors, p, self.clearance_radius, STANDING_HEADROOM_M)
+    }
+
     fn point_hits_solid_obstacle(&self, p: Vector3, radius: f32) -> bool {
         point_hits_solid_obstacle(&self.solid_obstacles, p, radius, STANDING_HEADROOM_M)
     }
@@ -1148,12 +1169,28 @@ impl<'a> Solver<'a> {
         to: WorldPosition,
         arrival_radius: f32,
     ) -> bool {
-        (node.x - to.coords.x).hypot(node.y - to.coords.y) <= arrival_radius
-            && (node.z - to.coords.z).abs() <= 2.2
-            && !self.point_inside_avoid_zone(node.pos())
-            && self
-                .blocking_door_on_segment(node.pos(), to.coords)
+        if (node.x - to.coords.x).hypot(node.y - to.coords.y) > arrival_radius
+            || (node.z - to.coords.z).abs() > 2.2
+            || self.point_inside_avoid_zone(node.pos())
+        {
+            return false;
+        }
+        // When `to` sits inside a closed door's footprint (e.g. targeting a locked door entity to
+        // walk up and unlock it), ignore that door on the final sightline while still requiring
+        // `node` itself to stand clear of all closed doors and any other intervening doors.
+        if self.point_hits_door(to.coords) {
+            !self.point_hits_door(node.pos())
+                && self
+                    .blocking_door_on_segment_ignoring_point_doors(
+                        node.pos(),
+                        to.coords,
+                        Some(to.coords),
+                    )
+                    .is_none()
+        } else {
+            self.blocking_door_on_segment(node.pos(), to.coords)
                 .is_none()
+        }
     }
 
     /// Collects all walkable, non-avoid, door-clear floor nodes within `arrival_radius` of `to`
@@ -1168,12 +1205,15 @@ impl<'a> Solver<'a> {
         if !self.cell_allowed(to.landblock_id) {
             return (Vec::new(), ring_cells);
         }
+        let goal_in_door = self.point_hits_door(to.coords);
         let mut queue = std::collections::VecDeque::new();
         ring_cells.insert(to.landblock_id);
         queue.push_back(to.landblock_id);
         let aabb_pad = arrival_radius + self.spacing;
         let max_portal_dist = arrival_radius + 2.0;
         while let Some(cell_id) = queue.pop_front() {
+            let ignored_door_point =
+                (goal_in_door && cell_id == to.landblock_id).then_some(to.coords);
             let neighbors: Vec<Guid> = {
                 let Some(asset) = self.scene.landblock_asset(self.owner) else {
                     break;
@@ -1194,7 +1234,11 @@ impl<'a> Solver<'a> {
                         let neighbor = Guid(self.prefix | u32::from(selector));
                         if !self.cell_allowed(neighbor)
                             || ring_cells.contains(&neighbor)
-                            || self.portal_is_sealed_by_closed_door(volume, portal)
+                            || self.portal_is_sealed_by_closed_door_ignoring(
+                                volume,
+                                portal,
+                                ignored_door_point,
+                            )
                             || portal_centroid(volume, portal).distance(&to.coords)
                                 > max_portal_dist
                         {
@@ -1315,6 +1359,15 @@ impl<'a> Solver<'a> {
         volume: &CellVolume,
         portal: &holtburger_content::CellCollisionPortal,
     ) -> bool {
+        self.portal_is_sealed_by_closed_door_ignoring(volume, portal, None)
+    }
+
+    fn portal_is_sealed_by_closed_door_ignoring(
+        &self,
+        volume: &CellVolume,
+        portal: &holtburger_content::CellCollisionPortal,
+        ignored_door_point: Option<Vector3>,
+    ) -> bool {
         if self.doors.is_empty() || portal.aperture_vertices.len() < 3 {
             return false;
         }
@@ -1354,7 +1407,10 @@ impl<'a> Solver<'a> {
             let py = center.y + ty * dt;
             let a = Vector3::new(px - nx * 0.45, py - ny * 0.45, probe_z);
             let b = Vector3::new(px + nx * 0.45, py + ny * 0.45, probe_z);
-            if self.blocking_door_on_segment(a, b).is_none() {
+            if self
+                .blocking_door_on_segment_ignoring_point_doors(a, b, ignored_door_point)
+                .is_none()
+            {
                 return false;
             }
         }
@@ -4573,5 +4629,140 @@ mod tests {
                 res.waypoints
             );
         }
+    }
+
+    #[test]
+    fn indoor_path_targeting_closed_door_with_arrival_radius_reaches_approach_side() {
+        let owner = Guid(0x015e_ffff);
+        let cell_a = Guid(0x015e_0100);
+        let cell_b = Guid(0x015e_0101);
+        let door_guid = Guid(0x7015_e06d);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let portal_verts = vec![
+            Vector3::new(6.0, 3.0, 0.0),
+            Vector3::new(6.0, 7.0, 0.0),
+            Vector3::new(6.0, 7.0, 4.0),
+            Vector3::new(6.0, 3.0, 4.0),
+        ];
+        let a_to_b = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(1.0, 0.0, 0.0),
+                d: -6.0,
+            },
+            aperture_vertices: portal_verts.clone(),
+            reciprocal_visibility_vertices: None,
+            positive_side: true,
+            target: CellCollisionPortalTarget::EnvCell(0x0101),
+            outdoor_building: None,
+        };
+        let b_to_a = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(-1.0, 0.0, 0.0),
+                d: 6.0,
+            },
+            aperture_vertices: portal_verts,
+            reciprocal_visibility_vertices: None,
+            positive_side: true,
+            target: CellCollisionPortalTarget::EnvCell(0x0100),
+            outdoor_building: None,
+        };
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    poly_collider(
+                        cell_a,
+                        vec![
+                            Vector3::new(0.0, 3.0, 0.0),
+                            Vector3::new(6.0, 3.0, 0.0),
+                            Vector3::new(6.0, 7.0, 0.0),
+                            Vector3::new(0.0, 7.0, 0.0),
+                        ],
+                        up,
+                    ),
+                    poly_collider(
+                        cell_b,
+                        vec![
+                            Vector3::new(6.0, 3.0, 0.0),
+                            Vector3::new(12.0, 3.0, 0.0),
+                            Vector3::new(12.0, 7.0, 0.0),
+                            Vector3::new(6.0, 7.0, 0.0),
+                        ],
+                        up,
+                    ),
+                ],
+                vec![
+                    box_volume(0x0100, (0.0, 6.0), (3.0, 7.0), (-0.5, 5.0), vec![a_to_b]),
+                    box_volume(0x0101, (6.0, 12.0), (3.0, 7.0), (-0.5, 5.0), vec![b_to_a]),
+                ],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        // Door sits right on the sealed doorway inside cell_b, spanning the full portal aperture.
+        let door = PathDoorObstacle {
+            guid: door_guid,
+            position: indoor_pos(cell_b, 6.05, 5.0, 0.0),
+            radius: 1.35,
+            height: 3.6,
+            bounds: Some((
+                owner,
+                Vector3::new(5.8, 2.8, 0.0),
+                Vector3::new(6.3, 7.2, 3.8),
+            )),
+        };
+
+        let path = |from, to| {
+            scene
+                .find_indoor_path(&IndoorPathRequest {
+                    from,
+                    to,
+                    corridor_cell_ids: None,
+                    avoid_cell_ids: &[],
+                    avoid_positions: &[],
+                    max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                    spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                    clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    arrival_radius: 2.5,
+                    blocking_doors: &[door],
+                    solid_obstacles: &[],
+                })
+                .unwrap()
+        };
+
+        // 1. Targeting the closed door entity itself with arrival_radius > 0 walks up to the
+        //    reachable approach side instead of failing with GoalOffMesh.
+        let approach = path(indoor_pos(cell_a, 1.5, 5.0, 0.0), door.position);
+        assert!(
+            approach.reachable,
+            "targeting a closed door with arrival_radius > 0 must succeed: {approach:?}"
+        );
+        assert_eq!(approach.blocked_by_door, None);
+        let last = approach.waypoints.last().unwrap();
+        assert_eq!(last.landblock_id, cell_a);
+        assert!(
+            last.coords.x < 5.5,
+            "arrival node must stand clear on the approach side of the door, got {last:?}"
+        );
+        assert!(
+            (last.coords.x - door.position.coords.x).hypot(last.coords.y - door.position.coords.y)
+                <= 2.5 + 1e-3,
+            "arrival node must be within arrival_radius of the door, got {last:?}"
+        );
+
+        // 2. Starting already within arrival_radius on the approach side succeeds at 0 distance.
+        let already_there = path(indoor_pos(cell_a, 4.5, 5.0, 0.0), door.position);
+        assert!(already_there.reachable);
+        assert_eq!(already_there.total_distance, 0.0);
+
+        // 3. Targeting a point behind the closed door still reports BlockedByDoor.
+        let behind = path(
+            indoor_pos(cell_a, 1.5, 5.0, 0.0),
+            indoor_pos(cell_b, 10.0, 5.0, 0.0),
+        );
+        assert!(!behind.reachable);
+        assert_eq!(behind.blocked_by_door, Some(door_guid));
     }
 }

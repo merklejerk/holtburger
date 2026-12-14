@@ -171,6 +171,13 @@ impl<'a> ClientReadContext<'a> {
             .map(|op| op.operation.kind())
     }
 
+    pub fn is_world_container_closing(&self, guid: Guid) -> bool {
+        self.runtime
+            .character
+            .closing_containers
+            .contains_key(&guid)
+    }
+
     pub fn confirmation(&self) -> Option<&'a ActiveCharacterConfirmation> {
         self.runtime.character.active_confirmation.as_ref()
     }

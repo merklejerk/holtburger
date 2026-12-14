@@ -347,6 +347,29 @@ pub(super) fn segment_enters_circle_2d(
     segment_point_distance_2d_sq(ax, ay, bx, by, cx, cy) <= r_sq
 }
 
+fn door_obstacle_pads(clearance_radius: f32) -> (f32, f32) {
+    let cyl_pad = clearance_radius * 0.5;
+    // Pad posed door AABBs by slightly more than retail's 0.30m player capsule radius while
+    // staying strictly under `clearance_radius` (0.45m+ default) so valid nodes hugging a side
+    // wall never clip a flush closed door in that wall.
+    let aabb_pad = (clearance_radius * 0.75).max(0.25);
+    (aabb_pad, cyl_pad)
+}
+
+/// Returns `true` when `p` sits inside any closed door's padded obstacle volume.
+pub(super) fn point_hits_door(
+    doors: &[AnchoredDoorObstacle],
+    p: Vector3,
+    clearance_radius: f32,
+    headroom: f32,
+) -> bool {
+    let (aabb_pad, cyl_pad) = door_obstacle_pads(clearance_radius);
+    doors.iter().any(|door| {
+        door.volume
+            .contains_point(p, aabb_pad, cyl_pad, headroom, DOOR_Z_MARGIN_M)
+    })
+}
+
 /// Returns the first closed door intersected by segment `a -> b` (in `anchor` space), if any.
 ///
 /// Uses each door's posed AABB (`bounds`) when available so wide archway doors and double-leaf
@@ -362,13 +385,28 @@ pub(super) fn blocking_door_on_segment(
     clearance_radius: f32,
     headroom: f32,
 ) -> Option<Guid> {
-    let cyl_pad = clearance_radius * 0.5;
-    // Pad posed door AABBs by slightly more than retail's 0.30m player capsule radius while
-    // staying strictly under `clearance_radius` (0.45m+ default) so valid nodes hugging a side
-    // wall never clip a flush closed door in that wall.
-    let aabb_pad = (clearance_radius * 0.75).max(0.25);
+    blocking_door_on_segment_ignoring_point_doors(doors, a, b, clearance_radius, headroom, None)
+}
+
+/// Like [`blocking_door_on_segment`], skipping any closed door whose padded volume already
+/// contains `ignored_point` (used when an arrival-ring goal itself targets a closed door).
+pub(super) fn blocking_door_on_segment_ignoring_point_doors(
+    doors: &[AnchoredDoorObstacle],
+    a: Vector3,
+    b: Vector3,
+    clearance_radius: f32,
+    headroom: f32,
+    ignored_point: Option<Vector3>,
+) -> Option<Guid> {
+    let (aabb_pad, cyl_pad) = door_obstacle_pads(clearance_radius);
 
     doors.iter().find_map(|door| {
+        if ignored_point.is_some_and(|p| {
+            door.volume
+                .contains_point(p, aabb_pad, cyl_pad, headroom, DOOR_Z_MARGIN_M)
+        }) {
+            return None;
+        }
         door.volume
             .blocks_segment(a, b, aabb_pad, cyl_pad, headroom, DOOR_Z_MARGIN_M)
             .then_some(door.guid)

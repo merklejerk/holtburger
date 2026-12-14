@@ -275,6 +275,7 @@ export type ApiEvent = {
 	operation: BusyOperationKind;
 	succeeded: boolean;
 	timedOut: boolean;
+	weenieError?: string | null;
 } | {
 	confirmation?: ConfirmationView | null;
 	kind: "confirmation-changed";
@@ -282,6 +283,10 @@ export type ApiEvent = {
 	kind: "error-notice";
 	message: string;
 	source: string;
+	weenieError?: string | null;
+} | {
+	guid: Guid;
+	kind: "world-container-closed";
 } | {
 	kind: "vitals-updated";
 } | {
@@ -719,12 +724,16 @@ export interface BusyOperationOutcome {
 	error?: string | null;
 	/** Present and `true` when `use-entity` failed because the target door or container is locked. */
 	locked?: boolean | null;
+	/** Server system/portal messages observed while this busy operation was in flight. */
+	messages?: string[];
 	/** Present when `use-entity` targeted a closed world container (chest or corpse): `true` if the container opened (`InventoryView.openWorldContainer == guid`), `false` if the server refused or did not open it. */
 	openedContainer?: boolean | null;
 	operation: BusyOperationKind;
 	succeeded: boolean;
 	teleported?: boolean | null;
 	timedOut: boolean;
+	/** Protocol refusal variant name when the server rejected the operation with a `WeenieError` (for example `"YouMustCompleteQuestToUsePortal"` or `"YoureTooBusy"`). */
+	weenieError?: string | null;
 }
 
 /** One portal connecting an indoor EnvCell to an adjacent cell or the outdoor surface. */
@@ -957,6 +966,13 @@ export type ClientCombatControlState = "idle" | "charging" | "waiting-for-readin
 /** Replacement activation causes proven by the protocol/retail trace. */
 export type ClientWorldActivationCause = "initial-entry" | "teleport";
 
+/** Settlement outcome of `close-container`. */
+export interface CloseContainerOutcome {
+	guid: Guid;
+	/** `"closed"`, `"already-closed"`, or `"aborted"`. */
+	settledBy: string;
+}
+
 /** Typed combat feedback payload emitted by `ApiEvent::CombatFeedback`. */
 export type CombatFeedbackDetail = {
 	error: string;
@@ -1029,6 +1045,8 @@ export type CommandOutcome = {
 } & VendorTradeResultView | {
 	kind: "auto-merge";
 } & AutoMergeOutcome | {
+	kind: "close-container";
+} & CloseContainerOutcome | {
 	kind: "navigation";
 } & LocalNavigationFinished | {
 	kind: "jump";
@@ -2808,9 +2826,9 @@ export interface VitalBreakdownView {
 
 export type VitalType = "Health" | "Stamina" | "Mana";
 
-/** Optional waiting behavior for `POST /v1/command` and WS `command` frames. Commands with async runtime/server settlement under `until = "settled"` are `select-character`, `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/`follow-path`/`approach`/ `face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon admission (`outcome: null`). */
+/** Optional waiting behavior for `POST /v1/command` and WS `command` frames. Commands with async runtime/server settlement under `until = "settled"` are `select-character`, `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`, `close-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/ `follow-path`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and `vendor-trade`; other commands return `settled: false` immediately upon admission (`outcome: null`). */
 export interface WaitPolicy {
-	/** Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When omitted, defaults to `25_000` for `recall` (whose channel + portal transition takes ~16-19s) and `10_000` for all other commands. */
+	/** Optional timeout in milliseconds when `until = "settled"` (capped at `30_000`). When omitted, defaults to `25_000` for `recall` and teleport `cast-spell`s (whose channel / portal transition can take ~16-19s) and `10_000` for all other commands. */
 	timeoutMs?: number | null;
 	until?: WaitUntil;
 }

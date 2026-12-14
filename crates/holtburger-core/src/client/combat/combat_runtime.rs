@@ -516,6 +516,9 @@ impl ClientRuntime {
         {
             return Err("You do not know this spell.");
         }
+        if !self.magic_stance_allows_cast() {
+            return Err("Switch to Magic combat mode before casting spells.");
+        }
         let target = match aim {
             SpellCastAim::Untargeted => None,
             SpellCastAim::Normal { selection } => match spell.casting_route() {
@@ -572,7 +575,7 @@ impl ClientRuntime {
         }
     }
 
-    fn magic_stance_allows_queued_cast(&self) -> bool {
+    fn magic_stance_allows_cast(&self) -> bool {
         match self.pending_combat_mode() {
             Some(CombatMode::Magic) => true,
             Some(_) => false,
@@ -588,7 +591,7 @@ impl ClientRuntime {
             || self.world.player.guid == Guid::NULL
             || self.world.player_is_dead()
             || self.inventory_change_pending()
-            || !self.magic_stance_allows_queued_cast()
+            || !self.magic_stance_allows_cast()
         {
             return false;
         }
@@ -795,6 +798,10 @@ mod tests {
     fn world_with_spell(player_guid: Guid, spell_id: u32, spell: SpellInfo) -> WorldState {
         let mut world = WorldState::synthetic();
         world.player.guid = player_guid;
+        let mut player =
+            holtburger_world::entity::Entity::new(player_guid, "Mage".into(), Default::default());
+        player.set_int_prop(PropertyInt::CombatMode, CombatMode::Magic as i32);
+        world.entities.insert(player);
         world.spell_catalog = Arc::new(SpellCatalog {
             spells: HashMap::from([(spell_id, spell)]),
             ..Default::default()
@@ -817,13 +824,14 @@ mod tests {
         .pack(&mut bytes);
         let mut events = client.subscribe_client_view_events();
         client.handle_message(&bytes).await.unwrap();
+        let received = events.try_recv().unwrap();
         let ClientViewEvent::ServerMessage {
             message,
             chat_type,
             combat_outcome,
-        } = events.try_recv().unwrap()
+        } = received
         else {
-            panic!("expected one server message");
+            panic!("expected one server message, got {received:?}");
         };
         assert_eq!(message, text);
         assert_eq!(chat_type.raw(), channel);
@@ -1317,6 +1325,7 @@ mod tests {
         let mut spell = spell_info(MagicSchool::WarMagic, flags, 0);
         spell.components = [1, 2, 3, 4, 0x31, 0, 0, 0];
         client.world = world_with_spell(Guid(1), 42, spell);
+        client.conn.published_recall_destinations = client.recall_destinations();
         client
     }
 
@@ -2480,6 +2489,7 @@ mod tests {
         );
         let entity = client.world.player_entity_mut().unwrap();
         entity.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        entity.set_int_prop(PropertyInt::CombatMode, CombatMode::Magic as i32);
         entity
             .physics
             .reconcile(holtburger_world::resolve_effective_entity_physics_state(
@@ -2555,11 +2565,9 @@ mod tests {
         client
             .world
             .seed_local_player_entity(Guid(1), "Player", pose);
-        client
-            .world
-            .player_entity_mut()
-            .unwrap()
-            .set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        let player = client.world.player_entity_mut().unwrap();
+        player.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        player.set_int_prop(PropertyInt::CombatMode, CombatMode::Magic as i32);
         let capture = tempfile::NamedTempFile::new().unwrap();
         client
             .session
@@ -2853,5 +2861,58 @@ mod tests {
         client.expire_pending_combat_mode(deadline);
         assert_eq!(client.pending_combat_mode(), None);
         assert!(client.portal.queued_spell_cast.is_none());
+    }
+
+    #[tokio::test]
+    async fn cast_spell_fails_fast_outside_magic_mode_and_allows_pending_magic_transition() {
+        let mut client = client(0);
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        client
+            .session
+            .set_capture(capture.path().to_str().unwrap())
+            .unwrap();
+        client
+            .world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::CombatMode, CombatMode::NonCombat as i32);
+        let mut events = client.subscribe_client_view_events();
+
+        // Peace mode rejects immediately with a client notice and emits no wire action.
+        assert_eq!(
+            client.validate_spell_cast(42, SpellCastAim::Untargeted),
+            Err("Switch to Magic combat mode before casting spells.")
+        );
+        client
+            .cast_spell(42, SpellCastAim::Untargeted)
+            .await
+            .unwrap();
+        assert!(captured_actions(&capture).is_empty());
+        assert!(client.character.active_busy_operation.is_none());
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+                event,
+                ClientViewEvent::ActionResult {
+                    source: ActionResultSource::Client,
+                    reason: ActionResultReason::General(ref msg),
+                } if msg.contains("Magic combat mode")
+            ))
+        );
+
+        // An in-flight transition into Magic combat mode permits casting without waiting.
+        client.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
+            mode: CombatMode::Magic,
+            deadline: Instant::now() + crate::client::COMBAT_MODE_TIMEOUT,
+        });
+        assert!(
+            client
+                .validate_spell_cast(42, SpellCastAim::Untargeted)
+                .is_ok()
+        );
+        client
+            .cast_spell(42, SpellCastAim::Untargeted)
+            .await
+            .unwrap();
+        assert_eq!(captured_actions(&capture).len(), 1);
     }
 }

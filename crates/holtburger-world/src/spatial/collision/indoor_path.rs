@@ -50,6 +50,12 @@ const NEAR_WALL_STEP_PENALTY_M: f32 = 0.35;
 /// always win over balcony jump-drops when `maxDropHeight > 1.5`, while genuine one-way pits still
 /// route cleanly.
 const DROP_EDGE_PENALTY_M: f32 = 20.0;
+/// Preferred and maximum horizontal offset (meters) from a drop lip for the post-drop landing
+/// waypoint (`wp[dropIdx + 1]`). Advancing the landing waypoint past the immediate drop threshold
+/// (`0.5–0.75m`) keeps `jump-to` targets clear of 3m doorway lintels and lip walls while staying
+/// within effortless step-off / low-power jump reach.
+const DROP_LANDING_TARGET_DIST_M: f32 = 3.0;
+const DROP_LANDING_MAX_DIST_M: f32 = 3.75;
 /// Adaptive fallback spacing and clearance (meters) tried once when a primary query returns
 /// unreachable (not door-blocked) due to a narrow cave arch or tight doorway pinch.
 const NARROW_FALLBACK_SPACING_M: f32 = 0.5;
@@ -984,28 +990,7 @@ impl<'a> Solver<'a> {
         let lift_b = self.waist_lift(b.normal_z);
 
         if is_drop {
-            // Walk horizontally over the lip at `a`'s elevation (rejects railings/walls), then
-            // drop vertically down to `b` (rejects overhanging floor slabs).
-            let lip_start = Vector3::new(a.x, a.y, a.z + lift_a);
-            let lip_end = Vector3::new(b.x, b.y, a.z + lift_a);
-            let lip_cell = self
-                .containing_cell_or_portal_neighbor(a.key.cell_id, lip_start)
-                .unwrap_or(a.key.cell_id);
-            if !self.sweep_clear(lip_cell, lip_start, lip_end, sweep_radius) {
-                return None;
-            }
-            let drop_start_cell = self
-                .containing_cell_or_portal_neighbor(a.key.cell_id, lip_end)
-                .or_else(|| self.containing_cell_or_portal_neighbor(b.key.cell_id, lip_end))
-                .unwrap_or(b.key.cell_id);
-            let drop_end = Vector3::new(b.x, b.y, b.z + lift_b);
-            // Use retail body radius (<= 0.30m) on the vertical chute so dropping off a cliff
-            // edge doesn't falsely scrape the vertical lip wall right behind the runner.
-            let drop_sweep_radius = self.clearance_radius.min(0.30);
-            if !self.sweep_clear(drop_start_cell, lip_end, drop_end, drop_sweep_radius) {
-                return None;
-            }
-            return Some(true);
+            return self.drop_chute_clear(a, b, false).then_some(true);
         }
 
         if a.key.cell_id == b.key.cell_id && horiz <= 2.0 * chest_radius.min(self.clearance_radius)
@@ -1902,7 +1887,14 @@ impl<'a> Solver<'a> {
             while run_end + 1 < steps.len() && !steps[run_end + 1].entered_via_drop {
                 run_end += 1;
             }
-            let pulled = self.string_pull_contiguous_run(&steps[run_start..=run_end]);
+            let effective_run = if run_start > 0 && steps[run_start].entered_via_drop {
+                let lip = steps[run_start - 1].node;
+                let offset = self.select_drop_landing_start_index(lip, &steps[run_start..=run_end]);
+                &steps[run_start + offset..=run_end]
+            } else {
+                &steps[run_start..=run_end]
+            };
+            let pulled = self.string_pull_contiguous_run(effective_run);
             for node in pulled {
                 if nodes
                     .last()
@@ -1921,6 +1913,98 @@ impl<'a> Solver<'a> {
             run_start = run_end + 1;
         }
         (nodes, drop_indices)
+    }
+
+    /// Selects the index inside a post-drop contiguous run whose floor node gives the cleanest
+    /// `jump-to` landing target (`~2.0–3.5m` past the drop lip, clear of 3m doorway lintels and
+    /// drop walls). Falls back to `0` when the landing alcove has no deeper unobstructed floor.
+    fn select_drop_landing_start_index(&mut self, lip: FloorNode, post_run: &[PathStep]) -> usize {
+        if post_run.len() <= 1 {
+            return 0;
+        }
+        let initial = post_run[0].node;
+        let initial_horiz = (initial.x - lip.x).hypot(initial.y - lip.y);
+        let mut best_idx = 0usize;
+        let mut best_dist_err = (initial_horiz - DROP_LANDING_TARGET_DIST_M).abs();
+        let mut best_horiz = initial_horiz;
+
+        for (idx, step) in post_run.iter().enumerate().skip(1) {
+            if step.crossed_door.is_some() {
+                break;
+            }
+            let cand = step.node;
+            if (cand.z - initial.z).abs() > RETAIL_GROUNDED_STEP_DOWN_M {
+                break;
+            }
+            let horiz = (cand.x - lip.x).hypot(cand.y - lip.y);
+            if horiz > DROP_LANDING_MAX_DIST_M {
+                break;
+            }
+            if horiz <= best_horiz + 0.05 {
+                continue;
+            }
+            if !self.is_drop_landing_clear(lip, cand) {
+                continue;
+            }
+            let err = (horiz - DROP_LANDING_TARGET_DIST_M).abs();
+            if err < best_dist_err {
+                best_idx = idx;
+                best_dist_err = err;
+                best_horiz = horiz;
+            }
+        }
+        best_idx
+    }
+
+    /// Verifies that stepping off `lip` horizontally at waist height clears railings/walls, the
+    /// vertical drop chute down to `landing` clears overhanging slabs, and (when `check_lintel` is
+    /// set for extended post-drop jump targets) chest height clears doorway lintels.
+    fn drop_chute_clear(&mut self, lip: FloorNode, landing: FloorNode, check_lintel: bool) -> bool {
+        let sweep_radius = self.clearance_radius.min(0.60);
+        let drop_sweep_radius = self.clearance_radius.min(0.30);
+        let lift_a = self.waist_lift(lip.normal_z);
+        let lift_b = self.waist_lift(landing.normal_z);
+
+        let lip_start = Vector3::new(lip.x, lip.y, lip.z + lift_a);
+        let lip_end = Vector3::new(landing.x, landing.y, lip.z + lift_a);
+        let lip_cell = self
+            .containing_cell_or_portal_neighbor(lip.key.cell_id, lip_start)
+            .unwrap_or(lip.key.cell_id);
+        if !self.sweep_clear(lip_cell, lip_start, lip_end, sweep_radius) {
+            return false;
+        }
+        let drop_start_cell = self
+            .containing_cell_or_portal_neighbor(lip.key.cell_id, lip_end)
+            .or_else(|| self.containing_cell_or_portal_neighbor(landing.key.cell_id, lip_end))
+            .unwrap_or(landing.key.cell_id);
+        let drop_end = Vector3::new(landing.x, landing.y, landing.z + lift_b);
+        if !self.sweep_clear(drop_start_cell, lip_end, drop_end, drop_sweep_radius) {
+            return false;
+        }
+        if !check_lintel {
+            return true;
+        }
+        let chest_radius = self.clearance_radius.min(0.32);
+        let chest_start = Vector3::new(lip.x, lip.y, lip.z + CHEST_CLEARANCE_LIFT_M);
+        let chest_end = Vector3::new(landing.x, landing.y, lip.z + CHEST_CLEARANCE_LIFT_M);
+        let chest_cell = self
+            .containing_cell_or_portal_neighbor(lip.key.cell_id, chest_start)
+            .unwrap_or(lip.key.cell_id);
+        self.sweep_clear(chest_cell, chest_start, chest_end, chest_radius)
+    }
+
+    /// Verifies that jumping/stepping off `lip` toward deeper post-drop floor node `landing`
+    /// clears obstacles, doorway lintels, and the drop chute.
+    fn is_drop_landing_clear(&mut self, lip: FloorNode, landing: FloorNode) -> bool {
+        if self
+            .blocking_door_on_segment(lip.pos(), landing.pos())
+            .is_some()
+            || self.solid_obstacle_blocks_segment(lip.pos(), landing.pos())
+            || self.segment_enters_avoid_zone(lip.pos(), landing.pos())
+        {
+            return false;
+        }
+        self.drop_chute_clear(lip, landing, true)
     }
 
     fn string_pull_contiguous_run(&mut self, run: &[PathStep]) -> Vec<FloorNode> {
@@ -2695,6 +2779,107 @@ mod tests {
         assert!(
             lip.coords.x <= 5.05 && landing.coords.x >= 4.95,
             "lip and landing should straddle the drop edge at x=5, got {lip:?} -> {landing:?}"
+        );
+        let horiz_span = (landing.coords.x - lip.coords.x).hypot(landing.coords.y - lip.coords.y);
+        assert!(
+            (2.0..=DROP_LANDING_MAX_DIST_M + 0.05).contains(&horiz_span),
+            "post-drop landing should advance ~2.0..=3.75m past the lip for jump-to doorway clearance, got {horiz_span:.2}m ({lip:?} -> {landing:?})"
+        );
+    }
+
+    #[test]
+    fn indoor_path_drop_through_low_3m_doorway_places_landing_well_past_portal() {
+        // Mirrors Crater Caves 0x019A0239 -> 0x019A0237: 6m drop through a 3.0m-tall doorway
+        // (floor z = -30.0, ceiling z = -27.0) into a lower hall (floor z = -36.0).
+        let owner = Guid(0x019A_FFFF);
+        let upper = Guid(0x019A_0239);
+        let lower = Guid(0x019A_0237);
+
+        let doorway_verts = vec![
+            Vector3::new(28.0, -54.5, -30.0),
+            Vector3::new(32.0, -54.5, -30.0),
+            Vector3::new(32.0, -54.5, -27.0),
+            Vector3::new(28.0, -54.5, -27.0),
+        ];
+        let upper_to_lower = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 1.0, 0.0),
+                d: 54.5,
+            },
+            aperture_vertices: doorway_verts.clone(),
+            reciprocal_visibility_vertices: None,
+            positive_side: true,
+            target: CellCollisionPortalTarget::EnvCell(0x0237),
+            outdoor_building: None,
+        };
+        let lower_to_upper = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, -1.0, 0.0),
+                d: -54.5,
+            },
+            aperture_vertices: doorway_verts,
+            reciprocal_visibility_vertices: None,
+            positive_side: true,
+            target: CellCollisionPortalTarget::EnvCell(0x0239),
+            outdoor_building: None,
+        };
+
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![
+                    floor_disk(upper, 30.0, -57.0, -30.0, 4.0),
+                    floor_disk(lower, 30.0, -50.0, -36.0, 6.0),
+                ],
+                vec![
+                    box_volume(
+                        0x0239,
+                        (28.0, 32.0),
+                        (-60.0, -54.5),
+                        (-30.0, -27.0),
+                        vec![upper_to_lower],
+                    ),
+                    box_volume(
+                        0x0237,
+                        (27.0, 33.0),
+                        (-54.5, -45.0),
+                        (-36.0, -27.0),
+                        vec![lower_to_upper],
+                    ),
+                ],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let res = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(upper, 30.0, -56.5, -30.0),
+                to: indoor_pos(lower, 30.0, -49.5, -36.0),
+                corridor_cell_ids: None,
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: 8.0,
+                spacing: IndoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+
+        assert!(
+            res.reachable,
+            "Crater Caves 6m doorway drop should route: {res:?}"
+        );
+        assert_eq!(res.drop_waypoint_indices.len(), 1);
+        let lip_idx = res.drop_waypoint_indices[0];
+        let lip = res.waypoints[lip_idx];
+        let landing = res.waypoints[lip_idx + 1];
+        assert!(
+            lip.coords.y <= -54.5 && landing.coords.y >= -52.5,
+            "landing waypoint must clear the 3m doorway lintel (>= 2.0m past y=-54.5), got lip={lip:?} -> landing={landing:?}"
         );
     }
 

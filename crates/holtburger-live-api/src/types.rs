@@ -341,6 +341,11 @@ pub struct EntityFactsView {
     /// `true` when the entity is physically solid to dynamic collision; flips to `false` when a
     /// door opens or an object becomes ethereal/hidden.
     pub blocks_movement: bool,
+    /// `true` when this world-placed entity has `PhysicsState::REPORT_COLLISIONS` active (not
+    /// hidden). Combined with `!blocksMovement` on a non-portal/non-door `static_object`, this
+    /// identifies visible server collision-trigger volumes such as lava hotspots (`"Mag-Ma!"`)
+    /// and visible pressure plates, distinguishing them from passive decorative props.
+    pub reports_collisions: bool,
     pub lock_tool: Option<LockToolView>,
     pub owned_by_player: bool,
     pub can_pick_up: bool,

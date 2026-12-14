@@ -82,6 +82,12 @@ impl ClientRuntime {
         error: WeenieError,
         parameter: Option<String>,
     ) {
+        // Retail sends informational `WeenieError` codes (such as `ITeleported` right before a
+        // portal transition or chat-channel join/leave notices) over the same wire event. They
+        // must never poison an active busy operation.
+        if error == WeenieError::None || !crate::errors::is_actually_weenie_error(error) {
+            return;
+        }
         self.reject_housing_access_from_wire(error);
         self.reject_housing_management_from_wire(error);
         if self.reject_housing_from_wire(error, parameter.as_deref()) {
@@ -178,6 +184,11 @@ impl ClientRuntime {
         &mut self,
         error: WeenieError,
     ) -> anyhow::Result<()> {
+        let error = if crate::errors::is_actually_weenie_error(error) {
+            error
+        } else {
+            WeenieError::None
+        };
         if self
             .character
             .active_busy_operation
@@ -608,5 +619,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn informational_weenie_error_iteleported_does_not_fail_portal_use() {
+        let mut client =
+            crate::client::builder::build_test_client(crate::client::ClientState::InWorld);
+        assert!(client.arm_busy_operation(PendingOperation::Use { source: Guid(100) }));
+        let mut events = client.subscribe_client_view_events();
+
+        // Retail sends `WeenieError::ITeleported` immediately before `UseDone(None)` and
+        // `PortalSpace`; it is informational and must not poison `PendingOperation::Use`.
+        client.note_busy_error(WeenieError::ITeleported, None);
+        client
+            .finish_busy_operation_from_use_done(WeenieError::None)
+            .await
+            .unwrap();
+
+        let completions: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                ClientViewEvent::BusyOperationFinished { operation, result } => {
+                    Some((operation, result))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            completions,
+            vec![(
+                BusyOperationKind::Use,
+                BusyOperationResult::Completed {
+                    error: WeenieError::None,
+                    parameter: None,
+                }
+            )]
+        );
     }
 }

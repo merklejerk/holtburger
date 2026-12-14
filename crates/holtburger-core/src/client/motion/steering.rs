@@ -28,10 +28,21 @@ pub const DEFAULT_STEERING_ARRIVAL_DISTANCE_M: f32 = 1.0;
 pub const DEFAULT_PATH_WAYPOINT_RADIUS_M: f32 = 1.2;
 /// Maximum waypoint count admitted in a single `FollowPath` request.
 pub const MAX_FOLLOW_PATH_WAYPOINTS: usize = holtburger_world::MAX_PATH_WAYPOINTS;
-/// Maximum angular bend (radians, 35 deg) across which `FollowPath` stays in continuous running
-/// turns (`MoveToPhase::Moving`) without braking to pivot in place. Keeping this at 35 deg caps
-/// full-speed radial drift to < 0.55m on curved stairwells and doorway exits.
-const FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD: f32 = 35.0_f32.to_radians();
+/// Maximum angular bend (radians, 30 deg) treated as a gentle bend: stays at full run speed and
+/// admits unconditional pass-through plane advancement. Bends above 30 deg modulate down to walk
+/// approaching/carving the turn and require positive outgoing-leg progress before advancing past a
+/// missed corner.
+const FOLLOW_PATH_GENTLE_BEND_MAX_RAD: f32 = 30.0_f32.to_radians();
+/// Maximum angular bend (radians, 65 deg) across which `FollowPath` carves continuously while
+/// modulated down to walk speed instead of braking to a 0.0 m/s in-place pivot. Bends above 65 deg
+/// (e.g., 90 deg doorways and hairpins) still pivot cleanly in place.
+const FOLLOW_PATH_WALK_TURN_MAX_RAD: f32 = 65.0_f32.to_radians();
+/// Heading error (radians, 25 deg) above which `FollowPath` holds walk speed while carving a turn,
+/// resuming full run speed once aligned onto the outgoing leg.
+const FOLLOW_PATH_RUN_ALIGNED_RAD: f32 = 25.0_f32.to_radians();
+/// Minimum and maximum lookahead slowdown distances (meters) before a sharp corner when running.
+const CORNER_SLOWDOWN_MIN_DIST_M: f32 = 1.5;
+const CORNER_SLOWDOWN_MAX_DIST_M: f32 = 4.2;
 /// Multiplier on `waypoint_radius` for outdoor pass-through plane lateral corridor gating.
 const FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 2.0;
 /// Minimum corridor half-width (meters) for outdoor pass-through plane advancement when
@@ -41,16 +52,17 @@ const FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M: f32 = 1.8;
 /// outdoor runners reach portal-avoidance and obstacle-detour apexes before pivoting instead of
 /// cutting across the inside of the arc.
 const OUTDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.75;
-/// Maximum intermediate advance radius (meters) on straight indoor `FollowPath` segments.
-const INDOOR_WAYPOINT_MAX_RADIUS_M: f32 = 0.85;
-/// Tight intermediate advance radius (meters) on sharp indoor bends (`>= 45 deg`) so runners reach
-/// doorway, stairwell, and portal-avoidance apexes before pivoting.
+/// Maximum lateral chord sagitta (`r * sin(bend / 2)`) allowed when rounding indoor bends.
+/// Straight hallways (`bend == 0`) impose no clamp and honor the caller's full `waypointRadius`,
+/// while 56 deg corridor bends admit ~0.75m and 90 deg doorways tighten to ~0.50m.
+const INDOOR_MAX_CORNER_CUT_M: f32 = 0.35;
+/// Floor on tightened indoor sharp-corner clearance (meters) for near-hairpin bends.
 const INDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.45;
-/// Bend angle (radians, 20 deg) below which intermediate advance uses the full straight-segment
-/// radius cap.
+/// Bend angle (radians, 20 deg) below which outdoor intermediate advance uses the full requested
+/// radius.
 const CORNER_GENTLE_BEND_RAD: f32 = 20.0_f32.to_radians();
-/// Bend angle (radians, 45 deg) at or above which intermediate advance tightens fully to the
-/// sharp-corner radius cap.
+/// Bend angle (radians, 45 deg) at or above which outdoor intermediate advance tightens fully to
+/// `OUTDOOR_SHARP_CORNER_RADIUS_M`.
 const CORNER_SHARP_BEND_RAD: f32 = 45.0_f32.to_radians();
 /// Multiplier and half-width ceiling (meters) for indoor pass-through plane advancement.
 const INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 1.25;
@@ -58,9 +70,8 @@ const INDOOR_PASSTHROUGH_MAX_CORRIDOR_M: f32 = 0.95;
 /// Maximum vertical separation (meters) admitted by indoor pass-through plane advancement so
 /// multi-story waypoints directly above/below the runner are never skipped prematurely.
 const FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M: f32 = 1.5;
-/// Heading deviation (radians, 45 deg) above which an actively translating `MoveTo`/`FollowPath`
-/// leg re-enters `InitialTurn` to pivot in place instead of drifting radially into walls or
-/// orbiting a tight target. Leaves a 40 deg hysteresis band above `InitialTurn`'s ~5 deg exit.
+/// Heading deviation (radians, 45 deg) above which an actively translating `MoveTo` leg (or the
+/// final leg of a `FollowPath`) re-enters `InitialTurn` to pivot in place instead of orbiting.
 const STEERING_ANTI_ORBIT_REPIVOT_RAD: f32 = 45.0_f32.to_radians();
 /// Default follow distance when none is explicitly provided.
 pub const DEFAULT_FOLLOW_DISTANCE_M: f32 = 2.0;
@@ -132,9 +143,12 @@ pub enum LocalSteeringGoal {
     /// Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping
     /// at intermediate corners, settling only at the final waypoint.
     ///
-    /// Intermediate waypoints advance seamlessly when within `waypointRadius` (curving while
-    /// running for bends `<= 35 deg`, or briefly pivoting on sharper corners to avoid wall clip);
-    /// the final waypoint settles within `arrivalDistance` with optional `finalHeading`.
+    /// Straight and gentle bends honor `waypointRadius` directly; sharp indoor bends tighten
+    /// clearance smoothly by chord sagitta (`<= 0.35m` lateral cut, floored at `0.45m`) and
+    /// modulate `Run` down to `Walk` approaching/carving turns up to `65 deg` so high-Run
+    /// characters round winding corridors without dead-stopping or backtracking. True hairpins
+    /// (`> 65 deg`) pivot cleanly in place. The final waypoint settles within `arrivalDistance`
+    /// with optional `finalHeading`.
     #[serde(rename_all = "camelCase")]
     FollowPath {
         waypoints: Vec<WorldPosition>,
@@ -711,7 +725,7 @@ impl LocalSteeringRuntime {
                     run_rate,
                     matches!(gait, Gait::Run),
                     leg_final_heading,
-                    continuing_path_leg.then_some(FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD),
+                    continuing_path_leg.then_some(FOLLOW_PATH_WALK_TURN_MAX_RAD),
                 )
                 .ok_or("invalid FollowPath steering parameters")
             }
@@ -812,6 +826,7 @@ impl LocalSteeringRuntime {
         let mut advanced = false;
         while self.waypoint_index + 1 < waypoints.len() {
             let waypoint = waypoints[self.waypoint_index];
+            let next_waypoint = waypoints[self.waypoint_index + 1];
             let (bend_rad, effective_radius) = intermediate_waypoint_clearance(
                 self.leg_start_pose,
                 waypoints,
@@ -819,15 +834,22 @@ impl LocalSteeringRuntime {
                 *waypoint_radius,
             );
             let within_radius = position_distance(current_pose, waypoint) <= effective_radius;
-            let allow_plane_skip = bend_rad <= FOLLOW_PATH_CONTINUOUS_TURN_MAX_RAD;
             let crossed_plane = !advanced
-                && allow_plane_skip
                 && crossed_waypoint_plane(
                     self.leg_start_pose,
                     current_pose,
                     waypoint,
                     effective_radius,
-                );
+                )
+                && (bend_rad <= FOLLOW_PATH_GENTLE_BEND_MAX_RAD
+                    || (advancing_along_outgoing_leg(current_pose, waypoint, next_waypoint)
+                        && world
+                            .find_blocking_door_on_segment(
+                                current_pose,
+                                next_waypoint,
+                                position_distance(current_pose, next_waypoint),
+                            )
+                            .is_none()));
             if within_radius || crossed_plane {
                 self.waypoint_index += 1;
                 self.leg_start_pose = current_pose;
@@ -996,11 +1018,10 @@ impl LocalSteeringRuntime {
                 object_target,
             ) {
                 ServerDirectedMotionResolution::Active(step) => {
-                    // Anti-orbit / corner-drift guard: at full run speed a character's turning
-                    // radius (~3.3m) exceeds narrow doorways and spiral stairwells. If an actively
-                    // translating `MoveTo`/`FollowPath` leg exceeds 45 deg off-axis, briefly
-                    // re-enter `InitialTurn` to pivot straight at the target instead of drifting
-                    // radially into walls or orbiting.
+                    // Anti-orbit / corner-drift guard: if an actively translating leg drifts too
+                    // far off-axis, briefly re-enter `InitialTurn` to pivot straight at the target.
+                    // Intermediate `FollowPath` legs permit continuous walk-modulated carving up to
+                    // `FOLLOW_PATH_WALK_TURN_MAX_RAD` (65 deg) so moderate bends do not dead-stop.
                     if !repivoted
                         && matches!(
                             self.goal,
@@ -1009,10 +1030,18 @@ impl LocalSteeringRuntime {
                         && let Some(travel) = step.travel
                         && !travel.moving_away
                     {
+                        let repivot_limit = match &self.goal {
+                            LocalSteeringGoal::FollowPath { waypoints, .. }
+                                if self.waypoint_index + 1 < waypoints.len() =>
+                            {
+                                FOLLOW_PATH_WALK_TURN_MAX_RAD
+                            }
+                            _ => STEERING_ANTI_ORBIT_REPIVOT_RAD,
+                        };
                         let desired_heading = current_pose.heading_to(&travel.target);
                         let heading_error =
                             heading_delta_rad(current_pose.rotation.to_heading(), desired_heading);
-                        if heading_error > STEERING_ANTI_ORBIT_REPIVOT_RAD {
+                        if heading_error > repivot_limit {
                             let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
                             if let Ok(pivot_state) = Self::build_directed_state(
                                 &self.goal,
@@ -1073,9 +1102,16 @@ impl LocalSteeringRuntime {
 
                     self.directed = Some(step.state);
                     self.travel = step.travel;
-                    let wire_drive = motion_order_to_wire_drive(step.order, self.goal_gait());
+                    let order = self.modulate_corner_order(
+                        step.order,
+                        step.travel,
+                        current_pose,
+                        distance,
+                        world,
+                    );
+                    let wire_drive = motion_order_to_wire_drive(order, self.goal_gait());
                     return LocalSteeringTick::Active {
-                        order: step.order,
+                        order,
                         wire_drive,
                         travel: step.travel,
                     };
@@ -1115,6 +1151,54 @@ impl LocalSteeringRuntime {
         }
     }
 
+    /// Modulates `RUN_FORWARD` down to `WALK_FORWARD` while carving a turn (`> 25 deg` off-axis)
+    /// or approaching a sharp upcoming `FollowPath` bend (`> 30 deg`) within a speed-scaled
+    /// deceleration window. This cuts turning radius by ~3-4x on high-Run characters so winding
+    /// indoor corridors do not overshoot or brake to 0.0 m/s dead stops.
+    fn modulate_corner_order(
+        &self,
+        mut order: MotionOrder,
+        travel: Option<DirectedMotionTravel>,
+        current_pose: WorldPosition,
+        distance: Option<f32>,
+        world: &WorldState,
+    ) -> MotionOrder {
+        let LocalSteeringGoal::FollowPath {
+            waypoints,
+            gait: Gait::Run,
+            ..
+        } = &self.goal
+        else {
+            return order;
+        };
+        if !matches!(order.forward, Some((MotionCommand::RUN_FORWARD, speed)) if speed >= 0.0) {
+            return order;
+        }
+        let Some(travel) = travel.filter(|travel| !travel.moving_away) else {
+            return order;
+        };
+        let desired_heading = current_pose.heading_to(&travel.target);
+        let heading_error = heading_delta_rad(current_pose.rotation.to_heading(), desired_heading);
+        let carving_turn = heading_error > FOLLOW_PATH_RUN_ALIGNED_RAD;
+        let approaching_sharp_bend = self.waypoint_index + 1 < waypoints.len()
+            && distance.is_some_and(|dist| {
+                let bend_rad = waypoint_bend_angle_rad(
+                    self.leg_start_pose,
+                    waypoints[self.waypoint_index],
+                    waypoints[self.waypoint_index + 1],
+                );
+                if bend_rad <= FOLLOW_PATH_GENTLE_BEND_MAX_RAD {
+                    return false;
+                }
+                let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
+                dist <= corner_slowdown_distance(run_rate, bend_rad)
+            });
+        if carving_turn || approaching_sharp_bend {
+            order.forward = Some((MotionCommand::WALK_FORWARD, 1.0));
+        }
+        order
+    }
+
     const fn goal_gait(&self) -> Gait {
         match self.goal {
             LocalSteeringGoal::MoveTo { gait, .. }
@@ -1149,11 +1233,11 @@ fn waypoint_bend_angle_rad(
 
 /// Computes `(bend_rad, effective_radius)` for intermediate waypoint `waypoints[waypoint_index]`.
 ///
-/// Gentle outdoor bends (`<= 20 deg`) keep the caller's full `requested_radius` for smooth
-/// open-terrain rounding, while sharper bends tighten smoothly down to
-/// `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`) so portal-avoidance and obstacle-detour arcs reach
-/// their apex before pivoting. Indoor routes apply the tighter `INDOOR_WAYPOINT_MAX_RADIUS_M` ->
-/// `INDOOR_SHARP_CORNER_RADIUS_M` envelope.
+/// Outdoors, gentle bends (`<= 20 deg`) keep the caller's full `requested_radius`, while sharper
+/// bends tighten smoothly down to `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`). Indoors, the cap is
+/// derived from bounded chord sagitta (`INDOOR_MAX_CORNER_CUT_M / sin(bend / 2)`), so straight
+/// hallways honor `requested_radius` directly without clamping while 56 deg corridor bends admit
+/// ~0.75m and 90 deg doorways tighten to ~0.50m (floored at `INDOOR_SHARP_CORNER_RADIUS_M`).
 fn intermediate_waypoint_clearance(
     leg_start: WorldPosition,
     waypoints: &[WorldPosition],
@@ -1162,16 +1246,44 @@ fn intermediate_waypoint_clearance(
 ) -> (f32, f32) {
     let waypoint = waypoints[waypoint_index];
     let bend_rad = waypoint_bend_angle_rad(leg_start, waypoint, waypoints[waypoint_index + 1]);
-    let t = ((bend_rad - CORNER_GENTLE_BEND_RAD)
-        / (CORNER_SHARP_BEND_RAD - CORNER_GENTLE_BEND_RAD))
-        .clamp(0.0, 1.0);
-    let (straight_cap, sharp_cap) = if waypoint.is_outdoor_frame() {
-        (requested_radius, OUTDOOR_SHARP_CORNER_RADIUS_M)
+    let cap = if waypoint.is_outdoor_frame() {
+        let t = ((bend_rad - CORNER_GENTLE_BEND_RAD)
+            / (CORNER_SHARP_BEND_RAD - CORNER_GENTLE_BEND_RAD))
+            .clamp(0.0, 1.0);
+        requested_radius + (OUTDOOR_SHARP_CORNER_RADIUS_M - requested_radius) * t
     } else {
-        (INDOOR_WAYPOINT_MAX_RADIUS_M, INDOOR_SHARP_CORNER_RADIUS_M)
+        let half_sin = (bend_rad * 0.5).sin();
+        if half_sin <= 1e-4 {
+            requested_radius
+        } else {
+            (INDOOR_MAX_CORNER_CUT_M / half_sin).max(INDOOR_SHARP_CORNER_RADIUS_M)
+        }
     };
-    let cap = straight_cap + (sharp_cap - straight_cap) * t;
     (bend_rad, requested_radius.min(cap))
+}
+
+/// Deceleration lookahead distance (meters) before an upcoming sharp corner when running.
+fn corner_slowdown_distance(run_rate: f32, bend_rad: f32) -> f32 {
+    let bend_scale = ((bend_rad - FOLLOW_PATH_GENTLE_BEND_MAX_RAD)
+        / (std::f32::consts::FRAC_PI_2 - FOLLOW_PATH_GENTLE_BEND_MAX_RAD))
+        .clamp(0.35, 1.0);
+    (run_rate * 1.4 * bend_scale).clamp(CORNER_SLOWDOWN_MIN_DIST_M, CORNER_SLOWDOWN_MAX_DIST_M)
+}
+
+/// Returns `true` when `current` has positive planar projection along the outgoing segment
+/// `waypoint -> next_waypoint`, distinguishing a runner who clipped past a corner onto the next
+/// leg from one approaching wide on the outside of a doorway or detour apex.
+fn advancing_along_outgoing_leg(
+    current: WorldPosition,
+    waypoint: WorldPosition,
+    next_waypoint: WorldPosition,
+) -> bool {
+    let outgoing = waypoint.delta_to(&next_waypoint);
+    if outgoing.x * outgoing.x + outgoing.y * outgoing.y <= 1e-4 {
+        return false;
+    }
+    let offset = waypoint.delta_to(&current);
+    offset.x * outgoing.x + offset.y * outgoing.y > 0.0
 }
 
 fn crossed_waypoint_plane(

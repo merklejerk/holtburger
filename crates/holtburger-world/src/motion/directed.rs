@@ -12,8 +12,11 @@ use super::{
 
 /// Retail physics epsilon expressed as radians.
 const TURN_COMPLETION_THRESHOLD_RAD: f32 = 0.000_2_f32.to_radians();
-/// Heading disagreement at which moving retail actors add an auxiliary turn.
+/// Heading disagreement at which moving server-directed retail actors add an auxiliary turn.
 const MOVING_TURN_THRESHOLD_RAD: f32 = 20.0_f32.to_radians();
+/// Tighter heading disagreement used by local steering while translating so high-Run characters
+/// hold narrow indoor centerlines instead of drifting up to 20 deg off-axis before correcting.
+const LOCAL_MOVING_TURN_THRESHOLD_RAD: f32 = 5.0_f32.to_radians();
 
 const CAN_WALK: u32 = 0x0000_0001;
 const CAN_RUN: u32 = 0x0000_0002;
@@ -118,6 +121,8 @@ struct MoveToState {
     starting_pose: WorldPosition,
     /// Current fixed or tracked target.
     target: MoveToTarget,
+    /// Heading disagreement threshold that engages auxiliary turns while moving.
+    moving_turn_threshold_rad: f32,
     /// Ordered node currently executing.
     phase: MoveToPhase,
 }
@@ -298,6 +303,7 @@ pub fn begin_server_directed_motion(
                     pose: target.world_position(),
                     planar_distance: false,
                 },
+                moving_turn_threshold_rad: MOVING_TURN_THRESHOLD_RAD,
                 phase: MoveToPhase::InitialTurn { progress: None },
             }),
         },
@@ -319,6 +325,7 @@ pub fn begin_server_directed_motion(
                     },
                     |_| MoveToTarget::Object { guid: target },
                 ),
+                moving_turn_threshold_rad: MOVING_TURN_THRESHOLD_RAD,
                 phase: MoveToPhase::InitialTurn { progress: None },
             }),
         },
@@ -438,6 +445,7 @@ pub fn begin_local_move_to_position(
                 pose: destination,
                 planar_distance,
             },
+            moving_turn_threshold_rad: LOCAL_MOVING_TURN_THRESHOLD_RAD,
             phase,
         }),
     })
@@ -480,6 +488,7 @@ pub fn begin_local_move_to_object(
             run_rate,
             starting_pose: current_pose,
             target: MoveToTarget::Object { guid: target },
+            moving_turn_threshold_rad: LOCAL_MOVING_TURN_THRESHOLD_RAD,
             phase: MoveToPhase::InitialTurn { progress: None },
         }),
     })
@@ -629,7 +638,7 @@ fn resolve_move_to(
                     current_pose,
                     desired_heading,
                     state.params.speed.to_f32(),
-                    false,
+                    TURN_COMPLETION_THRESHOLD_RAD,
                     progress,
                 ) {
                     state.phase = MoveToPhase::InitialTurn {
@@ -674,7 +683,12 @@ fn resolve_move_to(
                 }
                 let desired_heading =
                     travel_heading(current_pose, target_pose, command, moving_away);
-                let turn = turn_order(current_pose, desired_heading, turn_speed_mod, true);
+                let turn = turn_order(
+                    current_pose,
+                    desired_heading,
+                    turn_speed_mod,
+                    state.moving_turn_threshold_rad,
+                );
                 let order = directed_order(steady_order, Some((command, speed_mod)), turn);
                 return active_move_step(state, order, support, target_pose);
             }
@@ -692,7 +706,7 @@ fn resolve_move_to(
                     current_pose,
                     desired_heading,
                     state.params.speed.to_f32(),
-                    false,
+                    TURN_COMPLETION_THRESHOLD_RAD,
                     progress,
                 ) else {
                     return complete_move(state);
@@ -740,7 +754,7 @@ fn resolve_turn_to(
         current_pose,
         desired_heading,
         state.speed_mod,
-        false,
+        TURN_COMPLETION_THRESHOLD_RAD,
         state.progress,
     ) else {
         return ServerDirectedMotionResolution::Complete {
@@ -908,13 +922,13 @@ fn turn_order(
     current_pose: WorldPosition,
     desired_heading: f32,
     speed_mod: f32,
-    use_moving_threshold: bool,
+    threshold_rad: f32,
 ) -> Option<(MotionCommand, f32)> {
     progressing_turn_order(
         current_pose,
         desired_heading,
         speed_mod,
-        use_moving_threshold,
+        threshold_rad,
         None,
     )
     .map(|(order, _)| order)
@@ -930,20 +944,15 @@ fn progressing_turn_order(
     current_pose: WorldPosition,
     desired_heading: f32,
     speed_mod: f32,
-    use_moving_threshold: bool,
+    threshold_rad: f32,
     active_progress: Option<DirectedTurnProgress>,
 ) -> Option<((MotionCommand, f32), DirectedTurnProgress)> {
     let desired_heading = active_progress
         .map(|progress| progress.desired_heading)
         .unwrap_or_else(|| normalize_heading(desired_heading));
     let delta = signed_heading_delta(current_pose.rotation.to_heading(), desired_heading);
-    let threshold = if use_moving_threshold {
-        MOVING_TURN_THRESHOLD_RAD
-    } else {
-        TURN_COMPLETION_THRESHOLD_RAD
-    };
     let current_direction = turn_direction(delta);
-    if delta.abs() <= threshold
+    if delta.abs() <= threshold_rad
         || active_progress.is_some_and(|active| active.direction != current_direction)
     {
         return None;
@@ -1550,10 +1559,20 @@ mod tests {
     #[test]
     fn directed_turns_use_one_retail_command_with_signed_rates() {
         let current = position(0.0, 0.0, 90.0);
-        let right = turn_order(current, 100.0_f32.to_radians(), 1.5, false)
-            .expect("right target should require a turn");
-        let left = turn_order(current, 80.0_f32.to_radians(), 1.5, false)
-            .expect("left target should require a turn");
+        let right = turn_order(
+            current,
+            100.0_f32.to_radians(),
+            1.5,
+            TURN_COMPLETION_THRESHOLD_RAD,
+        )
+        .expect("right target should require a turn");
+        let left = turn_order(
+            current,
+            80.0_f32.to_radians(),
+            1.5,
+            TURN_COMPLETION_THRESHOLD_RAD,
+        )
+        .expect("left target should require a turn");
 
         assert_eq!(right, (MotionCommand::TURN_RIGHT, 1.5));
         assert_eq!(left, (MotionCommand::TURN_RIGHT, -1.5));

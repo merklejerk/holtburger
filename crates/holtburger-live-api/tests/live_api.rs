@@ -5050,6 +5050,10 @@ async fn cast_spell_hydrates_ui_selection_rejects_unknown_fields_and_fails_fast(
         door.flags = ObjectDescriptionFlag::OPENABLE;
         let world = client.world_mut();
         world.entities.insert(door);
+        world
+            .player_entity_mut()
+            .expect("synthetic player entity")
+            .set_int_prop(PropertyInt::CombatMode, CombatMode::Magic as i32);
         world.spell_catalog = Arc::clone(&spells);
         world.player.spells.insert(WEAKEN_LOCK_SPELL, 1.0);
     });
@@ -5947,6 +5951,11 @@ async fn cast_spell_teleport_spells_settle_on_in_world_arrival() {
             let player = client.world_mut().player.guid;
             let origin = world_pos(0x00A9_0100, 10.0, 10.0, 0.0);
             client.seed_synthetic_player(player, "Mage", origin);
+            client
+                .world_mut()
+                .player_entity_mut()
+                .expect("seeded player entity")
+                .set_int_prop(PropertyInt::CombatMode, CombatMode::Magic as i32);
             let mut catalog = (*client.world_mut().spell_catalog).clone();
             catalog
                 .spells
@@ -6004,6 +6013,212 @@ async fn cast_spell_teleport_spells_settle_on_in_world_arrival() {
             other => panic!("expected succeeded teleport Busy outcome for {name}, got {other:?}"),
         }
     }
+}
+
+#[tokio::test]
+async fn cast_spell_in_peace_mode_fails_fast_instead_of_timing_out() {
+    use holtburger_core::client::types::SpellCastAim;
+    use holtburger_world::spell::{MagicSchool, SpellExtrasInfo, SpellInfo};
+
+    const TELEPORT_SPELL_ID: u32 = 3865;
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let player = client.world_mut().player.guid;
+        let origin = world_pos(0x00A9_0100, 10.0, 10.0, 0.0);
+        client.seed_synthetic_player(player, "Mage", origin);
+        client
+            .world_mut()
+            .player_entity_mut()
+            .expect("seeded player entity")
+            .set_int_prop(PropertyInt::CombatMode, CombatMode::NonCombat as i32);
+        let mut catalog = (*client.world_mut().spell_catalog).clone();
+        catalog.spells.insert(
+            TELEPORT_SPELL_ID,
+            SpellInfo {
+                name: "Primary Portal Recall".into(),
+                description: String::new(),
+                school: MagicSchool::ItemEnchantment,
+                icon_id: 0,
+                category: 0,
+                bitfield: 0x8,
+                base_mana: 10,
+                base_range_constant: 0.0,
+                base_range_mod: 0.0,
+                power: 1,
+                spell_economy_mod: 1.0,
+                formula_version: 1,
+                component_loss: 0.0,
+                meta_spell_type: 6,
+                meta_spell_id: 0,
+                extras: SpellExtrasInfo::None,
+                components: [0; 8],
+                caster_effect: 0,
+                target_effect: 0,
+                fizzle_effect: 0,
+                recovery_interval: 0.0,
+                recovery_amount: 0.0,
+                display_order: 0,
+                non_component_target_type: 0,
+                mana_mod: 0,
+            },
+        );
+        client.world_mut().spell_catalog = std::sync::Arc::new(catalog);
+        client
+            .world_mut()
+            .player
+            .spells
+            .insert(TELEPORT_SPELL_ID, 1.0);
+    });
+    let engine = engine_default(&fixture.handle);
+    let started = std::time::Instant::now();
+    let err = engine
+        .execute(
+            ApiCommand::CastSpell(holtburger_live_api::CastSpellCommand {
+                spell_id: TELEPORT_SPELL_ID,
+                aim: SpellCastAim::Untargeted,
+            }),
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(5_000),
+            },
+        )
+        .await
+        .expect_err("cast-spell in peace mode must fail fast instead of timing out");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "peace-mode cast-spell should fail fast, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        err.message.contains("Magic combat mode"),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn use_entity_portal_iteleported_settles_as_succeeded_teleported() {
+    use holtburger_core::{
+        ActionResultReason, ActionResultSource, BusyOperationKind, BusyOperationResult,
+        ClientLifecycleState, ClientWorldActivationCause,
+    };
+    use holtburger_protocol::errors::WeenieError;
+
+    let portal_guid = Guid(0x78A0_2091);
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let player = client.world_mut().player.guid;
+        let origin = world_pos(0x019A_0237, 10.0, 10.0, 0.0);
+        client.seed_synthetic_player(player, "Runner", origin);
+        let mut portal = Entity::new(
+            portal_guid,
+            "Crater Pathway".into(),
+            world_pos(0x019A_0237, 11.5, 10.0, 0.0),
+        );
+        portal.flags = ObjectDescriptionFlag::PORTAL;
+        portal.set_int_prop(PropertyInt::ItemType, ItemType::PORTAL.bits() as i32);
+        client.world_mut().add_entity(portal);
+    });
+    let engine = engine_default(&fixture.handle);
+    let tx = fixture.event_tx.clone();
+    let emit = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Mirrors retail portal-use sequence: informational `ITeleported` arrives right before
+        // `UseDone(None)` and ~15ms before `PortalSpace`.
+        let _ = tx.send(ClientViewEvent::ActionResult {
+            source: ActionResultSource::Wire,
+            reason: ActionResultReason::Weenie(WeenieError::ITeleported, None),
+        });
+        let _ = tx.send(ClientViewEvent::BusyOperationFinished {
+            operation: BusyOperationKind::Use,
+            result: BusyOperationResult::Completed {
+                error: WeenieError::None,
+                parameter: None,
+            },
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let _ = tx.send(ClientViewEvent::LifecycleChanged(
+            ClientLifecycleState::PortalSpace {
+                world_generation: 2,
+                cause: ClientWorldActivationCause::Teleport,
+            },
+        ));
+    });
+    let resp = engine
+        .execute(
+            ApiCommand::UseEntity {
+                guid: portal_guid,
+                unrestricted: false,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    emit.await.unwrap();
+    assert!(resp.settled);
+    assert!(!resp.timed_out);
+    match resp.outcome {
+        Some(CommandOutcome::Busy(busy)) => {
+            assert!(busy.succeeded, "portal use should succeed: {busy:?}");
+            assert_eq!(busy.teleported, Some(true));
+            assert_eq!(busy.error, None);
+            assert_eq!(busy.weenie_error, None);
+        }
+        other => panic!("expected succeeded teleport Busy outcome, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn entity_facts_exposes_reports_collisions_for_visible_ethereal_floor_hazards() {
+    let lava_guid = Guid(0x701F_5001);
+    let decor_guid = Guid(0x701F_5002);
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let player = client.world_mut().player.guid;
+        let origin = world_pos(0x01F5_01E3, 10.0, 10.0, -6.0);
+        client.seed_synthetic_player(player, "Scout", origin);
+
+        let mut lava = Entity::new(
+            lava_guid,
+            "\"Mag-Ma!\"".into(),
+            world_pos(0x01F5_01E3, 12.0, 10.0, -6.0),
+        );
+        lava.wcid = Some(5489);
+        lava.set_int_prop(PropertyInt::ItemType, ItemType::MISC.bits() as i32);
+        lava.physics
+            .reconcile(holtburger_world::resolve_effective_entity_physics_state(
+                PhysicsState::ETHEREAL | PhysicsState::REPORT_COLLISIONS,
+            ));
+        client.world_mut().add_entity(lava);
+
+        let mut decor = Entity::new(
+            decor_guid,
+            "Decorative Rug".into(),
+            world_pos(0x01F5_01E3, 14.0, 10.0, -6.0),
+        );
+        decor.set_int_prop(PropertyInt::ItemType, ItemType::MISC.bits() as i32);
+        decor
+            .physics
+            .reconcile(holtburger_world::resolve_effective_entity_physics_state(
+                PhysicsState::ETHEREAL,
+            ));
+        client.world_mut().add_entity(decor);
+    });
+    let engine = engine_default(&fixture.handle);
+    let lava_detail = engine.entity_detail(lava_guid, false).await.unwrap();
+    let lava_facts = lava_detail.summary.facts.expect("lava facts");
+    assert!(!lava_facts.blocks_movement);
+    assert!(
+        lava_facts.reports_collisions,
+        "visible ethereal Hotspot should report collisions"
+    );
+
+    let decor_detail = engine.entity_detail(decor_guid, false).await.unwrap();
+    let decor_facts = decor_detail.summary.facts.expect("decor facts");
+    assert!(!decor_facts.blocks_movement);
+    assert!(
+        !decor_facts.reports_collisions,
+        "passive decorative prop should not report collisions"
+    );
 }
 
 #[test]

@@ -6535,6 +6535,10 @@
               "null"
             ]
           },
+          "reportsCollisions": {
+            "description": "`true` when this world-placed entity has `PhysicsState::REPORT_COLLISIONS` active (not\n hidden). Combined with `!blocksMovement` on a non-portal/non-door `static_object`, this\n identifies visible server collision-trigger volumes such as lava hotspots (`\"Mag-Ma!\"`)\n and visible pressure plates, distinguishing them from passive decorative props.",
+            "type": "boolean"
+          },
           "summonOwner": {
             "anyOf": [
               {
@@ -6562,6 +6566,7 @@
           "isCorpse",
           "isHostile",
           "ownedByPlayer",
+          "reportsCollisions",
           "useCapability",
           "worldContainerContent"
         ],
@@ -9031,7 +9036,7 @@
             "type": "object"
           },
           {
-            "description": "Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping\n at intermediate corners, settling only at the final waypoint.\n\n Intermediate waypoints advance seamlessly when within `waypointRadius` (curving while\n running for bends `<= 35 deg`, or briefly pivoting on sharper corners to avoid wall clip);\n the final waypoint settles within `arrivalDistance` with optional `finalHeading`.",
+            "description": "Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping\n at intermediate corners, settling only at the final waypoint.\n\n Straight and gentle bends honor `waypointRadius` directly; sharp indoor bends tighten\n clearance smoothly by chord sagitta (`<= 0.35m` lateral cut, floored at `0.45m`) and\n modulate `Run` down to `Walk` approaching/carving turns up to `65 deg` so high-Run\n characters round winding corridors without dead-stopping or backtracking. True hairpins\n (`> 65 deg`) pivot cleanly in place. The final waypoint settles within `arrivalDistance`\n with optional `finalHeading`.",
             "properties": {
               "arrivalDistance": {
                 "default": 1.0,

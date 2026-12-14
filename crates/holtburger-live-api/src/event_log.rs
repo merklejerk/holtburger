@@ -792,6 +792,11 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             );
         }
         ClientViewEvent::WeenieError { error, parameter } => {
+            if *error != holtburger_protocol::errors::WeenieError::None
+                && !holtburger_core::errors::is_actually_weenie_error(*error)
+            {
+                return;
+            }
             log.push(
                 ApiEventTopic::Errors,
                 ApiEvent::ErrorNotice {
@@ -806,6 +811,12 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             );
         }
         ClientViewEvent::ActionResult { source, reason } => {
+            if let holtburger_core::ActionResultReason::Weenie(error, _) = reason
+                && *error != holtburger_protocol::errors::WeenieError::None
+                && !holtburger_core::errors::is_actually_weenie_error(*error)
+            {
+                return;
+            }
             let weenie_error = match reason {
                 holtburger_core::ActionResultReason::Weenie(error, _)
                     if *error != holtburger_protocol::errors::WeenieError::None =>

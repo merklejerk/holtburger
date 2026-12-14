@@ -2276,6 +2276,7 @@ Derived client gameplay facts on an entity (`EntityDetail.facts`).
 | `lockTool` | [`LockToolFacts`](#locktoolfacts) \| `null` | No | — |
 | `ownedByPlayer` | `boolean` | Yes | — |
 | `packCapacity` | `integer` (uint32) \| `null` | No | — |
+| `reportsCollisions` | `boolean` | Yes | `true` when this world-placed entity has `PhysicsState::REPORT_COLLISIONS` active (not hidden). Combined with `!blocksMovement` on a non-portal/non-door `static_object`, this identifies visible server collision-trigger volumes such as lava hotspots (`"Mag-Ma!"`) and visible pressure plates, distinguishing them from passive decorative props. |
 | `summonOwner` | [`Guid`](#guid) \| `null` | No | — |
 | `useCapability` | [`ItemUseCapability`](#itemusecapability) | Yes | — |
 | `worldContainerContent` | `boolean` | Yes | — |
@@ -2908,7 +2909,7 @@ High-level local steering goal executed through `MovementSystem`.
 
 - `move-to`: Steer toward a fixed world position and stop within `arrival_distance`.
   Fields: `arrivalDistance`: `number` (float), `destination`: [`WorldPosition`](#worldposition), `finalHeading`: `number` (float) \| `null`, `gait`: [`Gait`](#gait)
-- `follow-path`: Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping at intermediate corners, settling only at the final waypoint. Intermediate waypoints advance seamlessly when within `waypointRadius` (curving while running for bends `<= 35 deg`, or briefly pivoting on sharper corners to avoid wall clip); the final waypoint settles within `arrivalDistance` with optional `finalHeading`.
+- `follow-path`: Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping at intermediate corners, settling only at the final waypoint. Straight and gentle bends honor `waypointRadius` directly; sharp indoor bends tighten clearance smoothly by chord sagitta (`<= 0.35m` lateral cut, floored at `0.45m`) and modulate `Run` down to `Walk` approaching/carving turns up to `65 deg` so high-Run characters round winding corridors without dead-stopping or backtracking. True hairpins (`> 65 deg`) pivot cleanly in place. The final waypoint settles within `arrivalDistance` with optional `finalHeading`.
   Fields: `arrivalDistance`: `number` (float), `finalHeading`: `number` (float) \| `null`, `gait`: [`Gait`](#gait), `waypointRadius`: `number` (float), `waypoints`: [`WorldPosition`](#worldposition)[]
 - `approach`: Steer toward a live entity and stop within `arrival_distance` (defaults to entity use radius or 1m).
   Fields: `arrivalDistance`: `number` (float) \| `null`, `gait`: [`Gait`](#gait), `target`: [`Guid`](#guid)

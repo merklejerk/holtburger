@@ -1097,3 +1097,196 @@ fn follow_path_outdoor_sharp_bend_tightens_apex_and_disables_early_plane_skip() 
     );
     assert_eq!(runtime.status().waypoint_index, Some(2));
 }
+
+#[test]
+fn indoor_straight_hallway_honors_requested_waypoint_radius_without_clamping() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let cell = Guid(0x01D7_0273);
+    let facing_north = Quaternion::identity();
+    let at = |y: f32| WorldPosition {
+        landblock_id: cell,
+        coords: Vector3::new(0.0, y, 0.0),
+        rotation: facing_north,
+    };
+    let now = Instant::now();
+    let support = DirectedMotionSupport::PositionOnly;
+
+    for requested_radius in [0.5_f32, 1.5, 3.0] {
+        let _ = world.set_local_player_runtime_pose(at(0.0));
+        let req = LocalSteeringRequest {
+            goal: LocalSteeringGoal::FollowPath {
+                waypoints: vec![at(10.0), at(20.0)],
+                waypoint_radius: requested_radius,
+                arrival_distance: 0.8,
+                gait: Gait::Walk,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 2_000,
+            max_duration_ms: None,
+        };
+        let mut runtime =
+            LocalSteeringRuntime::start(60, ControlSource::Automation, req, now, &world).unwrap();
+        let _ = runtime.advance(now, &world, MotionOrder::default(), support);
+
+        // Just outside requested_radius: must stay on wp[0].
+        let _ = world.set_local_player_runtime_pose(at(10.0 - (requested_radius + 0.15)));
+        let _ = runtime.advance(
+            now + Duration::from_millis(100),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert_eq!(
+            runtime.status().waypoint_index,
+            Some(0),
+            "straight indoor hallway should not advance outside requested radius {requested_radius}"
+        );
+
+        // Just inside requested_radius (even for 1.5m and 3.0m!): must advance immediately.
+        let _ = world.set_local_player_runtime_pose(at(10.0 - (requested_radius - 0.10)));
+        let _ = runtime.advance(
+            now + Duration::from_millis(200),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert_eq!(
+            runtime.status().waypoint_index,
+            Some(1),
+            "straight indoor hallway must honor full requested radius {requested_radius}"
+        );
+    }
+}
+
+#[test]
+fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_passed_corner() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let cell = Guid(0x01D7_0270);
+    let at = |x: f32, y: f32, heading: f32| WorldPosition {
+        landblock_id: cell,
+        coords: Vector3::new(x, y, 0.0),
+        rotation: Quaternion::from_heading(heading),
+    };
+    let wp0 = at(0.0, 10.0, 0.0);
+    // +56 deg bend from North (+Y) toward NE, then straight ahead.
+    let bend_rad = 56.0_f32.to_radians();
+    let wp1 = at(bend_rad.sin() * 6.0, 10.0 + bend_rad.cos() * 6.0, 0.0);
+    let wp2 = at(bend_rad.sin() * 14.0, 10.0 + bend_rad.cos() * 14.0, 0.0);
+    let north = at(0.0, 0.0, 0.0).heading_to(&wp0);
+    let outgoing_heading = wp0.heading_to(&wp1);
+
+    let _ = world.set_local_player_runtime_pose(at(0.0, 0.0, north));
+    let now = Instant::now();
+    let support = DirectedMotionSupport::PositionOnly;
+    let req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![wp0, wp1, wp2],
+            waypoint_radius: 0.75,
+            arrival_distance: 0.8,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 2_500,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(61, ControlSource::Automation, req, now, &world).unwrap();
+
+    // Far from the 56 deg corner (10m away): full run speed.
+    match runtime.advance(now, &world, MotionOrder::default(), support) {
+        LocalSteeringTick::Active {
+            order,
+            travel: Some(_),
+            ..
+        } => {
+            assert_eq!(
+                order.forward.map(|(cmd, _)| cmd),
+                Some(MotionCommand::RUN_FORWARD),
+                "straight approach well ahead of bend should keep full run speed"
+            );
+        }
+        other => panic!("expected active run tick far from corner, got {other:?}"),
+    }
+
+    // Approaching within slowdown window before the 56 deg corner (1.2m away): modulates down to Walk.
+    let _ = world.set_local_player_runtime_pose(at(0.0, 8.8, north));
+    match runtime.advance(
+        now + Duration::from_millis(200),
+        &world,
+        MotionOrder::default(),
+        support,
+    ) {
+        LocalSteeringTick::Active {
+            order,
+            wire_drive,
+            travel: Some(_),
+        } => {
+            assert_eq!(
+                order.forward.map(|(cmd, _)| cmd),
+                Some(MotionCommand::WALK_FORWARD),
+                "approaching 56 deg indoor corner should modulate down to Walk before apex"
+            );
+            assert_eq!(wire_drive.map(|d| d.gait), Some(Gait::Walk));
+        }
+        other => panic!("expected walk-modulated approach before corner, got {other:?}"),
+    }
+
+    // Clipping slightly past wp0 (0.85m away, outside 0.75m radius) onto the outgoing leg toward wp1
+    // must advance immediately onto wp1 and carve in Walk (travel: Some) instead of dead-stopping
+    // and backtracking 180 deg!
+    let past_x = bend_rad.sin() * 0.70;
+    let past_y = 10.0 + bend_rad.cos() * 0.70;
+    let _ = world.set_local_player_runtime_pose(at(past_x, past_y, north));
+    match runtime.advance(
+        now + Duration::from_millis(300),
+        &world,
+        MotionOrder::default(),
+        support,
+    ) {
+        LocalSteeringTick::Active {
+            order,
+            travel: Some(_),
+            ..
+        } => {
+            assert_eq!(runtime.status().waypoint_index, Some(1));
+            assert_eq!(
+                order.forward.map(|(cmd, _)| cmd),
+                Some(MotionCommand::WALK_FORWARD),
+                "carving 56 deg bend should hold Walk without braking to 0.0 m/s"
+            );
+            assert!(
+                order.turn.is_some(),
+                "carving 56 deg bend should engage turning while walking"
+            );
+        }
+        other => {
+            panic!("expected continuous walk carve after passing 56 deg corner, got {other:?}")
+        }
+    }
+
+    // Once aligned with outgoing leg heading, resumes full RUN_FORWARD toward wp1.
+    let _ = world.set_local_player_runtime_pose(at(
+        bend_rad.sin() * 2.0,
+        10.0 + bend_rad.cos() * 2.0,
+        outgoing_heading,
+    ));
+    match runtime.advance(
+        now + Duration::from_millis(450),
+        &world,
+        MotionOrder::default(),
+        support,
+    ) {
+        LocalSteeringTick::Active {
+            order,
+            travel: Some(_),
+            ..
+        } => {
+            assert_eq!(
+                order.forward.map(|(cmd, _)| cmd),
+                Some(MotionCommand::RUN_FORWARD),
+                "once aligned onto straight outgoing leg, should resume RUN_FORWARD"
+            );
+        }
+        other => panic!("expected resumed run on aligned outgoing leg, got {other:?}"),
+    }
+}

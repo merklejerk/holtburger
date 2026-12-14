@@ -1325,6 +1325,8 @@ export interface EntityFactsView {
 	lockTool?: LockToolFacts | null;
 	ownedByPlayer: boolean;
 	packCapacity?: number | null;
+	/** `true` when this world-placed entity has `PhysicsState::REPORT_COLLISIONS` active (not hidden). Combined with `!blocksMovement` on a non-portal/non-door `static_object`, this identifies visible server collision-trigger volumes such as lava hotspots (`"Mag-Ma!"`) and visible pressure plates, distinguishing them from passive decorative props. */
+	reportsCollisions: boolean;
 	summonOwner?: Guid | null;
 	useCapability: ItemUseCapability;
 	worldContainerContent: boolean;

@@ -308,6 +308,7 @@ pub(super) fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -
     let is_world_placed = matches!(facts.location, EntityStorageLocation::None)
         && !entity.position.landblock_id.is_null();
     let blocks_movement = is_world_placed && entity.is_solid_non_missile();
+    let reports_collisions = is_world_placed && entity.physics.effective().reporting.enabled;
     let is_open = is_world_placed
         .then(|| entity.live_world_door_is_open())
         .flatten()
@@ -321,6 +322,7 @@ pub(super) fn project_entity_facts(entity: &Entity, facts: &ClientEntityFacts) -
         lock_difficulty,
         is_open,
         blocks_movement,
+        reports_collisions,
         lock_tool,
         owned_by_player: facts.owned_by_player,
         can_pick_up: facts.can_pick_up,

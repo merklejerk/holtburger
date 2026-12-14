@@ -15,7 +15,8 @@ use super::super::SpatialMembership;
 use super::super::cell_index::GlobalCellRange;
 use super::{
     ColliderReference, CollisionQueryPolicy, CollisionScene, PhysicalCollisionFilter,
-    StaticSurfaceRayRequest, anchor_to_landblock, landblock_key, volume_reaches,
+    StaticSurfaceRayRequest, anchor_to_landblock, landblock_key, portal_target_direction,
+    volume_reaches,
 };
 use crate::RETAIL_WALKABLE_NORMAL_Z;
 
@@ -375,7 +376,17 @@ impl CollisionScene {
                     .copied()
                     .filter(|&id| (id.0 & 0xffff_0000) == prefix)
                     .collect();
+                if let Some(asset) = self.landblock_asset(window.owner) {
+                    all.extend(
+                        asset
+                            .static_geometry
+                            .cell_volumes()
+                            .iter()
+                            .map(|vol| Guid(prefix | u32::from(vol.cell_selector))),
+                    );
+                }
                 all.sort_unstable();
+                all.dedup();
                 all
             }
         };
@@ -386,39 +397,69 @@ impl CollisionScene {
             if faces.len() >= MAX_RAW_FACES {
                 break;
             }
-            let Some(refs) = self.static_index.interior_colliders.get(&cell_id) else {
-                continue;
-            };
             let cell_vol = self.landblock_asset(window.owner).and_then(|asset| {
                 asset
                     .static_geometry
                     .cell_volume((cell_id.0 & 0xffff) as u16)
             });
-            for &reference in refs {
+            // Elevated bridge/platform cells (e.g., Tenkarrdun Foundry bridges and domes) often
+            // have no upward floor faces of their own; their walkable deck lives on the lower
+            // cell's EnvCellShell across a downward horizontal portal. Scan `cell_id` plus any
+            // downward portal neighbors against `cell_vol` so deck polygons at the seam are
+            // captured while deeper pit floors below remain excluded by `accepts_face`.
+            let mut collider_cells = vec![cell_id];
+            if let Some(vol) = cell_vol {
+                for portal in &vol.portals {
+                    let CellCollisionPortalTarget::EnvCell(selector) = portal.target else {
+                        continue;
+                    };
+                    if portal_target_direction(vol, portal).z < -1e-3 {
+                        let neighbor = Guid(prefix | u32::from(selector));
+                        if !collider_cells.contains(&neighbor) {
+                            collider_cells.push(neighbor);
+                        }
+                    }
+                }
+            }
+            for src_cell in collider_cells {
                 if faces.len() >= MAX_RAW_FACES {
                     break;
                 }
-                if !seen_cell_collider.insert((cell_id, reference)) {
-                    continue;
-                }
-                let Some(collider) = self.resolve_collider(reference) else {
+                let Some(refs) = self.static_index.interior_colliders.get(&src_cell) else {
                     continue;
                 };
-                let bmin =
-                    anchor_to_landblock(collider.bounds.minimum(), reference.owner, window.owner);
-                let bmax =
-                    anchor_to_landblock(collider.bounds.maximum(), reference.owner, window.owner);
-                if !window.accepts_aabb(bmin, bmax) {
-                    continue;
+                for &reference in refs {
+                    if faces.len() >= MAX_RAW_FACES {
+                        break;
+                    }
+                    if !seen_cell_collider.insert((cell_id, reference)) {
+                        continue;
+                    }
+                    let Some(collider) = self.resolve_collider(reference) else {
+                        continue;
+                    };
+                    let bmin = anchor_to_landblock(
+                        collider.bounds.minimum(),
+                        reference.owner,
+                        window.owner,
+                    );
+                    let bmax = anchor_to_landblock(
+                        collider.bounds.maximum(),
+                        reference.owner,
+                        window.owner,
+                    );
+                    if !window.accepts_aabb(bmin, bmax) {
+                        continue;
+                    }
+                    self.extract_collider_faces(
+                        window,
+                        collider,
+                        reference.owner,
+                        Some(cell_id),
+                        cell_vol,
+                        &mut faces,
+                    );
                 }
-                self.extract_collider_faces(
-                    window,
-                    collider,
-                    reference.owner,
-                    Some(cell_id),
-                    cell_vol,
-                    &mut faces,
-                );
             }
         }
         faces
@@ -752,7 +793,19 @@ impl CollisionScene {
             let chest_radius = window.clearance_radius.min(MAX_CHEST_CLEARANCE_RADIUS_M);
 
             let (resolved_cell, waist_membership, chest_membership) = if window.is_indoor {
-                let base_cell = hit.placement.committed_cell().or(cell_id)?;
+                let foot_pt = Vector3::new(hit.point.x, hit.point.y, hit.point.z + 0.05);
+                let hit_cell = hit.placement.committed_cell();
+                // When a bridge/platform deck belongs to a downward portal neighbor's shell, the
+                // downward ray commits into the lower cell while the standing point sits inside
+                // the upper cell. Prefer the cell containing `foot_pt` (checking the queried
+                // `cell_id` first) so reported pads carry the standing cell's `landblock_id`.
+                let base_cell = cell_id
+                    .and_then(|cid| self.indoor_cell_reaching(window.owner, cid, foot_pt))
+                    .or_else(|| {
+                        hit_cell.and_then(|hc| self.indoor_cell_reaching(window.owner, hc, foot_pt))
+                    })
+                    .or(hit_cell)
+                    .or(cell_id)?;
                 let waist_cell = self.indoor_cell_reaching(window.owner, base_cell, waist_pt)?;
                 let chest_cell = self.indoor_cell_reaching(window.owner, base_cell, chest_pt)?;
                 let head_pt =
@@ -1278,5 +1331,144 @@ mod tests {
         );
         assert!(pad.position.coords.x <= 1.0);
         assert!((pad.position.coords.z - 7.85).abs() < 0.05);
+    }
+
+    #[test]
+    fn extract_walkable_surfaces_finds_bridge_deck_owned_by_downward_portal_neighbor() {
+        // Mirrors Tenkarrdun Foundry bridge cells (0x0116018E..0x011601A1): the upper bridge cell
+        // has no upward floor faces of its own; its walkable deck at z = -66.0 belongs to the
+        // lower cell's EnvCellShell (0x01160124) across a downward horizontal portal, while a
+        // neighboring pit cell (0x01160126) below the same portal plane has a floor at z = -72.0.
+        use holtburger_content::CellCollisionPortal;
+
+        let owner = Guid(0x0116_FFFF);
+        let bridge_cell = Guid(0x0116_018E);
+        let under_deck = Guid(0x0116_0124);
+        let pit_below = Guid(0x0116_0126);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let west = Vector3::new(-1.0, 0.0, 0.0);
+
+        // Upper bridge cell only has a vertical wall face (0 upward faces).
+        let bridge_wall = bsp_quad_collider(
+            Some(bridge_cell),
+            vec![
+                Vector3::new(25.0, -75.0, -66.0),
+                Vector3::new(25.0, -65.0, -66.0),
+                Vector3::new(25.0, -65.0, -60.0),
+                Vector3::new(25.0, -75.0, -60.0),
+            ],
+            west,
+        );
+        // Walkable bridge deck at z = -66.0 owned by lower cell `under_deck`.
+        let bridge_deck = bsp_quad_collider(
+            Some(under_deck),
+            vec![
+                Vector3::new(15.0, -75.0, -66.0),
+                Vector3::new(25.0, -75.0, -66.0),
+                Vector3::new(25.0, -65.0, -66.0),
+                Vector3::new(15.0, -65.0, -66.0),
+            ],
+            up,
+        );
+        // Deeper pit floor at z = -72.0 owned by `pit_below` (must NOT leak into bridge_cell query).
+        let pit_floor = bsp_quad_collider(
+            Some(pit_below),
+            vec![
+                Vector3::new(15.0, -75.0, -72.0),
+                Vector3::new(25.0, -75.0, -72.0),
+                Vector3::new(25.0, -65.0, -72.0),
+                Vector3::new(15.0, -65.0, -72.0),
+            ],
+            up,
+        );
+
+        let seam_verts = vec![
+            Vector3::new(-5.0, -5.0, 0.0),
+            Vector3::new(5.0, -5.0, 0.0),
+            Vector3::new(5.0, 5.0, 0.0),
+            Vector3::new(-5.0, 5.0, 0.0),
+        ];
+        let mut bridge_vol = box_volume(0x018E, (15.0, 25.0), (-75.0, -65.0), (-66.0, -60.0));
+        bridge_vol.portals.push(CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                d: 0.0,
+            },
+            aperture_vertices: seam_verts.clone(),
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::EnvCell(0x0124),
+            outdoor_building: None,
+        });
+        bridge_vol.portals.push(CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                d: 0.0,
+            },
+            aperture_vertices: seam_verts.clone(),
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::EnvCell(0x0126),
+            outdoor_building: None,
+        });
+
+        let mut under_vol = box_volume(0x0124, (15.0, 25.0), (-75.0, -65.0), (-72.0, -66.0));
+        under_vol.portals.push(CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, -1.0),
+                d: 6.0,
+            },
+            aperture_vertices: seam_verts
+                .iter()
+                .map(|v| Vector3::new(v.x, v.y, 6.0))
+                .collect(),
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::EnvCell(0x018E),
+            outdoor_building: None,
+        });
+        let pit_vol = box_volume(0x0126, (15.0, 25.0), (-75.0, -65.0), (-72.0, -66.0));
+
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain: TerrainCollisionSurface::empty(),
+            static_geometry: LandblockColliders::new(
+                vec![bridge_wall, bridge_deck, pit_floor],
+                vec![bridge_vol, under_vol, pit_vol],
+            ),
+        };
+        let mut scene = CollisionScene::new();
+        scene.insert(asset).unwrap();
+
+        let cells = [bridge_cell];
+        let res = scene
+            .extract_walkable_surfaces(&WalkableSurfacesRequest {
+                center: WorldPosition {
+                    landblock_id: bridge_cell,
+                    coords: Vector3::new(20.0, -70.0, -66.0),
+                    rotation: Quaternion::identity(),
+                },
+                cell_ids: Some(&cells),
+                radius: WalkableSurfacesRequest::DEFAULT_RADIUS_M,
+                min_z_offset: None,
+                max_z_offset: None,
+                clearance_radius: WalkableSurfacesRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                limit: WalkableSurfacesRequest::DEFAULT_LIMIT,
+            })
+            .unwrap();
+
+        assert_eq!(
+            res.surfaces.len(),
+            1,
+            "bridge cell should return the z=-66 deck owned by downward portal neighbor and exclude z=-72 pit floor: {res:?}"
+        );
+        let pad = res.surfaces[0];
+        assert_eq!(
+            pad.position.landblock_id, bridge_cell,
+            "standing pad on lower-cell bridge deck must report upper standing cell ID"
+        );
+        assert!((pad.position.coords.z - (-66.0)).abs() < 0.05);
+        assert!((pad.position.coords.x - 20.0).abs() < 0.1);
+        assert!((pad.position.coords.y - (-70.0)).abs() < 0.1);
     }
 }

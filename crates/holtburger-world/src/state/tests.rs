@@ -6386,3 +6386,79 @@ fn hidden_state_removes_remote_physics_without_losing_retained_motion() {
         assert_eq!(state.scene.body(id).unwrap().pose, destination);
     }
 }
+
+#[test]
+fn uninitialized_local_player_enters_falling_and_returns_to_ready_on_support_changes() {
+    use holtburger_common::properties::{ItemType, PropertyDataId};
+
+    const TABLE: u32 = 0x0900_0045;
+    let magic = MotionStance::Magic as u32;
+    let make_creature = |entity: &mut Entity| {
+        entity
+            .properties
+            .set_did_prop(PropertyDataId::MotionTable, Guid(TABLE));
+        entity
+            .properties
+            .set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        entity
+            .physics
+            .reconcile(crate::resolve_effective_entity_physics_state(
+                PhysicsState::GRAVITY,
+            ));
+    };
+
+    let mut state = WorldState::synthetic();
+    state.set_motion_sequences(explicit_motion_catalog(
+        TABLE,
+        magic,
+        [FixtureCycle {
+            command: MotionCommand::FALLING.raw(),
+            velocity: None,
+            omega: None,
+        }],
+        [],
+    ));
+
+    let player_guid = Guid(0x5000_0010);
+    state.seed_local_player_entity(player_guid, "Player", WorldPosition::default());
+    state.player.last_server_motion_style = Some(MotionStance::Magic);
+    make_creature(state.player_entity_mut().unwrap());
+
+    let remote_guid = Guid(0x7000_0011);
+    let mut remote = remote_entity(remote_guid, WorldPosition::default());
+    make_creature(&mut remote);
+    state.add_entity(remote);
+
+    assert_eq!(
+        state.entities.get(player_guid).unwrap().network_motion,
+        EntityNetworkMotion::Uninitialized
+    );
+    // Grounded uninitialized player does not synthesize a runtime prematurely.
+    assert!(
+        state
+            .advance_authored_motion_for_body(player_guid, Duration::from_millis(30))
+            .is_none()
+    );
+    assert!(state.motion_runtimes.get(player_guid).is_none());
+
+    // Entering airborne support installs FALLING immediately even with Uninitialized network_motion.
+    state.reconcile_authored_motion_support(player_guid, ContactState::Airborne);
+    assert_eq!(
+        state.motion_runtimes.state(player_guid).unwrap().substate,
+        MotionCommand::FALLING
+    );
+    assert_eq!(
+        state.motion_runtimes.state(player_guid).unwrap().style,
+        MotionCommand(magic)
+    );
+    // Remote entity with Uninitialized network_motion remains unaffected.
+    state.reconcile_authored_motion_support(remote_guid, ContactState::Airborne);
+    assert!(state.motion_runtimes.get(remote_guid).is_none());
+
+    // Landing transitions the synthesized local runtime cleanly back to the style default.
+    state.reconcile_authored_motion_support(player_guid, ContactState::Grounded);
+    assert_eq!(
+        state.motion_runtimes.state(player_guid).unwrap().substate,
+        MotionCommand(FIXTURE_STAND_COMMAND)
+    );
+}

@@ -456,6 +456,32 @@ impl WorldState {
         Ok(events)
     }
 
+    /// Applies an immediate kinematic launch to the local player body and propagates the
+    /// resulting takeoff support edge to authored motion interruption.
+    pub fn apply_local_player_kinematic_launch(
+        &mut self,
+        kinematics: crate::spatial::DynamicBodyKinematics,
+        now: Instant,
+    ) -> bool {
+        let guid = self.player.guid;
+        if guid.is_null() {
+            return false;
+        }
+        let body_id = SpatialBodyId::LocalPlayer(guid);
+        let Some(previous_contact) = self.scene.body(body_id).map(|body| body.contact) else {
+            return false;
+        };
+        if self
+            .scene
+            .apply_dynamic_body_kinematics(body_id, kinematics, now)
+            .is_none()
+        {
+            return false;
+        }
+        self.interrupt_motion_on_support_change(guid, previous_contact, ContactState::Airborne);
+        true
+    }
+
     pub fn apply_spatial_body_event(&mut self, event: &SpatialBodyEvent) -> Vec<WorldEvent> {
         match event {
             SpatialBodyEvent::ContactChanged { body_id, contact } => {

@@ -2779,6 +2779,263 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_spell_cast_use_done_retires_orphaned_magic_substate_and_network_motion() {
+        use holtburger_world::motion::{CharacterMotionPresentation, OrdinaryMotionActivity};
+
+        const TABLE: u32 = 0x0900_0026;
+        const READY_ANIM: u32 = 0x0300_0026;
+        const HOLD_ANIM: u32 = 0x0300_0027;
+        const RETURN_ANIM: u32 = 0x0300_0028;
+        const RUN_ANIM: u32 = 0x0300_0029;
+        const MAGIC_SELF_HEART: u32 = 0x4000_002d;
+        let magic = MotionStance::Magic as u32;
+        let ready = MotionCommand::READY.raw();
+
+        let make_motion = |anim_id: u32, framerate: f32, velocity: Option<Vector3>| MotionData {
+            bitfield: 0,
+            flags: if velocity.is_some() {
+                MotionDataFlags::HAS_VELOCITY
+            } else {
+                MotionDataFlags::empty()
+            },
+            anims: vec![AnimData {
+                anim_id,
+                low_frame: 0,
+                high_frame: -1,
+                framerate,
+            }],
+            velocity,
+            omega: None,
+        };
+        let make_anim = |id: u32| Animation {
+            id,
+            flags: AnimationFlags::empty(),
+            num_parts: 0,
+            num_frames: 4,
+            pos_frames: Vec::new(),
+            part_frames: vec![
+                AnimationFrame {
+                    frames: Vec::new(),
+                    hooks: Vec::new(),
+                };
+                4
+            ],
+        };
+
+        let mut client = build_test_client();
+        let guid = Guid(0x5000_0002);
+        client.world.seed_local_player_entity(
+            guid,
+            "Player",
+            WorldPosition {
+                landblock_id: Guid(0x0100_0001),
+                coords: Vector3::new(10.0, 10.0, 0.0),
+                ..Default::default()
+            },
+        );
+        client.world.set_motion_sequences(
+            MotionSequenceCatalog::assemble(
+                [MotionTable {
+                    id: TABLE,
+                    default_style: magic,
+                    style_defaults: HashMap::from([(magic, ready)]),
+                    cycles: HashMap::from([
+                        (
+                            MotionTable::cycle_key(magic, ready),
+                            make_motion(READY_ANIM, 4.0, None),
+                        ),
+                        (
+                            MotionTable::cycle_key(magic, MAGIC_SELF_HEART),
+                            make_motion(HOLD_ANIM, 0.0, None),
+                        ),
+                        (
+                            MotionTable::cycle_key(magic, MotionCommand::RUN_FORWARD.raw()),
+                            make_motion(RUN_ANIM, 4.0, Some(Vector3::new(0.0, 4.0, 0.0))),
+                        ),
+                    ]),
+                    modifiers: HashMap::new(),
+                    links: HashMap::from([(
+                        MotionTable::cycle_key(magic, MAGIC_SELF_HEART),
+                        HashMap::from([(ready, make_motion(RETURN_ANIM, 4.0, None))]),
+                    )]),
+                }],
+                [READY_ANIM, HOLD_ANIM, RETURN_ANIM, RUN_ANIM].map(make_anim),
+                [],
+            )
+            .unwrap(),
+        );
+        let player_entity = client.world.player_entity_mut().unwrap();
+        player_entity.wcid = Some(1);
+        player_entity.set_did_prop(PropertyDataId::Setup, Guid(0x0200_0001));
+        player_entity.set_did_prop(PropertyDataId::MotionTable, Guid(TABLE));
+
+        let motion_packet = |seq: u16, instance_sequence: u16, forward_command: u32| {
+            encode_message(&GameMessage::UpdateMotion(Box::new(MovementEventData {
+                guid,
+                object_instance_sequence: instance_sequence,
+                movement_sequence: seq,
+                server_control_sequence: seq,
+                is_autonomous: false,
+                movement_type: MovementType::Invalid,
+                motion_flags: 0,
+                current_style: MotionStance::Magic.interpreted(),
+                data: MovementTypeData::Invalid(MovementInvalid {
+                    state: InterpretedMotionState {
+                        flags: MovementStateFlags::CURRENT_STYLE
+                            | MovementStateFlags::FORWARD_COMMAND
+                            | MovementStateFlags::FORWARD_SPEED,
+                        current_style: Some(MotionStance::Magic.interpreted()),
+                        forward_command: Some(InterpretedMotionCommand(forward_command as u16)),
+                        forward_speed: Some(1.0),
+                        ..Default::default()
+                    },
+                    sticky_object: None,
+                }),
+            })))
+        };
+        let use_done_packet = |sequence: u32, error: WeenieError| {
+            encode_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+                target: guid,
+                sequence,
+                event: GameEvent::UseDone(Box::new(UseDoneEventData { error })),
+            })))
+        };
+        let run_order = holtburger_world::motion::MotionOrder {
+            style: Some(MotionCommand(magic)),
+            forward: Some((MotionCommand::RUN_FORWARD, 1.0)),
+            ..Default::default()
+        };
+
+        // FailCast: MagicSelfHeart hold followed by UseDone without Ready.
+        assert!(client.arm_busy_operation(PendingOperation::SpellCast { target: None }));
+        let instance_sequence = client.world.player.instance_sequence;
+        client
+            .handle_message(&motion_packet(1, instance_sequence, MAGIC_SELF_HEART))
+            .await
+            .unwrap();
+        client
+            .world
+            .drive_manual_motion_for_body(
+                guid,
+                run_order,
+                CharacterMotionPresentation::Grounded,
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(
+            client
+                .world
+                .motion_runtimes
+                .motion_playback(guid)
+                .unwrap()
+                .activity,
+            OrdinaryMotionActivity::Gesture
+        );
+
+        let mut events = client.client_view_event_tx.subscribe();
+        client
+            .handle_message(&use_done_packet(1, WeenieError::YourSpellFizzled))
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .world
+                .entities
+                .get(guid)
+                .unwrap()
+                .network_motion
+                .snapshot()
+                .unwrap()
+                .forward_command,
+            None
+        );
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
+                event,
+                ClientViewEvent::DynamicEntity(crate::DynamicEntityEvent::Upserted { entity })
+                    if entity.identity.guid == guid
+            )),
+            "retiring orphaned cast gesture on UseDone should publish updated player playback"
+        );
+        assert_eq!(
+            client
+                .world
+                .motion_runtimes
+                .motion_playback(guid)
+                .unwrap()
+                .ordinary
+                .unwrap()
+                .clip
+                .animation_id(),
+            RETURN_ANIM
+        );
+        client
+            .world
+            .drive_manual_motion_for_body(
+                guid,
+                run_order,
+                CharacterMotionPresentation::Grounded,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+        assert_eq!(
+            client
+                .world
+                .motion_runtimes
+                .motion_playback(guid)
+                .unwrap()
+                .activity,
+            OrdinaryMotionActivity::Locomotion
+        );
+        assert_eq!(
+            client.world.motion_runtimes.state(guid).unwrap().substate,
+            MotionCommand::READY
+        );
+
+        // Normal FinishCast: UpdateMotion(Ready) precedes UseDone(None); UseDone is a no-op
+        // that does not restart the in-progress return link.
+        assert!(client.arm_busy_operation(PendingOperation::SpellCast { target: None }));
+        client
+            .handle_message(&motion_packet(2, instance_sequence, MAGIC_SELF_HEART))
+            .await
+            .unwrap();
+        client
+            .handle_message(&motion_packet(3, instance_sequence, ready))
+            .await
+            .unwrap();
+        client
+            .world
+            .drive_manual_motion_for_body(
+                guid,
+                run_order,
+                CharacterMotionPresentation::Grounded,
+                Duration::from_millis(250),
+            )
+            .unwrap();
+        let frame_before = client
+            .world
+            .motion_runtimes
+            .get(guid)
+            .unwrap()
+            .sequence()
+            .frame_number();
+        client
+            .handle_message(&use_done_packet(2, WeenieError::None))
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .world
+                .motion_runtimes
+                .get(guid)
+                .unwrap()
+                .sequence()
+                .frame_number(),
+            frame_before
+        );
+    }
+
+    #[tokio::test]
     async fn queued_local_steering_suppresses_targeted_spell_turn_to_object() {
         use crate::ControlSource;
         use crate::client::movement_types::Gait;

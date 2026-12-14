@@ -543,33 +543,65 @@ impl BodyMotionRuntime {
                 == Some(super::MotionGesture::Gesture)
     }
 
-    /// Applies a fresh accepted state before its action batch, without advancing time.
-    /// Unlike continuous selection, every accepted Dead command interrupts pending playback.
-    pub fn accept_order(&mut self, table: &MotionSequenceTable, order: MotionOrder) {
-        self.bind_table(table);
-        let previous_style = self.state.style;
-        let previous_substate = self.state.substate;
-        let eligible_stance_origin = self.permits_stance_transition_from_current_state();
+    /// Drops the `Falling -> Ready` exit prefix before a stance switch so neither midair nor
+    /// landing-tick style transitions prepend a backwards landing clip ahead of a stance draw.
+    fn skip_falling_exit_for_style_switch(
+        &mut self,
+        table: &MotionSequenceTable,
+        order: MotionOrder,
+    ) {
         // RETAIL DIVERGENCE: retail routes airborne style switches through the style default,
         // prepending the Falling->Ready landing link before the stance transition. Restoring
-        // retail behavior would play a grounded landing pose in midair before drawing/sheathing.
-        // Census (local assets.hba): all 14 styles in player table 0x09000001 default to Ready,
-        // and all 28 style links across the 14-style humanoid tables have zero explicit velocity
-        // and zero hooks; 22 humanoid CharGen setups compose upper-body poses over Falling.
-        if previous_substate == MotionCommand::FALLING
+        // retail behavior would play a grounded landing pose in midair (or upper-body blend a
+        // backwards landing clip over locomotion on a landing-tick stance switch) before
+        // drawing/sheathing. Census (local assets.hba): all 14 styles in player table 0x09000001
+        // default to Ready, and all 28 style links across the 14-style humanoid tables have zero
+        // explicit velocity and zero hooks; 22 humanoid CharGen setups compose upper-body poses
+        // over Falling.
+        if self.state.substate == MotionCommand::FALLING
             && let Some(style) = order.style
             && self.models_other_style(table, style)
             && order.forward.is_none_or(|(command, _)| {
                 command == MotionCommand::READY
                     || table.is_default_cycle(style.raw(), command.raw())
             })
-            && let Some(default_substate) = table.style_default(previous_style.raw())
+            && let Some(default_substate) = table.style_default(self.state.style.raw())
         {
             self.sequence.remove_transition_prefix();
             self.state.substate = MotionCommand(default_substate);
         }
+    }
+
+    /// Applies a fresh accepted state before its action batch, without advancing time.
+    /// Unlike continuous selection, every accepted Dead command interrupts pending playback.
+    pub fn accept_order(&mut self, table: &MotionSequenceTable, order: MotionOrder) {
+        self.bind_table(table);
+        let previous_style = self.state.style;
+        let eligible_stance_origin = self.permits_stance_transition_from_current_state();
+        self.skip_falling_exit_for_style_switch(table, order);
         self.select_order(table, order, true);
         self.reconcile_override_after_selection(table, previous_style, eligible_stance_origin);
+    }
+
+    /// Retires an orphaned `Magic*` cast release substate back to the current style's default.
+    ///
+    /// Server spell aborts/fizzles send `UseDone` without a trailing `Ready` motion update,
+    /// leaving a 0 fps cast hold substate pinned in `pending_override` indefinitely. Returns
+    /// `true` when an orphaned magic cast substate was active and transitioned back to default.
+    pub fn retire_orphaned_magic_cast_substate(&mut self, table: &MotionSequenceTable) -> bool {
+        let has_magic_cast_substate = self.state.substate.is_magic_cast_substate()
+            || self
+                .steady_order
+                .forward
+                .is_some_and(|(command, _)| command.is_magic_cast_substate());
+        if !has_magic_cast_substate {
+            return false;
+        }
+        let mut order = self.steady_order;
+        order.style = Some(self.state.style);
+        order.forward = None;
+        self.accept_order(table, order);
+        true
     }
 
     fn reconcile_override_after_selection(
@@ -1027,14 +1059,12 @@ impl BodyMotionRuntime {
         {
             let previous_style = self.state.style;
             let eligible_stance_origin = self.permits_stance_transition_from_current_state();
-            self.select_order(
-                table,
-                MotionOrder {
-                    style: order.style,
-                    ..MotionOrder::default()
-                },
-                false,
-            );
+            let landing_order = MotionOrder {
+                style: order.style,
+                ..MotionOrder::default()
+            };
+            self.skip_falling_exit_for_style_switch(table, landing_order);
+            self.select_order(table, landing_order, false);
             self.reconcile_override_after_selection(table, previous_style, eligible_stance_origin);
         } else if !self.permits_gesture_locomotion(table) && self.ordinary_owns_body_semantics() {
             // Unknown/custom actions keep ordinary authored arbitration.
@@ -1624,6 +1654,18 @@ impl MotionRuntimeRegistry {
         self.mutate_body(guid, |runtime| {
             runtime.local_command_owned = false;
         });
+    }
+
+    /// Retires an orphaned `Magic*` cast release substate on an existing body runtime.
+    pub(crate) fn retire_orphaned_magic_cast_substate(
+        &mut self,
+        table: &MotionSequenceTable,
+        guid: Guid,
+    ) -> bool {
+        self.mutate_body(guid, |runtime| {
+            runtime.retire_orphaned_magic_cast_substate(table)
+        })
+        .unwrap_or(false)
     }
 
     /// Enqueues one transient action on the body runtime selected by its effective table.

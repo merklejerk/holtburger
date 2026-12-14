@@ -890,6 +890,42 @@ impl WorldState {
         before != self.motion_runtimes.motion_playback(guid)
     }
 
+    /// Retires an orphaned `Magic*` cast release substate on the local player after spell
+    /// completion/failure (`UseDone`), clearing any stale `Magic*` forward command from retained
+    /// network motion so later remote/idle ticks cannot resurrect the hold pose.
+    ///
+    /// Returns `true` when the player's published playback changed immediately.
+    pub fn retire_orphaned_player_cast_gesture(&mut self) -> bool {
+        let guid = self.player.guid;
+        if guid.is_null() {
+            return false;
+        }
+        if let Some(entity) = self.entities.get_mut(guid)
+            && let crate::entity::EntityNetworkMotion::Initialized(snapshot) =
+                &mut entity.network_motion
+            && snapshot
+                .forward_command
+                .and_then(MotionCommand::from_interpreted)
+                .is_some_and(MotionCommand::is_magic_cast_substate)
+        {
+            snapshot.forward_command = None;
+            snapshot.forward_speed = None;
+        }
+        let Some(source) = self.motion_table_source_for_guid(guid) else {
+            return false;
+        };
+        let Some(table) = self
+            .motion_sequences
+            .table(motion_table_id_for_source(source))
+        else {
+            return false;
+        };
+        let before = self.motion_runtimes.motion_playback(guid);
+        self.motion_runtimes
+            .retire_orphaned_magic_cast_substate(table, guid)
+            && before != self.motion_runtimes.motion_playback(guid)
+    }
+
     /// Captures source facts consistently for packet admission and continuous resolution.
     fn remote_motion_input(
         &self,
@@ -977,6 +1013,32 @@ impl WorldState {
             .ok_or(PlayerMotionTableLookupError::PlayerUnavailable)
     }
 
+    /// Resolves the steady-state motion snapshot used for world-owned authored playback.
+    ///
+    /// Remote entities require an admitted wire snapshot. The local player can enter unsupported
+    /// flight (for example via `JumpTo` or stepping off a ledge after portal arrival) before any
+    /// non-autonomous server `UpdateMotion` initializes `network_motion`; synthesize an idle
+    /// baseline in the current player stance once unsupported or once a local runtime exists.
+    fn authored_motion_snapshot_for_body(
+        &self,
+        guid: Guid,
+        contact: ContactState,
+    ) -> Option<EntityMotionSnapshot> {
+        let entity = self.entities.get(guid)?;
+        if let Some(snapshot) = entity.network_motion.snapshot() {
+            return Some(snapshot);
+        }
+        if guid == self.player.guid
+            && (contact.walkable() == Some(false) || self.motion_runtimes.get(guid).is_some())
+        {
+            return Some(EntityMotionSnapshot {
+                current_style: self.player.last_server_motion_style,
+                ..EntityMotionSnapshot::default()
+            });
+        }
+        None
+    }
+
     /// Advances one admitted wire timeline, preserving directive progress and terminal playback.
     /// Local action adapters use this path so advancing an action cannot reacquire its retired approach.
     pub fn advance_authored_motion_for_body(
@@ -987,7 +1049,11 @@ impl WorldState {
         if self.pause_hidden_motion(guid) {
             return None;
         }
-        let snapshot = self.entities.get(guid)?.network_motion.snapshot()?;
+        let contact = self
+            .runtime_body_id_for_guid(guid)
+            .and_then(|id| self.scene.body(id))
+            .map_or(ContactState::Unknown, |body| body.contact);
+        let snapshot = self.authored_motion_snapshot_for_body(guid, contact)?;
         let source = self.motion_table_source_for_guid(guid)?;
         let input = self.remote_motion_input(guid, snapshot)?;
         let table = self
@@ -1234,10 +1300,10 @@ impl WorldState {
     /// The zero quantum changes the selected sequence without double-advancing the tick. Remote
     /// root actuation already consumed the offset selected from the pre-solve support state.
     pub fn reconcile_authored_motion_support(&mut self, guid: Guid, contact: ContactState) {
-        let Some(entity) = self.entities.get(guid) else {
+        let Some(snapshot) = self.authored_motion_snapshot_for_body(guid, contact) else {
             return;
         };
-        let Some(snapshot) = entity.network_motion.snapshot() else {
+        let Some(entity) = self.entities.get(guid) else {
             return;
         };
         if snapshot

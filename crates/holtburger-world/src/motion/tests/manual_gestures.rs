@@ -1669,3 +1669,142 @@ fn remote_stance_transition_composes_with_observed_locomotion_and_airtime() {
         MotionCommand::FALLING
     );
 }
+
+#[test]
+fn retire_orphaned_magic_cast_substate_clears_pinned_hold_and_preserves_other_gestures() {
+    let catalog = gesture_catalog();
+    let table = catalog.table(0x0900_0001).unwrap();
+
+    // Magic* release hold stays pinned across walking and takeoff until retired.
+    let mut runtime = BodyMotionRuntime::new(table);
+    runtime.accept_order(table, order(RELEASE));
+    runtime.drive_manual(
+        table,
+        order(WALK),
+        CharacterMotionPresentation::Grounded,
+        2.0,
+    );
+    assert_eq!(runtime.state().substate, MotionCommand(RELEASE));
+    assert_eq!(
+        runtime.motion_playback().unwrap().activity,
+        OrdinaryMotionActivity::Gesture
+    );
+    runtime.drive_manual(
+        table,
+        order(WALK),
+        CharacterMotionPresentation::Falling,
+        0.5,
+    );
+    assert_eq!(runtime.state().substate, MotionCommand(RELEASE));
+    assert_eq!(
+        runtime.motion_playback().unwrap().activity,
+        OrdinaryMotionActivity::Gesture
+    );
+
+    assert!(runtime.retire_orphaned_magic_cast_substate(table));
+    assert_eq!(runtime.state().substate, MotionCommand(STAND));
+    // Authored return link plays smoothly before clearing pending_override.
+    assert_eq!(
+        runtime
+            .motion_playback()
+            .unwrap()
+            .ordinary
+            .unwrap()
+            .clip
+            .animation_id(),
+        RETURN_ANIM
+    );
+    // Calling retire again while already returning to Ready is a strict no-op.
+    assert!(!runtime.retire_orphaned_magic_cast_substate(table));
+
+    runtime.drive_manual(
+        table,
+        order(WALK),
+        CharacterMotionPresentation::Grounded,
+        2.0,
+    );
+    assert_eq!(
+        runtime.motion_playback().unwrap().activity,
+        OrdinaryMotionActivity::Locomotion
+    );
+    assert_eq!(
+        runtime
+            .motion_playback()
+            .unwrap()
+            .locomotion
+            .unwrap()
+            .clip
+            .animation_id(),
+        WALK_ANIM
+    );
+
+    // Non-magic gestures (e.g. missile aim) are unaffected.
+    let mut aiming = BodyMotionRuntime::new(table);
+    aiming.accept_order(table, order(MISSILE_AIM));
+    assert!(!aiming.retire_orphaned_magic_cast_substate(table));
+    assert_eq!(aiming.state().substate, MotionCommand(MISSILE_AIM));
+}
+
+#[test]
+fn landing_tick_stance_switch_skips_falling_exit_link() {
+    let catalog = stance_transition_catalog();
+    let table = catalog.table(0x0900_0001).unwrap();
+
+    // Switching stances on the landing tick enters the stance draw directly instead of
+    // prepending the Falling->Ready exit link under StanceTransition.
+    let mut switching = BodyMotionRuntime::new(table);
+    switching.drive_manual(
+        table,
+        MotionOrder {
+            style: Some(MotionCommand(STYLE)),
+            ..MotionOrder::default()
+        },
+        CharacterMotionPresentation::Falling,
+        1.0,
+    );
+    assert_eq!(switching.state().substate, MotionCommand::FALLING);
+    switching.drive_manual(
+        table,
+        MotionOrder {
+            style: Some(MotionCommand(COMBAT_STYLE)),
+            forward: Some((MotionCommand(WALK), 1.0)),
+            ..MotionOrder::default()
+        },
+        CharacterMotionPresentation::Grounded,
+        0.25,
+    );
+    let playback = switching.motion_playback().unwrap();
+    assert_eq!(playback.activity, OrdinaryMotionActivity::Gesture);
+    assert_eq!(
+        playback.ordinary.unwrap().clip.animation_id(),
+        STANCE_LINK_ANIM
+    );
+    assert_eq!(playback.locomotion.unwrap().clip.animation_id(), WALK_ANIM);
+
+    // Same-style landing still plays the normal Falling->Ready landing link.
+    let mut same_style = BodyMotionRuntime::new(table);
+    same_style.drive_manual(
+        table,
+        MotionOrder {
+            style: Some(MotionCommand(STYLE)),
+            ..MotionOrder::default()
+        },
+        CharacterMotionPresentation::Falling,
+        1.0,
+    );
+    same_style.drive_manual(
+        table,
+        MotionOrder {
+            style: Some(MotionCommand(STYLE)),
+            ..MotionOrder::default()
+        },
+        CharacterMotionPresentation::Grounded,
+        0.25,
+    );
+    let landing_playback = same_style.motion_playback().unwrap();
+    assert_eq!(landing_playback.activity, OrdinaryMotionActivity::Explicit);
+    assert_eq!(
+        landing_playback.ordinary.unwrap().clip.animation_id(),
+        RETURN_ANIM
+    );
+}

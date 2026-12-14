@@ -249,6 +249,9 @@ impl ClientRuntime {
             self.publish_busy_completion(pending.operation.kind(), busy_result);
             self.complete_lock_use(resolved_error);
         }
+        // Server spell failures/aborts send UseDone without a trailing Ready motion update,
+        // leaving an admitted Magic* release substate pinned indefinitely.
+        self.retire_orphaned_player_cast_gesture();
         if error != WeenieError::None {
             self.emit_action_result(
                 ActionResultSource::Wire,
@@ -339,6 +342,9 @@ impl ClientRuntime {
             .take_if(|pending| now >= pending.deadline)
         {
             self.cancel_queued_spell_cast();
+            if matches!(pending.operation, PendingOperation::SpellCast { .. }) {
+                self.retire_orphaned_player_cast_gesture();
+            }
             self.emit_pending_abort(&pending.operation, "Transaction timed out".into());
             self.emit_item_use_finished(&pending.operation, ItemUseCompletion::TimedOut);
             let result = match pending.operation {
@@ -348,6 +354,12 @@ impl ClientRuntime {
                 _ => BusyOperationResult::TimedOut,
             };
             self.publish_busy_completion(pending.operation.kind(), result);
+        }
+    }
+
+    fn retire_orphaned_player_cast_gesture(&mut self) {
+        if self.world.retire_orphaned_player_cast_gesture() {
+            self.emit_dynamic_entity_upsert(self.world.player.guid);
         }
     }
 }

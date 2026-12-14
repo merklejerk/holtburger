@@ -305,13 +305,16 @@ pub(in crate::client) fn tick_with_precise_jump(
     let mut precise_jump_feedback = precise_jump
         .as_ref()
         .and_then(|result| result.as_ref().err().copied());
-    if let Some(Ok(jump)) = precise_jump {
+    let precise_jump_committed = if let Some(Ok(jump)) = precise_jump {
         precise_jump_feedback = Some(PreciseJumpTransactionFeedback {
             sequence: jump.sequence,
             outcome: PreciseJumpTransactionOutcome::Committed,
         });
         committed_jump = Some(jump.committed);
-    }
+        true
+    } else {
+        false
+    };
 
     let prepared_jump = pending_jump
         .as_ref()
@@ -351,8 +354,15 @@ pub(in crate::client) fn tick_with_precise_jump(
         };
 
     if let Some(collision) = collision {
-        let physical_tick =
-            tick_physical_entities(now, dt, world, movement, collision, local_physical_mode)?;
+        let physical_tick = tick_physical_entities(
+            now,
+            dt,
+            world,
+            movement,
+            collision,
+            local_physical_mode,
+            precise_jump_committed,
+        )?;
         events.extend(physical_tick.events);
         collision_script_cues = physical_tick.collision_script_cues;
         body_motions = physical_tick.body_motions;
@@ -510,7 +520,6 @@ fn prepare_precise_player_jump(
         return Err(reject());
     }
     let position = context.body.pose;
-    let body_id = context.body.id;
     let body = context.body;
     let physical = context.physical;
     let kinematics = DynamicBodyKinematics::new(
@@ -520,10 +529,9 @@ fn prepare_precise_player_jump(
         physical.response_policy.align_path,
     )
     .ok_or_else(reject)?;
-    world
-        .scene
-        .apply_dynamic_body_kinematics(body_id, kinematics, now)
-        .ok_or_else(reject)?;
+    if !world.apply_local_player_kinematic_launch(kinematics, now) {
+        return Err(reject());
+    }
     Ok(PreparedPrecisePlayerJump {
         sequence,
         committed: CommittedPlayerJump {
@@ -816,6 +824,7 @@ fn tick_physical_entities(
     movement: &mut MovementSystem,
     collision: &SimulationSceneSnapshot,
     local: LocalPlayerPhysicalMode,
+    precise_jump_committed: bool,
 ) -> Result<PhysicalSimulationTick> {
     let local_body_id = SpatialBodyId::LocalPlayer(world.player.guid);
     // Settled bodies are normally absent from the collection schedule. A one-shot launch is fresh
@@ -986,8 +995,12 @@ fn tick_physical_entities(
         }
         events.extend(world.apply_integrated_body(&update)?);
         let post_solve_contact = update.current_contact;
-        if update.previous_contact != post_solve_contact {
-            if body_id == SpatialBodyId::LocalPlayer(world.player.guid)
+        // A precise jump transitions `body.contact` to `Airborne` before integration, so
+        // `update.previous_contact` already equals `Airborne`; reconcile support explicitly.
+        if update.previous_contact != post_solve_contact
+            || (body_id == local_body_id && precise_jump_committed)
+        {
+            if body_id == local_body_id
                 && (movement.drives_local_authored_playback_this_tick()
                     || world.has_manual_locomotion(world.player.guid))
             {

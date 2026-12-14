@@ -175,6 +175,12 @@ impl MotionCommand {
         self.is_substate() && self.movement_override_gesture().is_some()
     }
 
+    /// Spell-cast release substates (`MagicBlast` through `MagicPray`), which hold a 0 fps
+    /// terminal pose until the server returns to `Ready` or completes/aborts the cast.
+    pub const fn is_magic_cast_substate(self) -> bool {
+        matches!(self.0, 0x4000_002b..=0x4000_0039)
+    }
+
     pub const fn raw(self) -> u32 {
         self.0
     }

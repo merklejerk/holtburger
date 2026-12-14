@@ -1060,6 +1060,91 @@ mod tests {
         assert!((reconstructed - jump.resolved.world_velocity()).length() < 0.00001);
     }
     #[tokio::test]
+    async fn precise_jump_launch_enters_falling_immediately_without_initialized_network_motion() {
+        use holtburger_common::properties::{
+            ItemType, PhysicsState, PropertyDataId, PropertyInt,
+            WorldObjectPropertyAccessorsMut as _,
+        };
+        use holtburger_protocol::messages::movement::MotionStance;
+        use holtburger_world::entity::EntityNetworkMotion;
+        use holtburger_world::motion::MotionCommand;
+        use holtburger_world::state::motion_resolution::test_support::{
+            FixtureCycle, explicit_motion_catalog,
+        };
+
+        const TABLE: u32 = 0x0900_0055;
+        let (mut runtime, mut world, collision, camera, progress, _) = ready_commit_fixture();
+        world.set_motion_sequences(explicit_motion_catalog(
+            TABLE,
+            MotionStance::NonCombat as u32,
+            [FixtureCycle {
+                command: MotionCommand::FALLING.raw(),
+                velocity: None,
+                omega: None,
+            }],
+            [],
+        ));
+        let player_entity = world.player_entity_mut().unwrap();
+        player_entity.set_did_prop(PropertyDataId::MotionTable, Guid(TABLE));
+        player_entity.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        player_entity
+            .physics
+            .reconcile(holtburger_world::resolve_effective_entity_physics_state(
+                PhysicsState::GRAVITY,
+            ));
+        assert_eq!(
+            world
+                .entities
+                .get(camera.player_guid)
+                .unwrap()
+                .network_motion,
+            EntityNetworkMotion::Uninitialized
+        );
+
+        let mut movement = MovementSystem::new();
+        let now = Instant::now();
+        let chosen = click(&mut runtime, camera, &progress.launch);
+        let launch_tick = crate::client::simulation::tick_with_precise_jump(
+            now,
+            crate::client::precise_jump_prediction::PRECISE_JUMP_FIXED_TICK,
+            &mut world,
+            &mut movement,
+            Some(&collision),
+            Some(chosen),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_tick.precise_jump_feedback.unwrap().outcome,
+            PreciseJumpTransactionOutcome::Committed
+        );
+        assert_eq!(
+            world
+                .motion_runtimes
+                .state(camera.player_guid)
+                .unwrap()
+                .substate,
+            MotionCommand::FALLING
+        );
+
+        crate::client::simulation::tick_with_precise_jump(
+            now + crate::client::precise_jump_prediction::PRECISE_JUMP_FIXED_TICK,
+            crate::client::precise_jump_prediction::PRECISE_JUMP_FIXED_TICK,
+            &mut world,
+            &mut movement,
+            Some(&collision),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            world
+                .motion_runtimes
+                .state(camera.player_guid)
+                .unwrap()
+                .substate,
+            MotionCommand::FALLING
+        );
+    }
+    #[tokio::test]
     async fn release_rejects_current_airborne_unstable_contact_and_overburden() {
         for (contact, burden, expected) in [
             (

@@ -4,9 +4,16 @@ import {
 	actionBadgeIconSchema,
 	type ActionBadgeIcon,
 } from "../hud/action-badge.js";
-import type { ActionCellAddress } from "../hud/action-bar-state.js";
+import type { ItemCellLoadoutMarker } from "../widgets/item-cell-presentation.js";
+import type {
+	ActionCellAddress,
+	ClientActionBar,
+} from "../hud/action-bar-state.js";
 import { EQUIPMENT_SLOTS, inventoryEquipment } from "./inventory-equipment.js";
-import type { ClientEntityRead } from "../world/entity-mirror.js";
+import type {
+	ClientEntityFacts,
+	ClientEntityRead,
+} from "../world/entity-mirror.js";
 
 /** Existing equipment-row identity; apparel requests still equip full item coverage. */
 export type EquipmentSlotMask = (typeof EQUIPMENT_SLOTS)[number]["mask"];
@@ -80,6 +87,8 @@ export interface LoadoutDraft {
 	readonly target: ActionCellAddress | null;
 	/** Distinguishes creating a new loadout from editing an existing bound cell. */
 	readonly mode: "create" | "edit";
+	/** Original saved content when editing an existing action cell; null in create mode. */
+	readonly saved: LoadoutActionContent | null;
 	readonly name: string;
 	readonly icon: ActionBadgeIcon;
 	/** Full equipment-row candidates shown in the grid. */
@@ -97,6 +106,7 @@ export function createLoadoutDraft(
 	return {
 		target,
 		mode: "create",
+		saved: null,
 		name: "",
 		icon,
 		bindings,
@@ -138,6 +148,7 @@ export function editLoadoutDraft(
 	return {
 		target,
 		mode: "edit",
+		saved,
 		name: saved.name,
 		icon: saved.icon,
 		bindings: editLoadoutBindings(saved.bindings, current),
@@ -199,4 +210,217 @@ export function equipmentSlotLabel(mask: number): string {
 	const slot = EQUIPMENT_SLOTS.find((candidate) => candidate.mask === mask);
 	if (slot === undefined) throw new Error(`Unknown equipment slot ${mask}`);
 	return slot.label;
+}
+
+/** Semantic equality for dirty-state detection between a saved loadout and an active edit draft. */
+export function loadoutContentEquals(
+	a: LoadoutActionContent,
+	b: LoadoutActionContent,
+): boolean {
+	if (
+		a.name !== b.name ||
+		a.icon !== b.icon ||
+		a.bindings.length !== b.bindings.length
+	) {
+		return false;
+	}
+	return a.bindings.every((binding, index) => {
+		const other = b.bindings[index];
+		return (
+			other !== undefined &&
+			binding.slot === other.slot &&
+			binding.item === other.item &&
+			binding.name === other.name
+		);
+	});
+}
+
+/**
+ * Overwrite only the specified slot masks with freshly captured equipment.
+ * Preserves non-selected slots while clearing stale sibling rows of displaced multi-slot
+ * items or moved single-slot items so partial recapture cannot leave ConflictingTargets.
+ */
+export function mergeRecapturedBindings(
+	current: readonly LoadoutBinding[],
+	fresh: readonly LoadoutBinding[],
+	slots: ReadonlySet<EquipmentSlotMask>,
+): readonly LoadoutBinding[] {
+	if (slots.size === 0) return current;
+	const freshBySlot = new Map(fresh.map((binding) => [binding.slot, binding]));
+	const displacedGuids = new Set<number>();
+	const incomingGuids = new Set<number>();
+	for (const binding of current) {
+		if (!slots.has(binding.slot)) continue;
+		const next = freshBySlot.get(binding.slot) ?? binding;
+		if (binding.item !== null && binding.item !== next.item) {
+			displacedGuids.add(binding.item);
+		}
+		if (next.item !== null) {
+			incomingGuids.add(next.item);
+		}
+	}
+	return current.map((binding) => {
+		if (slots.has(binding.slot)) {
+			return freshBySlot.get(binding.slot) ?? binding;
+		}
+		if (binding.item === null) return binding;
+		const freshHere = freshBySlot.get(binding.slot);
+		// Clear displaced multi-slot remnants and prior locations of moved single-slot items,
+		// while preserving legitimate multi-slot siblings that fresh still wears in both slots.
+		if (
+			displacedGuids.has(binding.item) ||
+			(incomingGuids.has(binding.item) && freshHere?.item !== binding.item)
+		) {
+			return { slot: binding.slot, item: null, name: null };
+		}
+		return binding;
+	});
+}
+
+type AssignableLoadoutItem = ClientEntityFacts & {
+	readonly ownedByPlayer: true;
+	readonly description: Extract<
+		ClientEntityFacts["description"],
+		{ kind: "known" }
+	> & {
+		readonly equipLocations: number;
+	};
+};
+
+/** True when a player-owned item has a known name and can occupy the target equipment slot. */
+export function canAssignLoadoutSlot(
+	item: ClientEntityFacts | undefined,
+	slot: EquipmentSlotMask,
+): item is AssignableLoadoutItem {
+	return (
+		item !== undefined &&
+		item.ownedByPlayer &&
+		item.description.kind === "known" &&
+		item.description.name.trim().length > 0 &&
+		item.description.equipLocations !== null &&
+		(item.description.equipLocations & slot) !== 0
+	);
+}
+
+/** Immutable draft snapshot for drag assignment. */
+export interface LoadoutDraftSelection {
+	readonly bindings: readonly LoadoutBinding[];
+	readonly included: ReadonlySet<EquipmentSlotMask>;
+}
+
+/**
+ * Assign an item to a loadout slot and include the affected slot(s).
+ * Multi-slot armor and clothing expand across their full covered slots to match captureLoadout;
+ * displaced multi-slot items and prior placements of the same GUID are cleared to avoid conflicts.
+ */
+export function assignLoadoutSlot(
+	draft: LoadoutDraftSelection,
+	slotMask: EquipmentSlotMask,
+	item: ClientEntityFacts,
+): LoadoutDraftSelection {
+	if (!canAssignLoadoutSlot(item, slotMask)) return draft;
+	const targetSlot = EQUIPMENT_SLOTS.find(
+		(candidate) => candidate.mask === slotMask,
+	);
+	if (targetSlot === undefined) return draft;
+	const locations = item.description.equipLocations;
+	const targetMasks = new Set<EquipmentSlotMask>(
+		targetSlot.group === "armor" || targetSlot.group === "clothing"
+			? EQUIPMENT_SLOTS.filter(
+					(candidate) =>
+						(candidate.group === "armor" || candidate.group === "clothing") &&
+						(locations & candidate.mask) !== 0,
+				).map((candidate) => candidate.mask)
+			: [slotMask],
+	);
+	// Clearing displaced multi-slot armor prevents partial-footprint ConflictingTargets on apply.
+	const displacedGuids = new Set<number>();
+	for (const binding of draft.bindings) {
+		if (
+			targetMasks.has(binding.slot) &&
+			binding.item !== null &&
+			binding.item !== item.guid
+		) {
+			displacedGuids.add(binding.item);
+		}
+	}
+	const itemName = item.description.name;
+	const bindings: LoadoutBinding[] = draft.bindings.map((binding) => {
+		if (targetMasks.has(binding.slot)) {
+			return { slot: binding.slot, item: item.guid, name: itemName };
+		}
+		if (
+			binding.item !== null &&
+			(binding.item === item.guid || displacedGuids.has(binding.item))
+		) {
+			return { slot: binding.slot, item: null, name: null };
+		}
+		return binding;
+	});
+	const included = new Set(draft.included);
+	for (const mask of targetMasks) included.add(mask);
+	return { bindings, included };
+}
+
+/**
+ * Clear one slot back to Empty (unequip).
+ * Clearing any row of a multi-slot item clears all rows sharing that GUID to stay apply-safe.
+ */
+export function clearLoadoutSlot(
+	bindings: readonly LoadoutBinding[],
+	slotMask: EquipmentSlotMask,
+): readonly LoadoutBinding[] {
+	const existing = bindings.find((binding) => binding.slot === slotMask);
+	if (existing === undefined || existing.item === null) return bindings;
+	const clearedGuid = existing.item;
+	return bindings.map((binding) =>
+		binding.item === clearedGuid
+			? { slot: binding.slot, item: null, name: null }
+			: binding,
+	);
+}
+
+/** Collect every saved loadout referencing each item GUID across all character action bars. */
+export function savedLoadoutNamesByItem(
+	bars: readonly ClientActionBar[] | null,
+): ReadonlyMap<number, readonly string[]> {
+	if (bars === null) return new Map();
+	const namesByItem = new Map<number, string[]>();
+	for (const bar of bars) {
+		for (const content of bar.slots) {
+			if (content?.kind !== "loadout") continue;
+			const label = loadoutLabel(content);
+			for (const binding of content.bindings) {
+				if (binding.item === null) continue;
+				const list = namesByItem.get(binding.item);
+				if (list === undefined) {
+					namesByItem.set(binding.item, [label]);
+				} else if (!list.includes(label)) {
+					list.push(label);
+				}
+			}
+		}
+	}
+	return namesByItem;
+}
+
+/** Combine saved action-bar loadout references with the open draft's included item GUIDs. */
+export function resolveItemLoadoutAssignments(
+	savedNames: ReadonlyMap<number, readonly string[]>,
+	activeDraftItems: ReadonlySet<number>,
+): ReadonlyMap<number, ItemCellLoadoutMarker> {
+	if (savedNames.size === 0 && activeDraftItems.size === 0) return new Map();
+	const result = new Map<number, ItemCellLoadoutMarker>();
+	for (const [guid, names] of savedNames) {
+		result.set(guid, {
+			savedNames: names,
+			inActiveDraft: activeDraftItems.has(guid),
+		});
+	}
+	for (const guid of activeDraftItems) {
+		if (!result.has(guid)) {
+			result.set(guid, { savedNames: [], inActiveDraft: true });
+		}
+	}
+	return result;
 }

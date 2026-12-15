@@ -21,6 +21,8 @@
 		captureLoadout,
 		createLoadoutDraft,
 		editLoadoutDraft,
+		resolveItemLoadoutAssignments,
+		savedLoadoutNamesByItem,
 		type LoadoutActionContent,
 		type LoadoutCapture,
 		type LoadoutDraft,
@@ -239,6 +241,18 @@
 	let itemDrag = $state<ClientItemDrag | null>(null);
 	/** Opening snapshots are cold drafts, independent of subsequent entity updates. */
 	let loadoutCapture = $state<LoadoutDraft | null>(null);
+	const EMPTY_ITEM_GUIDS: ReadonlySet<number> = new Set();
+	/** Included item GUIDs in the currently open loadout draft for inventory cell highlights. */
+	let activeLoadoutDraftItems = $state<ReadonlySet<number>>(EMPTY_ITEM_GUIDS);
+	const savedLoadoutNames = $derived(
+		savedLoadoutNamesByItem(inventory.actionBars),
+	);
+	const loadoutItems = $derived(
+		resolveItemLoadoutAssignments(
+			savedLoadoutNames,
+			loadoutCapture === null ? EMPTY_ITEM_GUIDS : activeLoadoutDraftItems,
+		),
+	);
 	let chatMacroDraft = $state<ChatMacroDraft | null>(null);
 	function openLoadoutBuilder(target: ActionCellAddress | null = null) {
 		if (inventory.itemSession === null || inventory.actionBars === null) return;
@@ -1019,6 +1033,7 @@
 					onSave={saveActionCell}
 					onRecapture={recaptureLoadout}
 					onClose={() => (loadoutCapture = null)}
+					onDraftItemsChange={(items) => (activeLoadoutDraftItems = items)}
 				/>
 				<ClientChatMacroEditor
 					draft={chatMacroDraft}
@@ -1710,6 +1725,7 @@
 									trade={inventory.trade}
 									salvage={inventory.salvage}
 									selectedGuid={world.selectedEntityGuid}
+									{loadoutItems}
 									onSelectItem={(guid) =>
 										inventory.onSelectContentsItem(guid, "toggle")}
 									requestedSplit={requestedInventorySplit}

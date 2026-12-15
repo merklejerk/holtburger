@@ -13,6 +13,7 @@ import {
 	EQUIPMENT_SLOTS,
 	equipmentSlotAvailability,
 } from "./inventory-equipment";
+import type { EquipmentSlotMask } from "./loadout";
 import type { ClientLifecycleSession } from "../session/lifecycle-session";
 import type { ClientViewportTargetResult } from "../world/pointer-selection-controller";
 import type { ClientSalvageState } from "./salvage-state";
@@ -106,7 +107,19 @@ export type DragTarget =
 			readonly kind: "action";
 			readonly element: HTMLElement;
 			readonly cell: ActionCellAddress;
+	  }
+	| {
+			readonly kind: "loadout";
+			readonly element: HTMLElement;
+			readonly slot: EquipmentSlotMask;
+			readonly target: LoadoutDropTarget;
 	  };
+
+/** Active loadout builder slot surface; drops update local draft state only. */
+export interface LoadoutDropTarget {
+	readonly accepts: (slot: EquipmentSlotMask, item: number) => boolean;
+	readonly assign: (slot: EquipmentSlotMask, item: number) => void;
+}
 
 /** Shortcut content has no inventory identity and cannot enter inventory targeting. */
 export interface BindingDragSource {
@@ -314,15 +327,47 @@ export function canQueueVendor(
 	);
 }
 
+/** Only owned carried/equipped inventory gestures can populate loadout draft slots. */
+export function canDropLoadout(
+	source: DragSource,
+	target: LoadoutDropTarget,
+	slot: EquipmentSlotMask,
+): boolean {
+	return (
+		typeof source.origin === "string" &&
+		source.origin !== "vendor" &&
+		source.origin !== "main-pack" &&
+		target.accepts(slot, source.item)
+	);
+}
+
+/** Resolve a loadout-builder slot mask from DOM data attributes against known slots. */
+export function resolveLoadoutSlotMask(
+	element: HTMLElement,
+): EquipmentSlotMask | null {
+	const mask = Number(element.dataset.loadoutSlot);
+	const slot = EQUIPMENT_SLOTS.find((candidate) => candidate.mask === mask);
+	return slot?.mask ?? null;
+}
+
 export function resolveHitTarget(options: {
 	readonly root: HTMLElement;
 	readonly session: ItemDragSession;
 	readonly readContents: (root: number) => ContentsDragView | null;
 	readonly adapters: DragFeatureAdapters;
+	readonly loadoutTargets: ReadonlyMap<HTMLElement, LoadoutDropTarget>;
 	readonly source: DragSource;
 	readonly cursor: { readonly x: number; readonly y: number };
 }): ResolvedHitTarget {
-	const { root, session, readContents, adapters, source, cursor } = options;
+	const {
+		root,
+		session,
+		readContents,
+		adapters,
+		loadoutTargets,
+		source,
+		cursor,
+	} = options;
 	const hit = document.elementFromPoint(cursor.x, cursor.y);
 	// Main Pack represents the character, so its gesture can only contribute page contents.
 	if (
@@ -394,6 +439,23 @@ export function resolveHitTarget(options: {
 	}
 
 	if (source.origin === "vendor") return { kind: "none" };
+
+	const loadoutCell = hit?.closest<HTMLElement>("[data-loadout-slot]");
+	if (loadoutCell != null && root.contains(loadoutCell)) {
+		const slot = resolveLoadoutSlotMask(loadoutCell);
+		if (slot !== null) {
+			for (const [container, target] of loadoutTargets) {
+				if (!container.contains(loadoutCell)) continue;
+				return {
+					kind: "immediate",
+					target: { kind: "loadout", element: loadoutCell, slot, target },
+					dropState: canDropLoadout(source, target, slot)
+						? "accepted"
+						: "rejected",
+				};
+			}
+		}
+	}
 
 	const actionElement = hit?.closest<HTMLElement>("[data-action-cell]");
 	const cellAddress =

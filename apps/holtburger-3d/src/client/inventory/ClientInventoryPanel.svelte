@@ -20,6 +20,7 @@
 	import type { ClientVendorState } from "./vendor-state";
 
 	import UiIcon from "../widgets/UiIcon.svelte";
+	import type { ItemCellLoadoutMarker } from "../widgets/item-cell-presentation";
 	import InventoryCurrencyOverlay from "./InventoryCurrencyOverlay.svelte";
 	import InventoryEquipmentStrip from "./InventoryEquipmentStrip.svelte";
 	import type { UiIconDisplay } from "../widgets/ui-icon-repository";
@@ -65,6 +66,8 @@
 			option: ClientAppearanceOption,
 			enabled: boolean,
 		) => Promise<void>;
+		/** Saved and active-draft loadout membership keyed by item GUID. */
+		readonly loadoutItems?: ReadonlyMap<number, ItemCellLoadoutMarker>;
 	}
 	const {
 		onSaveLoadout,
@@ -81,6 +84,7 @@
 		onRequestedSplitConsumed,
 		appearanceOptions,
 		onAppearanceOptionChange,
+		loadoutItems,
 	}: Props = $props();
 	const splitActionHint = $derived(
 		input.client.splitStack.length > 0
@@ -242,6 +246,9 @@
 		const key = view?.iconKeys.get(guid);
 		return key === undefined ? undefined : displays.get(key);
 	}
+	function loadoutFor(guid: number): ItemCellLoadoutMarker | null {
+		return loadoutItems?.get(guid) ?? null;
+	}
 	function selectItem(guid: number): boolean {
 		const targeting = interactions.snapshot();
 		if (targeting.kind === "acquiring") {
@@ -284,6 +291,7 @@
 					{selectedGuid}
 					{onSelectItem}
 					{hoveredEquipLocations}
+					{loadoutFor}
 					onHoverSlot={(mask) => {
 						hoveredEquipmentSlot = mask;
 					}}
@@ -342,6 +350,7 @@
 			{selectedGuid}
 			{capacities}
 			{iconFor}
+			{loadoutFor}
 			onHoverItem={(guid) => {
 				hoveredInventoryGuid = guid;
 			}}

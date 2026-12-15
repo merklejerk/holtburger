@@ -10,6 +10,7 @@
 
 <script lang="ts">
 	import { untrack } from "svelte";
+	import LoadoutIcon from "../../assets/icons/hud-loadout.svg?component";
 	import type { ItemCooldownAnimation } from "./item-cooldowns.svelte";
 	import UiIcon from "./UiIcon.svelte";
 	import type { UiIconDisplay } from "./ui-icon-repository";
@@ -100,6 +101,11 @@
 		aria-hidden="true">✓</span
 	>
 {/if}
+{#if presentation.inLoadout}
+	<span class="item-loadout-badge" aria-hidden="true">
+		<LoadoutIcon />
+	</span>
+{/if}
 
 <style>
 	@layer components {
@@ -151,6 +157,26 @@
 			right: calc(
 				var(--ui-item-structure-inset) + var(--ui-item-structure-width) + 1px
 			);
+		}
+		.item-loadout-badge {
+			position: absolute;
+			top: 2px;
+			left: 2px;
+			z-index: 1;
+			display: grid;
+			place-items: center;
+			width: 14px;
+			height: 14px;
+			border-radius: 3px;
+			border: 1px solid
+				color-mix(in srgb, var(--ui-color-border) 75%, transparent);
+			background: color-mix(in srgb, var(--ui-color-shadow) 82%, transparent);
+			color: var(--ui-color-text);
+			pointer-events: none;
+		}
+		.item-loadout-badge :global(svg) {
+			width: 10px;
+			height: 10px;
 		}
 		.item-cooldown-fill {
 			position: absolute;

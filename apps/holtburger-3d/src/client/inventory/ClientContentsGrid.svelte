@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ItemGridCell from "../widgets/ItemGridCell.svelte";
 	import type { ItemCapacity } from "../widgets/item-capacity";
+	import type { ItemCellLoadoutMarker } from "../widgets/item-cell-presentation";
 	import type { UiIconDisplay } from "../widgets/ui-icon-repository";
 	import type { ClientEntityFacts } from "../world/entity-mirror";
 	import type { ClientContentsSection } from "./container-contents";
@@ -18,6 +19,8 @@
 		readonly rootLabel: string | null;
 		/** Optional contextual dimming, owned by the inventory panel. */
 		readonly dimItem?: (item: ClientEntityFacts) => boolean;
+		/** Optional loadout badge metadata owned by the inventory panel. */
+		readonly loadoutFor?: (guid: number) => ItemCellLoadoutMarker | null;
 		/** Optional item hover identity for inventory-owned equipment affordances. */
 		readonly onHoverItem?: (guid: number | null) => void;
 		/** Inventory supplies the same context action for headers and pack-strip cells. */
@@ -35,6 +38,7 @@
 		quantityActionHint,
 		rootLabel,
 		dimItem,
+		loadoutFor,
 		onHoverItem,
 		onContainerContextMenu,
 		onTakePack,
@@ -56,6 +60,7 @@
 					: null}
 				display={iconFor(item.guid)}
 				equipped={item.location.kind === "equipped"}
+				loadout={loadoutFor?.(item.guid) ?? null}
 				capacity={capacities.get(item.guid)}
 				label={itemName(item)}
 				quantityActionHint={quantityActionHint?.(item)}

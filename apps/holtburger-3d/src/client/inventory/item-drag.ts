@@ -14,6 +14,7 @@ import {
 	type ClientInventoryPreviewResult,
 } from "./inventory-state";
 import {
+	canDropLoadout,
 	canPayCrystal,
 	canQueueVendor,
 	isEquipmentAvailable,
@@ -21,6 +22,7 @@ import {
 	resolveActionCell,
 	resolveContentsSurface,
 	resolveHitTarget,
+	resolveLoadoutSlotMask,
 	resolvePressedSource,
 	worldEntity,
 	type ActionDragBindings,
@@ -31,6 +33,7 @@ import {
 	type DragTarget,
 	type InventoryDragTarget,
 	type ItemDragSession,
+	type LoadoutDropTarget,
 	type PressedDragSource,
 	type ViewportDragTarget,
 } from "./item-drag-targets";
@@ -97,6 +100,7 @@ export class ClientItemDrag {
 	readonly #abort = new AbortController();
 	readonly #unsubscribe: () => void;
 	readonly #bindingSources = new Map<HTMLElement, BindingDragSource>();
+	readonly #loadoutTargets = new Map<HTMLElement, LoadoutDropTarget>();
 	readonly #adapters: DragFeatureAdapters;
 	#timer: ReturnType<typeof setInterval> | null = null;
 	#phase: ActiveDragPhase = { kind: "idle" };
@@ -209,6 +213,26 @@ export class ClientItemDrag {
 		this.#stopItemPolling();
 		this.#ghost.remove();
 		this.#bindingSources.clear();
+		this.#loadoutTargets.clear();
+	}
+
+	/** Register the active loadout builder container so inventory items can drop into its slots. */
+	registerLoadoutDropTarget(
+		container: HTMLElement,
+		target: LoadoutDropTarget,
+	): () => void {
+		this.#loadoutTargets.set(container, target);
+		return () => {
+			if (
+				(this.#phase.kind === "dragging-item" ||
+					this.#phase.kind === "awaiting-release") &&
+				this.#phase.target?.kind === "loadout" &&
+				this.#phase.target.target === target
+			) {
+				this.#cancel();
+			}
+			this.#loadoutTargets.delete(container);
+		};
 	}
 
 	/** Register a local draft source; disposing it cancels its active pointer lifetime. */
@@ -496,6 +520,17 @@ export class ClientItemDrag {
 				? source.description.equipLocations
 				: null,
 		);
+		for (const [container, target] of this.#loadoutTargets) {
+			for (const cell of container.querySelectorAll<HTMLElement>(
+				"[data-loadout-slot]",
+			)) {
+				const slot = resolveLoadoutSlotMask(cell);
+				if (slot === null) continue;
+				cell.dataset.inventoryDimmed = String(
+					!canDropLoadout(phase.source, target, slot),
+				);
+			}
+		}
 	}
 
 	#target(
@@ -515,6 +550,7 @@ export class ClientItemDrag {
 			session: this.session,
 			readContents: this.readContents,
 			adapters: this.#adapters,
+			loadoutTargets: this.#loadoutTargets,
 			source: phase.source,
 			cursor: phase.cursor,
 		});
@@ -956,6 +992,18 @@ export class ClientItemDrag {
 				this.vendor.queueSell(source.item);
 			} else {
 				this.reportNotice("That vendor is not accepting this drop.");
+			}
+			return;
+		}
+
+		if (phase.target?.kind === "loadout") {
+			const { source, target } = phase;
+			const accepted = canDropLoadout(source, target.target, target.slot);
+			this.#finishToIdle();
+			if (accepted) {
+				target.target.assign(target.slot, source.item);
+			} else {
+				this.reportNotice("That item cannot be assigned to this loadout slot.");
 			}
 			return;
 		}

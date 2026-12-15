@@ -32,6 +32,7 @@
 	import BellIcon from "../../assets/icons/hud-bell.svg?component";
 	import BellActiveIcon from "../../assets/icons/hud-bell-active.svg?component";
 	import TeleportIcon from "../../assets/icons/hud-teleport.svg?component";
+	import DownloadIcon from "../../assets/icons/hud-download.svg?component";
 	import ResetIcon from "../../assets/icons/hud-reset.svg?component";
 	import LockedIcon from "../../assets/icons/hud-locked.svg?component";
 	import UnlockedIcon from "../../assets/icons/hud-unlocked.svg?component";
@@ -92,6 +93,8 @@
 		| "bell-active"
 		/** Portal and arrow for standard recall actions. */
 		| "teleport"
+		/** Downward arrow into a tray for pulling/capturing current state. */
+		| "download"
 		| "reset"
 		| "locked"
 		| "unlocked"
@@ -145,6 +148,7 @@
 		bell: BellIcon,
 		"bell-active": BellActiveIcon,
 		reset: ResetIcon,
+		download: DownloadIcon,
 		teleport: TeleportIcon,
 		locked: LockedIcon,
 		unlocked: UnlockedIcon,

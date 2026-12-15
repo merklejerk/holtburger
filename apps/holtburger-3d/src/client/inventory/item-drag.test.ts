@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { entityFacts } from "../world/entity-mirror.test-support";
+import { EQUIPMENT_SLOTS } from "./inventory-equipment";
 import { ClientItemDrag, type ItemDragSession } from "./item-drag";
 import { CLIENT_TUNING } from "../settings/tuning";
 
@@ -442,6 +443,151 @@ describe("ClientItemDrag", () => {
 		expect(salvage.add).toHaveBeenCalledExactlyOnceWith(1);
 		expect(salvageQueue.dataset.inventoryDrop).toBeUndefined();
 
+		drag.destroy();
+	});
+
+	it("dims incompatible loadout slots during item drag and assigns accepted drops locally", () => {
+		const env = stubDragEnvironment();
+		const root = makeFakeElement("div");
+		const contentsRoot = makeFakeElement("div", (s) =>
+			s.includes("[data-contents-root]"),
+		);
+		contentsRoot.dataset.contentsRoot = "1";
+		const sourceCell = makeFakeElement("button", (s) =>
+			s.startsWith(".item-grid-cell"),
+		);
+		sourceCell.dataset.itemGuid = "10";
+		sourceCell.attributes["aria-label"] = "Ruby Ring";
+		contentsRoot.append(sourceCell);
+
+		const loadoutContainer = makeFakeElement("div");
+		const slotMask = (label: string) => {
+			const found = EQUIPMENT_SLOTS.find((slot) => slot.label === label);
+			if (found === undefined) throw new Error(`Missing slot ${label}`);
+			return found.mask;
+		};
+		const ringSlotMask = slotMask("Left ring");
+		const headSlotMask = slotMask("Head");
+		const ringSlot = makeFakeElement(
+			"button",
+			(s, e) =>
+				s.includes("[data-loadout-slot]") ||
+				(s.includes("[data-inventory-drop]") && "inventoryDrop" in e.dataset) ||
+				(s.includes("[data-inventory-dimmed]") &&
+					"inventoryDimmed" in e.dataset),
+		);
+		ringSlot.dataset.loadoutSlot = String(ringSlotMask);
+		const headSlot = makeFakeElement(
+			"button",
+			(s, e) =>
+				s.includes("[data-loadout-slot]") ||
+				(s.includes("[data-inventory-drop]") && "inventoryDrop" in e.dataset) ||
+				(s.includes("[data-inventory-dimmed]") &&
+					"inventoryDimmed" in e.dataset),
+		);
+		headSlot.dataset.loadoutSlot = String(headSlotMask);
+		loadoutContainer.append(ringSlot, headSlot);
+		root.append(contentsRoot, loadoutContainer);
+
+		const submitInventory = vi.fn().mockResolvedValue(undefined);
+		const reportNotice = vi.fn();
+		const session: ItemDragSession = {
+			state: () => ({ lifecycle: { kind: "in-world" } }) as never,
+			entities: {
+				read: () => ({
+					kind: "current",
+					level: {
+						revision: 1,
+						playerGuid: 1,
+						worldContainer: { kind: "closed" },
+						projectileSupply: { kind: "not-applicable" },
+						player: {} as never,
+						entities: new Map([[10, entityFacts(10, { ownedByPlayer: true })]]),
+					},
+				}),
+			},
+			previewInventory: vi.fn().mockResolvedValue(undefined),
+			submitInventory,
+			applyEquipmentSet: vi.fn(),
+			subscribe: () => () => {},
+		};
+
+		const drag = new ClientItemDrag(
+			root as unknown as HTMLElement,
+			session,
+			() => ({ pending: false, sortMode: "native" }),
+			() => {},
+			{ read: () => null, bind: () => {}, transfer: () => {} },
+			() => false,
+			() => {},
+			() => {},
+			reportNotice,
+			null,
+			null,
+			null,
+			null,
+			() => {},
+		);
+
+		const assign = vi.fn();
+		const unregister = drag.registerLoadoutDropTarget(
+			loadoutContainer as unknown as HTMLElement,
+			{
+				accepts: (slot, item) => slot === ringSlotMask && item === 10,
+				assign,
+			},
+		);
+
+		dispatchFake(root, "pointerdown", {
+			button: 0,
+			isPrimary: true,
+			pointerId: 1,
+			clientX: 10,
+			clientY: 10,
+			target: sourceCell,
+			stopPropagation: () => {},
+		});
+		env.setHit(ringSlot);
+		env.emitWindow("pointermove", {
+			pointerId: 1,
+			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 5,
+			clientY: 10,
+			preventDefault: () => {},
+			stopPropagation: () => {},
+		});
+
+		expect(ringSlot.dataset.inventoryDimmed).toBe("false");
+		expect(headSlot.dataset.inventoryDimmed).toBe("true");
+		expect(ringSlot.dataset.inventoryDrop).toBe("accepted");
+
+		// Hovering incompatible slot marks rejected.
+		env.setHit(headSlot);
+		env.emitWindow("pointermove", {
+			pointerId: 1,
+			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 10,
+			clientY: 10,
+			preventDefault: () => {},
+			stopPropagation: () => {},
+		});
+		expect(headSlot.dataset.inventoryDrop).toBe("rejected");
+
+		// Dropping back on accepted ring slot assigns locally without server submit.
+		env.setHit(ringSlot);
+		env.emitWindow("pointerup", {
+			pointerId: 1,
+			clientX: 10 + CLIENT_TUNING.inventory.dragThresholdCssPixels + 5,
+			clientY: 10,
+			preventDefault: () => {},
+			stopPropagation: () => {},
+		});
+
+		expect(assign).toHaveBeenCalledExactlyOnceWith(ringSlotMask, 10);
+		expect(submitInventory).not.toHaveBeenCalled();
+		expect(reportNotice).not.toHaveBeenCalled();
+		expect(ringSlot.dataset.inventoryDimmed).toBeUndefined();
+		expect(headSlot.dataset.inventoryDimmed).toBeUndefined();
+
+		unregister();
 		drag.destroy();
 	});
 });

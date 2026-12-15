@@ -6,7 +6,10 @@
 	import type { ItemCapacity } from "./item-capacity";
 	import CantripBorderSpecular from "./CantripBorderSpecular.svelte";
 	import ItemCellVisual from "./ItemCellVisual.svelte";
-	import { itemCellPresentation } from "./item-cell-presentation";
+	import {
+		itemCellPresentation,
+		type ItemCellLoadoutMarker,
+	} from "./item-cell-presentation";
 	import type { UiIconDisplay } from "./ui-icon-repository";
 	import type { ItemStructure } from "./item-structure";
 	import { useItemCantrips } from "./item-cantrips";
@@ -20,6 +23,8 @@
 		readonly placeholderDisplay?: UiIconDisplay;
 		/** Confirmed equipment location controls both the marker and tooltip. */
 		readonly equipped: boolean;
+		/** Optional loadout membership badge and tooltip details. */
+		readonly loadout?: ItemCellLoadoutMarker | null;
 		/** Equipment slots can suppress the checkmark while retaining equipped status in the label. */
 		readonly showEquipped?: boolean;
 		/** Entity quantity, independent of artwork; only counts above one are displayed. */
@@ -72,6 +77,7 @@
 		display,
 		placeholderDisplay,
 		equipped,
+		loadout = null,
 		showEquipped = true,
 		count,
 		quantityActionHint,
@@ -100,6 +106,7 @@
 			structure: itemGuid === null ? null : structure,
 			capacity: itemGuid === null ? null : capacity,
 			equipped: itemGuid !== null && equipped,
+			loadout: itemGuid === null ? null : loadout,
 		}),
 	);
 </script>

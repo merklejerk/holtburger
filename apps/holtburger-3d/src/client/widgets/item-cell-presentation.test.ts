@@ -41,6 +41,7 @@ describe("item cell presentation", () => {
 			count: 20100,
 			meter: { fraction: 0.2, hue: 24 },
 			equipped: true,
+			inLoadout: false,
 		});
 	});
 	it("keeps empty container occupancy in the tooltip without drawing a bar", () => {
@@ -74,6 +75,35 @@ describe("item cell presentation", () => {
 		).toMatchObject({
 			label: "Tool\nStructure: [0/50]",
 			meter: { fraction: 0, hue: 0 },
+		});
+	});
+	it("surfaces saved and active-draft loadout membership in badge state and tooltips", () => {
+		expect(
+			itemCellPresentation({
+				...item,
+				loadout: { savedNames: ["Travel"], inActiveDraft: false },
+			}),
+		).toMatchObject({
+			label: "Tool\nLoadout: Travel",
+			inLoadout: true,
+		});
+		expect(
+			itemCellPresentation({
+				...item,
+				loadout: { savedNames: ["Travel", "Combat"], inActiveDraft: true },
+			}),
+		).toMatchObject({
+			label: "Tool\nLoadouts: Travel, Combat\nIn current loadout draft",
+			inLoadout: true,
+		});
+		expect(
+			itemCellPresentation({
+				...item,
+				loadout: { savedNames: [], inActiveDraft: true },
+			}),
+		).toMatchObject({
+			label: "Tool\nIn current loadout draft",
+			inLoadout: true,
 		});
 	});
 });

@@ -2,6 +2,14 @@ import type { ItemCapacity } from "./item-capacity";
 import { formatQuantity } from "../../app/ui/quantity-format";
 import { itemStructureDisplay, type ItemStructure } from "./item-structure";
 
+/** Loadout membership facts for inventory cell badges and tooltips. */
+export interface ItemCellLoadoutMarker {
+	/** Distinct saved loadout names referencing this item. */
+	readonly savedNames: readonly string[];
+	/** True while assigned to an included slot in the open loadout draft. */
+	readonly inActiveDraft: boolean;
+}
+
 /** Item facts needed by both inventory and bound-action cells. */
 export interface ItemCellFacts {
 	/** Remaining time sampled at the cell label's bounded reading cadence. */
@@ -18,6 +26,8 @@ export interface ItemCellFacts {
 	readonly capacity: ItemCapacity | null;
 	/** Confirmed equipment location, never optimistic command state. */
 	readonly equipped: boolean;
+	/** Optional loadout membership supplied by the inventory panel. */
+	readonly loadout?: ItemCellLoadoutMarker | null;
 }
 
 /** Meter geometry and color are independent: uses drain, container occupancy fills. */
@@ -38,6 +48,8 @@ export interface ItemCellPresentation {
 	readonly meter: ItemCellMeter | null;
 	/** Whether to draw the equipped marker. */
 	readonly equipped: boolean;
+	/** Whether to draw the loadout membership badge. */
+	readonly inLoadout: boolean;
 }
 
 /** Compose item status once for visual indicators, accessible names and cell tooltips. */
@@ -70,7 +82,27 @@ export function itemCellPresentation(
 		}
 	}
 	if (facts.equipped) lines.push("Equipped");
+	const loadout = facts.loadout ?? null;
+	const inLoadout =
+		loadout !== null &&
+		(loadout.inActiveDraft || loadout.savedNames.length > 0);
+	if (loadout !== null) {
+		if (loadout.savedNames.length === 1) {
+			lines.push(`Loadout: ${loadout.savedNames[0]}`);
+		} else if (loadout.savedNames.length > 1) {
+			lines.push(`Loadouts: ${loadout.savedNames.join(", ")}`);
+		}
+		if (loadout.inActiveDraft) {
+			lines.push("In current loadout draft");
+		}
+	}
 	if (facts.cooldownSeconds !== undefined && facts.cooldownSeconds > 0)
 		lines.push(`Ready in ${facts.cooldownSeconds}s; shared cooldown`);
-	return { label: lines.join("\n"), count, meter, equipped: facts.equipped };
+	return {
+		label: lines.join("\n"),
+		count,
+		meter,
+		equipped: facts.equipped,
+		inLoadout,
+	};
 }

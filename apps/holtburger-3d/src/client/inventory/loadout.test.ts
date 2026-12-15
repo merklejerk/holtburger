@@ -1,17 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { entityFacts } from "../world/entity-mirror.test-support";
+import {
+	entityFacts,
+	knownDescription,
+} from "../world/entity-mirror.test-support";
 import type {
 	ClientEntityFacts,
 	ClientEntityRead,
 } from "../world/entity-mirror";
 import { EQUIPMENT_SLOTS } from "./inventory-equipment";
 import {
+	assignLoadoutSlot,
+	canAssignLoadoutSlot,
 	captureLoadout,
+	clearLoadoutSlot,
 	createLoadoutDraft,
 	editLoadoutBindings,
 	editLoadoutDraft,
 	loadoutActionContentSchema,
+	loadoutContentEquals,
 	loadoutTooltip,
+	mergeRecapturedBindings,
+	resolveItemLoadoutAssignments,
+	savedLoadoutNamesByItem,
+	type LoadoutDraftSelection,
 } from "./loadout";
 import { ACTION_BADGE_ICONS, chooseActionBadgeIcon } from "../hud/action-badge";
 import {
@@ -200,6 +211,188 @@ describe("loadout action cells", () => {
 		expect(
 			offlineEdit.bindings.find((binding) => binding.slot === mainHandSlot),
 		).toEqual({ slot: mainHandSlot, item: null, name: null });
+		expect(offlineEdit.saved).toEqual(existing);
+		expect(created.saved).toBeNull();
+	});
+
+	it("detects semantic equality between saved and edited loadout content", () => {
+		const base = saved();
+		expect(loadoutContentEquals(base, { ...base })).toBe(true);
+		expect(loadoutContentEquals(base, { ...base, name: "Combat" })).toBe(false);
+		expect(loadoutContentEquals(base, { ...base, icon: "⚔️" })).toBe(false);
+		expect(
+			loadoutContentEquals(base, {
+				...base,
+				bindings: [{ slot: slot("Left ring"), item: null, name: null }],
+			}),
+		).toBe(false);
+	});
+
+	it("merges recaptured bindings only for requested slots while clearing conflicting remnants", () => {
+		const headSlot = slot("Head");
+		const chestSlot = slot("Chest armor");
+		const abdomenSlot = slot("Abdomen armor");
+		const leftRing = slot("Left ring");
+		const rightRing = slot("Right ring");
+		const current = editLoadoutBindings(
+			[
+				{ slot: headSlot, item: 10, name: "Old Helm" },
+				{ slot: chestSlot, item: 20, name: "Hauberk" },
+				{ slot: abdomenSlot, item: 20, name: "Hauberk" },
+				{ slot: leftRing, item: 30, name: "Ruby Ring" },
+				{ slot: rightRing, item: 31, name: "Gold Ring" },
+			],
+			null,
+		);
+		const fresh = editLoadoutBindings(
+			[
+				{ slot: headSlot, item: 11, name: "New Helm" },
+				{ slot: chestSlot, item: 21, name: "Vest" },
+				{ slot: abdomenSlot, item: null, name: null },
+				{ slot: leftRing, item: null, name: null },
+				{ slot: rightRing, item: 30, name: "Ruby Ring" },
+			],
+			null,
+		);
+		// Recapturing Chest + Right ring updates them, leaves Head untouched, clears the displaced
+		// Abdomen remnant of Hauberk, and clears Left ring where Ruby Ring moved from.
+		const merged = mergeRecapturedBindings(
+			current,
+			fresh,
+			new Set([chestSlot, rightRing]),
+		);
+		expect(merged.find((b) => b.slot === headSlot)).toEqual({
+			slot: headSlot,
+			item: 10,
+			name: "Old Helm",
+		});
+		expect(merged.find((b) => b.slot === chestSlot)).toEqual({
+			slot: chestSlot,
+			item: 21,
+			name: "Vest",
+		});
+		expect(merged.find((b) => b.slot === abdomenSlot)?.item).toBeNull();
+		expect(merged.find((b) => b.slot === leftRing)?.item).toBeNull();
+		expect(merged.find((b) => b.slot === rightRing)).toEqual({
+			slot: rightRing,
+			item: 30,
+			name: "Ruby Ring",
+		});
+
+		// Recapturing one row of still-worn multi-slot armor keeps its sibling row intact.
+		const sameHauberk = mergeRecapturedBindings(
+			current,
+			current,
+			new Set([chestSlot]),
+		);
+		expect(sameHauberk.find((b) => b.slot === abdomenSlot)?.item).toBe(20);
+	});
+
+	it("assigns dragged items with multi-slot armor expansion, jewelry deduplication, and clearing", () => {
+		const leftRing = slot("Left ring");
+		const rightRing = slot("Right ring");
+		const chest = slot("Chest armor");
+		const abdomen = slot("Abdomen armor");
+
+		const ring = entityFacts(41, {
+			ownedByPlayer: true,
+			description: knownDescription("Ruby Ring", {
+				equipLocations: leftRing | rightRing,
+			}),
+		});
+		const hauberk = entityFacts(42, {
+			ownedByPlayer: true,
+			description: knownDescription("Yoroi Hauberk", {
+				equipLocations: chest | abdomen,
+			}),
+		});
+		const vest = entityFacts(43, {
+			ownedByPlayer: true,
+			description: knownDescription("Leather Vest", {
+				equipLocations: chest,
+			}),
+		});
+
+		expect(canAssignLoadoutSlot(ring, leftRing)).toBe(true);
+		expect(canAssignLoadoutSlot(ring, chest)).toBe(false);
+		expect(
+			canAssignLoadoutSlot({ ...ring, ownedByPlayer: false }, leftRing),
+		).toBe(false);
+
+		let draft: LoadoutDraftSelection = {
+			bindings: editLoadoutBindings([], null),
+			included: new Set(),
+		};
+		// Dragging a ring binds only the target slot and checks it.
+		draft = assignLoadoutSlot(draft, leftRing, ring);
+		expect(draft.bindings.find((b) => b.slot === leftRing)).toEqual({
+			slot: leftRing,
+			item: 41,
+			name: "Ruby Ring",
+		});
+		expect(draft.bindings.find((b) => b.slot === rightRing)?.item).toBeNull();
+		expect(draft.included.has(leftRing)).toBe(true);
+		expect(draft.included.has(rightRing)).toBe(false);
+
+		// Moving the same ring to Right ring clears Left ring.
+		draft = assignLoadoutSlot(draft, rightRing, ring);
+		expect(draft.bindings.find((b) => b.slot === leftRing)?.item).toBeNull();
+		expect(draft.bindings.find((b) => b.slot === rightRing)?.item).toBe(41);
+
+		// Dragging multi-slot armor fills and includes all covered slots.
+		draft = assignLoadoutSlot(draft, chest, hauberk);
+		expect(draft.bindings.find((b) => b.slot === chest)?.item).toBe(42);
+		expect(draft.bindings.find((b) => b.slot === abdomen)?.item).toBe(42);
+		expect(draft.included.has(chest)).toBe(true);
+		expect(draft.included.has(abdomen)).toBe(true);
+
+		// Overwriting one slot of multi-slot armor clears its displaced sibling slot.
+		draft = assignLoadoutSlot(draft, chest, vest);
+		expect(draft.bindings.find((b) => b.slot === chest)?.item).toBe(43);
+		expect(draft.bindings.find((b) => b.slot === abdomen)?.item).toBeNull();
+
+		// Clearing one slot of multi-slot armor clears all its slots.
+		draft = assignLoadoutSlot(draft, chest, hauberk);
+		const cleared = clearLoadoutSlot(draft.bindings, chest);
+		expect(cleared.find((b) => b.slot === chest)?.item).toBeNull();
+		expect(cleared.find((b) => b.slot === abdomen)?.item).toBeNull();
+	});
+
+	it("collects saved loadout names and combines them with active draft assignments", () => {
+		const defaults = createDefaultClientCharacterSettings();
+		const combat = loadoutActionContentSchema.parse({
+			kind: "loadout",
+			name: "Combat",
+			bindings: [
+				{ slot: slot("Chest armor"), item: 50, name: "Hauberk" },
+				{ slot: slot("Abdomen armor"), item: 50, name: "Hauberk" },
+				{ slot: slot("Left ring"), item: 91, name: "Silver Ring" },
+			],
+		});
+		let bars = bindActionCell(
+			defaults.actionBars,
+			{ bar: 1, slot: 0 },
+			saved(),
+		);
+		bars = bindActionCell(bars, { bar: 1, slot: 1 }, combat);
+
+		const savedMap = savedLoadoutNamesByItem(bars);
+		expect(savedMap.get(50)).toEqual(["Combat"]);
+		expect(savedMap.get(91)).toEqual(["Travel", "Combat"]);
+
+		const combined = resolveItemLoadoutAssignments(savedMap, new Set([50, 99]));
+		expect(combined.get(50)).toEqual({
+			savedNames: ["Combat"],
+			inActiveDraft: true,
+		});
+		expect(combined.get(91)).toEqual({
+			savedNames: ["Travel", "Combat"],
+			inActiveDraft: false,
+		});
+		expect(combined.get(99)).toEqual({
+			savedNames: [],
+			inActiveDraft: true,
+		});
 	});
 });
 

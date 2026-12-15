@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { onMount } from "svelte";
 	import ActionBadgeDropdown from "../hud/ActionBadgeDropdown.svelte";
+	import ClientHudIcon from "../hud/ClientHudIcon.svelte";
 	import ClientHudWindow from "../hud/ClientHudWindow.svelte";
 	import EquipmentSlotIcon from "./EquipmentSlotIcon.svelte";
 	import CantripBorderSpecular from "../widgets/CantripBorderSpecular.svelte";
@@ -15,8 +17,13 @@
 	} from "../hud/action-badge";
 	import type { ActionCellAddress } from "../hud/action-bar-state";
 	import {
+		assignLoadoutSlot,
+		canAssignLoadoutSlot,
+		clearLoadoutSlot,
 		loadoutActionContentSchema,
+		loadoutContentEquals,
 		loadoutTooltip,
+		mergeRecapturedBindings,
 		type LoadoutActionContent,
 		type LoadoutBinding,
 		type LoadoutCapture,
@@ -35,6 +42,7 @@
 	} from "../settings/tuning";
 	import { useAppInputPolicy } from "../../lib/input/app-input-policy-context";
 
+	const EMPTY_DRAFT_ITEMS: ReadonlySet<number> = new Set();
 	const itemCantrips = useItemCantrips();
 
 	interface Props {
@@ -52,6 +60,8 @@
 		onRecapture: () => LoadoutCapture;
 		/** Close or successful placement discards unsaved edits. */
 		onClose: () => void;
+		/** Publishes item GUIDs currently assigned to included slots while open. */
+		onDraftItemsChange?: (items: ReadonlySet<number>) => void;
 	}
 	let {
 		capture,
@@ -61,8 +71,10 @@
 		onSave,
 		onRecapture,
 		onClose,
+		onDraftItemsChange,
 	}: Props = $props();
 	const { keyboard } = useAppInputPolicy();
+	let scrollContainer = $state<HTMLDivElement | null>(null);
 	let name = $state("");
 	let icon = $state<ActionBadgeIcon>(ACTION_BADGE_ICONS[0]);
 	let bindings = $state<readonly LoadoutBinding[]>([]);
@@ -130,6 +142,40 @@
 		});
 		return parsed.success ? parsed.data : null;
 	});
+	const hasChanges = $derived(
+		capture !== null &&
+			content !== null &&
+			(capture.saved === null || !loadoutContentEquals(content, capture.saved)),
+	);
+	$effect(() => {
+		if (capture === null) {
+			onDraftItemsChange?.(EMPTY_DRAFT_ITEMS);
+			return;
+		}
+		const active = new Set<number>();
+		for (const binding of bindings) {
+			if (binding.item !== null && included.has(binding.slot)) {
+				active.add(binding.item);
+			}
+		}
+		onDraftItemsChange?.(active);
+	});
+	onMount(() => () => onDraftItemsChange?.(EMPTY_DRAFT_ITEMS));
+	$effect(() => {
+		if (owner === null || capture === null || scrollContainer === null) return;
+		return owner.registerLoadoutDropTarget(scrollContainer, {
+			accepts: (slot, itemGuid) =>
+				canAssignLoadoutSlot(inventory.readItem(itemGuid), slot),
+			assign: (slot, itemGuid) => {
+				const item = inventory.readItem(itemGuid);
+				if (item === undefined) return;
+				const next = assignLoadoutSlot({ bindings, included }, slot, item);
+				bindings = next.bindings;
+				included = next.included;
+				recaptureNotice = null;
+			},
+		});
+	});
 	function toggle(slot: EquipmentSlotMask, checked: boolean) {
 		const next = new Set(included);
 		if (checked) next.add(slot);
@@ -147,23 +193,28 @@
 		}
 		included = next;
 	}
-	function recapture() {
+	function recaptureSlots(slots: ReadonlySet<EquipmentSlotMask>) {
+		if (slots.size === 0) return;
 		const fresh = onRecapture();
 		if (fresh.kind === "unavailable") {
 			recaptureNotice = fresh.reason;
 			return;
 		}
 		recaptureNotice = null;
-		bindings = fresh.bindings;
-		included = new Set(
-			fresh.bindings
-				.filter((binding) => binding.item !== null)
-				.map((binding) => binding.slot),
-		);
+		bindings = mergeRecapturedBindings(bindings, fresh.bindings, slots);
+	}
+	function clearSlot(slot: EquipmentSlotMask) {
+		bindings = clearLoadoutSlot(bindings, slot);
 	}
 	function submit(event: SubmitEvent) {
 		event.preventDefault();
-		if (capture === null || capture.target === null || content === null) return;
+		if (
+			capture === null ||
+			capture.target === null ||
+			content === null ||
+			!hasChanges
+		)
+			return;
 		onSave(capture.target, content);
 	}
 </script>
@@ -185,7 +236,7 @@
 		onsubmit={submit}
 		use:keyboard.scope={{ nativeControls: true, keydown: () => false }}
 	>
-		<div class="loadout-scroll" data-loadout-scroll>
+		<div class="loadout-scroll" data-loadout-scroll bind:this={scrollContainer}>
 			{#each EQUIPMENT_SLOTS_BY_GROUP as group (group.id)}
 				{@const includedCount = group.slots.filter((slot) =>
 					included.has(slot.mask),
@@ -208,9 +259,21 @@
 							/>
 							<span>{group.label}</span>
 						</label>
-						<span class="ui-muted loadout-group-count"
-							>{includedCount}/{group.slots.length}</span
-						>
+						<div class="loadout-group-tools">
+							<button
+								type="button"
+								class="ui-button ui-icon-button loadout-group-recapture"
+								aria-label={`Recapture ${group.label}`}
+								title={`Recapture ${group.label} from equipped`}
+								onclick={() =>
+									recaptureSlots(new Set(group.slots.map((slot) => slot.mask)))}
+							>
+								<ClientHudIcon name="download" />
+							</button>
+							<span class="ui-muted loadout-group-count"
+								>{includedCount}/{group.slots.length}</span
+							>
+						</div>
 					</div>
 					<div class="loadout-slots ui-item-grid">
 						{#each group.slots as slot (slot.mask)}
@@ -218,6 +281,7 @@
 								(candidate) => candidate.slot === slot.mask,
 							)}
 							{@const isIncluded = included.has(slot.mask)}
+							{@const hasItem = binding?.item != null}
 							{@const missing =
 								binding?.item != null && !presentItems.has(binding.item)}
 							{@const label = `${slot.label}\n${
@@ -243,7 +307,7 @@
 									class="ui-item-cell ui-hud-control loadout-item-cell"
 									data-loadout-slot={slot.mask}
 									data-item-guid={binding?.item ?? undefined}
-									data-empty={binding?.item == null}
+									data-empty={!hasItem}
 									data-included={isIncluded}
 									data-missing={missing}
 									data-cantrip-tier={cantripTier}
@@ -266,9 +330,28 @@
 									{:else}<EquipmentSlotIcon {slot} />{/if}
 									<CantripBorderSpecular tier={cantripTier} />
 								</button>
-								<span class="loadout-slot-label" title={slot.label}
-									>{slot.compactLabel}</span
-								>
+								<div class="loadout-slot-actions">
+									<button
+										type="button"
+										class="ui-icon-button loadout-slot-action"
+										aria-label={`Recapture ${slot.label}`}
+										title={`Recapture ${slot.label} from equipped`}
+										onclick={() => recaptureSlots(new Set([slot.mask]))}
+									>
+										<ClientHudIcon name="download" />
+									</button>
+									{#if hasItem}
+										<button
+											type="button"
+											class="ui-icon-button loadout-slot-action loadout-slot-clear"
+											aria-label={`Clear ${slot.label}`}
+											title={`Clear ${slot.label} to empty`}
+											onclick={() => clearSlot(slot.mask)}
+										>
+											<ClientHudIcon name="remove" />
+										</button>
+									{/if}
+								</div>
 							</div>
 						{/each}
 					</div>
@@ -309,15 +392,22 @@
 				<p class="loadout-notice" role="status">{recaptureNotice}</p>
 			{/if}
 			<div class="ui-action-row loadout-actions">
-				<button type="button" class="ui-button" onclick={recapture}
-					>Recapture equipped</button
+				<button
+					type="button"
+					class="ui-button ui-icon-button loadout-recapture-all"
+					aria-label="Recapture equipped"
+					disabled={included.size === 0}
+					title="Recapture checked slots from currently equipped gear"
+					onclick={() => recaptureSlots(included)}
 				>
+					<ClientHudIcon name="download" />
+				</button>
 				{#if capture?.target !== null}
 					<div class="loadout-actions-end">
 						<button type="button" class="ui-button" onclick={onClose}
 							>Cancel</button
 						>
-						<button type="submit" class="ui-button" disabled={content === null}
+						<button type="submit" class="ui-button" disabled={!hasChanges}
 							>Save</button
 						>
 					</div>
@@ -368,18 +458,33 @@
 			color: var(--ui-fieldset-heading-color, var(--ui-color-accent));
 			cursor: pointer;
 		}
+		.loadout-group-tools {
+			display: flex;
+			align-items: center;
+			gap: 0.35rem;
+		}
+		.loadout-group-recapture {
+			width: 20px;
+			height: 20px;
+			padding: 2px;
+		}
+		.loadout-group-recapture :global(svg) {
+			display: block;
+			width: 100%;
+			height: 100%;
+		}
 		.loadout-group-count {
 			font-size: calc(var(--ui-font-size-caption) * var(--ui-text-scale));
 		}
 		.loadout-slots {
 			column-gap: calc(2 * var(--ui-item-grid-gap));
-			row-gap: calc(2.5 * var(--ui-item-grid-gap));
+			row-gap: calc(2 * var(--ui-item-grid-gap));
 		}
 		.loadout-slot {
 			min-width: 0;
 			display: flex;
 			flex-direction: column;
-			gap: 0.2rem;
+			gap: 0.15rem;
 			align-items: center;
 		}
 		.loadout-slot-heading {
@@ -405,31 +510,91 @@
 			outline: 2px solid var(--ui-color-focus);
 			outline-offset: -2px;
 		}
+		.loadout-item-cell:global([data-inventory-drop="accepted"]) {
+			outline: 2px solid var(--ui-color-accent);
+			outline-offset: -2px;
+		}
+		.loadout-item-cell:global([data-inventory-drop="rejected"]) {
+			outline: 2px solid var(--ui-color-danger);
+			outline-offset: -2px;
+		}
 		.loadout-item-cell[data-included="true"]:where(
 				[data-empty="true"],
 				:not([data-cantrip-tier])
 			) {
 			border: 1px solid var(--ui-color-accent);
 		}
-		.loadout-item-cell[data-included="false"] {
+		.loadout-item-cell[data-included="false"]:not(
+				:global([data-inventory-dimmed="false"])
+			) {
 			opacity: var(--ui-item-dimmed-opacity, 0.4);
 			filter: grayscale(0.55);
 		}
-		.loadout-item-cell[data-included="false"]:hover {
+		.loadout-item-cell[data-included="false"]:not(
+				:global([data-inventory-dimmed])
+			):hover {
 			opacity: min(1, calc(var(--ui-item-dimmed-opacity, 0.4) + 0.3));
+		}
+		.loadout-item-cell:global([data-inventory-dimmed="false"]) {
+			opacity: 1;
+			filter: none;
 		}
 		.loadout-item-cell[data-included="true"][data-missing="true"] {
 			border: 1px dashed var(--ui-color-warning);
 			color: var(--ui-color-warning);
 		}
-		.loadout-slot[data-included="false"] .loadout-slot-label {
-			color: var(--ui-color-muted);
+		.loadout-slot-actions {
+			display: flex;
+			width: 100%;
+			min-height: 18px;
+			align-items: center;
+			justify-content: space-between;
+			gap: 2px;
 		}
-		.loadout-slot-label {
-			font-size: calc(var(--ui-font-size-caption) * var(--ui-text-scale));
-			line-height: 1.2;
-			text-align: center;
-			overflow-wrap: anywhere;
+		.loadout-slot-action {
+			display: inline-grid;
+			place-items: center;
+			width: 18px;
+			height: 18px;
+			padding: 2px;
+			border: 1px solid transparent;
+			border-radius: var(--ui-radius-control);
+			background: transparent;
+			color: var(--ui-color-muted);
+			cursor: pointer;
+			opacity: 0;
+			pointer-events: none;
+			transition:
+				opacity 120ms var(--ui-easing),
+				color 120ms var(--ui-easing),
+				border-color 120ms var(--ui-easing);
+		}
+		@media (prefers-reduced-motion: reduce) {
+			.loadout-slot-action {
+				transition: none;
+			}
+		}
+		.loadout-slot-action :global(svg) {
+			display: block;
+			width: 12px;
+			height: 12px;
+		}
+		.loadout-slot:hover .loadout-slot-action,
+		.loadout-slot:focus-within .loadout-slot-action {
+			opacity: 1;
+			pointer-events: auto;
+		}
+		.loadout-slot-clear {
+			margin-left: auto;
+		}
+		.loadout-slot-action:hover,
+		.loadout-slot-action:focus-visible {
+			color: var(--ui-color-highlight);
+			border-color: color-mix(in srgb, var(--ui-color-border) 70%, transparent);
+		}
+		.loadout-slot-action:focus-visible {
+			outline: 2px solid var(--ui-color-focus);
+			outline-offset: -1px;
 		}
 		.loadout-footer {
 			display: flex;
@@ -465,6 +630,17 @@
 		.loadout-actions {
 			justify-content: space-between;
 			align-items: center;
+		}
+		.loadout-recapture-all {
+			flex: none;
+			width: var(--ui-icon-action-size);
+			height: var(--ui-icon-action-size);
+			padding: var(--ui-icon-action-padding);
+		}
+		.loadout-recapture-all :global(svg) {
+			display: block;
+			width: 100%;
+			height: 100%;
 		}
 		.loadout-actions-end {
 			display: flex;

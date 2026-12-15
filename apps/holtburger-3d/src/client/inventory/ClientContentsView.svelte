@@ -5,6 +5,7 @@
 	import ItemGridCell from "../widgets/ItemGridCell.svelte";
 	import ItemGridStrip from "../widgets/ItemGridStrip.svelte";
 	import type { ItemCapacity } from "../widgets/item-capacity";
+	import type { ItemCellLoadoutMarker } from "../widgets/item-cell-presentation";
 	import type { UiIconDisplay } from "../widgets/ui-icon-repository";
 	import type { ClientEntityFacts } from "../world/entity-mirror";
 	import type { ClientContentsSection } from "./container-contents";
@@ -34,6 +35,8 @@
 		readonly quantityActionHint?: (item: ClientEntityFacts) => string | null;
 		/** Optional contextual dimming, owned by the inventory panel. */
 		readonly dimItem?: (item: ClientEntityFacts) => boolean;
+		/** Optional loadout badge metadata owned by the inventory panel. */
+		readonly loadoutFor?: (guid: number) => ItemCellLoadoutMarker | null;
 		/** Optional item hover identity for inventory-owned equipment affordances. */
 		readonly onHoverItem?: (guid: number | null) => void;
 		/** Composing panel owns container context actions; external contents omit this callback. */
@@ -56,6 +59,7 @@
 		onSelectItem,
 		quantityActionHint,
 		dimItem,
+		loadoutFor,
 		onHoverItem,
 		onContainerContextMenu,
 		onTakePack,
@@ -137,6 +141,7 @@
 			{quantityActionHint}
 			{rootLabel}
 			{dimItem}
+			{loadoutFor}
 			{onHoverItem}
 			{onTakePack}
 			{onContainerContextMenu}

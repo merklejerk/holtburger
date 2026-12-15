@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { equipmentStripFilter } from "./equipment-strip-filter";
 	import type { ItemCapacity } from "../widgets/item-capacity";
+	import type { ItemCellLoadoutMarker } from "../widgets/item-cell-presentation";
 	import ItemGridCell from "../widgets/ItemGridCell.svelte";
 	import ItemGridStrip from "../widgets/ItemGridStrip.svelte";
 	import type { UiIconDisplay } from "../widgets/ui-icon-repository";
@@ -22,6 +23,8 @@
 		readonly onHoverSlot: (mask: number | null) => void;
 		/** Established target compatibility for the hovered item; absent compatibility keeps all rows. */
 		readonly hoveredEquipLocations: number | null | undefined;
+		/** Optional loadout membership badge metadata supplied by the inventory panel. */
+		readonly loadoutFor?: (guid: number) => ItemCellLoadoutMarker | null;
 	}
 	const {
 		equipment,
@@ -32,6 +35,7 @@
 		onSelectItem,
 		onHoverSlot,
 		hoveredEquipLocations,
+		loadoutFor,
 	}: Props = $props();
 	const updating = $derived(pending || equipment.pending);
 
@@ -94,6 +98,7 @@
 							: null}
 						display={item === null ? undefined : iconFor(item.guid)}
 						equipped={item?.location.kind === "equipped"}
+						loadout={item === null ? null : (loadoutFor?.(item.guid) ?? null)}
 						showEquipped={false}
 						capacity={item === null ? null : capacities.get(item.guid)}
 						count={description?.kind === "known"

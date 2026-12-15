@@ -31,6 +31,9 @@ use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKA
 const MAX_FLOOR_LAYERS_PER_CELL: usize = 4;
 /// Minimum vertical clearance (meters) required for standing headroom inside a `CellVolume`.
 const STANDING_HEADROOM_M: f32 = 1.55;
+/// Small vertical lift (meters) above a floor hit to place foot-containment probes cleanly inside
+/// the standing cell volume rather than on its lower boundary plane.
+const FOOT_PROBE_LIFT_M: f32 = 0.05;
 /// Chest-height probe offset (meters) above grounded feet for low-arch and balustrade checks.
 const CHEST_CLEARANCE_LIFT_M: f32 = 1.25;
 /// Maximum A* node expansions to bound worst-case query latency.
@@ -565,46 +568,6 @@ impl<'a> Solver<'a> {
             .unwrap_or(&[])
     }
 
-    fn containing_cell_or_portal_neighbor(
-        &mut self,
-        base_cell: Guid,
-        world_pt: Vector3,
-    ) -> Option<Guid> {
-        let neighbors = {
-            let meta = self.cell_meta(base_cell)?;
-            if volume_reaches(meta.volume, world_pt, 0.0) {
-                return Some(base_cell);
-            }
-            meta.portal_neighbors.clone()
-        };
-        for &neighbor in &neighbors {
-            if self
-                .cell_meta(neighbor)
-                .is_some_and(|m| volume_reaches(m.volume, world_pt, 0.0))
-            {
-                return Some(neighbor);
-            }
-        }
-        // Mirror `transition_candidate_cells`: thin horizontal/vertical transition wafers (e.g.
-        // cave portal slices stacked between an upper hall and a descending ramp) place waist,
-        // chest, or head two portal hops away from the foot cell.
-        for neighbor in neighbors {
-            if !self.cell_aabb_overlaps_xy(neighbor, world_pt.x, world_pt.y, 0.25) {
-                continue;
-            }
-            for n2 in self.portal_neighbors(neighbor) {
-                if n2 != base_cell
-                    && self
-                        .cell_meta(n2)
-                        .is_some_and(|m| volume_reaches(m.volume, world_pt, 0.0))
-                {
-                    return Some(n2);
-                }
-            }
-        }
-        None
-    }
-
     fn sample_cell_point(
         &mut self,
         cell_id: Guid,
@@ -713,7 +676,7 @@ impl<'a> Solver<'a> {
             if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
                 continue;
             }
-            let foot_point = Vector3::new(x, y, hit_z + 0.05);
+            let foot_point = Vector3::new(x, y, hit_z + FOOT_PROBE_LIFT_M);
             if !volume_reaches(volume, foot_point, 0.0) {
                 continue;
             }
@@ -721,24 +684,32 @@ impl<'a> Solver<'a> {
             let waist_point = Vector3::new(x, y, hit_z + waist_lift);
             let chest_point = Vector3::new(x, y, hit_z + CHEST_CLEARANCE_LIFT_M);
             let head_point = Vector3::new(x, y, hit_z + STANDING_HEADROOM_M);
-            // Multi-story staircases (e.g. T-staircases) cross horizontal ceiling portals so the
-            // runner's feet stay in the lower cell while waist/head already enter the upper cell.
-            let Some(waist_cell) = self.containing_cell_or_portal_neighbor(cell_id, waist_point)
-            else {
+            // Multi-story staircases (e.g. T-staircases) and thin rooftop stairwell hatches cross
+            // horizontal ceiling/outdoor portals so the runner's feet stay in the lower cell while
+            // waist, chest, or head enter an upper indoor cell or open outdoor sky.
+            let Some(waist_membership) = self.scene.resolve_indoor_body_probe_membership(
+                self.owner,
+                cell_id,
+                foot_point,
+                waist_point,
+            ) else {
                 continue;
             };
-            let Some(chest_cell) = self.containing_cell_or_portal_neighbor(cell_id, chest_point)
-            else {
+            let Some(chest_membership) = self.scene.resolve_indoor_body_probe_membership(
+                self.owner,
+                cell_id,
+                foot_point,
+                chest_point,
+            ) else {
                 continue;
             };
             if self
-                .containing_cell_or_portal_neighbor(cell_id, head_point)
+                .scene
+                .resolve_indoor_body_probe_membership(self.owner, cell_id, foot_point, head_point)
                 .is_none()
             {
                 continue;
             }
-            let waist_membership = SpatialMembership::interior(waist_cell);
-            let chest_membership = SpatialMembership::interior(chest_cell);
             let node_base = Vector3::new(x, y, hit_z);
             let clear = !self.point_hits_solid_obstacle(node_base, self.clearance_radius)
                 && !self.scene.has_static_collider_contact(
@@ -999,12 +970,21 @@ impl<'a> Solver<'a> {
             let mid_y = 0.5 * (a.y + b.y);
             let mid_z = 0.5 * (a.z + b.z);
             let mid_lift = 0.5 * (lift_a + lift_b);
+            let mid_foot = Vector3::new(mid_x, mid_y, mid_z + FOOT_PROBE_LIFT_M);
             let waist_mid = Vector3::new(mid_x, mid_y, mid_z + mid_lift);
             let chest_mid = Vector3::new(mid_x, mid_y, mid_z + CHEST_CLEARANCE_LIFT_M);
-            let waist_cell = self.containing_cell_or_portal_neighbor(a.key.cell_id, waist_mid)?;
-            let chest_cell = self.containing_cell_or_portal_neighbor(a.key.cell_id, chest_mid)?;
-            let waist_membership = SpatialMembership::interior(waist_cell);
-            let chest_membership = SpatialMembership::interior(chest_cell);
+            let waist_membership = self.scene.resolve_indoor_body_probe_membership(
+                self.owner,
+                a.key.cell_id,
+                mid_foot,
+                waist_mid,
+            )?;
+            let chest_membership = self.scene.resolve_indoor_body_probe_membership(
+                self.owner,
+                a.key.cell_id,
+                mid_foot,
+                chest_mid,
+            )?;
             let clear = !self.scene.has_static_collider_contact(
                 self.owner,
                 &waist_membership,
@@ -1021,17 +1001,13 @@ impl<'a> Solver<'a> {
 
         let waist_start = Vector3::new(a.x, a.y, a.z + lift_a);
         let waist_end = Vector3::new(b.x, b.y, b.z + lift_b);
-        let waist_cell = self
-            .containing_cell_or_portal_neighbor(a.key.cell_id, waist_start)
-            .unwrap_or(a.key.cell_id);
+        let waist_cell = self.sweep_start_cell(a.key.cell_id, a.z, waist_start);
         if !self.sweep_clear(waist_cell, waist_start, waist_end, sweep_radius) {
             return None;
         }
         let chest_start = Vector3::new(a.x, a.y, a.z + CHEST_CLEARANCE_LIFT_M);
         let chest_end = Vector3::new(b.x, b.y, b.z + CHEST_CLEARANCE_LIFT_M);
-        let chest_cell = self
-            .containing_cell_or_portal_neighbor(a.key.cell_id, chest_start)
-            .unwrap_or(a.key.cell_id);
+        let chest_cell = self.sweep_start_cell(a.key.cell_id, a.z, chest_start);
         if !self.sweep_clear(chest_cell, chest_start, chest_end, chest_radius) {
             return None;
         }
@@ -1079,9 +1055,22 @@ impl<'a> Solver<'a> {
         (b.z - prev_z) <= RETAIL_GROUNDED_STEP_UP_M
     }
 
-    fn sweep_clear(&self, start_cell: Guid, start: Vector3, end: Vector3, radius: f32) -> bool {
+    fn sweep_start_cell(&self, base_cell: Guid, floor_z: f32, probe: Vector3) -> Option<Guid> {
+        let foot = Vector3::new(probe.x, probe.y, floor_z + FOOT_PROBE_LIFT_M);
         self.scene
-            .is_static_sphere_sweep_clear(self.owner, Some(start_cell), start, end, radius)
+            .resolve_indoor_body_probe_membership(self.owner, base_cell, foot, probe)
+            .map_or(Some(base_cell), |m| m.committed_cell())
+    }
+
+    fn sweep_clear(
+        &self,
+        start_cell: Option<Guid>,
+        start: Vector3,
+        end: Vector3,
+        radius: f32,
+    ) -> bool {
+        self.scene
+            .is_static_sphere_sweep_clear(self.owner, start_cell, start, end, radius)
     }
 
     fn blocking_door_on_segment(&self, a: Vector3, b: Vector3) -> Option<Guid> {
@@ -1967,18 +1956,20 @@ impl<'a> Solver<'a> {
 
         let lip_start = Vector3::new(lip.x, lip.y, lip.z + lift_a);
         let lip_end = Vector3::new(landing.x, landing.y, lip.z + lift_a);
-        let lip_cell = self
-            .containing_cell_or_portal_neighbor(lip.key.cell_id, lip_start)
-            .unwrap_or(lip.key.cell_id);
+        let lip_cell = self.sweep_start_cell(lip.key.cell_id, lip.z, lip_start);
         if !self.sweep_clear(lip_cell, lip_start, lip_end, sweep_radius) {
             return false;
         }
         let drop_start_cell = self
-            .containing_cell_or_portal_neighbor(lip.key.cell_id, lip_end)
-            .or_else(|| self.containing_cell_or_portal_neighbor(landing.key.cell_id, lip_end))
+            .scene
+            .indoor_cell_containing_point(self.owner, lip.key.cell_id, lip_end)
+            .or_else(|| {
+                self.scene
+                    .indoor_cell_containing_point(self.owner, landing.key.cell_id, lip_end)
+            })
             .unwrap_or(landing.key.cell_id);
         let drop_end = Vector3::new(landing.x, landing.y, landing.z + lift_b);
-        if !self.sweep_clear(drop_start_cell, lip_end, drop_end, drop_sweep_radius) {
+        if !self.sweep_clear(Some(drop_start_cell), lip_end, drop_end, drop_sweep_radius) {
             return false;
         }
         if !check_lintel {
@@ -1987,9 +1978,7 @@ impl<'a> Solver<'a> {
         let chest_radius = self.clearance_radius.min(0.32);
         let chest_start = Vector3::new(lip.x, lip.y, lip.z + CHEST_CLEARANCE_LIFT_M);
         let chest_end = Vector3::new(landing.x, landing.y, lip.z + CHEST_CLEARANCE_LIFT_M);
-        let chest_cell = self
-            .containing_cell_or_portal_neighbor(lip.key.cell_id, chest_start)
-            .unwrap_or(lip.key.cell_id);
+        let chest_cell = self.sweep_start_cell(lip.key.cell_id, lip.z, chest_start);
         self.sweep_clear(chest_cell, chest_start, chest_end, chest_radius)
     }
 
@@ -4949,5 +4938,235 @@ mod tests {
         );
         assert!(!behind.reachable);
         assert_eq!(behind.blocked_by_door, Some(door_guid));
+    }
+
+    #[test]
+    fn indoor_path_climbs_ramp_into_thin_outdoor_rooftop_hatch_and_rejects_capped_roof() {
+        // Mirrors a tower stairwell (`cell_lower`, z in [0, 3.0]) climbing continuously into a
+        // 0.4m-thick horizontal rooftop hatch (`cell_hatch`, z in [3.0, 3.4]) whose top portal
+        // opens to `Outdoor`: head/chest/waist rise cleanly through the outdoor hatch.
+        use holtburger_content::{TerrainCellDiagonals, TerrainCollisionGrid};
+
+        let owner = Guid(0x5B9C_FFFF);
+        let cell_lower = Guid(0x5B9C_0104);
+        let cell_hatch = Guid(0x5B9C_0107);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let down = Vector3::new(0.0, 0.0, -1.0);
+        // Ramp rises 3.2m across 6.4m in X (slope 0.5 -> normal.z = 2 / sqrt(5) ≈ 0.894).
+        let ramp_normal = Vector3::new(-1.0, 0.0, 2.0).normalize();
+
+        let heights = vec![0.0_f32; 81];
+        let samples = vec![0_u16; 81];
+        let diagonals = TerrainCellDiagonals::for_landblock(owner.0);
+        let flat_terrain = TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
+            grid_size: 9,
+            tile_size: 24.0,
+            heights: &heights,
+            terrain_samples: &samples,
+            cell_diagonals: &diagonals,
+        })
+        .unwrap();
+
+        let lower_floor = poly_collider(
+            cell_lower,
+            vec![
+                Vector3::new(0.0, 2.0, 0.0),
+                Vector3::new(2.0, 2.0, 0.0),
+                Vector3::new(2.0, 6.0, 0.0),
+                Vector3::new(0.0, 6.0, 0.0),
+            ],
+            up,
+        );
+        let lower_ramp = poly_collider(
+            cell_lower,
+            vec![
+                Vector3::new(2.0, 2.0, 0.0),
+                Vector3::new(8.0, 2.0, 3.0),
+                Vector3::new(8.0, 6.0, 3.0),
+                Vector3::new(2.0, 6.0, 0.0),
+            ],
+            ramp_normal,
+        );
+        let hatch_ramp = poly_collider(
+            cell_hatch,
+            vec![
+                Vector3::new(8.0, 2.0, 3.0),
+                Vector3::new(8.4, 2.0, 3.2),
+                Vector3::new(8.4, 6.0, 3.2),
+                Vector3::new(8.0, 6.0, 3.0),
+            ],
+            ramp_normal,
+        );
+        let hatch_landing = poly_collider(
+            cell_hatch,
+            vec![
+                Vector3::new(8.4, 2.0, 3.2),
+                Vector3::new(10.0, 2.0, 3.2),
+                Vector3::new(10.0, 6.0, 3.2),
+                Vector3::new(8.4, 6.0, 3.2),
+            ],
+            up,
+        );
+
+        let seam_verts = vec![
+            Vector3::new(4.0, 2.0, 3.0),
+            Vector3::new(10.0, 2.0, 3.0),
+            Vector3::new(10.0, 6.0, 3.0),
+            Vector3::new(4.0, 6.0, 3.0),
+        ];
+        let lower_to_hatch = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, -1.0),
+                d: 3.0,
+            },
+            aperture_vertices: seam_verts.clone(),
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::EnvCell(0x0107),
+            outdoor_building: None,
+        };
+        let hatch_to_lower = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                d: -3.0,
+            },
+            aperture_vertices: seam_verts,
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::EnvCell(0x0104),
+            outdoor_building: None,
+        };
+        let hatch_to_outdoor = CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, -1.0),
+                d: 3.4,
+            },
+            aperture_vertices: vec![
+                Vector3::new(4.0, 2.0, 3.4),
+                Vector3::new(10.0, 2.0, 3.4),
+                Vector3::new(10.0, 6.0, 3.4),
+                Vector3::new(4.0, 6.0, 3.4),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::Outdoor,
+            outdoor_building: Some(holtburger_content::OutdoorBuildingTransit {
+                building_index: 0,
+                building_origin: Vector3::new(7.0, 4.0, 0.0),
+            }),
+        };
+
+        let mut open_scene = CollisionScene::new();
+        open_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain.clone(),
+                static_geometry: LandblockColliders::new(
+                    vec![
+                        lower_floor.clone(),
+                        lower_ramp.clone(),
+                        hatch_ramp.clone(),
+                        hatch_landing.clone(),
+                    ],
+                    vec![
+                        box_volume(
+                            0x0104,
+                            (0.0, 10.0),
+                            (2.0, 6.0),
+                            (0.0, 3.0),
+                            vec![lower_to_hatch.clone()],
+                        ),
+                        box_volume(
+                            0x0107,
+                            (4.0, 10.0),
+                            (2.0, 6.0),
+                            (3.5, 3.4),
+                            vec![hatch_to_lower.clone(), hatch_to_outdoor],
+                        ),
+                    ],
+                ),
+            })
+            .unwrap();
+
+        let climbed = open_scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(cell_lower, 1.0, 4.0, 0.0),
+                to: indoor_pos(cell_hatch, 9.0, 4.0, 3.2),
+                corridor_cell_ids: None,
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: 0.5,
+                clearance_radius: 0.25,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+        assert!(
+            climbed.reachable,
+            "indoor-path must climb cleanly into a thin outdoor rooftop hatch: {climbed:?}"
+        );
+        let last = climbed.waypoints.last().unwrap();
+        assert_eq!(last.landblock_id, cell_hatch);
+        assert!((last.coords.z - 3.2).abs() < 0.1);
+
+        // Same geometry capped by a solid ceiling at z=3.4 (no outdoor portal) -> GoalOffMesh.
+        let roof_cap = poly_collider(
+            cell_hatch,
+            vec![
+                Vector3::new(6.0, 2.0, 3.4),
+                Vector3::new(6.0, 6.0, 3.4),
+                Vector3::new(10.0, 6.0, 3.4),
+                Vector3::new(10.0, 2.0, 3.4),
+            ],
+            down,
+        );
+        let mut closed_scene = CollisionScene::new();
+        closed_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain,
+                static_geometry: LandblockColliders::new(
+                    vec![lower_floor, lower_ramp, hatch_ramp, hatch_landing, roof_cap],
+                    vec![
+                        box_volume(
+                            0x0104,
+                            (0.0, 10.0),
+                            (2.0, 6.0),
+                            (0.0, 3.0),
+                            vec![lower_to_hatch],
+                        ),
+                        box_volume(
+                            0x0107,
+                            (6.0, 10.0),
+                            (2.0, 6.0),
+                            (3.5, 3.4),
+                            vec![hatch_to_lower],
+                        ),
+                    ],
+                ),
+            })
+            .unwrap();
+        let blocked = closed_scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(cell_lower, 1.0, 4.0, 0.0),
+                to: indoor_pos(cell_hatch, 9.0, 4.0, 3.2),
+                corridor_cell_ids: None,
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: RETAIL_GROUNDED_STEP_DOWN_M,
+                spacing: 0.5,
+                clearance_radius: 0.25,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+        assert!(
+            !blocked.reachable
+                && blocked.failure_reason == Some(IndoorPathFailureReason::GoalOffMesh),
+            "solid 0.4m capped roof without an outdoor portal must reject standing headroom: {blocked:?}"
+        );
     }
 }

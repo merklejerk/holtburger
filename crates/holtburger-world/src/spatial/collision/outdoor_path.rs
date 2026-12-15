@@ -67,6 +67,15 @@ const STRING_PULL_CHORD_DEVIATION_M: f32 = 0.20;
 const RESIDENT_INSET_MARGIN_M: f32 = 8.0;
 const GROUNDED_STEP_UP_TOLERANCE_M: f32 = 0.55;
 const STANDING_HEADROOM_M: f32 = 1.6;
+/// Minimum height (meters) above outdoor terrain for an endpoint to be treated as targeting an
+/// elevated static deck, rooftop, or ramp rather than terrain (leaves 2D `z = 0` queries on ground).
+const ELEVATED_ENDPOINT_MIN_HEIGHT_M: f32 = 0.8;
+/// Maximum vertical tolerance (meters) when matching an elevated endpoint to a snapped lattice node
+/// or arrival-ring candidate so rooftop/tower targets never silently match ground meters below.
+const ELEVATED_ENDPOINT_MAX_Z_DELTA_M: f32 = 1.5;
+/// Minimum vertical separation (meters) required to emit a distinct `layer = 1` bridge/deck node
+/// above an already-walkable `layer = 0` ground/low-deck node at the same `(gx, gy)`.
+const BRIDGE_LAYER_DEDUP_Z_M: f32 = 0.6;
 /// Upper chest-sphere horizontal radius cap (meters), matching `indoor_path` so town archways,
 /// porches, and lintels at retail standing headroom (~1.6–1.8m) are not clipped by a wide waist
 /// clearance radius lifted over 2m high.
@@ -712,8 +721,12 @@ enum NearGoalTarget {
     /// Exact snapped lattice node (used for exact-goal mode and far-field frontier carrots).
     Node(OutdoorNode),
     /// Any walkable, non-avoid node within `radius` (planar XY) of `center` with no closed door
-    /// blocking `node -> center`.
-    Ring { center: Vector3, radius: f32 },
+    /// blocking `node -> center` (and matching elevation when `elevated` is `true`).
+    Ring {
+        center: Vector3,
+        radius: f32,
+        elevated: bool,
+    },
 }
 
 impl NearGoalTarget {
@@ -727,7 +740,7 @@ impl NearGoalTarget {
     fn heuristic(self, node: OutdoorNode) -> f32 {
         match self {
             Self::Node(goal) => (goal.x - node.x).hypot(goal.y - node.y) * NEAR_HEURISTIC_WEIGHT,
-            Self::Ring { center, radius } => {
+            Self::Ring { center, radius, .. } => {
                 ((center.x - node.x).hypot(center.y - node.y) - radius).max(0.0)
                     * NEAR_HEURISTIC_WEIGHT
             }
@@ -1219,24 +1232,51 @@ impl<'a> NearSolver<'a> {
         self.snap_endpoint(from_local, true).map(|n| (n, false))
     }
 
+    fn is_elevated_above_terrain(&self, local: Vector3) -> bool {
+        self.scene
+            .sample_outdoor_terrain_point(self.anchor, local)
+            .is_some_and(|t| local.z > t.z + ELEVATED_ENDPOINT_MIN_HEIGHT_M)
+    }
+
     fn sample_endpoint_cell(&mut self, gx: i32, gy: i32, ref_z: f32) -> Option<OutdoorNode> {
-        self.sample_ground_cell(gx, gy).or_else(|| {
-            let terrain_z = self
-                .scene
-                .sample_outdoor_terrain_point(
-                    self.anchor,
-                    Vector3::new(gx as f32 * self.spacing, gy as f32 * self.spacing, 0.0),
-                )
-                .map(|t| t.z);
-            if terrain_z.is_some_and(|tz| ref_z > tz + 0.8) {
-                self.sample_elevated_bridge_cell(gx, gy, ref_z)
-            } else {
-                None
+        let ground = self.sample_ground_cell(gx, gy);
+        let cell_pos = Vector3::new(gx as f32 * self.spacing, gy as f32 * self.spacing, ref_z);
+        if self.is_elevated_above_terrain(cell_pos) {
+            if let Some(bridge) = self.sample_elevated_bridge_cell(gx, gy, ref_z) {
+                // Match `expand_neighbor`'s deduplication rule: keep `layer = 0` when ground
+                // already sampled the same deck within `BRIDGE_LAYER_DEDUP_Z_M` so A* `NodeKey`
+                // equality still matches `goal.key`.
+                if let Some(g) = ground
+                    && (bridge.z - g.z).abs() <= BRIDGE_LAYER_DEDUP_Z_M
+                {
+                    return Some(g);
+                }
+                return Some(bridge);
             }
-        })
+            // Never snap an elevated rooftop, balcony, or tower endpoint down onto ground meters
+            // below; only accept ground when it sits within vertical step tolerance of `ref_z`.
+            return ground.filter(|g| (ref_z - g.z).abs() <= ELEVATED_ENDPOINT_MAX_Z_DELTA_M);
+        }
+        ground
     }
 
     fn snap_endpoint(&mut self, local: Vector3, allow_avoid: bool) -> Option<OutdoorNode> {
+        self.snap_endpoint_with_ground_fallback(local, allow_avoid, false)
+            .or_else(|| {
+                // Mid-air start positions over open terrain (no elevated deck anywhere nearby)
+                // still fall back to ground beneath them; elevated goals never do.
+                allow_avoid
+                    .then(|| self.snap_endpoint_with_ground_fallback(local, true, true))
+                    .flatten()
+            })
+    }
+
+    fn snap_endpoint_with_ground_fallback(
+        &mut self,
+        local: Vector3,
+        allow_avoid: bool,
+        ground_only: bool,
+    ) -> Option<OutdoorNode> {
         let base_gx = (local.x / self.spacing).round() as i32;
         let base_gy = (local.y / self.spacing).round() as i32;
         let mut best_clear: Option<(f32, OutdoorNode)> = None;
@@ -1245,7 +1285,12 @@ impl<'a> NearSolver<'a> {
             for (dx, dy) in chebyshev_ring(ring) {
                 let gx = base_gx + dx;
                 let gy = base_gy + dy;
-                if let Some(node) = self.sample_endpoint_cell(gx, gy, local.z) {
+                let sampled = if ground_only {
+                    self.sample_ground_cell(gx, gy)
+                } else {
+                    self.sample_endpoint_cell(gx, gy, local.z)
+                };
+                if let Some(node) = sampled {
                     if !allow_avoid && self.is_inside_avoid_zone(node.x, node.y) {
                         continue;
                     }
@@ -1271,8 +1316,17 @@ impl<'a> NearSolver<'a> {
         best_clear.or(best_fallback).map(|(_, node)| node)
     }
 
-    fn ring_landing_for_node(&self, node: OutdoorNode, center: Vector3, radius: f32) -> RingMatch {
+    fn ring_landing_for_node(
+        &self,
+        node: OutdoorNode,
+        center: Vector3,
+        radius: f32,
+        elevated: bool,
+    ) -> RingMatch {
         if self.is_inside_avoid_zone(node.x, node.y) {
+            return RingMatch::Miss;
+        }
+        if elevated && (node.z - center.z).abs() > ELEVATED_ENDPOINT_MAX_Z_DELTA_M {
             return RingMatch::Miss;
         }
         let d = (center.x - node.x).hypot(center.y - node.y);
@@ -1297,6 +1351,9 @@ impl<'a> NearSolver<'a> {
             let Some(landing) = self.sample_continuous_point(px, py, node.z, node.key.layer) else {
                 return RingMatch::Miss;
             };
+            if elevated && (landing.z - center.z).abs() > ELEVATED_ENDPOINT_MAX_Z_DELTA_M {
+                return RingMatch::Miss;
+            }
             if self.solid_obstacle_blocks_segment(node.pos(), landing.pos()) {
                 return RingMatch::Miss;
             }
@@ -1316,7 +1373,12 @@ impl<'a> NearSolver<'a> {
         RingMatch::Miss
     }
 
-    fn has_reachable_ring_candidate(&mut self, center: Vector3, radius: f32) -> bool {
+    fn has_reachable_ring_candidate(
+        &mut self,
+        center: Vector3,
+        radius: f32,
+        elevated: bool,
+    ) -> bool {
         let base_gx = (center.x / self.spacing).round() as i32;
         let base_gy = (center.y / self.spacing).round() as i32;
         let max_ring = ((radius + self.spacing * 0.75) / self.spacing).ceil() as i32;
@@ -1326,7 +1388,7 @@ impl<'a> NearSolver<'a> {
                 let gy = base_gy + dy;
                 if let Some(node) = self.sample_endpoint_cell(gx, gy, center.z)
                     && matches!(
-                        self.ring_landing_for_node(node, center, radius),
+                        self.ring_landing_for_node(node, center, radius, elevated),
                         RingMatch::Reached(_)
                     )
                 {
@@ -1504,16 +1566,18 @@ impl<'a> NearSolver<'a> {
                         None
                     }
                 }
-                NearGoalTarget::Ring { center, radius } => {
-                    match self.ring_landing_for_node(cur_node, center, radius) {
-                        RingMatch::Reached(landing) => Some(landing),
-                        RingMatch::BlockedByDoor => {
-                            state.touched_door = true;
-                            None
-                        }
-                        RingMatch::Miss => None,
+                NearGoalTarget::Ring {
+                    center,
+                    radius,
+                    elevated,
+                } => match self.ring_landing_for_node(cur_node, center, radius, elevated) {
+                    RingMatch::Reached(landing) => Some(landing),
+                    RingMatch::BlockedByDoor => {
+                        state.touched_door = true;
+                        None
                     }
-                }
+                    RingMatch::Miss => None,
+                },
             };
 
             if let Some(ring_landing) = reached {
@@ -1594,7 +1658,7 @@ impl<'a> NearSolver<'a> {
             || ground.is_some_and(|g| (cur.z - g.z).abs() > 1.2);
         if needs_bridge_probe
             && let Some(bridge) = self.sample_elevated_bridge_cell(ngx, ngy, cur.z)
-            && ground.is_none_or(|g| (bridge.z - g.z).abs() > 0.6)
+            && ground.is_none_or(|g| (bridge.z - g.z).abs() > BRIDGE_LAYER_DEDUP_Z_M)
         {
             candidates[1] = Some(bridge);
         }
@@ -2327,11 +2391,15 @@ impl CollisionScene {
         };
 
         let to_is_resident = solver.is_resident_interior(to_local, 0.0);
+        let goal_elevated = to_is_resident && solver.is_elevated_above_terrain(to_local);
+        let start_matches_goal_elevation =
+            !goal_elevated || (start_node.z - to_local.z).abs() <= ELEVATED_ENDPOINT_MAX_Z_DELTA_M;
 
         // Already standing at the destination (or within `arrival_radius` outside avoid zones and
         // on the open side of any closed doors).
         let already_at_goal = !escaped_steep_start
             && to_is_resident
+            && start_matches_goal_elevation
             && (planar_dist <= 0.5
                 || (arrival_radius > 0.0
                     && planar_dist <= arrival_radius
@@ -2362,10 +2430,11 @@ impl CollisionScene {
         if to_is_resident {
             let near_target = if arrival_radius > 0.0 {
                 solver
-                    .has_reachable_ring_candidate(to_local, arrival_radius)
+                    .has_reachable_ring_candidate(to_local, arrival_radius, goal_elevated)
                     .then_some(NearGoalTarget::Ring {
                         center: to_local,
                         radius: arrival_radius,
+                        elevated: goal_elevated,
                     })
             } else {
                 solver
@@ -3853,6 +3922,123 @@ mod tests {
                 && sealed.failure_reason == Some(OutdoorPathFailureReason::StartUnwalkable)
                 && sealed.waypoints.is_empty(),
             "sealed tiny start pocket must report StartUnwalkable even with flat resident macro terrain: {sealed:?}"
+        );
+    }
+
+    #[test]
+    fn outdoor_path_elevated_rooftop_goal_prefers_deck_and_never_snaps_to_ground_below() {
+        let owner = 0x5350_ffff_u32;
+        // Floating elevated terrace deck (z = 4.0 top, 0.4m thick, radius 4.0m) suspended over open
+        // walkable flat ground (z = 0.0) with no ramp connecting ground to the terrace.
+        let elevated_deck = PlacedCollider::new(
+            Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                low_point: Vector3::zero(),
+                radius: 4.0,
+                height: 0.4,
+            })),
+            LandblockPlacement {
+                origin: Vector3::new(52.0, 52.0, 3.6),
+                orientation: Quaternion::identity(),
+            },
+            ColliderScale::uniform(1.0).unwrap(),
+            StaticColliderPlacement::OutdoorExplicit { source_index: 0 },
+        )
+        .unwrap();
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain: flat_terrain_surface(owner, 0.0),
+                static_geometry: LandblockColliders::new(vec![elevated_deck], vec![]),
+            })
+            .unwrap();
+
+        let roof_goal = outdoor_pos(0x53, 0x50, 52.0, 52.0, 4.0);
+
+        // 1. From ground beside the overhang (exact goal): must not snap the z=4.0 goal to z=0.0.
+        let ground_exact = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x53, 0x50, 42.0, 52.0, 0.0),
+                to: roof_goal,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                solid_obstacles: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !ground_exact.reachable,
+            "ground path must not claim reachable by snapping elevated goal onto ground below: {ground_exact:?}"
+        );
+
+        // 2. From ground with arrival_radius > 0: must not match ground nodes underneath the roof.
+        let ground_ring = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x53, 0x50, 42.0, 52.0, 0.0),
+                to: roof_goal,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 2.5,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                solid_obstacles: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !ground_ring.reachable,
+            "ground ring arrival must not match an elevated rooftop target 4m overhead: {ground_ring:?}"
+        );
+
+        // 3. Standing directly beneath the rooftop on ground: must not short-circuit already_at_goal.
+        let under_roof = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x53, 0x50, 52.0, 52.0, 0.0),
+                to: roof_goal,
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                solid_obstacles: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            !under_roof.reachable,
+            "standing on ground directly below an elevated terrace must not report already_at_goal: {under_roof:?}"
+        );
+
+        // 4. Starting and ending on the elevated terrace itself must snap onto z=4.0 and succeed.
+        let on_roof = scene
+            .find_outdoor_path(&OutdoorPathRequest {
+                from: outdoor_pos(0x53, 0x50, 50.0, 52.0, 4.0),
+                to: outdoor_pos(0x53, 0x50, 54.0, 52.0, 4.0),
+                min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                arrival_radius: 0.0,
+                avoid_zones: &[],
+                blocking_doors: &[],
+                solid_obstacles: &[],
+                macro_terrain: None,
+            })
+            .unwrap();
+        assert!(
+            on_roof.reachable
+                && on_roof.reached_goal
+                && on_roof
+                    .waypoints
+                    .last()
+                    .is_some_and(|wp| (wp.coords.z - 4.0).abs() < 0.25),
+            "path across elevated terrace must snap both endpoints to z=4.0 deck: {on_roof:?}"
         );
     }
 }

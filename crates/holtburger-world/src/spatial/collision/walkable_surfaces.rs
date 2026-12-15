@@ -800,22 +800,35 @@ impl CollisionScene {
                 // the upper cell. Prefer the cell containing `foot_pt` (checking the queried
                 // `cell_id` first) so reported pads carry the standing cell's `landblock_id`.
                 let base_cell = cell_id
-                    .and_then(|cid| self.indoor_cell_reaching(window.owner, cid, foot_pt))
+                    .and_then(|cid| self.indoor_cell_containing_point(window.owner, cid, foot_pt))
                     .or_else(|| {
-                        hit_cell.and_then(|hc| self.indoor_cell_reaching(window.owner, hc, foot_pt))
+                        hit_cell.and_then(|hc| {
+                            self.indoor_cell_containing_point(window.owner, hc, foot_pt)
+                        })
                     })
                     .or(hit_cell)
                     .or(cell_id)?;
-                let waist_cell = self.indoor_cell_reaching(window.owner, base_cell, waist_pt)?;
-                let chest_cell = self.indoor_cell_reaching(window.owner, base_cell, chest_pt)?;
+                let waist_membership = self.resolve_indoor_body_probe_membership(
+                    window.owner,
+                    base_cell,
+                    foot_pt,
+                    waist_pt,
+                )?;
+                let chest_membership = self.resolve_indoor_body_probe_membership(
+                    window.owner,
+                    base_cell,
+                    foot_pt,
+                    chest_pt,
+                )?;
                 let head_pt =
                     Vector3::new(hit.point.x, hit.point.y, hit.point.z + STANDING_HEADROOM_M);
-                self.indoor_cell_reaching(window.owner, base_cell, head_pt)?;
-                (
-                    Some(base_cell),
-                    SpatialMembership::interior(waist_cell),
-                    SpatialMembership::interior(chest_cell),
-                )
+                self.resolve_indoor_body_probe_membership(
+                    window.owner,
+                    base_cell,
+                    foot_pt,
+                    head_pt,
+                )?;
+                (Some(base_cell), waist_membership, chest_membership)
             } else {
                 (
                     None,
@@ -888,29 +901,6 @@ impl CollisionScene {
         } else {
             StandingClearance::PushLateral(push_x, push_y)
         }
-    }
-
-    fn indoor_cell_reaching(&self, owner: Guid, base_cell: Guid, point: Vector3) -> Option<Guid> {
-        let asset = self.landblock_asset(owner)?;
-        let prefix = owner.0 & 0xffff_0000;
-        let base_vol = asset
-            .static_geometry
-            .cell_volume((base_cell.0 & 0xffff) as u16)?;
-        if volume_reaches(base_vol, point, 0.0) {
-            return Some(base_cell);
-        }
-        for portal in &base_vol.portals {
-            let CellCollisionPortalTarget::EnvCell(selector) = portal.target else {
-                continue;
-            };
-            let neighbor = Guid(prefix | u32::from(selector));
-            if let Some(nvol) = asset.static_geometry.cell_volume(selector)
-                && volume_reaches(nvol, point, 0.0)
-            {
-                return Some(neighbor);
-            }
-        }
-        None
     }
 }
 
@@ -1470,5 +1460,143 @@ mod tests {
         assert!((pad.position.coords.z - (-66.0)).abs() < 0.05);
         assert!((pad.position.coords.x - 20.0).abs() < 0.1);
         assert!((pad.position.coords.y - (-70.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn walkable_surfaces_admits_thin_rooftop_outdoor_hatch_and_rejects_solid_roof_cap() {
+        // Mirrors a 0.4m-thick horizontal watchtower stair hatch (`z in [28.8, 29.2]`) whose top
+        // portal opens to `Outdoor`: waist/chest/head rise cleanly into outdoor sky, whereas a
+        // solid roof cap without an outdoor portal must still reject low headroom.
+        use holtburger_content::{
+            CellCollisionPortal, OutdoorBuildingTransit, TerrainCellDiagonals, TerrainCollisionGrid,
+        };
+
+        let owner = Guid(0x5B9C_FFFF);
+        let hatch_cell = Guid(0x5B9C_0107);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let down = Vector3::new(0.0, 0.0, -1.0);
+
+        let heights = vec![14.0_f32; 81];
+        let samples = vec![0_u16; 81];
+        let diagonals = TerrainCellDiagonals::for_landblock(owner.0);
+        let flat_terrain = TerrainCollisionSurface::from_grid(TerrainCollisionGrid {
+            grid_size: 9,
+            tile_size: 24.0,
+            heights: &heights,
+            terrain_samples: &samples,
+            cell_diagonals: &diagonals,
+        })
+        .unwrap();
+
+        let stair_top = bsp_quad_collider(
+            Some(hatch_cell),
+            vec![
+                Vector3::new(80.0, 154.0, 29.0),
+                Vector3::new(82.0, 154.0, 29.0),
+                Vector3::new(82.0, 156.0, 29.0),
+                Vector3::new(80.0, 156.0, 29.0),
+            ],
+            up,
+        );
+
+        let mut open_hatch_vol = box_volume(0x0107, (80.0, 86.0), (154.0, 158.0), (28.8, 29.2));
+        open_hatch_vol.portals.push(CellCollisionPortal {
+            plane: Plane {
+                normal: Vector3::new(0.0, 0.0, -1.0),
+                d: 0.4,
+            },
+            aperture_vertices: vec![
+                Vector3::new(-3.0, -2.0, 0.4),
+                Vector3::new(3.0, -2.0, 0.4),
+                Vector3::new(3.0, 2.0, 0.4),
+                Vector3::new(-3.0, 2.0, 0.4),
+            ],
+            reciprocal_visibility_vertices: None,
+            positive_side: false,
+            target: CellCollisionPortalTarget::Outdoor,
+            outdoor_building: Some(OutdoorBuildingTransit {
+                building_index: 0,
+                building_origin: Vector3::new(83.0, 156.0, 14.0),
+            }),
+        });
+
+        let mut open_scene = CollisionScene::new();
+        open_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain.clone(),
+                static_geometry: LandblockColliders::new(
+                    vec![stair_top.clone()],
+                    vec![open_hatch_vol],
+                ),
+            })
+            .unwrap();
+
+        let cells = [hatch_cell];
+        let open_res = open_scene
+            .extract_walkable_surfaces(&WalkableSurfacesRequest {
+                center: WorldPosition {
+                    landblock_id: hatch_cell,
+                    coords: Vector3::new(81.0, 155.0, 29.0),
+                    rotation: Quaternion::identity(),
+                },
+                cell_ids: Some(&cells),
+                radius: WalkableSurfacesRequest::DEFAULT_RADIUS_M,
+                min_z_offset: None,
+                max_z_offset: None,
+                clearance_radius: 0.25,
+                limit: WalkableSurfacesRequest::DEFAULT_LIMIT,
+            })
+            .unwrap();
+        assert_eq!(
+            open_res.surfaces.len(),
+            1,
+            "thin outdoor rooftop hatch must expose its walkable stair-top pad: {open_res:?}"
+        );
+        assert_eq!(open_res.surfaces[0].position.landblock_id, hatch_cell);
+        assert!((open_res.surfaces[0].position.coords.z - 29.0).abs() < 0.05);
+
+        // Same 0.4m volume capped by a solid ceiling with no outdoor portal -> must be rejected.
+        let roof_cap = bsp_quad_collider(
+            Some(hatch_cell),
+            vec![
+                Vector3::new(80.0, 154.0, 29.2),
+                Vector3::new(80.0, 156.0, 29.2),
+                Vector3::new(82.0, 156.0, 29.2),
+                Vector3::new(82.0, 154.0, 29.2),
+            ],
+            down,
+        );
+        let closed_vol = box_volume(0x0107, (80.0, 86.0), (154.0, 158.0), (28.8, 29.2));
+        let mut closed_scene = CollisionScene::new();
+        closed_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain,
+                static_geometry: LandblockColliders::new(
+                    vec![stair_top, roof_cap],
+                    vec![closed_vol],
+                ),
+            })
+            .unwrap();
+        let closed_res = closed_scene
+            .extract_walkable_surfaces(&WalkableSurfacesRequest {
+                center: WorldPosition {
+                    landblock_id: hatch_cell,
+                    coords: Vector3::new(81.0, 155.0, 29.0),
+                    rotation: Quaternion::identity(),
+                },
+                cell_ids: Some(&cells),
+                radius: WalkableSurfacesRequest::DEFAULT_RADIUS_M,
+                min_z_offset: None,
+                max_z_offset: None,
+                clearance_radius: 0.25,
+                limit: WalkableSurfacesRequest::DEFAULT_LIMIT,
+            })
+            .unwrap();
+        assert!(
+            closed_res.surfaces.is_empty(),
+            "solid 0.4m roof crawlspace without an outdoor portal must stay rejected: {closed_res:?}"
+        );
     }
 }

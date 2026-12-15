@@ -2,7 +2,8 @@
 
 use holtburger_common::{Guid, Vector3};
 use holtburger_content::{
-    CollisionPolygon, CollisionShape, PlacedCollisionShape, StaticColliderPlacement,
+    CellCollisionPortalTarget, CollisionPolygon, CollisionShape, PlacedCollisionShape,
+    StaticColliderPlacement,
 };
 use parry3d::math::{Pose, Vector as ParryVector};
 use parry3d::query::{Ray, RayCast};
@@ -13,7 +14,7 @@ use super::{
     CollisionOwnerProof, CollisionQueryError, CollisionQueryPolicy, CollisionScene,
     PhysicalCollisionExclusions, PhysicalCollisionFilter, PortalTraversalPolicy, SpatialMembership,
     SphereSweep, UncoveredCollisionQuery, anchor_to_landblock, touched_landblocks,
-    validate_point_sweep,
+    validate_point_sweep, volume_reaches,
 };
 
 const DIRECTION_LENGTH_TOLERANCE: f32 = 0.000_1;
@@ -160,6 +161,101 @@ impl CollisionScene {
             },
             unavailable_owner: traced.unavailable_owner,
         })
+    }
+
+    /// Returns the indoor cell containing `point`, searching `base_cell` and its 1- and 2-hop
+    /// indoor portal neighbors (supporting multi-story staircases and thin transition wafers).
+    pub(super) fn indoor_cell_containing_point(
+        &self,
+        owner: Guid,
+        base_cell: Guid,
+        point: Vector3,
+    ) -> Option<Guid> {
+        let asset = self.landblock_asset(owner)?;
+        let prefix = owner.0 & 0xffff_0000;
+        let base_selector = (base_cell.0 & 0xffff) as u16;
+        let base_vol = asset.static_geometry.cell_volume(base_selector)?;
+        if volume_reaches(base_vol, point, 0.0) {
+            return Some(base_cell);
+        }
+        for portal in &base_vol.portals {
+            let CellCollisionPortalTarget::EnvCell(selector) = portal.target else {
+                continue;
+            };
+            if let Some(nvol) = asset.static_geometry.cell_volume(selector)
+                && volume_reaches(nvol, point, 0.0)
+            {
+                return Some(Guid(prefix | u32::from(selector)));
+            }
+        }
+        for portal in &base_vol.portals {
+            let CellCollisionPortalTarget::EnvCell(selector) = portal.target else {
+                continue;
+            };
+            let Some(nvol) = asset.static_geometry.cell_volume(selector) else {
+                continue;
+            };
+            for portal2 in &nvol.portals {
+                let CellCollisionPortalTarget::EnvCell(selector2) = portal2.target else {
+                    continue;
+                };
+                if selector2 == base_selector {
+                    continue;
+                }
+                if let Some(nvol2) = asset.static_geometry.cell_volume(selector2)
+                    && volume_reaches(nvol2, point, 0.0)
+                {
+                    return Some(Guid(prefix | u32::from(selector2)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves the spatial membership (`Interior` or `Outdoor`) for an elevated body probe
+    /// (`waist`, `chest`, or `head`) above an indoor `foot_point` in `base_cell`.
+    ///
+    /// Fast-paths indoor containment (`base_cell` plus 1–2 portal hops) with zero raycasts. When
+    /// `probe_point` rises outside those indoor volumes in an outdoor-capable landblock (for
+    /// example, climbing a watchtower stairwell through a thin horizontal rooftop hatch), traces a
+    /// physical upward ray from `foot_point` to `probe_point` and returns
+    /// `Some(SpatialMembership::outdoor())` only if the ray exits cleanly through an unobstructed
+    /// `Outdoor` portal without hitting a ceiling or roof overhang.
+    pub(super) fn resolve_indoor_body_probe_membership(
+        &self,
+        owner: Guid,
+        base_cell: Guid,
+        foot_point: Vector3,
+        probe_point: Vector3,
+    ) -> Option<SpatialMembership> {
+        if let Some(cell) = self.indoor_cell_containing_point(owner, base_cell, probe_point) {
+            return Some(SpatialMembership::interior(cell));
+        }
+        let asset = self.landblock_asset(owner)?;
+        if asset.terrain.cells.is_empty() {
+            return None;
+        }
+        let delta = probe_point - foot_point;
+        let distance = delta.length();
+        if !distance.is_finite() || distance <= 1e-4 {
+            return None;
+        }
+        let traced = self
+            .trace_static_surface_ray_with_policy(
+                StaticSurfaceRayRequest {
+                    anchor: owner,
+                    start: foot_point,
+                    direction: delta * (1.0 / distance),
+                    maximum_distance: distance,
+                    previous_cell: Some(base_cell),
+                    filter: PhysicalCollisionFilter::ALL,
+                },
+                CollisionQueryPolicy::AllowUncoveredQuery,
+                PortalTraversalPolicy::Physical,
+            )
+            .ok()?;
+        (traced.value.static_hit.is_none() && traced.value.reached.reaches_outdoors)
+            .then(SpatialMembership::outdoor)
     }
 
     /// Narrow phase for one ray restricted to a single traversed domain.

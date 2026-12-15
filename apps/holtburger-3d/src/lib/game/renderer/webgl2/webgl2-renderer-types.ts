@@ -51,6 +51,7 @@ import type {
 	ObjectBlendPolicy,
 	ObjectSubmissionBuckets,
 } from "./object-rendering-policy";
+import type { PolygonDepthOffset } from "./webgl2-device-state-applicator";
 import type { CompiledObjectDraw } from "./compiled-object-draws";
 import type { PreparedPortalProjection } from "../portal/portal-view-window";
 import { SHARED_FRONTEND_TUNING } from "../../../frontend-tuning";
@@ -112,12 +113,6 @@ export const EMPTY_PARTICLE_RECORDS: ParticleRecordFrame = {
 	data: new Float32Array(0),
 	dirtyRows: null,
 };
-
-/** Polygon-offset parameters applied via `gl.polygonOffset(factor, units)`. */
-export interface PolygonDepthOffset {
-	readonly factor: number;
-	readonly units: number;
-}
 
 /**
  * Keep terrain behind authored outdoor geometry at near-coplanar depth intersections.

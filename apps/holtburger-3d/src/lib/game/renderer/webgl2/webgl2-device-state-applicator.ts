@@ -4,7 +4,12 @@ import type {
 	ObjectBlendPolicy,
 	PreparedObjectTextureBinding,
 } from "./object-rendering-policy";
-import type { PolygonDepthOffset } from "./webgl2-renderer-types";
+
+/** Polygon-offset parameters applied via `gl.polygonOffset(factor, units)`. */
+export interface PolygonDepthOffset {
+	readonly factor: number;
+	readonly units: number;
+}
 
 const UNKNOWN_STATE = Symbol("unknown-device-state");
 type UnknownState = typeof UNKNOWN_STATE;

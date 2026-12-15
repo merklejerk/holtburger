@@ -121,6 +121,7 @@ describe("WebGL2DeviceStateApplicator", () => {
 			state.applyProgram(fixture.programA);
 			state.applyCullFace("front");
 			state.applyBlend(null);
+			state.applyPolygonOffset({ factor: -0.5, units: -2 });
 			state.applyTextureUnit(2, {
 				sampler: fixture.samplerA,
 				texture: fixture.textureA,
@@ -132,7 +133,31 @@ describe("WebGL2DeviceStateApplicator", () => {
 		state.invalidate();
 		apply();
 
-		expect(fixture.calls.slice(0, 8)).toEqual(fixture.calls.slice(8));
+		expect(fixture.calls.slice(0, 10)).toEqual(fixture.calls.slice(10));
+	});
+
+	it("skips redundant polygon offset calls and updates only when enablement or parameters change", () => {
+		const fixture = createFixture();
+		const state = new WebGL2DeviceStateApplicator(fixture.gl);
+
+		state.applyPolygonOffset(null);
+		state.applyPolygonOffset(null);
+		state.applyPolygonOffset({ factor: -0.5, units: -2 });
+		state.applyPolygonOffset({ factor: -0.5, units: -2 });
+		state.applyPolygonOffset({ factor: 0, units: -2 });
+		state.applyPolygonOffset(null);
+		// Re-enabling the same parameters must re-enable POLYGON_OFFSET_FILL without re-uploading
+		// unchanged factor/units.
+		state.applyPolygonOffset({ factor: 0, units: -2 });
+
+		expect(fixture.calls).toEqual([
+			"disable:14",
+			"enable:14",
+			"polygonOffset:-0.5:-2",
+			"polygonOffset:0:-2",
+			"disable:14",
+			"enable:14",
+		]);
 	});
 
 	it("issues a uniform once and skips it while the value is unchanged", () => {
@@ -281,6 +306,7 @@ function createFixture() {
 		FRONT: 3,
 		ONE: 6,
 		ONE_MINUS_SRC_ALPHA: 8,
+		POLYGON_OFFSET_FILL: 14,
 		SRC_ALPHA: 7,
 		ELEMENT_ARRAY_BUFFER: 13,
 		TEXTURE0: 10,
@@ -309,6 +335,8 @@ function createFixture() {
 		cullFace: (face: number) => calls.push(`cullFace:${face}`),
 		disable: (capability: number) => calls.push(`disable:${capability}`),
 		enable: (capability: number) => calls.push(`enable:${capability}`),
+		polygonOffset: (factor: number, units: number) =>
+			calls.push(`polygonOffset:${factor}:${units}`),
 		useProgram: (program: WebGLProgram) =>
 			calls.push(`useProgram:${named(program)}`),
 		uniform1f: (location: WebGLUniformLocation, value: number) =>

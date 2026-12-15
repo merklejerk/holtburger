@@ -113,6 +113,12 @@ export const EMPTY_PARTICLE_RECORDS: ParticleRecordFrame = {
 	dirtyRows: null,
 };
 
+/** Polygon-offset parameters applied via `gl.polygonOffset(factor, units)`. */
+export interface PolygonDepthOffset {
+	readonly factor: number;
+	readonly units: number;
+}
+
 /**
  * Keep terrain behind authored outdoor geometry at near-coplanar depth intersections.
  *
@@ -121,7 +127,27 @@ export const EMPTY_PARTICLE_RECORDS: ParticleRecordFrame = {
  * `gl.LESS` against the cleared depth buffer (sky cracks) or distant terrain behind a foreground
  * slope.
  */
-export const TERRAIN_DEPTH_OFFSET = { factor: 0, units: 2 } as const;
+export const TERRAIN_DEPTH_OFFSET: PolygonDepthOffset = {
+	factor: 0,
+	units: 2,
+} as const;
+
+/**
+ * Pull EnvCell static residents slightly forward to resolve coplanar authored overlap with cell
+ * shells (e.g. staircases, landings, trims, or floor props placed flush on a cell floor/wall).
+ *
+ * RETAIL DIVERGENCE: Retail behavior is to draw EnvCell shells and cell static objects with zero
+ * depth bias and strict LESS depth testing, leaving coplanar authored geometry (such as staircase
+ * 0x02000623 at z = 24 + 6 = 30.0 overlapping 0x015E034D/0x015E034E floors at z = 30.0) prone to
+ * depth fighting. Departing is safe because a sub-millimeter negative offset resolves coplanar ties
+ * across steep and grazing viewing angles without altering occlusion between separated surfaces,
+ * and biasing residents forward rather than pushing shells back leaves EnvCell shell depth
+ * untouched for portal aperture equal-depth queries.
+ */
+export const ENV_CELL_RESIDENT_DEPTH_OFFSET: PolygonDepthOffset = {
+	factor: -0.5,
+	units: -2,
+} as const;
 
 /**
  * Convert a canonical scene position into the frame's anchor-relative render frame.

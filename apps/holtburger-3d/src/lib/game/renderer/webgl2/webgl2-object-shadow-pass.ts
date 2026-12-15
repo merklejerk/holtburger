@@ -103,6 +103,7 @@ import type { SceneContributionCompilerAndSelector } from "./webgl2-scene-compil
 import {
 	EMPTY_LANDBLOCK_LIGHTS,
 	EMPTY_LIGHTS,
+	ENV_CELL_RESIDENT_DEPTH_OFFSET,
 	type AnyObjectProgram,
 	type FrameInstancePhasePolicy,
 	type LitObjectProgram,
@@ -705,49 +706,53 @@ export class ObjectAndShadowPassExecutor {
 		this.beginObjectPhase();
 		gl.depthMask(true);
 		state.applyBlend(null);
-		for (const object of objects) {
-			if (object.drawKind === "merged")
-				throw new Error("Ordered merged geometry entered the opaque phase.");
-			const receivesIndoorGrounding =
-				object.source === "env-cell-shell" &&
-				view.entityAnalyticShadows?.indoorByScopeKey.has(
+		try {
+			for (const object of objects) {
+				if (object.drawKind === "merged")
+					throw new Error("Ordered merged geometry entered the opaque phase.");
+				const receivesIndoorGrounding =
+					object.source === "env-cell-shell" &&
+					view.entityAnalyticShadows?.indoorByScopeKey.has(
+						object.renderScopeKey,
+					) === true;
+				const hasOutdoorMappedShadows =
+					this.#activeOutdoorPssmFrame !== null ||
+					this.#activeOutdoorStaticShadowFrame !== null;
+				const receivesOutdoorShadows =
+					hasOutdoorMappedShadows && object.receivesOutdoorShadows;
+				const program = object.compatibility.geometry.staticMaterials
+					? this.requireStaticTableProgram(
+							/* distanceFog */ true,
+							/* portalVisibility */ false,
+							receivesOutdoorShadows,
+						)
+					: receivesIndoorGrounding
+						? this.#entityGroundingPrograms.fogged()
+						: receivesOutdoorShadows
+							? object.drawKind === "instanced"
+								? this.outdoorPssmReceiverPrograms.foggedInstanced()
+								: this.outdoorPssmReceiverPrograms.foggedBaked()
+							: object.drawKind === "instanced"
+								? this.#instancedObjectProgram
+								: this.#objectProgram;
+				const programChanged = state.applyProgram(program.program);
+				const viewChanged = state.applyViewStamp(view);
+				if (viewChanged) {
+					this.activateObjectProgram(program, view, shading);
+				}
+				this.applyObjectLighting(program, object, shading);
+				this.applyObjectGrounding(program, object, view);
+				portalPipeline?.routeObjectSubmission(
 					object.renderScopeKey,
-				) === true;
-			const hasOutdoorMappedShadows =
-				this.#activeOutdoorPssmFrame !== null ||
-				this.#activeOutdoorStaticShadowFrame !== null;
-			const receivesOutdoorShadows =
-				hasOutdoorMappedShadows && object.receivesOutdoorShadows;
-			const program = object.compatibility.geometry.staticMaterials
-				? this.requireStaticTableProgram(
-						/* distanceFog */ true,
-						/* portalVisibility */ false,
-						receivesOutdoorShadows,
-					)
-				: receivesIndoorGrounding
-					? this.#entityGroundingPrograms.fogged()
-					: receivesOutdoorShadows
-						? object.drawKind === "instanced"
-							? this.outdoorPssmReceiverPrograms.foggedInstanced()
-							: this.outdoorPssmReceiverPrograms.foggedBaked()
-						: object.drawKind === "instanced"
-							? this.#instancedObjectProgram
-							: this.#objectProgram;
-			const programChanged = state.applyProgram(program.program);
-			const viewChanged = state.applyViewStamp(view);
-			if (viewChanged) {
-				this.activateObjectProgram(program, view, shading);
+					program.uniforms.clipTransform,
+					programChanged || viewChanged,
+				);
+				this.drawObjectRange(program, object, view.landblockOffsets);
 			}
-			this.applyObjectLighting(program, object, shading);
-			this.applyObjectGrounding(program, object, view);
-			portalPipeline?.routeObjectSubmission(
-				object.renderScopeKey,
-				program.uniforms.clipTransform,
-				programChanged || viewChanged,
-			);
-			this.drawObjectRange(program, object, view.landblockOffsets);
+		} finally {
+			state.applyPolygonOffset(null);
+			this.#diagnostics.profiler?.setGpuSystem("other");
 		}
-		this.#diagnostics.profiler?.setGpuSystem("other");
 	}
 
 	/** Execute preselected physical color spans using the frame's already-uploaded pose pages. */
@@ -810,69 +815,77 @@ export class ObjectAndShadowPassExecutor {
 			readonly baked: WebGL2ObjectProgram;
 			readonly instanced: WebGL2InstancedObjectProgram;
 		} | null = null;
-		for (const object of sortedBlended) {
-			if (object.drawKind === "merged") {
-				this.drawDynamicBlended(object, view, shading);
-				continue;
-			}
-			const receivesIndoorGrounding =
-				object.source === "env-cell-shell" &&
-				view.entityAnalyticShadows?.indoorByScopeKey.has(
-					object.renderScopeKey,
-				) === true;
-			const hasOutdoorMappedShadows =
-				this.#activeOutdoorPssmFrame !== null ||
-				this.#activeOutdoorStaticShadowFrame !== null;
-			const receivesOutdoorShadows =
-				hasOutdoorMappedShadows && object.receivesOutdoorShadows;
-			let program: AnyObjectProgram;
-			if (object.compatibility.geometry.staticMaterials) {
-				program = this.requireStaticTableProgram(
-					/* distanceFog */ false,
-					portalPipeline !== null,
-					receivesOutdoorShadows,
-				);
-			} else if (receivesIndoorGrounding) {
-				program = this.#entityGroundingPrograms.blended(
-					portalPipeline !== null,
-				);
-			} else if (receivesOutdoorShadows) {
-				program =
-					object.drawKind === "instanced"
-						? this.outdoorPssmReceiverPrograms.blendedInstanced(
-								portalPipeline !== null,
-							)
-						: this.outdoorPssmReceiverPrograms.blendedBaked(
-								portalPipeline !== null,
-							);
-			} else {
-				if (portalPipeline) {
-					portalPrograms ??= this.requirePortalBlendedObjectPrograms();
+		try {
+			for (const object of sortedBlended) {
+				if (object.drawKind === "merged") {
+					this.drawDynamicBlended(object, view, shading);
+					continue;
 				}
-				program =
-					object.drawKind === "instanced"
-						? (portalPrograms?.instanced ?? this.#blendedInstancedObjectProgram)
-						: (portalPrograms?.baked ?? this.#blendedObjectProgram);
-			}
-			state.applyProgram(program.program);
-			if (state.applyViewStamp(view)) {
-				this.activateObjectProgram(program, view, shading);
-			}
-			if (portalPipeline) {
-				const uniforms = program.portalVisibilityUniforms;
-				if (!uniforms) {
-					throw new Error(
-						"Portal deferred object draw selected a program without scope-envelope visibility.",
+				const receivesIndoorGrounding =
+					object.source === "env-cell-shell" &&
+					view.entityAnalyticShadows?.indoorByScopeKey.has(
+						object.renderScopeKey,
+					) === true;
+				const hasOutdoorMappedShadows =
+					this.#activeOutdoorPssmFrame !== null ||
+					this.#activeOutdoorStaticShadowFrame !== null;
+				const receivesOutdoorShadows =
+					hasOutdoorMappedShadows && object.receivesOutdoorShadows;
+				let program: AnyObjectProgram;
+				if (object.compatibility.geometry.staticMaterials) {
+					program = this.requireStaticTableProgram(
+						/* distanceFog */ false,
+						portalPipeline !== null,
+						receivesOutdoorShadows,
+					);
+				} else if (receivesIndoorGrounding) {
+					program = this.#entityGroundingPrograms.blended(
+						portalPipeline !== null,
+					);
+				} else if (receivesOutdoorShadows) {
+					program =
+						object.drawKind === "instanced"
+							? this.outdoorPssmReceiverPrograms.blendedInstanced(
+									portalPipeline !== null,
+								)
+							: this.outdoorPssmReceiverPrograms.blendedBaked(
+									portalPipeline !== null,
+								);
+				} else {
+					if (portalPipeline) {
+						portalPrograms ??= this.requirePortalBlendedObjectPrograms();
+					}
+					program =
+						object.drawKind === "instanced"
+							? (portalPrograms?.instanced ??
+								this.#blendedInstancedObjectProgram)
+							: (portalPrograms?.baked ?? this.#blendedObjectProgram);
+				}
+				state.applyProgram(program.program);
+				if (state.applyViewStamp(view)) {
+					this.activateObjectProgram(program, view, shading);
+				}
+				if (portalPipeline) {
+					const uniforms = program.portalVisibilityUniforms;
+					if (!uniforms) {
+						throw new Error(
+							"Portal deferred object draw selected a program without scope-envelope visibility.",
+						);
+					}
+					portalPipeline.routeDeferredSubmission(
+						object.renderScopeKey,
+						uniforms,
 					);
 				}
-				portalPipeline.routeDeferredSubmission(object.renderScopeKey, uniforms);
+				this.applyObjectLighting(program, object, shading);
+				this.applyObjectGrounding(program, object, view);
+				state.applyBlend(object.blendPolicy);
+				this.drawObjectRange(program, object, view.landblockOffsets);
 			}
-			this.applyObjectLighting(program, object, shading);
-			this.applyObjectGrounding(program, object, view);
-			state.applyBlend(object.blendPolicy);
-			this.drawObjectRange(program, object, view.landblockOffsets);
+		} finally {
+			state.applyPolygonOffset(null);
+			this.#diagnostics.profiler?.setGpuSystem("other");
 		}
-		this.#diagnostics.profiler?.setGpuSystem("other");
 	}
 
 	/** Draw one selected span exactly where the shared transparent/additive ordering placed it. */
@@ -892,6 +905,7 @@ export class ObjectAndShadowPassExecutor {
 			this.activateObjectProgram(program, view, shading);
 		this.applyObjectLighting(program, object, shading);
 		state.applyBlend(range.batch.blendPolicy);
+		state.applyPolygonOffset(null);
 		this.bindDynamicColor(program, object, view);
 		this.drawDynamicColorSpan(range, object.indexCount);
 		if (object.ordering === "transparent")
@@ -973,6 +987,11 @@ export class ObjectAndShadowPassExecutor {
 		const diagnostics = this.#diagnostics;
 		const metrics = diagnostics.metrics;
 		state.applyCullFace(compatibility.cullFace);
+		state.applyPolygonOffset(
+			object.source === "env-cell-resident"
+				? ENV_CELL_RESIDENT_DEPTH_OFFSET
+				: null,
+		);
 		if (program.transformSource === "uniform") {
 			diagnostics.countUniformWrite(
 				state.applyUniformMatrix4fv(

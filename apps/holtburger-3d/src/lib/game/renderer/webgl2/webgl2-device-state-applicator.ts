@@ -4,6 +4,7 @@ import type {
 	ObjectBlendPolicy,
 	PreparedObjectTextureBinding,
 } from "./object-rendering-policy";
+import type { PolygonDepthOffset } from "./webgl2-renderer-types";
 
 const UNKNOWN_STATE = Symbol("unknown-device-state");
 type UnknownState = typeof UNKNOWN_STATE;
@@ -30,6 +31,8 @@ export class WebGL2DeviceStateApplicator {
 	#blendEnabled: boolean | UnknownState = UNKNOWN_STATE;
 	#blendPolicy: ObjectBlendPolicy | UnknownState = UNKNOWN_STATE;
 	#cullFace: "back" | "front" | UnknownState = UNKNOWN_STATE;
+	#polygonOffsetEnabled: boolean | UnknownState = UNKNOWN_STATE;
+	#polygonOffset: PolygonDepthOffset | UnknownState = UNKNOWN_STATE;
 	#program: WebGLProgram | UnknownState = UNKNOWN_STATE;
 	/** GL retains uniforms per program; each program records the view and light facts it holds. */
 	readonly #programStates = new WeakMap<
@@ -79,6 +82,8 @@ export class WebGL2DeviceStateApplicator {
 		this.#blendEnabled = UNKNOWN_STATE;
 		this.#blendPolicy = UNKNOWN_STATE;
 		this.#cullFace = UNKNOWN_STATE;
+		this.#polygonOffsetEnabled = UNKNOWN_STATE;
+		this.#polygonOffset = UNKNOWN_STATE;
 		this.#program = UNKNOWN_STATE;
 		this.#texture2DUnits.clear();
 		this.#samplerUnits.clear();
@@ -161,6 +166,26 @@ export class WebGL2DeviceStateApplicator {
 			);
 		else this.#gl.blendFunc(source, destination);
 		this.#blendPolicy = policy;
+	}
+
+	/** Null disables polygon offset; an offset enables `POLYGON_OFFSET_FILL` with those values. */
+	applyPolygonOffset(offset: PolygonDepthOffset | null): void {
+		const enabled = offset !== null;
+		if (this.#polygonOffsetEnabled !== enabled) {
+			if (enabled) this.#gl.enable(this.#gl.POLYGON_OFFSET_FILL);
+			else this.#gl.disable(this.#gl.POLYGON_OFFSET_FILL);
+			this.#polygonOffsetEnabled = enabled;
+		}
+		if (offset === null) return;
+		if (
+			this.#polygonOffset !== UNKNOWN_STATE &&
+			this.#polygonOffset.factor === offset.factor &&
+			this.#polygonOffset.units === offset.units
+		) {
+			return;
+		}
+		this.#gl.polygonOffset(offset.factor, offset.units);
+		this.#polygonOffset = offset;
 	}
 
 	/** Apply one complete physical texture-unit binding and report a physical texture bind. */

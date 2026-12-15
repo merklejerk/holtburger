@@ -818,18 +818,40 @@ fn indoor_follow_path_tightens_sharp_corners_and_passthrough_corridor() {
         "sharp indoor corner must not early-skip via pass-through plane"
     );
 
-    // Once within INDOOR_SHARP_CORNER_RADIUS_M (0.45m) of the doorway apex, advances and pivots.
+    // Once within INDOOR_SHARP_CORNER_RADIUS_M (0.45m) of the 90-deg doorway apex, advances and
+    // carves continuously via mouselook (`travel: Some`, `order.turn: None`) with brief Walk
+    // modulation instead of braking to a 0.0 m/s dead stop.
     let _ = world.set_local_player_runtime_pose(pos(4.65, 0.0));
-    let pivot = runtime.advance(
+    let carve = runtime.advance(
         now + Duration::from_millis(400),
         &world,
         MotionOrder::default(),
         support,
     );
-    assert!(
-        matches!(pivot, LocalSteeringTick::Active { travel: None, .. }),
-        "arriving at 90-deg indoor doorway apex should advance and pivot cleanly: {pivot:?}"
-    );
+    let expected_sign = signed_heading_delta(east_heading, north_heading).signum();
+    match carve {
+        LocalSteeringTick::Active {
+            order,
+            travel: Some(_),
+            facing_delta,
+            ..
+        } => {
+            assert_eq!(
+                order.forward.map(|(cmd, _)| cmd),
+                Some(MotionCommand::WALK_FORWARD)
+            );
+            assert_eq!(order.turn, None);
+            assert!(
+                facing_delta * expected_sign > 0.0,
+                "mouselook turn must steer toward outgoing North leg, got facing_delta={facing_delta}"
+            );
+        }
+        other => {
+            panic!(
+                "arriving at 90-deg indoor doorway apex should carve continuously via mouselook, got {other:?}"
+            )
+        }
+    }
     assert_eq!(runtime.status().waypoint_index, Some(1));
 
     // Straight indoor leg (0-deg bend at (5, 5) -> (5, 10)) keeps smooth running within 0.85m cap.
@@ -1026,18 +1048,40 @@ fn follow_path_outdoor_sharp_bend_tightens_apex_and_disables_early_plane_skip() 
     let _ = runtime.advance(now, &world, MotionOrder::default(), support);
 
     // Inside requested 2.5m radius but outside tightened OUTDOOR_SHARP_CORNER_RADIUS_M: must NOT
-    // cut the 90-deg outdoor detour corner early.
+    // cut the 90-deg outdoor detour corner early, yet starts smoothly pre-turning within
+    // `OUTDOOR_PRETURN_LEAD_M` at full Run.
+    let expected_turn_sign = signed_heading_delta(east_heading, north_heading).signum();
     for (ms, x) in [
         (200_u64, 10.0 - 2.0),
         (300, 10.0 - (OUTDOOR_SHARP_CORNER_RADIUS_M + 0.25)),
     ] {
         let _ = world.set_local_player_runtime_pose(at(x, 0.0, facing_east));
-        let _ = runtime.advance(
+        let preturn = runtime.advance(
             now + Duration::from_millis(ms),
             &world,
             MotionOrder::default(),
             support,
         );
+        match preturn {
+            LocalSteeringTick::Active {
+                order,
+                travel: Some(_),
+                facing_delta,
+                ..
+            } => {
+                assert_eq!(
+                    order.forward.map(|(cmd, _)| cmd),
+                    Some(MotionCommand::RUN_FORWARD),
+                    "outdoor 90-deg pre-turn approach should keep full Run at x={x}"
+                );
+                assert_eq!(order.turn, None);
+                assert!(
+                    facing_delta * expected_turn_sign > 0.0,
+                    "approaching 90-deg outdoor corner at x={x} should pre-turn toward North, got {facing_delta}"
+                );
+            }
+            other => panic!("expected active pre-turn tick at x={x}, got {other:?}"),
+        }
         assert_eq!(
             runtime.status().waypoint_index,
             Some(0),
@@ -1059,22 +1103,40 @@ fn follow_path_outdoor_sharp_bend_tightens_apex_and_disables_early_plane_skip() 
         "sharp outdoor corner must not early-skip via pass-through plane"
     );
 
-    // Reaching within OUTDOOR_SHARP_CORNER_RADIUS_M advances cleanly and pivots.
+    // Reaching within OUTDOOR_SHARP_CORNER_RADIUS_M advances cleanly and carves at full Run via
+    // mouselook without braking to 0.0 m/s.
     let _ = world.set_local_player_runtime_pose(at(
         10.0 - (OUTDOOR_SHARP_CORNER_RADIUS_M - 0.1),
         0.0,
         facing_east,
     ));
-    let pivot = runtime.advance(
+    let carve = runtime.advance(
         now + Duration::from_millis(400),
         &world,
         MotionOrder::default(),
         support,
     );
-    assert!(
-        matches!(pivot, LocalSteeringTick::Active { travel: None, .. }),
-        "arriving at 90-deg outdoor apex should advance and pivot cleanly: {pivot:?}"
-    );
+    match carve {
+        LocalSteeringTick::Active {
+            order,
+            travel: Some(_),
+            facing_delta,
+            ..
+        } => {
+            assert_eq!(
+                order.forward.map(|(cmd, _)| cmd),
+                Some(MotionCommand::RUN_FORWARD),
+                "outdoor 90-deg perimeter turn should stay at full Run via mouselook"
+            );
+            assert_eq!(order.turn, None);
+            assert!(facing_delta * expected_turn_sign > 0.0);
+        }
+        other => {
+            panic!(
+                "arriving at 90-deg outdoor apex should carve continuously via mouselook, got {other:?}"
+            )
+        }
+    }
     assert_eq!(runtime.status().waypoint_index, Some(1));
 
     // Straight outdoor leg (0-deg bend at (10, 10) -> (10, 20)) keeps full 2.5m smooth rounding.
@@ -1159,7 +1221,7 @@ fn indoor_straight_hallway_honors_requested_waypoint_radius_without_clamping() {
 }
 
 #[test]
-fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_passed_corner() {
+fn indoor_winding_corridor_carves_moderate_bends_at_run_with_mouselook_and_preturn() {
     let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
     let cell = Guid(0x01D7_0270);
     let at = |x: f32, y: f32, heading: f32| WorldPosition {
@@ -1174,6 +1236,7 @@ fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_
     let wp2 = at(bend_rad.sin() * 14.0, 10.0 + bend_rad.cos() * 14.0, 0.0);
     let north = at(0.0, 0.0, 0.0).heading_to(&wp0);
     let outgoing_heading = wp0.heading_to(&wp1);
+    let expected_turn_sign = signed_heading_delta(north, outgoing_heading).signum();
 
     let _ = world.set_local_player_runtime_pose(at(0.0, 0.0, north));
     let now = Instant::now();
@@ -1192,26 +1255,29 @@ fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_
     let mut runtime =
         LocalSteeringRuntime::start(61, ControlSource::Automation, req, now, &world).unwrap();
 
-    // Far from the 56 deg corner (10m away): full run speed.
+    // Far from the 56 deg corner (10m away): full run speed, zero yaw step.
     match runtime.advance(now, &world, MotionOrder::default(), support) {
         LocalSteeringTick::Active {
             order,
             travel: Some(_),
+            facing_delta,
             ..
         } => {
             assert_eq!(
                 order.forward.map(|(cmd, _)| cmd),
-                Some(MotionCommand::RUN_FORWARD),
-                "straight approach well ahead of bend should keep full run speed"
+                Some(MotionCommand::RUN_FORWARD)
             );
+            assert_eq!(order.turn, None);
+            assert_eq!(facing_delta, 0.0);
         }
         other => panic!("expected active run tick far from corner, got {other:?}"),
     }
 
-    // Approaching within slowdown window before the 56 deg corner (1.2m away): modulates down to Walk.
-    let _ = world.set_local_player_runtime_pose(at(0.0, 8.8, north));
+    // Approaching within `INDOOR_PRETURN_LEAD_M` (0.85m before 56 deg bend): stays at full Run
+    // while pre-turning smoothly via mouselook toward the outgoing leg.
+    let _ = world.set_local_player_runtime_pose(at(0.0, 9.15, north));
     match runtime.advance(
-        now + Duration::from_millis(200),
+        now + Duration::from_millis(16),
         &world,
         MotionOrder::default(),
         support,
@@ -1220,25 +1286,33 @@ fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_
             order,
             wire_drive,
             travel: Some(_),
+            facing_delta,
         } => {
             assert_eq!(
                 order.forward.map(|(cmd, _)| cmd),
-                Some(MotionCommand::WALK_FORWARD),
-                "approaching 56 deg indoor corner should modulate down to Walk before apex"
+                Some(MotionCommand::RUN_FORWARD)
             );
-            assert_eq!(wire_drive.map(|d| d.gait), Some(Gait::Walk));
+            assert_eq!(order.turn, None);
+            assert_eq!(wire_drive.map(|d| d.gait), Some(Gait::Run));
+            assert!(
+                facing_delta * expected_turn_sign > 0.0,
+                "pre-turn lookahead should steer smoothly toward outgoing leg, got {facing_delta}"
+            );
+            assert!(
+                facing_delta.abs() <= FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S * 0.02 + 1e-4,
+                "mouselook step must stay capped at FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S * dt"
+            );
         }
-        other => panic!("expected walk-modulated approach before corner, got {other:?}"),
+        other => panic!("expected pre-turning Run tick before 56 deg bend, got {other:?}"),
     }
 
-    // Clipping slightly past wp0 (0.85m away, outside 0.75m radius) onto the outgoing leg toward wp1
-    // must advance immediately onto wp1 and carve in Walk (travel: Some) instead of dead-stopping
-    // and backtracking 180 deg!
+    // Clipping slightly past wp0 onto the outgoing leg advances immediately onto wp1 and carves at
+    // full Run with mouselook (no dead stop and no keyboard turn command).
     let past_x = bend_rad.sin() * 0.70;
     let past_y = 10.0 + bend_rad.cos() * 0.70;
     let _ = world.set_local_player_runtime_pose(at(past_x, past_y, north));
     match runtime.advance(
-        now + Duration::from_millis(300),
+        now + Duration::from_millis(32),
         &world,
         MotionOrder::default(),
         support,
@@ -1246,32 +1320,32 @@ fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_
         LocalSteeringTick::Active {
             order,
             travel: Some(_),
+            facing_delta,
             ..
         } => {
             assert_eq!(runtime.status().waypoint_index, Some(1));
             assert_eq!(
                 order.forward.map(|(cmd, _)| cmd),
-                Some(MotionCommand::WALK_FORWARD),
-                "carving 56 deg bend should hold Walk without braking to 0.0 m/s"
+                Some(MotionCommand::RUN_FORWARD)
             );
-            assert!(
-                order.turn.is_some(),
-                "carving 56 deg bend should engage turning while walking"
-            );
+            assert_eq!(order.turn, None);
+            assert!(facing_delta * expected_turn_sign > 0.0);
         }
         other => {
-            panic!("expected continuous walk carve after passing 56 deg corner, got {other:?}")
+            panic!(
+                "expected continuous Run mouselook carve after passing 56 deg corner, got {other:?}"
+            )
         }
     }
 
-    // Once aligned with outgoing leg heading, resumes full RUN_FORWARD toward wp1.
+    // Once aligned with outgoing leg heading, yaw delta settles back to 0 at full Run.
     let _ = world.set_local_player_runtime_pose(at(
         bend_rad.sin() * 2.0,
         10.0 + bend_rad.cos() * 2.0,
         outgoing_heading,
     ));
     match runtime.advance(
-        now + Duration::from_millis(450),
+        now + Duration::from_millis(48),
         &world,
         MotionOrder::default(),
         support,
@@ -1279,14 +1353,15 @@ fn indoor_winding_corridor_modulates_to_walk_carves_moderate_bends_and_advances_
         LocalSteeringTick::Active {
             order,
             travel: Some(_),
+            facing_delta,
             ..
         } => {
             assert_eq!(
                 order.forward.map(|(cmd, _)| cmd),
-                Some(MotionCommand::RUN_FORWARD),
-                "once aligned onto straight outgoing leg, should resume RUN_FORWARD"
+                Some(MotionCommand::RUN_FORWARD)
             );
+            assert_eq!(facing_delta, 0.0);
         }
-        other => panic!("expected resumed run on aligned outgoing leg, got {other:?}"),
+        other => panic!("expected aligned Run tick on outgoing leg, got {other:?}"),
     }
 }

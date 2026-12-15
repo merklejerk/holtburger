@@ -2301,8 +2301,10 @@ async fn relative_facing_admission_preserves_jump_and_drive() {
         .advance_tick(prepared, now, &mut world, &mut session)
         .await
         .unwrap();
-    assert!((movement.take_relative_facing_delta() - 0.5).abs() < 1e-5);
-    assert_eq!(movement.take_relative_facing_delta(), 0.0);
+    let facing = movement.take_relative_facing_delta();
+    assert!((facing.delta_radians - 0.5).abs() < 1e-5);
+    assert!(facing.immediate_sync);
+    assert_eq!(movement.take_relative_facing_delta().delta_radians, 0.0);
     assert!(movement.character_motion.is_charging());
     assert_eq!(movement.character_motion.effective_drive(), drive);
 }
@@ -2348,7 +2350,7 @@ fn relative_facing_is_retired_by_reset_server_takeover_and_world_epoch() {
             }
         }
         movement.process_control_commands(now, &mut world, false);
-        assert_eq!(movement.take_relative_facing_delta(), 0.0);
+        assert_eq!(movement.take_relative_facing_delta().delta_radians, 0.0);
     }
 }
 
@@ -2680,4 +2682,51 @@ fn has_local_movement_or_pending_excludes_server_directed_and_tracks_queued_manu
 
     movement.enqueue_drive_intent(PlayerDriveIntent::ReleaseManual, now);
     assert!(!movement.has_local_movement_or_pending());
+}
+
+#[tokio::test]
+async fn follow_path_mouselook_yaw_queues_throttled_relative_facing_without_immediate_sync() {
+    let mut world = WorldState::synthetic();
+    let guid = Guid(0x0102_0304);
+    let lb = Guid(0x1000_0001);
+    let pose = WorldPosition {
+        landblock_id: lb,
+        coords: Vector3::zero(),
+        rotation: Quaternion::identity(),
+    };
+    seed_local_player(&mut world, guid, pose);
+    let mut session = Session::new_test();
+    let mut movement = MovementSystem::new();
+    let now = Instant::now();
+
+    let req = crate::client::motion::steering::LocalSteeringRequest {
+        goal: crate::client::motion::steering::LocalSteeringGoal::FollowPath {
+            waypoints: vec![WorldPosition {
+                landblock_id: lb,
+                coords: Vector3::new(10.0, 0.0, 0.0),
+                rotation: Quaternion::identity(),
+            }],
+            waypoint_radius: 1.2,
+            arrival_distance: 1.0,
+            gait: crate::client::movement_types::Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 2_000,
+        max_duration_ms: None,
+    };
+    movement.enqueue_start_local_steering(1, ControlSource::Automation, req);
+    let prepared = movement.prepare_tick(now, &mut world);
+    movement
+        .advance_tick(prepared, now, &mut world, &mut session)
+        .await
+        .unwrap();
+    let facing = movement.take_relative_facing_delta();
+    assert!(
+        facing.delta_radians.abs() > 1e-4,
+        "FollowPath off-axis leg should emit a mouselook yaw delta, got {facing:?}"
+    );
+    assert!(
+        !facing.immediate_sync,
+        "FollowPath mouselook yaw must use PositionPublication throttling rather than 60Hz immediate sync"
+    );
 }

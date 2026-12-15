@@ -20,6 +20,7 @@ use holtburger_world::{ForwardObstruction, ForwardObstructionKind, WorldState};
 use serde::{Deserialize, Serialize};
 
 use crate::client::control::ControlSource;
+use crate::client::motion::movement::signed_heading_delta;
 use crate::client::movement_types::{CharacterDrive, Gait, LongitudinalMotion, Turn};
 
 /// Default arrival radius when approaching a point or an entity without an authored use radius.
@@ -28,21 +29,42 @@ pub const DEFAULT_STEERING_ARRIVAL_DISTANCE_M: f32 = 1.0;
 pub const DEFAULT_PATH_WAYPOINT_RADIUS_M: f32 = 1.2;
 /// Maximum waypoint count admitted in a single `FollowPath` request.
 pub const MAX_FOLLOW_PATH_WAYPOINTS: usize = holtburger_world::MAX_PATH_WAYPOINTS;
-/// Maximum angular bend (radians, 30 deg) treated as a gentle bend: stays at full run speed and
-/// admits unconditional pass-through plane advancement. Bends above 30 deg modulate down to walk
-/// approaching/carving the turn and require positive outgoing-leg progress before advancing past a
-/// missed corner.
+/// Maximum angular bend (radians, 30 deg) treated as a gentle bend for unconditional pass-through
+/// plane advancement. Bends above 30 deg require positive outgoing-leg progress before advancing
+/// past a missed corner.
 const FOLLOW_PATH_GENTLE_BEND_MAX_RAD: f32 = 30.0_f32.to_radians();
-/// Maximum angular bend (radians, 65 deg) across which `FollowPath` carves continuously while
-/// modulated down to walk speed instead of braking to a 0.0 m/s in-place pivot. Bends above 65 deg
-/// (e.g., 90 deg doorways and hairpins) still pivot cleanly in place.
-const FOLLOW_PATH_WALK_TURN_MAX_RAD: f32 = 65.0_f32.to_radians();
-/// Heading error (radians, 25 deg) above which `FollowPath` holds walk speed while carving a turn,
-/// resuming full run speed once aligned onto the outgoing leg.
-const FOLLOW_PATH_RUN_ALIGNED_RAD: f32 = 25.0_f32.to_radians();
-/// Minimum and maximum lookahead slowdown distances (meters) before a sharp corner when running.
-const CORNER_SLOWDOWN_MIN_DIST_M: f32 = 1.5;
-const CORNER_SLOWDOWN_MAX_DIST_M: f32 = 4.2;
+/// Smooth client-side mouse-look yaw rate (radians/sec, 540 deg/s) used by `FollowPath` instead of
+/// retail's capped ~100 deg/s keyboard turn. Matches brisk human mouselook (~0.17s for 90 deg,
+/// ~1.4m turning radius at maxed run speed) so 90 deg corners carve smoothly in stride.
+const FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S: f32 = 540.0_f32.to_radians();
+/// Fallback tick delta (seconds) on the initial `FollowPath` tick when `now == started_at`.
+const FOLLOW_PATH_DEFAULT_TICK_DT_S: f32 = 1.0 / 60.0;
+/// Maximum angular bend / heading error (radians, 115 deg) across which `FollowPath` carves
+/// continuously via mouselook instead of braking to a 0.0 m/s in-place pivot. Only genuine
+/// hairpins and U-turns (> 115 deg) pause to pivot in place.
+const FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD: f32 = 115.0_f32.to_radians();
+/// Anti-orbit re-pivot heading threshold (radians, 65 deg) when already within
+/// `FOLLOW_PATH_FINAL_ORBIT_GUARD_DIST_M` of the final `FollowPath` destination.
+const FOLLOW_PATH_FINAL_ORBIT_REPIVOT_RAD: f32 = 65.0_f32.to_radians();
+const FOLLOW_PATH_FINAL_ORBIT_GUARD_DIST_M: f32 = 1.5;
+/// Minimum upcoming bend (radians, 15 deg) that engages pre-turn lookahead toward `wp[i + 1]`.
+const FOLLOW_PATH_PRETURN_MIN_BEND_RAD: f32 = 15.0_f32.to_radians();
+/// Maximum fraction of the upcoming bend angle blended ahead of the corner apex (~40 deg on a 90
+/// deg bend) so the character curves naturally like a human pre-turning with mouselook.
+const FOLLOW_PATH_MAX_PRETURN_BLEND: f32 = 0.45;
+/// Pre-turn lookahead distance (meters) ahead of an intermediate corner apex (tighter indoors to
+/// avoid clipping narrow doorframes and spiral-stair posts, wider on open outdoor terrain).
+const INDOOR_PRETURN_LEAD_M: f32 = 1.1;
+const OUTDOOR_PRETURN_LEAD_M: f32 = 2.4;
+/// Minimum indoor bend or active heading error (radians, 65 deg) that briefly taps `WALK_FORWARD`
+/// across a tight apex (`R_walk ~ 0.34m` at 540 deg/s) so 2m-wide spiral staircases and 90 deg
+/// doorways never overshoot into the outer wall while gentler indoor bends (<= 65 deg) stay at Run.
+const INDOOR_WALK_CORNER_MIN_RAD: f32 = 65.0_f32.to_radians();
+const INDOOR_WALK_APEX_DIST_M: f32 = 1.35;
+/// Minimum outdoor bend or active heading error (radians, 105 deg) that briefly taps `WALK_FORWARD`
+/// across a sharp hairpin; 90 deg outdoor perimeter corners carve continuously at full Run.
+const OUTDOOR_WALK_CORNER_MIN_RAD: f32 = 105.0_f32.to_radians();
+const OUTDOOR_WALK_APEX_DIST_M: f32 = 1.8;
 /// Multiplier on `waypoint_radius` for outdoor pass-through plane lateral corridor gating.
 const FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 2.0;
 /// Minimum corridor half-width (meters) for outdoor pass-through plane advancement when
@@ -96,8 +118,7 @@ pub const DEFAULT_STUCK_TIMEOUT_MS: u32 = 2_000;
 const STEERING_DOOR_LOOKAHEAD_M: f32 = 1.8;
 
 fn heading_delta_rad(a: f32, b: f32) -> f32 {
-    let diff = (a - b).rem_euclid(std::f32::consts::TAU);
-    diff.min(std::f32::consts::TAU - diff)
+    signed_heading_delta(a, b).abs()
 }
 
 fn default_arrival_distance() -> f32 {
@@ -406,6 +427,9 @@ pub(in crate::client) enum LocalSteeringTick {
         order: MotionOrder,
         wire_drive: Option<CharacterDrive>,
         travel: Option<DirectedMotionTravel>,
+        /// Smooth client-side mouselook yaw delta (radians, signed clockwise) applied via the
+        /// relative-facing root-motion path on `FollowPath` instead of capped keyboard turning.
+        facing_delta: f32,
     },
     /// `Follow` is settled in range; remain stationary without terminating the goal.
     Settled { order: MotionOrder },
@@ -441,6 +465,7 @@ pub(in crate::client) struct LocalSteeringRuntime {
     /// Current travel vector for `Navigation`-policy authored-offset integration.
     pub travel: Option<DirectedMotionTravel>,
     started_at: Instant,
+    last_tick_at: Instant,
     stuck_timeout: Duration,
     max_duration: Option<Duration>,
     best_distance: Option<f32>,
@@ -547,6 +572,7 @@ impl LocalSteeringRuntime {
             directed: Some(directed),
             travel: None,
             started_at: now,
+            last_tick_at: now,
             stuck_timeout,
             max_duration,
             best_distance: initial_distance,
@@ -725,7 +751,7 @@ impl LocalSteeringRuntime {
                     run_rate,
                     matches!(gait, Gait::Run),
                     leg_final_heading,
-                    continuing_path_leg.then_some(FOLLOW_PATH_WALK_TURN_MAX_RAD),
+                    continuing_path_leg.then_some(FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD),
                 )
                 .ok_or("invalid FollowPath steering parameters")
             }
@@ -960,6 +986,14 @@ impl LocalSteeringRuntime {
             return LocalSteeringTick::finished(LocalNavigationOutcome::TargetLost);
         };
 
+        let tick_dt = now
+            .checked_duration_since(self.last_tick_at)
+            .map(|d| d.as_secs_f32())
+            .filter(|&dt| dt > 0.0)
+            .unwrap_or(FOLLOW_PATH_DEFAULT_TICK_DT_S)
+            .clamp(1.0 / 240.0, 0.1);
+        self.last_tick_at = now;
+
         if let Err(outcome) = self.advance_follow_path_waypoints(now, current_pose, world) {
             return LocalSteeringTick::finished(outcome);
         }
@@ -1020,8 +1054,9 @@ impl LocalSteeringRuntime {
                 ServerDirectedMotionResolution::Active(step) => {
                     // Anti-orbit / corner-drift guard: if an actively translating leg drifts too
                     // far off-axis, briefly re-enter `InitialTurn` to pivot straight at the target.
-                    // Intermediate `FollowPath` legs permit continuous walk-modulated carving up to
-                    // `FOLLOW_PATH_WALK_TURN_MAX_RAD` (65 deg) so moderate bends do not dead-stop.
+                    // `FollowPath` steers via smooth 540 deg/s mouselook, so corners up to
+                    // `FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD` (115 deg) carve continuously; only true
+                    // hairpins (or tight near-final overshoots within 1.5m) pivot in place.
                     if !repivoted
                         && matches!(
                             self.goal,
@@ -1031,10 +1066,16 @@ impl LocalSteeringRuntime {
                         && !travel.moving_away
                     {
                         let repivot_limit = match &self.goal {
-                            LocalSteeringGoal::FollowPath { waypoints, .. }
-                                if self.waypoint_index + 1 < waypoints.len() =>
-                            {
-                                FOLLOW_PATH_WALK_TURN_MAX_RAD
+                            LocalSteeringGoal::FollowPath { waypoints, .. } => {
+                                let final_leg = self.waypoint_index + 1 >= waypoints.len();
+                                if final_leg
+                                    && distance
+                                        .is_some_and(|d| d <= FOLLOW_PATH_FINAL_ORBIT_GUARD_DIST_M)
+                                {
+                                    FOLLOW_PATH_FINAL_ORBIT_REPIVOT_RAD
+                                } else {
+                                    FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD
+                                }
                             }
                             _ => STEERING_ANTI_ORBIT_REPIVOT_RAD,
                         };
@@ -1102,18 +1143,21 @@ impl LocalSteeringRuntime {
 
                     self.directed = Some(step.state);
                     self.travel = step.travel;
-                    let order = self.modulate_corner_order(
+                    let (mut order, facing_delta) = self.apply_follow_path_mouselook(
                         step.order,
                         step.travel,
                         current_pose,
                         distance,
+                        tick_dt,
                         world,
                     );
+                    order = self.modulate_corner_order(order, step.travel, current_pose, distance);
                     let wire_drive = motion_order_to_wire_drive(order, self.goal_gait());
                     return LocalSteeringTick::Active {
                         order,
                         wire_drive,
                         travel: step.travel,
+                        facing_delta,
                     };
                 }
                 ServerDirectedMotionResolution::Complete { .. } => {
@@ -1151,17 +1195,70 @@ impl LocalSteeringRuntime {
         }
     }
 
-    /// Modulates `RUN_FORWARD` down to `WALK_FORWARD` while carving a turn (`> 25 deg` off-axis)
-    /// or approaching a sharp upcoming `FollowPath` bend (`> 30 deg`) within a speed-scaled
-    /// deceleration window. This cuts turning radius by ~3-4x on high-Run characters so winding
-    /// indoor corridors do not overshoot or brake to 0.0 m/s dead stops.
+    /// Replaces capped retail keyboard turning on `FollowPath` with smooth client-side mouselook
+    /// yaw steps (`FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S`) and pre-turn lookahead toward the next
+    /// leg as the runner approaches an intermediate bend.
+    fn apply_follow_path_mouselook(
+        &self,
+        mut order: MotionOrder,
+        travel: Option<DirectedMotionTravel>,
+        current_pose: WorldPosition,
+        distance: Option<f32>,
+        tick_dt: f32,
+        world: &WorldState,
+    ) -> (MotionOrder, f32) {
+        let LocalSteeringGoal::FollowPath {
+            waypoints,
+            waypoint_radius,
+            arrival_distance,
+            final_heading,
+            ..
+        } = &self.goal
+        else {
+            return (order, 0.0);
+        };
+        let Some(&waypoint) = waypoints.get(self.waypoint_index) else {
+            return (order, 0.0);
+        };
+        let aim_heading = if let Some(travel) = travel.filter(|t| !t.moving_away) {
+            follow_path_aim_heading(
+                current_pose,
+                self.leg_start_pose,
+                waypoints,
+                self.waypoint_index,
+                *waypoint_radius,
+                travel.target,
+                world,
+            )
+        } else if self.waypoint_index + 1 >= waypoints.len()
+            && let Some(target_heading) = *final_heading
+            && distance.is_some_and(|d| d <= *arrival_distance + 0.05)
+        {
+            target_heading
+        } else {
+            current_pose.heading_to(&waypoint)
+        };
+        let delta = signed_heading_delta(current_pose.rotation.to_heading(), aim_heading);
+        let max_step = FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S * tick_dt;
+        let facing_delta = if delta.abs() <= 1e-4 {
+            0.0
+        } else {
+            delta.clamp(-max_step, max_step)
+        };
+        // Suppress keyboard turn commands so physics does not double-turn alongside `facing_delta`.
+        order.turn = None;
+        (order, facing_delta)
+    }
+
+    /// Briefly taps `WALK_FORWARD` across tight indoor 90 deg apexes (e.g. 2m spiral staircases
+    /// and narrow doorways) or sharp outdoor hairpins so fast runners stay inside corridor bounds.
+    /// Moderate indoor bends (<= 65 deg) and 90 deg outdoor perimeter bends stay at full Run.
     fn modulate_corner_order(
         &self,
         mut order: MotionOrder,
         travel: Option<DirectedMotionTravel>,
         current_pose: WorldPosition,
         distance: Option<f32>,
-        world: &WorldState,
     ) -> MotionOrder {
         let LocalSteeringGoal::FollowPath {
             waypoints,
@@ -1179,21 +1276,22 @@ impl LocalSteeringRuntime {
         };
         let desired_heading = current_pose.heading_to(&travel.target);
         let heading_error = heading_delta_rad(current_pose.rotation.to_heading(), desired_heading);
-        let carving_turn = heading_error > FOLLOW_PATH_RUN_ALIGNED_RAD;
-        let approaching_sharp_bend = self.waypoint_index + 1 < waypoints.len()
+        let (min_corner_rad, apex_dist) = if travel.target.is_outdoor_frame() {
+            (OUTDOOR_WALK_CORNER_MIN_RAD, OUTDOOR_WALK_APEX_DIST_M)
+        } else {
+            (INDOOR_WALK_CORNER_MIN_RAD, INDOOR_WALK_APEX_DIST_M)
+        };
+        let carving_tight_turn = heading_error > min_corner_rad;
+        let approaching_tight_apex = self.waypoint_index + 1 < waypoints.len()
             && distance.is_some_and(|dist| {
-                let bend_rad = waypoint_bend_angle_rad(
-                    self.leg_start_pose,
-                    waypoints[self.waypoint_index],
-                    waypoints[self.waypoint_index + 1],
-                );
-                if bend_rad <= FOLLOW_PATH_GENTLE_BEND_MAX_RAD {
-                    return false;
-                }
-                let run_rate = world.player_run_rate().unwrap_or(1.0).max(0.1);
-                dist <= corner_slowdown_distance(run_rate, bend_rad)
+                dist <= apex_dist
+                    && waypoint_bend_angle_rad(
+                        self.leg_start_pose,
+                        waypoints[self.waypoint_index],
+                        waypoints[self.waypoint_index + 1],
+                    ) > min_corner_rad
             });
-        if carving_turn || approaching_sharp_bend {
+        if carving_tight_turn || approaching_tight_apex {
             order.forward = Some((MotionCommand::WALK_FORWARD, 1.0));
         }
         order
@@ -1262,12 +1360,56 @@ fn intermediate_waypoint_clearance(
     (bend_rad, requested_radius.min(cap))
 }
 
-/// Deceleration lookahead distance (meters) before an upcoming sharp corner when running.
-fn corner_slowdown_distance(run_rate: f32, bend_rad: f32) -> f32 {
-    let bend_scale = ((bend_rad - FOLLOW_PATH_GENTLE_BEND_MAX_RAD)
-        / (std::f32::consts::FRAC_PI_2 - FOLLOW_PATH_GENTLE_BEND_MAX_RAD))
-        .clamp(0.35, 1.0);
-    (run_rate * 1.4 * bend_scale).clamp(CORNER_SLOWDOWN_MIN_DIST_M, CORNER_SLOWDOWN_MAX_DIST_M)
+/// Computes the desired heading for an actively translating `FollowPath` leg, smoothly blending
+/// toward the outgoing leg's heading right before an intermediate corner apex so the character
+/// pre-turns naturally like a human using mouse-look.
+fn follow_path_aim_heading(
+    current_pose: WorldPosition,
+    leg_start: WorldPosition,
+    waypoints: &[WorldPosition],
+    waypoint_index: usize,
+    requested_radius: f32,
+    target: WorldPosition,
+    world: &WorldState,
+) -> f32 {
+    let base_heading = current_pose.heading_to(&target);
+    if waypoint_index + 1 >= waypoints.len() {
+        return base_heading;
+    }
+    let wp = waypoints[waypoint_index];
+    let next_wp = waypoints[waypoint_index + 1];
+    let (bend_rad, effective_radius) =
+        intermediate_waypoint_clearance(leg_start, waypoints, waypoint_index, requested_radius);
+    if bend_rad <= FOLLOW_PATH_PRETURN_MIN_BEND_RAD || bend_rad > FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD
+    {
+        return base_heading;
+    }
+    let leg_len = position_distance(leg_start, wp);
+    let max_lead = if wp.is_outdoor_frame() {
+        OUTDOOR_PRETURN_LEAD_M
+    } else {
+        INDOOR_PRETURN_LEAD_M
+    };
+    let lead_dist = max_lead.min(leg_len * 0.45);
+    let dist = position_distance(current_pose, wp);
+    if dist >= lead_dist || lead_dist <= effective_radius + 0.05 {
+        return base_heading;
+    }
+    // Never pre-turn into a leg blocked by a closed door — approach the doorway apex squarely.
+    if world
+        .find_blocking_door_on_segment(
+            current_pose,
+            next_wp,
+            position_distance(current_pose, next_wp).min(STEERING_DOOR_LOOKAHEAD_M + lead_dist),
+        )
+        .is_some()
+    {
+        return base_heading;
+    }
+    let t = ((lead_dist - dist) / (lead_dist - effective_radius)).clamp(0.0, 1.0);
+    let next_heading = current_pose.heading_to(&next_wp);
+    let bend_delta = signed_heading_delta(base_heading, next_heading);
+    base_heading + bend_delta * (t * FOLLOW_PATH_MAX_PRETURN_BLEND)
 }
 
 /// Returns `true` when `current` has positive planar projection along the outgoing segment

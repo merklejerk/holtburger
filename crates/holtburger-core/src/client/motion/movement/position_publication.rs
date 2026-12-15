@@ -10,6 +10,9 @@ pub(super) const POSITION_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Travel budget: leaves 3 m before indoor damping, before tick/latency costs.
 /// Validated against the fast hallway replay and delayed-confirmation fixtures.
 pub(super) const POSITION_TRAVEL_BUDGET_METRES: f32 = 2.0;
+/// Heading budget (radians, 15 deg): publishes smooth facing updates during client-steered
+/// mouselook turns without spamming 60Hz `AutonomousPosition` packets.
+pub(super) const POSITION_HEADING_BUDGET_RAD: f32 = 15.0_f32.to_radians();
 
 /// Contact transitions and support-body identity, independent of geometry proof revisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,8 @@ pub(super) enum PositionPublicationReason {
     Support,
     /// Accepted travel consumed the publication budget.
     Distance,
+    /// Accepted heading rotated past the publication budget.
+    Heading,
     /// The maximum report interval elapsed.
     Heartbeat,
 }
@@ -153,6 +158,14 @@ impl PositionPublication {
             Some(PositionPublicationReason::Support)
         } else if published.travelled >= POSITION_TRAVEL_BUDGET_METRES {
             Some(PositionPublicationReason::Distance)
+        } else if super::common::signed_heading_delta(
+            published.sample.pose.rotation.to_heading(),
+            sample.pose.rotation.to_heading(),
+        )
+        .abs()
+            >= POSITION_HEADING_BUDGET_RAD
+        {
+            Some(PositionPublicationReason::Heading)
         } else if now.duration_since(published.sent_at) >= POSITION_HEARTBEAT_INTERVAL {
             Some(PositionPublicationReason::Heartbeat)
         } else {
@@ -429,5 +442,37 @@ mod tests {
         assert!(heartbeat_scale < 0.6);
         let (_, missing_scale) = replay(18.0, true, false);
         assert!(missing_scale < 0.01);
+    }
+
+    #[test]
+    fn heading_publication_triggers_at_budget_without_spamming_sub_threshold_turns() {
+        let now = Instant::now();
+        let mut policy = PositionPublication::default();
+        let base = sample();
+        let base_heading = base.pose.rotation.to_heading();
+        policy.record(base, now);
+
+        let mut small_turn = base;
+        small_turn.pose.rotation = holtburger_common::Quaternion::from_heading(
+            base_heading + 0.5 * POSITION_HEADING_BUDGET_RAD,
+        );
+        assert_eq!(
+            policy.observe(small_turn, now + Duration::from_millis(16)),
+            None
+        );
+
+        let mut full_turn = base;
+        full_turn.pose.rotation = holtburger_common::Quaternion::from_heading(
+            base_heading + POSITION_HEADING_BUDGET_RAD + 0.01,
+        );
+        assert_eq!(
+            policy.observe(full_turn, now + Duration::from_millis(32)),
+            Some(PositionPublicationReason::Heading)
+        );
+        policy.record(full_turn, now + Duration::from_millis(32));
+        assert_eq!(
+            policy.observe(full_turn, now + Duration::from_millis(48)),
+            None
+        );
     }
 }

@@ -20,7 +20,10 @@ pub(super) const RUN_HELD_TURN_RATE_SCALAR: f32 = 1.5;
 /// Retail animation-rate multiplier applied to turn commands without Run held.
 const NON_RUN_HELD_TURN_RATE_SCALAR: f32 = 1.0;
 
-pub(super) fn signed_heading_delta(current_heading: f32, desired_heading: f32) -> f32 {
+pub(in crate::client::motion) fn signed_heading_delta(
+    current_heading: f32,
+    desired_heading: f32,
+) -> f32 {
     let mut delta = (desired_heading - current_heading) % TAU;
     if delta <= -PI {
         delta += TAU;

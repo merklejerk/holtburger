@@ -254,6 +254,31 @@ struct PendingFacing {
     absolute_heading: Option<f32>,
     /// Subsequent relative input composed with ordinary root motion in the physical solver.
     delta_radians: f32,
+    /// When `true` (explicit user `RotateFacing`), publish an `AutonomousPosition` immediately
+    /// after simulation rather than waiting for `PositionPublication`'s heading/travel budget.
+    immediate_sync: bool,
+}
+
+impl PendingFacing {
+    fn queue_relative(&mut self, delta_radians: f32, immediate_sync: bool) {
+        self.delta_radians =
+            normalize_heading(self.delta_radians + normalize_heading(delta_radians));
+        self.immediate_sync |= immediate_sync;
+    }
+
+    fn clear_relative(&mut self) {
+        self.delta_radians = 0.0;
+        self.immediate_sync = false;
+    }
+}
+
+/// Relative yaw displacement consumed by one simulation tick alongside its sync policy.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct RelativeFacingDelta {
+    /// Signed clockwise yaw change (radians) to compose into this tick's root motion.
+    pub delta_radians: f32,
+    /// Whether committing this yaw change forces an immediate `AutonomousPosition` sync.
+    pub immediate_sync: bool,
 }
 
 /// Client-only ordering retained around the actor-neutral jump attempt.
@@ -293,7 +318,7 @@ enum ActiveMovement {
     /// Drive values live in the character controller; input lifetime is independently retained.
     Manual,
     /// Core-owned local steering over the shared directed-motion `MotionOrder` reducer.
-    LocalSteered(LocalSteeringRuntime),
+    LocalSteered(Box<LocalSteeringRuntime>),
     /// Server approach/turn state, including its receipt-time target facts and progress.
     ServerDirected {
         /// Retained command reduction state.
@@ -797,9 +822,7 @@ impl MovementSystem {
                     self.character_motion.release_input();
                     self.acquire_manual_control(origin, None);
                 }
-                self.pending_facing.delta_radians = normalize_heading(
-                    self.pending_facing.delta_radians + normalize_heading(delta_radians),
-                );
+                self.pending_facing.queue_relative(delta_radians, true);
             }
             PlayerDriveIntent::SnapFacing { heading } => {
                 if self.has_server_controlled_motion() || self.has_local_steering() {
@@ -809,6 +832,7 @@ impl MovementSystem {
                 self.pending_facing = PendingFacing {
                     absolute_heading: Some(heading),
                     delta_radians: 0.0,
+                    immediate_sync: false,
                 };
             }
             PlayerDriveIntent::Stop => {
@@ -938,9 +962,15 @@ impl MovementSystem {
                     };
                     match tick {
                         LocalSteeringTick::Active {
-                            order, wire_drive, ..
+                            order,
+                            wire_drive,
+                            facing_delta,
+                            ..
                         } => {
                             self.local_steering_order = Some(order);
+                            if facing_delta != 0.0 {
+                                self.pending_facing.queue_relative(facing_delta, false);
+                            }
                             if let Some(drive) = wire_drive {
                                 events.extend(
                                     self.execute_motion_state_at(drive, world, session, now)
@@ -1091,7 +1121,8 @@ impl MovementSystem {
                             self.movement_publication_required |= had_server;
                             self.pending_manual_playback_stop = false;
                             self.local_steering_order = None;
-                            self.active_movement = Some(ActiveMovement::LocalSteered(steering));
+                            self.active_movement =
+                                Some(ActiveMovement::LocalSteered(Box::new(steering)));
                             world.motion_runtimes.clear_locomotion(world.player.guid);
                         }
                         Err(_) => {
@@ -1154,7 +1185,7 @@ impl MovementSystem {
 
         let reset = matches!(input.event, CharacterMotionEvent::Reset);
         if reset {
-            self.pending_facing.delta_radians = 0.0;
+            self.pending_facing.clear_relative();
             self.manual_input = ManualInputLifetime::None;
             let had_manual_drive = matches!(self.active_movement, Some(ActiveMovement::Manual));
             if had_manual_drive {
@@ -1211,9 +1242,12 @@ impl MovementSystem {
         }
     }
 
-    /// Consume additive manual yaw once, when the physical solver admits this tick.
-    pub(crate) fn take_relative_facing_delta(&mut self) -> f32 {
-        std::mem::take(&mut self.pending_facing.delta_radians)
+    /// Consume additive yaw once, when the physical solver admits this tick.
+    pub(crate) fn take_relative_facing_delta(&mut self) -> RelativeFacingDelta {
+        RelativeFacingDelta {
+            delta_radians: std::mem::take(&mut self.pending_facing.delta_radians),
+            immediate_sync: std::mem::take(&mut self.pending_facing.immediate_sync),
+        }
     }
 
     /// Discards uncommitted intent samples after an authoritative placement reset.

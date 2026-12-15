@@ -254,11 +254,12 @@ pub(in crate::client) fn tick_with_precise_jump(
     let authored_offset = authored_tick.as_ref().map(|tick| tick.offset);
     // Mouse yaw shares the root-motion integration path. Rewriting the pose before this solve
     // would reset physical support and break the boom camera's preceding target endpoint.
-    let facing_delta = if collision.is_some() {
+    let facing = if collision.is_some() {
         movement.take_relative_facing_delta()
     } else {
-        0.0
+        crate::client::motion::movement::RelativeFacingDelta::default()
     };
+    let facing_delta = facing.delta_radians;
     let facing_start = (facing_delta != 0.0 && !local_dead)
         .then(|| world.local_player_runtime_pose())
         .flatten();
@@ -430,11 +431,12 @@ pub(in crate::client) fn tick_with_precise_jump(
         &mut body_motions,
     )?);
 
-    let relative_facing_changed = facing_start.is_some_and(|start| {
-        world
-            .local_player_runtime_pose()
-            .is_some_and(|end| end.rotation != start.rotation)
-    });
+    let relative_facing_changed = facing.immediate_sync
+        && facing_start.is_some_and(|start| {
+            world
+                .local_player_runtime_pose()
+                .is_some_and(|end| end.rotation != start.rotation)
+        });
     Ok(ClientSimulationTick {
         relative_facing_changed,
         events,

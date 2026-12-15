@@ -11,6 +11,28 @@ use holtburger_protocol::messages::{
     FellowshipRecruitActionData, FellowshipUpdateRequestActionData, GameAction,
 };
 
+/// Tracks independent user and automation demand for ACE fellowship vital updates.
+///
+/// The server retains a single per-session `panel_open` boolean, so user UI toggles and
+/// multiple `LiveApiEngine` instances are combined with OR semantics before dispatching
+/// `FellowshipUpdateRequest`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(in crate::client) struct FellowshipUpdateDemand {
+    user: bool,
+    automation_subscribers: u32,
+    sent_enabled: bool,
+}
+
+impl FellowshipUpdateDemand {
+    pub(in crate::client) const fn desired(&self) -> bool {
+        self.user || self.automation_subscribers > 0
+    }
+
+    pub(in crate::client) fn reset_sent(&mut self) {
+        self.sent_enabled = false;
+    }
+}
+
 impl ClientRuntime {
     /// Publish retained membership with the actor identity used for permission projection.
     pub(in crate::client) fn emit_fellowship_state_updated(&self) {
@@ -28,17 +50,48 @@ impl ClientRuntime {
         &mut self,
         enabled: bool,
     ) -> Result<()> {
+        self.fellowship_updates.user = enabled;
+        self.sync_fellowship_updates().await
+    }
+
+    /// Reference-counted automation demand for live fellowship vital pushes, independent of UI panels.
+    pub(in crate::client) async fn set_automation_fellowship_updates(
+        &mut self,
+        active: bool,
+    ) -> Result<()> {
+        if active {
+            self.fellowship_updates.automation_subscribers = self
+                .fellowship_updates
+                .automation_subscribers
+                .saturating_add(1);
+        } else {
+            self.fellowship_updates.automation_subscribers = self
+                .fellowship_updates
+                .automation_subscribers
+                .saturating_sub(1);
+        }
+        self.sync_fellowship_updates().await
+    }
+
+    /// Dispatches `FellowshipUpdateRequest` only when in-world and the combined demand changed.
+    pub(in crate::client) async fn sync_fellowship_updates(&mut self) -> Result<()> {
         if !matches!(self.conn.state, ClientState::InWorld) {
             return Ok(());
         }
+        let desired = self.fellowship_updates.desired();
+        if desired == self.fellowship_updates.sent_enabled {
+            return Ok(());
+        }
 
-        log::info!(">>> Setting fellowship update subscription to {}", enabled);
+        log::info!(">>> Setting fellowship update subscription to {}", desired);
         self.send_game_action(GameAction::FellowshipUpdateRequest(Box::new(
             FellowshipUpdateRequestActionData {
-                panel_open: enabled,
+                panel_open: desired,
             },
         )))
-        .await
+        .await?;
+        self.fellowship_updates.sent_enabled = desired;
+        Ok(())
     }
 
     /// Dispatch existing Party actions; server responses alone change membership.
@@ -433,5 +486,79 @@ mod tests {
 
         assert_eq!(client.session.game_action_sequence, 0);
         assert_eq!(client.session.bytes_out, 0);
+    }
+
+    #[tokio::test]
+    async fn fellowship_update_demand_combines_user_and_refcounted_automation_sources() {
+        let mut client = builder::build_test_client(ClientState::InWorld);
+
+        // Two automation engines acquire demand; only the first sends a wire update.
+        client
+            .handle_command(ClientCommand::SetAutomationFellowshipUpdates { active: true })
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        client
+            .handle_command(ClientCommand::SetAutomationFellowshipUpdates { active: true })
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        // Closing the user panel while automation still holds demand must NOT unsubscribe.
+        client
+            .handle_command(ClientCommand::SetFellowshipUpdatesSubscribed { enabled: true })
+            .await
+            .unwrap();
+        client
+            .handle_command(ClientCommand::SetFellowshipUpdatesSubscribed { enabled: false })
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        // Dropping the first automation engine keeps the subscription alive.
+        client
+            .handle_command(ClientCommand::SetAutomationFellowshipUpdates { active: false })
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        // Dropping the last automation engine sends panel_open = false.
+        client
+            .handle_command(ClientCommand::SetAutomationFellowshipUpdates { active: false })
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 2);
+    }
+
+    #[tokio::test]
+    async fn automation_fellowship_updates_bypass_pause_and_sync_on_world_entry() {
+        let mut client = builder::build_test_client(ClientState::Connected);
+        client
+            .handle_command(ClientCommand::SetAutomationPaused(true))
+            .await
+            .unwrap();
+
+        // Acquired before entering world and while automation is paused.
+        client
+            .handle_command_envelope(crate::client::control::ClientCommandEnvelope {
+                origin: crate::client::control::ControlSource::Automation,
+                command: ClientCommand::SetAutomationFellowshipUpdates { active: true },
+                ack: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 0);
+
+        // Entering world flushes the pending subscription.
+        client.conn.state = ClientState::InWorld;
+        client.sync_fellowship_updates().await.unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        // Retiring the character resets wire state while retaining automation demand.
+        client.retire_character_session(false);
+        client.conn.state = ClientState::InWorld;
+        client.sync_fellowship_updates().await.unwrap();
+        assert_eq!(client.session.game_action_sequence, 2);
     }
 }

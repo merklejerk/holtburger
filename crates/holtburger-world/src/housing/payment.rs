@@ -35,6 +35,7 @@ pub struct HousingPaymentItem {
 
 /// One physical source consumed for a quoted requirement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingPaymentConsumption {
     /// Inventory object whose stack will be consumed or split.
@@ -47,6 +48,7 @@ pub struct HousingPaymentConsumption {
 
 /// Requirement-specific consumption and shortfall, in server requirement order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingPaymentLine {
     /// Requirement template; names and totals come from accepted housing facts.
@@ -68,6 +70,7 @@ pub struct HousingPaymentLine {
 
 /// Shared quote read by draft presentation and submission admission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingPaymentQuote {
     /// One result per requirement, including already-paid requirements.

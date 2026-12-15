@@ -8,6 +8,7 @@ use holtburger_common::properties::ObjectDescriptionFlag;
 use holtburger_core::{BusyOperationKind, ClientCommand, CommandAdmission};
 use holtburger_world::entity_classification::{EntityClass, classify_entity};
 use holtburger_world::entity_facts::{EntityStorageLocation, StorageCoverage};
+use holtburger_world::progression::{ProgressionTargetState, StatTarget};
 use holtburger_world::state::storage::{PackEntryKind, StorageSlot};
 use tokio::sync::broadcast;
 
@@ -20,10 +21,15 @@ use super::{
 };
 use crate::event_log::project_lifecycle;
 use crate::hooks::{ApiError, ApiResult};
+use crate::housing_views::{
+    HousingManagementOutcomeView, HousingManagementResultView, HousingPaymentOutcomeView,
+    HousingPaymentResultView, HousingQueryOutcome,
+};
+use crate::sheet_views::{CharacterTitleOutcome, ProgressionFeedbackView, ProgressionOutcome};
 use crate::types::{
-    ApiCommand, ApiEvent, ApiEventEnvelope, AppraisalOutcome, BusyOperationOutcome,
-    CloseContainerOutcome, CombatModeOutcome, CommandOutcome, CommandResponse,
-    DEFAULT_RECALL_WAIT_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, EquipmentBindingSpec,
+    ApiCommand, ApiEvent, ApiEventEnvelope, AppraisalOutcome, BookPageOutcome,
+    BusyOperationOutcome, CloseContainerOutcome, CombatModeOutcome, CommandOutcome,
+    CommandResponse, DEFAULT_RECALL_WAIT_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, EquipmentBindingSpec,
     EquipmentSetOutcome, InventoryItemDeltaView, InventoryItemView, InventoryOutcome,
     ItemUseCompletionView, ItemUseOutcome, LifecycleOutcome, LifecyclePhase, LifecyclePhaseView,
     RemovedInventoryItemView, WaitPolicy, WaitUntil,
@@ -296,6 +302,41 @@ impl LiveApiEngine {
             };
             match tokio::time::timeout(step_timeout, rx.recv()).await {
                 Ok(Ok(envelope)) => {
+                    if let (
+                        SettlementMatcher::Progression {
+                            target,
+                            before_state,
+                            xp_spent,
+                            credits_spent,
+                        },
+                        ApiEvent::CharacterSheetUpdated,
+                    ) = (&matcher, &envelope.event)
+                    {
+                        let target = *target;
+                        let before = *before_state;
+                        let after = self
+                            .read_runtime(move |ctx| ctx.world().progression_target_state(target))
+                            .await?;
+                        if let Some(after) = after
+                            && after != before
+                        {
+                            return Ok(settled_response(
+                                correlation_id,
+                                CommandOutcome::Progression(ProgressionOutcome {
+                                    target: target.into(),
+                                    succeeded: true,
+                                    previous_ranks: before.ranks,
+                                    resulting_ranks: after.ranks,
+                                    training: after.training,
+                                    xp_spent: *xp_spent,
+                                    credits_spent: *credits_spent,
+                                    error: None,
+                                }),
+                                envelope.seq,
+                            ));
+                        }
+                        continue;
+                    }
                     if let Some(mut outcome) =
                         match_settlement(&mut matcher, correlation_id, &envelope)
                     {
@@ -1397,6 +1438,30 @@ pub(super) enum SettlementMatcher {
         guid: Guid,
         facts_only: bool,
     },
+    ReadBookPage {
+        book: Guid,
+        page_index: u32,
+    },
+    Progression {
+        target: StatTarget,
+        before_state: ProgressionTargetState,
+        xp_spent: u32,
+        credits_spent: u32,
+    },
+    SetCharacterTitle {
+        title_id: u32,
+    },
+    HousingRefresh,
+    HousingAccess,
+    HousingSearch {
+        house_type: u32,
+    },
+    HousingPayment {
+        sequence: u32,
+    },
+    HousingManagement {
+        sequence: u32,
+    },
     Navigation,
     Jump,
     VendorTrade,
@@ -1439,6 +1504,13 @@ pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatch
         ApiCommand::RequestAppraisal { guid, facts_only } => Some(SettlementMatcher::Appraisal {
             guid: *guid,
             facts_only: *facts_only,
+        }),
+        ApiCommand::ReadBookPage { book, page_index } => Some(SettlementMatcher::ReadBookPage {
+            book: *book,
+            page_index: *page_index,
+        }),
+        ApiCommand::SetCharacterTitle { title_id } => Some(SettlementMatcher::SetCharacterTitle {
+            title_id: *title_id,
         }),
         // Continuous `Follow` never emits `LocalNavigationFinished` on arrival, so do not wait.
         ApiCommand::Steer { request }
@@ -1680,6 +1752,199 @@ fn match_settlement(
                 inspection: inspection.clone(),
             }))
         }
+        (
+            SettlementMatcher::ReadBookPage { book, page_index },
+            ApiEvent::BookPageUpdated {
+                guid: event_guid,
+                book: book_view,
+            },
+        ) if event_guid == book => book_view
+            .pages
+            .iter()
+            .find(|page| page.index == *page_index && page.text.is_some())
+            .map(|page| {
+                CommandOutcome::BookPage(BookPageOutcome {
+                    book: *book,
+                    page_index: *page_index,
+                    author_name: page.author_name.clone(),
+                    text: page.text.clone(),
+                    error: None,
+                })
+            }),
+        (
+            SettlementMatcher::ReadBookPage { book, page_index },
+            ApiEvent::ErrorNotice {
+                source, message, ..
+            },
+        ) if source != "chat" => Some(CommandOutcome::BookPage(BookPageOutcome {
+            book: *book,
+            page_index: *page_index,
+            author_name: String::new(),
+            text: None,
+            error: Some(message.clone()),
+        })),
+        (
+            SettlementMatcher::Progression {
+                target,
+                before_state,
+                ..
+            },
+            ApiEvent::ProgressionFeedback { feedback },
+        ) => match feedback {
+            ProgressionFeedbackView::Rejected { intent, reason }
+                if holtburger_world::progression::ProgressionIntent::from(*intent).target()
+                    == *target =>
+            {
+                Some(CommandOutcome::Progression(ProgressionOutcome {
+                    target: (*target).into(),
+                    succeeded: false,
+                    previous_ranks: before_state.ranks,
+                    resulting_ranks: before_state.ranks,
+                    training: before_state.training,
+                    xp_spent: 0,
+                    credits_spent: 0,
+                    error: Some(reason.clone()),
+                }))
+            }
+            ProgressionFeedbackView::DispatchFailed { intent, message }
+                if holtburger_world::progression::ProgressionIntent::from(*intent).target()
+                    == *target =>
+            {
+                Some(CommandOutcome::Progression(ProgressionOutcome {
+                    target: (*target).into(),
+                    succeeded: false,
+                    previous_ranks: before_state.ranks,
+                    resulting_ranks: before_state.ranks,
+                    training: before_state.training,
+                    xp_spent: 0,
+                    credits_spent: 0,
+                    error: Some(message.clone()),
+                }))
+            }
+            _ => None,
+        },
+        (
+            SettlementMatcher::Progression {
+                target,
+                before_state,
+                ..
+            },
+            ApiEvent::ErrorNotice {
+                source, message, ..
+            },
+        ) if source != "chat" => Some(CommandOutcome::Progression(ProgressionOutcome {
+            target: (*target).into(),
+            succeeded: false,
+            previous_ranks: before_state.ranks,
+            resulting_ranks: before_state.ranks,
+            training: before_state.training,
+            xp_spent: 0,
+            credits_spent: 0,
+            error: Some(message.clone()),
+        })),
+        (SettlementMatcher::SetCharacterTitle { title_id }, ApiEvent::CharacterSheetUpdated) => {
+            Some(CommandOutcome::CharacterTitle(CharacterTitleOutcome {
+                title_id: *title_id,
+                succeeded: true,
+                error: None,
+            }))
+        }
+        (
+            SettlementMatcher::SetCharacterTitle { title_id },
+            ApiEvent::ErrorNotice {
+                source, message, ..
+            },
+        ) if source != "chat" => Some(CommandOutcome::CharacterTitle(CharacterTitleOutcome {
+            title_id: *title_id,
+            succeeded: false,
+            error: Some(message.clone()),
+        })),
+        (SettlementMatcher::HousingRefresh, ApiEvent::HousingUpdated { housing })
+            if !housing.refreshing =>
+        {
+            Some(CommandOutcome::HousingQuery(HousingQueryOutcome {
+                succeeded: true,
+                housing: Some(housing.clone()),
+                error: None,
+            }))
+        }
+        (SettlementMatcher::HousingAccess, ApiEvent::HousingUpdated { housing })
+            if !housing.access.refreshing =>
+        {
+            Some(CommandOutcome::HousingQuery(HousingQueryOutcome {
+                succeeded: true,
+                housing: Some(housing.clone()),
+                error: None,
+            }))
+        }
+        (SettlementMatcher::HousingSearch { house_type }, ApiEvent::HousingUpdated { housing })
+            if housing.search.pending_type.is_none()
+                && housing
+                    .search
+                    .results
+                    .as_ref()
+                    .is_some_and(|r| r.house_type == *house_type) =>
+        {
+            Some(CommandOutcome::HousingQuery(HousingQueryOutcome {
+                succeeded: true,
+                housing: Some(housing.clone()),
+                error: None,
+            }))
+        }
+        (
+            SettlementMatcher::HousingRefresh
+            | SettlementMatcher::HousingAccess
+            | SettlementMatcher::HousingSearch { .. },
+            ApiEvent::ErrorNotice {
+                source, message, ..
+            },
+        ) if source != "chat" => Some(CommandOutcome::HousingQuery(HousingQueryOutcome {
+            succeeded: false,
+            housing: None,
+            error: Some(message.clone()),
+        })),
+        (
+            SettlementMatcher::HousingPayment { sequence },
+            ApiEvent::HousingPaymentFinished { result },
+        ) if result.sequence == *sequence => Some(CommandOutcome::HousingPayment(result.clone())),
+        (
+            SettlementMatcher::HousingPayment { sequence },
+            ApiEvent::LifecycleChanged {
+                lifecycle:
+                    LifecyclePhaseView::LoggingOut
+                    | LifecyclePhaseView::CharacterSelection { .. }
+                    | LifecyclePhaseView::Exiting { .. },
+            },
+        ) => Some(CommandOutcome::HousingPayment(HousingPaymentResultView {
+            sequence: *sequence,
+            crystal: Guid::NULL,
+            outcome: HousingPaymentOutcomeView::Unresolved {
+                reason: "housing payment interrupted by lifecycle transition".into(),
+            },
+        })),
+        (
+            SettlementMatcher::HousingManagement { sequence },
+            ApiEvent::HousingManagementFinished { result },
+        ) if result.sequence == *sequence => {
+            Some(CommandOutcome::HousingManagement(result.clone()))
+        }
+        (
+            SettlementMatcher::HousingManagement { sequence },
+            ApiEvent::LifecycleChanged {
+                lifecycle:
+                    LifecyclePhaseView::LoggingOut
+                    | LifecyclePhaseView::CharacterSelection { .. }
+                    | LifecyclePhaseView::Exiting { .. },
+            },
+        ) => Some(CommandOutcome::HousingManagement(
+            HousingManagementResultView {
+                sequence: *sequence,
+                generation: 0,
+                outcome: HousingManagementOutcomeView::Unresolved {
+                    reason: "housing management interrupted by lifecycle transition".into(),
+                },
+            },
+        )),
         (SettlementMatcher::Navigation, ApiEvent::NavigationFinished { finished })
             if correlation_id == Some(finished.correlation_id) =>
         {

@@ -28,13 +28,13 @@ use tokio::sync::{Notify, broadcast};
 
 use crate::types::{
     ApiEvent, ApiEventEnvelope, ApiEventTopic, AppraisalStatus, AutoMergeOutcome, AutoMergeStatus,
-    CombatFeedbackDetail, ConfirmationView, EventSpeaker, EventsPage, InspectionSubjectKind,
-    ItemUseCompletionView, LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS, MotionEventFrame,
-    ObjectInspectionView, SalvagePreview, SalvagePreviewBagView, SalvageSubmitOutcomeView,
-    TradeSessionView, TradeSideView, TradeView, VendorCurrencyQuoteView, VendorDraftQuoteView,
-    VendorFillView, VendorItemView, VendorLineQuoteView, VendorPreviewOutcomeView,
-    VendorPreviewView, VendorTradeOutcomeView, VendorTradePhaseView, VendorTradeResultView,
-    VendorValueLimitsView, VendorView, to_camel_json,
+    BookPageView, BookView, CombatFeedbackDetail, ConfirmationView, EventSpeaker, EventsPage,
+    InspectionSubjectKind, ItemUseCompletionView, LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS,
+    MotionEventFrame, ObjectInspectionView, SalvagePreview, SalvagePreviewBagView,
+    SalvageSubmitOutcomeView, TradeSessionView, TradeSideView, TradeView, VendorCurrencyQuoteView,
+    VendorDraftQuoteView, VendorFillView, VendorItemView, VendorLineQuoteView,
+    VendorPreviewOutcomeView, VendorPreviewView, VendorTradeOutcomeView, VendorTradePhaseView,
+    VendorTradeResultView, VendorValueLimitsView, VendorView, to_camel_json,
 };
 
 pub const EVENT_LOG_CAPACITY: usize = 2_048;
@@ -728,6 +728,23 @@ pub(crate) fn project_auto_merge_result(result: &AutoMergeResult) -> AutoMergeOu
     }
 }
 
+pub(crate) fn project_book(book: &holtburger_world::book::BookData) -> BookView {
+    BookView {
+        author_name: book.author_name.clone(),
+        inscription: book.inscription.clone(),
+        page_count: book.pages.len(),
+        pages: book
+            .pages
+            .iter()
+            .map(|page| BookPageView {
+                index: page.index,
+                author_name: page.author_name.clone(),
+                text: page.page_text.clone(),
+            })
+            .collect(),
+    }
+}
+
 /// Projects a `ClientViewEvent` into the semantic ring buffer or live motion feed.
 pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
     match event {
@@ -862,6 +879,14 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             log.push(
                 ApiEventTopic::CharacterSheet,
                 ApiEvent::CharacterSheetUpdated,
+            );
+        }
+        ClientViewEvent::ProgressionFeedback(feedback) => {
+            log.push(
+                ApiEventTopic::CharacterSheet,
+                ApiEvent::ProgressionFeedback {
+                    feedback: feedback.into(),
+                },
             );
         }
         ClientViewEvent::EntitySpawned { entity } | ClientViewEvent::EntityReplaced { entity } => {
@@ -1033,6 +1058,38 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEventTopic::Vendor,
                 ApiEvent::VendorTradeFinished {
                     result: project_vendor_trade_result(result),
+                },
+            );
+        }
+        ClientViewEvent::HousingUpdated(snapshot) => {
+            log.push(
+                ApiEventTopic::Housing,
+                ApiEvent::HousingUpdated {
+                    housing: Box::new(snapshot.into()),
+                },
+            );
+        }
+        ClientViewEvent::HousingCrystalReceived(crystal) => {
+            log.push(
+                ApiEventTopic::Housing,
+                ApiEvent::HousingCrystalOpened {
+                    crystal: crystal.clone(),
+                },
+            );
+        }
+        ClientViewEvent::HousingPaymentFinished(result) => {
+            log.push(
+                ApiEventTopic::Housing,
+                ApiEvent::HousingPaymentFinished {
+                    result: result.into(),
+                },
+            );
+        }
+        ClientViewEvent::HousingManagementFinished(result) => {
+            log.push(
+                ApiEventTopic::Housing,
+                ApiEvent::HousingManagementFinished {
+                    result: result.clone(),
                 },
             );
         }
@@ -1214,6 +1271,37 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEvent::AutomationPausedChanged { paused: *paused },
             );
         }
+        ClientViewEvent::EntityBookOpened { guid, name, book } => {
+            log.push(
+                ApiEventTopic::Books,
+                ApiEvent::BookOpened {
+                    guid: *guid,
+                    name: name.clone(),
+                    book: project_book(book),
+                },
+            );
+        }
+        ClientViewEvent::EntityBookUpdated { guid, book } => {
+            log.push(
+                ApiEventTopic::Books,
+                ApiEvent::BookPageUpdated {
+                    guid: *guid,
+                    book: project_book(book),
+                },
+            );
+        }
+        ClientViewEvent::SummonEnded {
+            guid, owner, cause, ..
+        } => {
+            log.push(
+                ApiEventTopic::Magic,
+                ApiEvent::SummonEnded {
+                    guid: *guid,
+                    owner: *owner,
+                    cause: *cause,
+                },
+            );
+        }
         ClientViewEvent::DynamicSoundCue(cue) => {
             log.push(
                 ApiEventTopic::Audio,
@@ -1224,7 +1312,74 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 },
             );
         }
-        _ => {}
+        // Presentation-only, internal, or snapshot-redundant events intentionally not projected
+        // onto the Live API semantic ring buffer. Exhaustive matching guarantees newly added
+        // `ClientViewEvent` variants force a conscious projection decision at compile time.
+        ClientViewEvent::LockFeedback(_)
+        | ClientViewEvent::BarberUpdated(_)
+        | ClientViewEvent::BarberPreview(_)
+        | ClientViewEvent::DeathLocations(_)
+        | ClientViewEvent::HousingPaymentPreview(_)
+        | ClientViewEvent::ProgressionEvaluated { .. }
+        | ClientViewEvent::SpellInspectionContext(_)
+        | ClientViewEvent::SpellInspectionResult(_)
+        | ClientViewEvent::SalvagePreview(_)
+        | ClientViewEvent::ItemUseResult(_)
+        | ClientViewEvent::ItemUseTargetResult(_)
+        | ClientViewEvent::InventoryPreview(_)
+        | ClientViewEvent::EntityCollisionDisabled(_)
+        | ClientViewEvent::ApplicationSnapshot(_)
+        | ClientViewEvent::PlayerVisualCaptureChanged(_)
+        | ClientViewEvent::MapTeleportCapabilityChanged(_)
+        | ClientViewEvent::RecallDestinationsChanged(_)
+        | ClientViewEvent::CharacterMotionFeedback(_)
+        | ClientViewEvent::PreciseJumpEvaluation(_)
+        | ClientViewEvent::PreciseJumpTransactionFeedback(_)
+        | ClientViewEvent::EntitySelectionQueryResult(_)
+        | ClientViewEvent::CharacterMotionCapabilitiesUpdated { .. }
+        | ClientViewEvent::LocalPlayerEstablished { .. }
+        | ClientViewEvent::StatusUpdate { .. }
+        | ClientViewEvent::PlayerOptionsUpdated { .. }
+        | ClientViewEvent::EntityCombatObserved { .. }
+        | ClientViewEvent::EntityIdentified { .. }
+        | ClientViewEvent::ObjectPreviewResult(_)
+        | ClientViewEvent::EntityPropertiesUpdated { .. }
+        | ClientViewEvent::EntityKinematicsUpdated { .. }
+        | ClientViewEvent::EntityMotionUpdated { .. }
+        | ClientViewEvent::RuntimeBodySnapshot { .. }
+        | ClientViewEvent::RuntimeBodyUpserted { .. }
+        | ClientViewEvent::RuntimeBodiesAdvanced { .. }
+        | ClientViewEvent::RuntimeBodyRemoved { .. }
+        | ClientViewEvent::RuntimeBodiesReset { .. }
+        | ClientViewEvent::DynamicEntity(_)
+        | ClientViewEvent::DynamicScriptCue(_)
+        | ClientViewEvent::EntityUseFeedback(_)
+        | ClientViewEvent::Camera(_)
+        | ClientViewEvent::PresentationTick { .. }
+        | ClientViewEvent::CameraStarted(_)
+        | ClientViewEvent::PresentationDiscontinuity { .. }
+        | ClientViewEvent::PlayerGroundedUpdated { .. }
+        | ClientViewEvent::SelfMovementKinematicsUpdated { .. }
+        | ClientViewEvent::LocalMovementDisplaced
+        | ClientViewEvent::ServerTimeUpdated { .. }
+        | ClientViewEvent::SocialMotionReadyUpdated { .. }
+        | ClientViewEvent::LocalMotionFeedback { .. }
+        | ClientViewEvent::ContractMembershipChanged(_)
+        | ClientViewEvent::FellowshipActivity { .. }
+        | ClientViewEvent::ItemManaResponse { .. }
+        | ClientViewEvent::CharacterList(_)
+        | ClientViewEvent::CharacterManagementChanged(_)
+        | ClientViewEvent::CharacterManagementResponse { .. }
+        | ClientViewEvent::CharacterDeleteResponse
+        | ClientViewEvent::CharacterEnterWorldServerReady
+        | ClientViewEvent::PlayerEntered { .. }
+        | ClientViewEvent::WorldNameUpdated(_)
+        | ClientViewEvent::PingResponse
+        | ClientViewEvent::LogMessage(_)
+        | ClientViewEvent::EntityDebugInfoSnapshot { .. }
+        | ClientViewEvent::ConnectionUpdated(_)
+        | ClientViewEvent::LocalMovementTargetsUpdated(_)
+        | ClientViewEvent::LocalLocomotionActiveChanged(_) => {}
     }
 }
 

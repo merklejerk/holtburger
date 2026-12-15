@@ -7,7 +7,17 @@ use holtburger_common::properties::EquipMask;
 use holtburger_common::{Guid, Vector3};
 use holtburger_core::client::appraisal::AppraisalOutputDemand;
 use holtburger_core::client::container_auto_merge::AutoMergePolicy;
+use holtburger_core::client::control::ClientReadContext;
+use holtburger_core::client::corpse::CorpseConsentAction;
 use holtburger_core::client::equipment_set::EquipmentBinding;
+use holtburger_core::client::housing_execution::HousingPaymentRequest;
+use holtburger_core::client::housing_management::{
+    HousingManagementAction, HousingManagementRequest,
+};
+use holtburger_core::client::housing_payment::{
+    HousingPaymentDraft, HousingPaymentPurpose, HousingPreviewOperation, HousingPreviewOutcome,
+    HousingPreviewRequest,
+};
 use holtburger_core::client::inventory::component_targets::ComponentTargetError;
 use holtburger_core::client::inventory_plan::InventoryTarget;
 use holtburger_core::client::item_use::ItemUseRequest;
@@ -22,7 +32,7 @@ use holtburger_protocol::messages::combat::CombatMode;
 use holtburger_world::context::WorldContext as _;
 use holtburger_world::crafting::salvage::find_salvage_tool;
 use holtburger_world::item_use::{ItemUseIntent, evaluate_item_use};
-use holtburger_world::state::squelch::SquelchScope;
+use holtburger_world::progression::ProgressionIntent;
 use holtburger_world::state::storage::StorageLocation;
 
 use super::projections::{
@@ -39,6 +49,8 @@ use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, HudPlayCueRequest, normalize_status_panel,
     validate_marker_namespace, validate_markers_request,
 };
+use crate::housing_views::{HousingCommandSpec, HousingManagementActionSpec};
+use crate::sheet_views::{ProgressionCommandSpec, ProgressionUnavailableView};
 use crate::types::{
     AllegianceCommandSpec, ApiCommand, ChatCommandSpec, CombatModeOutcome, CommandOutcome,
     CommandResponse, CorpseConsentCommandSpec, EquipmentSetOutcome, FellowshipCommandSpec,
@@ -252,14 +264,10 @@ impl LiveApiEngine {
                 FriendsCommandSpec::Remove { guid } => ClientCommand::RemoveFriend { guid },
             },
             ApiCommand::Squelch { action } => match action {
-                SquelchCommandSpec::Add { name } => ClientCommand::AddIgnore {
-                    name,
-                    scope: SquelchScope::Account,
-                },
-                SquelchCommandSpec::Remove { guid } => ClientCommand::RemoveIgnore {
-                    guid,
-                    scope: SquelchScope::Account,
-                },
+                SquelchCommandSpec::Add { name, scope } => ClientCommand::AddIgnore { name, scope },
+                SquelchCommandSpec::Remove { guid, scope } => {
+                    ClientCommand::RemoveIgnore { guid, scope }
+                }
             },
             ApiCommand::CorpseConsent { action } => match action {
                 CorpseConsentCommandSpec::Grant { player_name } => {
@@ -268,7 +276,38 @@ impl LiveApiEngine {
                 CorpseConsentCommandSpec::Revoke { player_name } => {
                     ClientCommand::RemovePlayerPermission { player_name }
                 }
+                CorpseConsentCommandSpec::ListReceived => {
+                    ClientCommand::ManageCorpseConsent(CorpseConsentAction::List)
+                }
+                CorpseConsentCommandSpec::ClearReceived => {
+                    ClientCommand::ManageCorpseConsent(CorpseConsentAction::Clear)
+                }
+                CorpseConsentCommandSpec::RemoveReceived { player_name } => {
+                    ClientCommand::ManageCorpseConsent(CorpseConsentAction::Remove { player_name })
+                }
             },
+            ApiCommand::Progression { action } => {
+                return self.execute_progression(action, wait).await;
+            }
+            ApiCommand::SetCharacterTitle { title_id } => {
+                let character = self
+                    .read_runtime(|ctx| -> ApiResult<Guid> {
+                        let player = require_in_world_automation(ctx)?;
+                        if ctx.character_sheet().is_none() {
+                            return Err(ApiError::invalid(
+                                "character description is not ready for title selection",
+                            ));
+                        }
+                        Ok(player)
+                    })
+                    .await??;
+                ClientCommand::SetCharacterTitle {
+                    character,
+                    title_id,
+                }
+            }
+            ApiCommand::Suicide => ClientCommand::Suicide,
+            ApiCommand::EnterPkLite => ClientCommand::EnterPkLite,
             ApiCommand::AbandonContract { id } => ClientCommand::AbandonContract { id },
             ApiCommand::SetComponentTargets { character, changes } => changes
                 .into_command(
@@ -385,13 +424,27 @@ impl LiveApiEngine {
                         "pageIndex {page_index} exceeds i32 wire range"
                     )));
                 }
-                let player = self.read_runtime(|ctx| ctx.world().player.guid).await?;
-                if player.is_null() {
-                    return Err(ApiError::new(
-                        ApiErrorCode::NotInWorld,
-                        "cannot read book page while not in-world",
-                    ));
-                }
+                let player = self
+                    .read_runtime(move |ctx| -> ApiResult<Guid> {
+                        let player = require_in_world_automation(ctx)?;
+                        let Some(entity) = ctx.world().get_visible_entity(book) else {
+                            return Err(ApiError::not_found(format!(
+                                "book entity {} not found in world state",
+                                book.0
+                            )));
+                        };
+                        if let Some(book_data) = entity.book.as_ref()
+                            && usize::try_from(page_index)
+                                .is_ok_and(|idx| idx >= book_data.pages.len())
+                        {
+                            return Err(ApiError::invalid(format!(
+                                "book pageIndex {page_index} is out of range (book has {} pages)",
+                                book_data.pages.len()
+                            )));
+                        }
+                        Ok(player)
+                    })
+                    .await??;
                 ClientCommand::ReadBookPage {
                     player,
                     book,
@@ -568,6 +621,7 @@ impl LiveApiEngine {
                 sequence: self.next_seq(),
                 draft: trade.into(),
             }),
+            ApiCommand::Housing { action } => return self.execute_housing(action, wait).await,
             ApiCommand::Steer { request } => ClientCommand::StartLocalSteering(request),
             ApiCommand::StopMovement => ClientCommand::DriveSelf(PlayerDriveIntent::Stop),
             ApiCommand::DrivePulse { pulse } => {
@@ -764,6 +818,253 @@ impl LiveApiEngine {
         self.submit_and_wait_core_command(core_cmd, Some(SettlementMatcher::Jump), wait)
             .await
     }
+
+    async fn execute_progression(
+        &self,
+        action: ProgressionCommandSpec,
+        wait: WaitPolicy,
+    ) -> ApiResult<CommandResponse> {
+        let intent: ProgressionIntent = action.into();
+        let quote = self
+            .read_runtime(
+                move |ctx| -> ApiResult<holtburger_world::progression::ProgressionQuote> {
+                    require_in_world_automation(ctx)?;
+                    ctx.evaluate_progression(intent).map_err(|reason| {
+                        ApiError::invalid(ProgressionUnavailableView::from(reason).to_string())
+                    })
+                },
+            )
+            .await??;
+
+        let matcher = SettlementMatcher::Progression {
+            target: intent.target(),
+            before_state: quote.target_state,
+            xp_spent: quote.xp_spent,
+            credits_spent: quote.credits_spent,
+        };
+        self.submit_and_wait_core_command(
+            ClientCommand::SubmitProgressionIntent(intent),
+            Some(matcher),
+            wait,
+        )
+        .await
+    }
+
+    async fn execute_housing(
+        &self,
+        action: HousingCommandSpec,
+        wait: WaitPolicy,
+    ) -> ApiResult<CommandResponse> {
+        match action {
+            HousingCommandSpec::Refresh => {
+                self.read_runtime(|ctx| -> ApiResult<()> {
+                    require_in_world_automation(ctx)?;
+                    Ok(())
+                })
+                .await??;
+                self.submit_and_wait_core_command(
+                    ClientCommand::RefreshHousing,
+                    Some(SettlementMatcher::HousingRefresh),
+                    wait,
+                )
+                .await
+            }
+            HousingCommandSpec::QueryAccess => {
+                self.read_runtime(|ctx| -> ApiResult<()> {
+                    require_in_world_automation(ctx)?;
+                    if ctx.housing().pending_management.is_some() {
+                        return Err(ApiError::invalid(
+                            "wait for the pending housing management request to finish",
+                        ));
+                    }
+                    if matches!(
+                        ctx.world().housing.home,
+                        holtburger_world::housing::HomeKnowledge::None
+                    ) {
+                        return Err(ApiError::invalid(
+                            "there is no effective home to query access records for",
+                        ));
+                    }
+                    Ok(())
+                })
+                .await??;
+                self.submit_and_wait_core_command(
+                    ClientCommand::QueryHousingAccess,
+                    Some(SettlementMatcher::HousingAccess),
+                    wait,
+                )
+                .await
+            }
+            HousingCommandSpec::Search { house_type } => {
+                if !(1..=4).contains(&house_type) {
+                    return Err(ApiError::invalid(
+                        "houseType must be 1 (cottage), 2 (villa), 3 (mansion), or 4 (apartment)",
+                    ));
+                }
+                self.read_runtime(move |ctx| -> ApiResult<()> {
+                    require_in_world_automation(ctx)?;
+                    if let Some(pending) = ctx.housing().search.pending_type
+                        && pending != house_type
+                    {
+                        return Err(ApiError::invalid(
+                            "wait for the current housing search to finish",
+                        ));
+                    }
+                    Ok(())
+                })
+                .await??;
+                self.submit_and_wait_core_command(
+                    ClientCommand::SearchHousing { house_type },
+                    Some(SettlementMatcher::HousingSearch { house_type }),
+                    wait,
+                )
+                .await
+            }
+            HousingCommandSpec::Pay {
+                crystal,
+                purpose,
+                items,
+            } => {
+                self.execute_housing_pay(crystal, purpose, items, wait)
+                    .await
+            }
+            HousingCommandSpec::Manage { operation } => {
+                self.execute_housing_manage(operation, wait).await
+            }
+        }
+    }
+
+    async fn execute_housing_pay(
+        &self,
+        crystal: Guid,
+        purpose: HousingPaymentPurpose,
+        items: Vec<Guid>,
+        wait: WaitPolicy,
+    ) -> ApiResult<CommandResponse> {
+        let sequence = self.next_seq();
+        let draft = HousingPaymentDraft {
+            crystal,
+            purpose,
+            items,
+        };
+        let request = self
+            .read_runtime(move |ctx| -> ApiResult<HousingPaymentRequest> {
+                let player = require_in_world_automation(ctx)?;
+                let profile = ctx
+                    .world()
+                    .housing
+                    .crystal
+                    .clone()
+                    .filter(|profile| profile.crystal == crystal)
+                    .ok_or_else(|| {
+                        ApiError::invalid(
+                            "house crystal profile is not loaded; use the nearby crystal first",
+                        )
+                    })?;
+                let preview_req = HousingPreviewRequest {
+                    sequence,
+                    draft: draft.clone(),
+                    operation: HousingPreviewOperation::Quote,
+                };
+                let quote = match ctx.preview_housing_payment(&preview_req) {
+                    Ok(HousingPreviewOutcome::Ready { quote, .. }) => quote,
+                    Ok(HousingPreviewOutcome::Rejected { reason }) | Err(reason) => {
+                        return Err(ApiError::invalid(reason));
+                    }
+                };
+                match purpose {
+                    HousingPaymentPurpose::Purchase if !quote.complete => {
+                        return Err(ApiError::invalid("purchase requires the full payment"));
+                    }
+                    HousingPaymentPurpose::Maintenance if !quote.contributes => {
+                        return Err(ApiError::invalid(
+                            "select items that contribute to maintenance",
+                        ));
+                    }
+                    _ => {}
+                }
+                Ok(HousingPaymentRequest {
+                    sequence,
+                    player,
+                    draft,
+                    profile,
+                    quote,
+                })
+            })
+            .await??;
+
+        self.submit_and_wait_core_command(
+            ClientCommand::SubmitHousingPayment(request),
+            Some(SettlementMatcher::HousingPayment { sequence }),
+            wait,
+        )
+        .await
+    }
+
+    async fn execute_housing_manage(
+        &self,
+        operation: HousingManagementActionSpec,
+        wait: WaitPolicy,
+    ) -> ApiResult<CommandResponse> {
+        let named = match &operation {
+            HousingManagementActionSpec::AddGuest { name }
+            | HousingManagementActionSpec::RemoveGuest { name }
+            | HousingManagementActionSpec::Storage { name, .. }
+            | HousingManagementActionSpec::BootGuest { name } => Some(name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = named {
+            if name.trim().is_empty() {
+                return Err(ApiError::invalid("guest character name must not be empty"));
+            }
+            if name != name.trim() {
+                return Err(ApiError::invalid(
+                    "guest character name must not have leading or trailing whitespace",
+                ));
+            }
+        }
+        let sequence = self.next_seq();
+        let action: HousingManagementAction = operation.into();
+        let request = self
+            .read_runtime(move |ctx| -> ApiResult<HousingManagementRequest> {
+                let player = require_in_world_automation(ctx)?;
+                if !matches!(
+                    ctx.world().housing.home,
+                    holtburger_world::housing::HomeKnowledge::Owned { .. }
+                ) {
+                    return Err(ApiError::invalid(
+                        "no owned effective home is available to manage",
+                    ));
+                }
+                Ok(HousingManagementRequest {
+                    sequence,
+                    player,
+                    generation: ctx.world().housing.access_generation,
+                    action,
+                })
+            })
+            .await??;
+
+        self.submit_and_wait_core_command(
+            ClientCommand::SubmitHousingManagement(request),
+            Some(SettlementMatcher::HousingManagement { sequence }),
+            wait,
+        )
+        .await
+    }
+}
+
+/// Validates that automation is not paused and the client is in-world with a bound player GUID.
+fn require_in_world_automation(ctx: &ClientReadContext<'_>) -> ApiResult<Guid> {
+    if ctx.automation_paused() {
+        return Err(map_rejection(CommandRejection::AutomationPaused));
+    }
+    if !matches!(ctx.lifecycle(), ClientLifecycleState::InWorld)
+        || ctx.world().player.guid.is_null()
+    {
+        return Err(map_rejection(CommandRejection::NotInWorld));
+    }
+    Ok(ctx.world().player.guid)
 }
 
 /// Normalizes a Live API `server-command` into the server's `@`-prefixed `Talk` payload.

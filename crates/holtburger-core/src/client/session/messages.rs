@@ -173,6 +173,7 @@ impl ClientRuntime {
         }
         self.establish_attack_repeat_policy().await?;
         self.set_state(ClientState::InWorld);
+        self.sync_fellowship_updates().await?;
         self.emit_current_application_snapshot();
         Ok(())
     }

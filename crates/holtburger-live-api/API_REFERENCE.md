@@ -2,7 +2,7 @@
 
 # Holtburger Live API Reference
 
-Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
+Generated from the authoritative OpenAPI 3.1 contract (**API v1.1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
 
 ## Mental model and interaction rhythm
 
@@ -11,8 +11,9 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 `GET /v1/openapi.json` is the authoritative OpenAPI 3.1 contract. Inspect individual schemas instead of loading the full document:
 
 - List schema names: `GET /v1/schemas` (offline: `api schema`).
-- Fetch one schema: `GET /v1/schema/{name}` (case-insensitive, offline: `api schema <Name>`) — e.g. `ApiCommand`, `ApiPreviewRequest`, `ApiPreviewResponse`, `ApiQuery`, `ApiEvent`, `EntitySummary`, `CharacterSheetView`, `WsClientFrame`, `WsServerFrame`.
+- Fetch one schema: `GET /v1/schema/{name}` (case-insensitive, offline: `api schema <Name>`) — e.g. `ApiCommand`, `ApiPreviewRequest`, `ApiPreviewResponse`, `ApiQuery`, `ApiEvent`, `EntitySummary`, `CharacterSheetView`, `HousingView`, `WsClientFrame`, `WsServerFrame`.
 - List routes: inspect top-level `paths` keys in `GET /v1/openapi.json`.
+- **Version & cache hygiene**: Always compare `apiVersion`, `schemaHash` (a deterministic fingerprint of the canonicalized OpenAPI 3.1 contract), and `capabilities` from `GET /v1/info` (or the `GET /` header) before reusing persisted notes, client wrappers, or cached schemas across sessions. Send `If-None-Match: "<schemaHash>"` to `GET /v1/openapi.json` for `304 Not Modified` validation, and re-fetch affected `GET /v1/schema/{name}` entries whenever `schemaHash` changes.
 
 ### Interaction Rhythm
 
@@ -41,8 +42,12 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
   - On doors, `facts.blocksMovement` and `facts.isOpen` (`!blocksMovement`) are authoritative pre-appraisal; `facts.isLocked` stays `null` until appraised or a failed open is observed (`facts.lockDifficulty` exposes `ResistLockpick`). Switches toggle open doors shut — verify live state right before pulling.
   - Settled `use-entity` on a locked door or chest sets `outcome.locked: true` (`succeeded: false`) directly from the lock refusal, without needing a separate appraisal round-trip; on a closed chest/corpse it also reports `outcome.openedContainer` (`false` + refusal in `outcome.error` if denied) and drains announced item spawns so `GET /v1/inventory` is populated immediately (`ContainerView.pendingItemCount` tracks any remaining in-flight items).
   - Out-of-range `use-entity` runs server approach without obstacle avoidance — `steer` close first around obstacles/cliffs. Portal summoning right after teleporting may hit `"You have been teleported too recently."` (~4–5 s backoff).
+- **Progression, books & housing**:
+  - Quote character builds in one call with `preview` `progression` (`intents` batch up to 64: `raise`, `raise-max`, `train` reusing `StatTargetView` from `GET /v1/self/sheet`), then spend XP or skill credits with settled `command` `progression`.
+  - Opening a book, note, or scroll (`use-entity` or `use-item`) populates `EntityDetail.book` (`GET /v1/entities/{guid}`) and emits `book-opened` on `books`. Fetch unfetched pages (`text: null`) with settled `read-book-page` (`outcome.kind == "book-page"` returns the page text directly).
+  - Read effective home, open crystal profile, guest access, and search results via `GET /v1/housing`; auto-fill pyreals/trade notes with `preview` `housing-payment` (`operation: { kind: "fill", wcid }`) before submitting `housing` `pay`, and administer permissions/abandonment via `housing` `manage`.
 - **Chat, emotes, fellowship & `h3d.hud`**:
-  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
+  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`. Live fellowship member vitals are subscribed automatically whenever the Live API is active.
   - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
   - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), TTL 3D `hud-upsert-markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
 
@@ -68,6 +73,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
 | `GET` | `/v1/entities/{guid}` | Get detailed entity state |
 | `GET` | `/v1/equipment` | Get equipped items |
 | `GET` | `/v1/events` | Poll or long-poll semantic events |
+| `GET` | `/v1/housing` | Get player housing state, crystal profile, guest access, and search results |
 | `GET` | `/v1/hud/bars` | Get configured action bars and spell bar (h3d only) |
 | `GET` | `/v1/hud/status` | Get active persistent API status HUD panel (h3d only) |
 | `GET` | `/v1/hud/waypoint` | Get active outdoor navigation waypoint (h3d only) |
@@ -200,6 +206,12 @@ List static skill definitions
 | `waitMs` | `query` | `integer` (uint32) | No | Long-poll duration in milliseconds when no matching events are available yet (max `30000`). |
 
 **Responses:** `200` → [`EventsPage`](#eventspage)
+
+### `GET /v1/housing`
+
+Get player housing state, crystal profile, guest access, and search results
+
+**Responses:** `200` → [`HousingView`](#housingview)
 
 ### `GET /v1/hud/bars`
 
@@ -423,11 +435,41 @@ Adds or removes a squelch entry (`action.kind`).
 
 ### `corpse-consent`
 
-Grants, revokes, or toggles incoming corpse consent permissions (`action.kind`).
+Manages outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/
+ `remove-received`) corpse-looting consent permissions (`action.kind`).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `action` | [`CorpseConsentCommandSpec`](#corpseconsentcommandspec) | Yes | — |
+
+### `progression`
+
+Spends XP to raise an attribute, vital, or trained/specialized skill, or spends skill
+ credits to train a skill (`action.kind`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `action` | [`ProgressionCommandSpec`](#progressioncommandspec) | Yes | — |
+
+### `set-character-title`
+
+Sets the active character's displayed title by `titleId` (see `titleSelection` on `GET /v1/self/sheet`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `titleId` | `integer` (uint32) | Yes | — |
+
+### `suicide`
+
+Forcibly kills the active character to return to their lifestone (`GameAction::Suicide`).
+
+No additional fields beyond `kind: "suicide"`.
+
+### `enter-pk-lite`
+
+Opts the active character into PK-Lite status (`GameAction::EnterPkLite`).
+
+No additional fields beyond `kind: "enter-pk-lite"`.
 
 ### `abandon-contract`
 
@@ -636,6 +678,14 @@ Executes a buy/sell transaction against the open `vendor`.
 | `sells` | [`Guid`](#guid)[] | No | Owned item GUIDs to sell (whole stacks). (default `[]`) |
 | `vendor` | [`Guid`](#guid) | Yes | — |
 
+### `housing`
+
+Queries, searches, pays for, or administers player housing (`action.kind`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `action` | [`HousingCommandSpec`](#housingcommandspec) | Yes | — |
+
 ### `steer`
 
 Starts physics-safe local steering toward a goal (entity, point, or heading).
@@ -808,6 +858,35 @@ Evaluates castability, components, mana cost, and range for `spellId`.
 | ----- | ---- | -------- | ----------- |
 | `spellId` | `integer` (uint32) | Yes | — |
 
+### `progression`
+
+Evaluates one or more character progression intents (`raise`, `raise-max`, `train`) against
+ current XP, skill credits, rank caps, and in-flight target guards (up to 64 intents per batch).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `intents` | [`ProgressionCommandSpec`](#progressioncommandspec)[] | Yes | — |
+
+### `inventory`
+
+Previews the exact consequence and legality of an `inventory` intent without mutating inventory.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `item` | [`Guid`](#guid) | Yes | Source identity; container transfers also accept accessible external contents. |
+| `target` | [`InventoryTarget`](#inventorytarget) | Yes | User-selected target identity or equipment location. |
+
+### `housing-payment`
+
+Quotes or auto-fills carried pyreals/trade notes/items for a housing crystal purchase or maintenance payment.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `crystal` | [`Guid`](#guid) | Yes | — |
+| `items` | [`Guid`](#guid)[] | No | Default `[]` |
+| `operation` | [`HousingPreviewOperation`](#housingpreviewoperation) | No | Default `{"kind":"quote"}` |
+| `purpose` | [`HousingPaymentPurpose`](#housingpaymentpurpose) | Yes | — |
+
 ### `raycast`
 
 Casts up to 64 finite rays against static world geometry (terrain, dungeon shells, and in
@@ -953,6 +1032,19 @@ Fields from [`VendorPreviewView`](#vendorpreviewview) alongside `kind: "vendor"`
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `outcome` | [`SpellInspectionPreview`](#spellinspectionpreview) | Yes | — |
+#### `progression`
+
+Fields from [`ProgressionPreview`](#progressionpreview) alongside `kind: "progression"`.
+#### `inventory`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `outcome` | [`InventoryPreviewView`](#inventorypreviewview) | Yes | — |
+#### `housing-payment`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `outcome` | [`HousingPreviewOutcome`](#housingpreviewoutcome) | Yes | — |
 #### `raycast`
 
 Fields from [`RaycastPreview`](#raycastpreview) alongside `kind: "raycast"`.
@@ -979,7 +1071,7 @@ Fields from [`WalkableSurfacesPreview`](#walkablesurfacespreview) alongside `kin
 
 Delivered in order via `GET /v1/events?since=<seq>&waitMs=<ms>` or subscribed over `WS /v1/ws`.
 
-**Event topics (`ApiEventTopic`):** `lifecycle`, `busy`, `confirmations`, `errors`, `vitals`, `enchantments`, `spellbook`, `character_sheet`, `entities_lifecycle`, `entities_facts`, `entities_health`, `appraisal`, `combat`, `magic`, `crafting`, `inventory`, `trade`, `vendor`, `chat`, `social`, `movement`, `selection`, `hud`, `audio`, `automation`
+**Event topics (`ApiEventTopic`):** `lifecycle`, `busy`, `confirmations`, `errors`, `vitals`, `enchantments`, `spellbook`, `character_sheet`, `entities_lifecycle`, `entities_facts`, `entities_health`, `appraisal`, `books`, `combat`, `magic`, `crafting`, `inventory`, `trade`, `vendor`, `housing`, `chat`, `social`, `movement`, `selection`, `hud`, `audio`, `automation`
 
 ### `lifecycle-changed`
 
@@ -1040,6 +1132,14 @@ No additional fields beyond `kind: "enchantments-updated"`.
 ### `character-sheet-updated`
 
 No additional fields beyond `kind: "character-sheet-updated"`.
+
+### `progression-feedback`
+
+Local progression dispatch or rejection feedback emitted on `character_sheet`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `feedback` | [`ProgressionFeedbackView`](#progressionfeedbackview) | Yes | — |
 
 ### `entity-spawned`
 
@@ -1142,6 +1242,38 @@ No additional fields beyond `kind: "character-sheet-updated"`.
 | ----- | ---- | -------- | ----------- |
 | `result` | [`VendorTradeResultView`](#vendortraderesultview) | Yes | — |
 
+### `housing-updated`
+
+Authoritative effective-home, crystal, access, or search snapshot update.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `housing` | [`HousingView`](#housingview) | Yes | — |
+
+### `housing-crystal-opened`
+
+Accepted housing crystal profile received after using a nearby house crystal.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `crystal` | [`HousingCrystalView`](#housingcrystalview) | Yes | — |
+
+### `housing-payment-finished`
+
+Terminal receipt for a `housing` `pay` submission.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `result` | [`HousingPaymentResultView`](#housingpaymentresultview) | Yes | — |
+
+### `housing-management-finished`
+
+Terminal receipt for a `housing` `manage` submission.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `result` | [`HousingManagementResult`](#housingmanagementresult) | Yes | — |
+
 ### `chat`
 
 | Field | Type | Required | Description |
@@ -1231,6 +1363,35 @@ Local message sent by the user to Live API clients via `/api say` or `/bot`.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `text` | `string` | Yes | — |
+
+### `book-opened`
+
+Full book/note metadata received after opening a readable object (`use-entity` / `use-item`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `book` | [`BookView`](#bookview) | Yes | — |
+| `guid` | [`Guid`](#guid) | Yes | — |
+| `name` | `string` | Yes | — |
+
+### `book-page-updated`
+
+Updated book state after a `read-book-page` response merged page text.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `book` | [`BookView`](#bookview) | Yes | — |
+| `guid` | [`Guid`](#guid) | Yes | — |
+
+### `summon-ended`
+
+Observed end of an active player summon (death or server removal).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `cause` | [`SummonEndCause`](#summonendcause) | Yes | — |
+| `guid` | [`Guid`](#guid) | Yes | — |
+| `owner` | [`Guid`](#guid) | Yes | — |
 
 ### `sound-cue`
 
@@ -1384,6 +1545,10 @@ No additional fields beyond `kind: "trade"`.
 ### `vendor`
 
 No additional fields beyond `kind: "vendor"`.
+
+### `housing`
+
+No additional fields beyond `kind: "housing"`.
 
 ### `social`
 
@@ -1541,7 +1706,7 @@ Ordered event envelope returned by `GET /v1/events` and pushed on `WS /v1/ws`.
 
 Subscription topics for `GET /v1/events` and `WS /v1/ws`.
 
-**Values:** `"lifecycle"`, `"busy"`, `"confirmations"`, `"errors"`, `"vitals"`, `"enchantments"`, `"spellbook"`, `"character_sheet"`, `"entities_lifecycle"`, `"entities_facts"`, `"entities_health"`, `"appraisal"`, `"combat"`, `"magic"`, `"crafting"`, `"inventory"`, `"trade"`, `"vendor"`, `"chat"`, `"social"`, `"movement"`, `"selection"`, `"hud"`, `"audio"`, `"automation"`
+**Values:** `"lifecycle"`, `"busy"`, `"confirmations"`, `"errors"`, `"vitals"`, `"enchantments"`, `"spellbook"`, `"character_sheet"`, `"entities_lifecycle"`, `"entities_facts"`, `"entities_health"`, `"appraisal"`, `"books"`, `"combat"`, `"magic"`, `"crafting"`, `"inventory"`, `"trade"`, `"vendor"`, `"housing"`, `"chat"`, `"social"`, `"movement"`, `"selection"`, `"hud"`, `"audio"`, `"automation"`
 
 ### ApiInfo
 
@@ -1560,6 +1725,7 @@ Top-level metadata returned by `GET /v1/info`.
 | `latestEventSeq` | `integer` (uint64) | Yes | — |
 | `lifecycle` | [`LifecyclePhase`](#lifecyclephase) | Yes | Coarse lifecycle phase string (`"in-world"`, `"portal-space"`, etc.), unified with discovery records. |
 | `lifecycleDetail` | [`LifecyclePhaseView`](#lifecyclephaseview) | Yes | Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause). |
+| `schemaHash` | `string` \| `null` | No | Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route, command, preview, event, or schema field changes. |
 | `worldGeneration` | `integer` (uint64) | Yes | — |
 | `worldName` | `string` \| `null` | No | — |
 
@@ -1641,6 +1807,39 @@ Settlement outcome of `auto-merge-container`.
 Terminal status of `auto-merge-container` / `ApiEvent::AutoMergeFinished`.
 
 **Values:** `"completed"`, `"rejected"`, `"stopped"`
+
+### BookPageOutcome
+
+Settlement outcome of `read-book-page`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `authorName` | `string` | Yes | — |
+| `book` | [`Guid`](#guid) | Yes | — |
+| `error` | `string` \| `null` | No | — |
+| `pageIndex` | `integer` (uint32) | Yes | — |
+| `text` | `string` \| `null` | No | — |
+
+### BookPageView
+
+One page entry inside a book, note, or scroll (`EntityDetail.book.pages`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `authorName` | `string` | Yes | — |
+| `index` | `integer` (uint32) | Yes | Zero-based page index accepted by `read-book-page`. |
+| `text` | `string` \| `null` | No | Page body text once fetched (`null` when only page metadata has arrived so far). |
+
+### BookView
+
+Authoritative book, note, or scroll contents populated after opening (`use-entity` / `use-item`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `authorName` | `string` \| `null` | No | — |
+| `inscription` | `string` \| `null` | No | — |
+| `pageCount` | `integer` (uint) | Yes | — |
+| `pages` | [`BookPageView`](#bookpageview)[] | Yes | — |
 
 ### BusyOperationKind
 
@@ -1812,6 +2011,16 @@ Effective spell formula bound to the character used to evaluate it.
 - `failed`
   Fields: `detail`: `string`
 
+### CharacterTitleOutcome
+
+Settlement outcome of `set-character-title`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `error` | `string` \| `null` | No | — |
+| `succeeded` | `boolean` | Yes | — |
+| `titleId` | `integer` (uint32) | Yes | — |
+
 ### CharacterVitalView
 
 One character vital pool (`CharacterSheetView.vitals`).
@@ -1977,8 +2186,14 @@ Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait
 
 - `busy`
 - `appraisal`
+- `book-page`
+- `progression`
+- `character-title`
 - `item-use`
 - `vendor-trade`
+- `housing-payment`
+- `housing-management`
+- `housing-query`
 - `auto-merge`
 - `close-container`
 - `navigation`
@@ -2145,9 +2360,19 @@ Identifies whether a command originated from direct human interaction or automat
 
 ### CorpseConsentCommandSpec
 
-- `grant`
+Outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/`remove-received`)
+ corpse-looting consent operations.
+
+ Note: `list-received` asks the server to print incoming permissions as system chat text rather
+ than returning a structured roster packet.
+
+- `grant`: Permit `playerName` to loot your corpses.
   Fields: `playerName`: `string`
-- `revoke`
+- `revoke`: Revoke `playerName`'s permission to loot your corpses.
+  Fields: `playerName`: `string`
+- `list-received`: Ask the server to print incoming corpse permissions received from other players in system chat.
+- `clear-received`: Clear all incoming corpse permissions received from other players.
+- `remove-received`: Discard an incoming corpse permission received from `playerName`.
   Fields: `playerName`: `string`
 
 ### DeathLocationsView
@@ -2221,13 +2446,14 @@ Qualitative endurance tier shown on the retail character info sheet.
 Detailed entity view returned by `GET /v1/entities/{guid}`.
 
  Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly
- at the top level alongside appraisal profiles, cached `inspection`, and optional raw
- `properties`.
+ at the top level alongside appraisal profiles, cached `inspection`, opened `book` contents,
+ and optional raw `properties`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `armorProfile` | `any` | No | — |
 | `bodyPosition` | [`WorldPosition`](#worldposition) \| `null` | No | Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped, or without a registered spatial body. |
+| `book` | [`BookView`](#bookview) \| `null` | No | Opened book/note/scroll metadata and fetched pages, populated after opening the object. |
 | `category` | `string` | Yes | — |
 | `container` | [`Guid`](#guid) \| `null` | No | — |
 | `creatureProfile` | `any` | No | — |
@@ -2508,6 +2734,340 @@ One selected server timer per group, sampled at the enclosing snapshot's receipt
 
 **Type:** `integer` (uint32)
 
+### HomeKnowledge
+
+Effective-home query knowledge. Unqueried is distinct from an authoritative absence.
+
+- `unqueried`: No home-query response has been accepted for this character.
+- `none`: ACE replied to a home query with no effective home.
+- `owned`: Full effective-home information, independent of the player's scene residency.
+  Fields: `home`: [`HousingHome`](#housinghome)
+
+### HousingAccessRecords
+
+Retained permission facts do not establish which account character may administer them.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `allegiance` | [`HousingAllegianceAccess`](#housingallegianceaccess) \| `null` | No | Absent when an older wire format did not disclose allegiance rules. |
+| `guests` | [`HousingGuestAccess`](#housingguestaccess)[] | Yes | Named guest entries; hash bucket metadata has no game permission meaning. |
+| `publicEntry` | `boolean` | Yes | Public entry, distinct from storage permission. |
+| `roommates` | [`Guid`](#guid)[] \| `null` | No | Account roommates, excluding the owner; absent when not disclosed by that wire version. |
+
+### HousingAccessSnapshot
+
+Access replacement state is independent of tab lifetime and query dispatch.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `generation` | `integer` (uint64) | Yes | Local effective-home epoch guards administrative requests against stale reviewed facts. |
+| `records` | [`HousingAccessRecords`](#housingaccessrecords) \| `null` | No | Last accepted records, absent until queried or after home invalidation. |
+| `refreshing` | `boolean` | Yes | Covers initialization, scheduled delays, and outstanding permission replies. |
+
+### HousingAllegianceAccess
+
+Versioned HAR provides these facts; legacy records leave the whole disclosure absent.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `entryAllowed` | `boolean` | Yes | Storage permission also implies entry, per server access flag construction. |
+| `monarch` | [`Guid`](#guid) | Yes | Server-disclosed monarch; this is not the effective-home owner. |
+| `storageAllowed` | `boolean` | Yes | Allegiance storage permission is explicitly disclosed. |
+
+### HousingCommandSpec
+
+Housing sub-commands accepted by `ApiCommand::Housing`.
+
+- `refresh`: Queries the server for the active character/account's effective home.
+- `query-access`: Requests the full guest/storage permission roster for the effective home.
+- `search`: Searches available housing areas by `houseType` (`1=cottage`, `2=villa`, `3=mansion`, `4=apartment`).
+  Fields: `houseType`: `integer` (uint32)
+- `pay`: Submits a purchase or maintenance payment to an open nearby house `crystal` using carried `items`.
+  Fields: `crystal`: [`Guid`](#guid), `items`: [`Guid`](#guid)[], `purpose`: [`HousingPaymentPurpose`](#housingpaymentpurpose)
+- `manage`: Executes an administrative operation on the effective home (guests, storage, entry, boot, hooks, abandon).
+  Fields: `operation`: [`HousingManagementActionSpec`](#housingmanagementactionspec)
+
+### HousingCrystal
+
+One crystal's authoritative profile; account relationship is classified in core.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `active` | `boolean` | Yes | Whether the server allows transactions at this dwelling. |
+| `buy` | [`HousingRequirement`](#housingrequirement)[] | Yes | Validated purchase requirements with derived remaining amounts. |
+| `crystal` | [`Guid`](#guid) | Yes | Crystal object used for wire payment actions. |
+| `dwellingId` | `integer` (uint32) | Yes | Authored dwelling ID, distinct from the crystal object identity. |
+| `houseType` | `integer` (uint32) | Yes | Raw house type, retaining unknown values. |
+| `maintenanceFree` | `boolean` | Yes | Maintenance exemption disclosed by the crystal profile. |
+| `maintenancePaid` | `boolean` | Yes | All maintenance requirements have been credited in this accepted profile. |
+| `maxAllegianceRank` | `integer` (int32) | Yes | Maximum purchase allegiance rank; -1 is unbounded. |
+| `maxLevel` | `integer` (int32) | Yes | Maximum purchase level; -1 is the wire's unbounded sentinel. |
+| `minAllegianceRank` | `integer` (int32) | Yes | Minimum purchase allegiance rank; -1 is unbounded. |
+| `minLevel` | `integer` (int32) | Yes | Minimum purchase level; -1 is the wire's unbounded sentinel. |
+| `owner` | [`Guid`](#guid) | Yes | Owning character, or Guid::NULL when available. |
+| `ownerName` | `string` | Yes | Display name of the owner, without inferring account identity. |
+| `rent` | [`HousingRequirement`](#housingrequirement)[] | Yes | Validated maintenance requirements with derived remaining amounts. |
+| `requiresMonarch` | `boolean` | Yes | Whether purchase requires a monarch. |
+
+### HousingCrystalView
+
+Crystal facts with the core-owned account relationship already resolved.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `crystal` | [`HousingCrystal`](#housingcrystal) | Yes | Accepted authoritative profile and payment requirements. |
+| `ownership` | [`HousingOwnership`](#housingownership) | Yes | Account relationship, independent of server-specific action eligibility. |
+
+### HousingGuestAccess
+
+Named entry permission and optional storage grant, independent of nearby occupants.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `character` | [`Guid`](#guid) | Yes | Permitted character, not the house owner. |
+| `name` | `string` | Yes | Server-provided name accepted by guest/storage/boot actions. |
+| `storageAllowed` | `boolean` | Yes | This named guest can also use storage. |
+
+### HousingHome
+
+Own-home information; the wire contract does not disclose its owner or dwelling ID.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `boughtAt` | `integer` (uint32) \| `null` | No | Known landscape purchase date; ACE does not set apartment purchase dates. |
+| `buy` | [`HousingRequirement`](#housingrequirement)[] | Yes | Historical purchase requirements. |
+| `houseType` | `integer` (uint32) | Yes | Raw house type, retaining unknown types without inventing maintenance rules. |
+| `maintenanceFree` | `boolean` | Yes | Maintenance exemption disclosed by the effective-home query. |
+| `maintenancePaid` | `boolean` | Yes | True when every maintenance requirement has been satisfied. |
+| `period` | [`HousingMaintenancePeriod`](#housingmaintenanceperiod) \| `null` | No | Known maintenance timing, absent for unknown house types. |
+| `position` | [`WorldPosition`](#worldposition) | Yes | Exact home position, also retained for apartments without map presentation. |
+| `rent` | [`HousingRequirement`](#housingrequirement)[] | Yes | Current-period maintenance requirements. |
+
+### HousingMaintenancePeriod
+
+Current maintenance interval and next deadline, calculated at the world boundary.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `end` | `integer` (uint64) | Yes | End of the current period, in Unix seconds. |
+| `nextDue` | `integer` (uint64) \| `null` | No | Next due date; no date is due while maintenance is explicitly free. |
+| `start` | `integer` (uint32) | Yes | Beginning of the server's current period, in Unix seconds. |
+
+### HousingManagementActionSpec
+
+Administrative action targeting the active character's effective home (`housing` `manage`).
+
+- `add-guest`
+  Fields: `name`: `string`
+- `remove-guest`
+  Fields: `name`: `string`
+- `storage`
+  Fields: `allowed`: `boolean`, `name`: `string`
+- `public-entry`
+  Fields: `enabled`: `boolean`
+- `allegiance-entry`
+  Fields: `enabled`: `boolean`
+- `allegiance-storage`
+  Fields: `enabled`: `boolean`
+- `remove-all-guests`
+- `add-all-storage`
+- `remove-all-storage`
+- `boot-guest`
+  Fields: `name`: `string`
+- `boot-everyone`
+- `hooks`
+  Fields: `enabled`: `boolean`
+- `abandon`
+
+### HousingManagementOutcome
+
+Distinguish confirmed abandonment from dispatched requests and local uncertainty.
+
+- `confirmed`: Fresh authority reports a changed or empty effective home after abandonment.
+- `requested`: Dispatched administration; ordinary server feedback owns success or failure.
+- `rejected`: Admission or structured server refusal.
+  Fields: `reason`: `string`
+- `unresolved`: Dispatch failure or missing abandonment evidence; never automatically resubmit.
+  Fields: `reason`: `string`
+
+### HousingManagementResult
+
+Terminal outcome stays correlated independently of panel lifetime.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `generation` | `integer` (uint64) | Yes | Matches its reviewed home epoch. |
+| `outcome` | [`HousingManagementOutcome`](#housingmanagementoutcome) | Yes | Exact terminal evidence classification. |
+| `sequence` | `integer` (uint32) | Yes | Matches the submitted local sequence. |
+
+### HousingOwnership
+
+Relationship to a crystal owner; this does not grant management permissions.
+
+- `"available"` — No owning character was disclosed.
+- `"character"` — The current character owns this dwelling.
+- `"account"` — Another character in this account's server roster owns the dwelling.
+- `"other"` — The disclosed owner is outside the account roster.
+
+### HousingPaymentConsumption
+
+One physical source consumed for a quoted requirement.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `item` | [`Guid`](#guid) | Yes | Inventory object whose stack will be consumed or split. |
+| `quantity` | `integer` (uint32) | Yes | Expected number of physical items consumed from that object. |
+| `value` | `integer` (uint64) | Yes | Value consumed; denomination rounding may exceed the credited contribution. |
+
+### HousingPaymentLine
+
+Requirement-specific consumption and shortfall, in server requirement order.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `consumption` | [`HousingPaymentConsumption`](#housingpaymentconsumption)[] | Yes | Physical sources in ACE's consumption order. |
+| `credited` | `integer` (uint32) | Yes | Contribution credited toward the outstanding requirement. |
+| `effectivePaid` | `integer` (uint64) | Yes | Already-paid progress plus this draft's effective contribution, for compact progress UI. |
+| `excess` | `integer` (uint64) | Yes | Consumed value exceeding credited value, including rounded-up trade notes. |
+| `shortfall` | `integer` (uint32) | Yes | Remaining amount after this draft's contribution. |
+| `sources` | [`Guid`](#guid)[] | Yes | All selected matching GUIDs in draft order, including sources not consumed. Requirement-row editing uses these identities rather than consumption amounts. |
+| `wcid` | `integer` (uint32) | Yes | Requirement template; names and totals come from accepted housing facts. |
+
+### HousingPaymentOutcome
+
+Authoritative fulfillment differs from local dispatch and ordinary UseDone.
+
+- `completed`: Every expected source consumption and housing contribution was observed.
+- `partial`: Some evidence arrived, but the reviewed payment was not fully established.
+  Fields: `reason`: `string`
+- `rejected`: Admission or a housing-specific server error refused the request.
+  Fields: `reason`: `string`
+- `unresolved`: No fulfillment was established before local ownership ended.
+  Fields: `reason`: `string`
+
+### HousingPaymentPurpose
+
+Which accepted crystal requirements the draft contributes toward.
+
+- `"purchase"` — Full purchase coverage is required at submission.
+- `"maintenance"` — Maintenance can accept a partial contribution.
+
+### HousingPaymentQuote
+
+Shared quote read by draft presentation and submission admission.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `complete` | `boolean` | Yes | True when this draft covers every outstanding requirement. |
+| `contributes` | `boolean` | Yes | True when this draft would contribute at least one required item/value. |
+| `lines` | [`HousingPaymentLine`](#housingpaymentline)[] | Yes | One result per requirement, including already-paid requirements. |
+
+### HousingPaymentResultView
+
+Correlated settlement receipt for `housing` `pay` (`ApiEvent::HousingPaymentFinished`),
+ redacting core's internal UI toast-ownership flag.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `crystal` | [`Guid`](#guid) | Yes | — |
+| `outcome` | [`HousingPaymentOutcome`](#housingpaymentoutcome) | Yes | — |
+| `sequence` | `integer` (uint32) | Yes | — |
+
+### HousingPendingManagementView
+
+Active in-flight housing administrative request (`HousingView.pendingManagement`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `generation` | `integer` (uint64) | Yes | — |
+| `operation` | [`HousingManagementActionSpec`](#housingmanagementactionspec) | Yes | — |
+| `sequence` | `integer` (uint32) | Yes | — |
+
+### HousingPendingPayment
+
+Replacement-state admission survives HUD dismissal and subscriber recovery.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `crystal` | [`Guid`](#guid) | Yes | Interaction owning the submitted payment. |
+| `purpose` | [`HousingPaymentPurpose`](#housingpaymentpurpose) | Yes | Submitted action shown while inventory mutation remains locked. |
+| `sequence` | `integer` (uint32) | Yes | Correlation retained when a frontend replaces its local draft state. |
+
+### HousingPreviewOperation
+
+Draft editing is evaluated against current inventory and requirement facts.
+
+- `quote`: Re-evaluate the existing physical selection without adding sources.
+- `add`: Admit one physical source into the specified requirement row.
+  Fields: `item`: [`Guid`](#guid), `wcid`: `integer` (uint32)
+- `fill`: Fill only the specified requirement, preserving every existing source.
+  Fields: `wcid`: `integer` (uint32)
+
+### HousingPreviewOutcome
+
+Selected objects and accounting, or a specific evaluation refusal.
+
+- `ready`: Shortfalls remain visible rather than imply affordability.
+  Fields: `items`: [`Guid`](#guid)[], `quote`: [`HousingPaymentQuote`](#housingpaymentquote), `unavailable`: `string`[]
+- `rejected`: Current selection or interaction cannot be evaluated safely.
+  Fields: `reason`: `string`
+
+### HousingQueryOutcome
+
+Settlement outcome of `housing` `refresh`, `query-access`, or `search`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `error` | `string` \| `null` | No | — |
+| `housing` | [`HousingView`](#housingview) \| `null` | No | — |
+| `succeeded` | `boolean` | Yes | — |
+
+### HousingRequirement
+
+Validated requirement and its single authoritative remaining-payment calculation.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `name` | `string` | Yes | Singular display name disclosed by the server. |
+| `paid` | `integer` (uint32) | Yes | Amount the server has credited, including contributions by other players. |
+| `pluralName` | `string` | Yes | Plural display name disclosed by the server. |
+| `remaining` | `integer` (uint32) | Yes | Outstanding amount, capped at zero when the server credits excess payment. |
+| `required` | `integer` (uint32) | Yes | Total amount required for this period or purchase. |
+| `wcid` | `integer` (uint32) | Yes | Required item template; pyreal requirements can accept trade notes. |
+
+### HousingSearchResults
+
+Available locations describe areas; the server's total counts individual houses.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `areas` | [`Guid`](#guid)[] | Yes | Distinct location cells in server order, never precise crystal identities. |
+| `houseType` | `integer` (uint32) | Yes | Raw searched HouseType, including unsupported future types as retained knowledge. |
+| `totalAvailable` | `integer` (uint32) | Yes | Number of available houses, independent of area count. |
+
+### HousingSearchSnapshot
+
+Search results and pending type survive subscriber replacement without a window replay.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `pendingType` | `integer` (uint32) \| `null` | No | Current query type, distinct from the retained result's type. |
+| `results` | [`HousingSearchResults`](#housingsearchresults) \| `null` | No | Most recently accepted areas with their explicitly disclosed house type. |
+
+### HousingView
+
+Complete housing snapshot returned by `GET /v1/housing` and `ApiEvent::HousingUpdated`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `access` | [`HousingAccessSnapshot`](#housingaccesssnapshot) | Yes | — |
+| `crystal` | [`HousingCrystalView`](#housingcrystalview) \| `null` | No | — |
+| `home` | [`HomeKnowledge`](#homeknowledge) | Yes | — |
+| `pendingManagement` | [`HousingPendingManagementView`](#housingpendingmanagementview) \| `null` | No | — |
+| `pendingPayment` | [`HousingPendingPayment`](#housingpendingpayment) \| `null` | No | — |
+| `refreshing` | `boolean` | Yes | — |
+| `search` | [`HousingSearchSnapshot`](#housingsearchsnapshot) | Yes | — |
+
 ### HudActionBar
 
 One configured h3d action bar containing its occupied cells in slot order.
@@ -2740,6 +3300,24 @@ Settlement outcome of `inventory` moves/equips/drops/pickups/splits.
 | `item` | [`Guid`](#guid) | Yes | — |
 | `settledBy` | `string` | Yes | `"updated"`, `"despawned"`, `"already-in-target"`, or `"rejected"`. |
 | `sourceStackCount` | `integer` (uint32) \| `null` | No | Remaining stack count on `item` after a `split`. |
+
+### InventoryPreviewView
+
+Result of `ApiPreviewRequest::Inventory` (normalized from core's `InventoryPreview`).
+
+- `split`: Maximum split quantity currently allowed by free inventory capacity.
+  Fields: `maxAmount`: `integer` (uint32)
+- `noop`: Self-drop or whole-stack split requires no server command.
+- `merge`: Exact quantity that fits into the destination stack.
+  Fields: `amount`: `integer` (uint32)
+- `move`: Positional container move or unequip.
+- `drop`: Ground drop (including unequipping first if needed).
+- `give`: Whole-stack give to a world recipient.
+- `equip`: Equip action listing any currently equipped item GUIDs that would be displaced.
+  Fields: `displaced`: [`Guid`](#guid)[]
+- `swap`: Pack swap exchanging two carried container positions.
+- `rejected`: Current state or rules prohibit this inventory intent.
+  Fields: `reason`: `string`
 
 ### InventoryTarget
 
@@ -3103,6 +3681,88 @@ How a grounded actor can traverse an indoor cell portal.
 - `"drop"` — Open aperture with a vertical drop deeper than step-down height; retail edge protection blocks walking off it, so callers must use `jump-to` or choose an alternate `walk` route.
 - `"ledge"` — Full doorway-sized open aperture leading from a pit/chasm onto a higher walkable far ledge (cannot be walked up from the pit floor, but identifies jumpable indoor chasm landings when paired with a `"drop"` edge on the opposite side).
 - `"none"` — Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).
+
+### ProgressionCommandSpec
+
+Character advancement intent accepted by `POST /v1/command` (`progression`) and `POST /v1/preview` (`progression`).
+
+- `raise`: Spend XP to raise an attribute, vital, or trained/specialized skill by `ranks` (default `1`).
+  Fields: `ranks`: `integer` (uint32), `target`: [`StatTargetView`](#stattargetview)
+- `raise-max`: Spend available XP to raise an attribute, vital, or trained/specialized skill as many ranks as currently affordable.
+  Fields: `target`: [`StatTargetView`](#stattargetview)
+- `train`: Spend skill credits to train an untrained skill.
+  Fields: `skill`: [`SkillType`](#skilltype)
+
+### ProgressionEvaluationView
+
+One quoted intent row returned by `ApiPreviewRequest::Progression`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `intent` | [`ProgressionCommandSpec`](#progressioncommandspec) | Yes | — |
+| `outcome` | [`ProgressionQuoteOutcomeView`](#progressionquoteoutcomeview) | Yes | — |
+
+### ProgressionFeedbackView
+
+Local progression dispatch/rejection feedback emitted on `character_sheet`.
+
+- `submitted`
+  Fields: `target`: [`StatTargetView`](#stattargetview)
+- `rejected`
+  Fields: `intent`: [`ProgressionCommandSpec`](#progressioncommandspec), `reason`: `string`
+- `dispatch-failed`
+  Fields: `intent`: [`ProgressionCommandSpec`](#progressioncommandspec), `message`: `string`
+
+### ProgressionOutcome
+
+Settlement outcome of a `progression` command (`raise`, `raise-max`, or `train`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `creditsSpent` | `integer` (uint32) | Yes | — |
+| `error` | `string` \| `null` | No | — |
+| `previousRanks` | `integer` (uint32) | Yes | — |
+| `resultingRanks` | `integer` (uint32) | Yes | — |
+| `succeeded` | `boolean` | Yes | — |
+| `target` | [`StatTargetView`](#stattargetview) | Yes | — |
+| `training` | [`TrainingLevel`](#traininglevel) \| `null` | No | — |
+| `xpSpent` | `integer` (uint32) | Yes | — |
+
+### ProgressionPreview
+
+Batched dry-run progression quote response (`POST /v1/preview` `progression`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `evaluations` | [`ProgressionEvaluationView`](#progressionevaluationview)[] | Yes | — |
+
+### ProgressionQuoteOutcomeView
+
+Evaluation outcome for one intent in `ProgressionPreview`.
+
+- `available`
+  Fields: `availableCredits`: `integer` (uint32), `availableXp`: `string`, `creditsSpent`: `integer` (uint32), `resultingRanks`: `integer` (uint32), `xpSpent`: `integer` (uint32)
+- `unavailable`
+  Fields: `reason`: [`ProgressionUnavailableView`](#progressionunavailableview)
+
+### ProgressionUnavailableView
+
+Typed reason a progression intent cannot currently be executed.
+
+- `character-not-ready`
+- `awaiting-target-update`
+- `character-unavailable`
+- `target-unavailable`
+- `not-trainable`
+- `already-trained`
+- `skill-not-trained`
+- `invalid-rank-count`
+- `rank-cap`
+- `insufficient-xp`
+  Fields: `available`: `string`, `required`: `integer` (uint32)
+- `insufficient-credits`
+  Fields: `available`: `integer` (uint32), `required`: `integer` (uint32)
+- `inconsistent-experience`
 
 ### ProjectileSupply
 
@@ -3580,9 +4240,9 @@ One squelched character or account record (`SquelchView.characters`).
 ### SquelchCommandSpec
 
 - `add`
-  Fields: `name`: `string`
+  Fields: `name`: `string`, `scope`: [`SquelchScope`](#squelchscope)
 - `remove`
-  Fields: `guid`: [`Guid`](#guid)
+  Fields: `guid`: [`Guid`](#guid), `scope`: [`SquelchScope`](#squelchscope)
 
 ### SquelchGlobalView
 
@@ -3592,6 +4252,13 @@ Global squelch filter summary (`SquelchView.globals`).
 | ----- | ---- | -------- | ----------- |
 | `coverage` | `string` | Yes | — |
 | `name` | `string` | Yes | — |
+
+### SquelchScope
+
+Target scope; the owning player's list always belongs to one character.
+
+- `"account"` — Every character on the target account.
+- `"character"` — Only the named target character.
 
 ### SquelchView
 
@@ -3639,6 +4306,13 @@ Stat target currently awaiting an authoritative progression change (`CharacterSh
   Fields: `vital`: [`VitalType`](#vitaltype)
 - `skill`
   Fields: `skill`: [`SkillType`](#skilltype)
+
+### SummonEndCause
+
+Observed reasons a summon stopped participating; removal does not prove death.
+
+- `"death"` — An accepted health or movement observation established death.
+- `"server-removal"` — The server removed the current incarnation from client tracking.
 
 ### SummoningMastery
 

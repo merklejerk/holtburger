@@ -3,8 +3,9 @@
 `GET /v1/openapi.json` is the authoritative OpenAPI 3.1 contract. Inspect individual schemas instead of loading the full document:
 
 - List schema names: `GET /v1/schemas` (offline: `api schema`).
-- Fetch one schema: `GET /v1/schema/{name}` (case-insensitive, offline: `api schema <Name>`) — e.g. `ApiCommand`, `ApiPreviewRequest`, `ApiPreviewResponse`, `ApiQuery`, `ApiEvent`, `EntitySummary`, `CharacterSheetView`, `WsClientFrame`, `WsServerFrame`.
+- Fetch one schema: `GET /v1/schema/{name}` (case-insensitive, offline: `api schema <Name>`) — e.g. `ApiCommand`, `ApiPreviewRequest`, `ApiPreviewResponse`, `ApiQuery`, `ApiEvent`, `EntitySummary`, `CharacterSheetView`, `HousingView`, `WsClientFrame`, `WsServerFrame`.
 - List routes: inspect top-level `paths` keys in `GET /v1/openapi.json`.
+- **Version & cache hygiene**: Always compare `apiVersion`, `schemaHash` (a deterministic fingerprint of the canonicalized OpenAPI 3.1 contract), and `capabilities` from `GET /v1/info` (or the `GET /` header) before reusing persisted notes, client wrappers, or cached schemas across sessions. Send `If-None-Match: "<schemaHash>"` to `GET /v1/openapi.json` for `304 Not Modified` validation, and re-fetch affected `GET /v1/schema/{name}` entries whenever `schemaHash` changes.
 
 ## Interaction Rhythm
 
@@ -33,8 +34,12 @@
   - On doors, `facts.blocksMovement` and `facts.isOpen` (`!blocksMovement`) are authoritative pre-appraisal; `facts.isLocked` stays `null` until appraised or a failed open is observed (`facts.lockDifficulty` exposes `ResistLockpick`). Switches toggle open doors shut — verify live state right before pulling.
   - Settled `use-entity` on a locked door or chest sets `outcome.locked: true` (`succeeded: false`) directly from the lock refusal, without needing a separate appraisal round-trip; on a closed chest/corpse it also reports `outcome.openedContainer` (`false` + refusal in `outcome.error` if denied) and drains announced item spawns so `GET /v1/inventory` is populated immediately (`ContainerView.pendingItemCount` tracks any remaining in-flight items).
   - Out-of-range `use-entity` runs server approach without obstacle avoidance — `steer` close first around obstacles/cliffs. Portal summoning right after teleporting may hit `"You have been teleported too recently."` (~4–5 s backoff).
+- **Progression, books & housing**:
+  - Quote character builds in one call with `preview` `progression` (`intents` batch up to 64: `raise`, `raise-max`, `train` reusing `StatTargetView` from `GET /v1/self/sheet`), then spend XP or skill credits with settled `command` `progression`.
+  - Opening a book, note, or scroll (`use-entity` or `use-item`) populates `EntityDetail.book` (`GET /v1/entities/{guid}`) and emits `book-opened` on `books`. Fetch unfetched pages (`text: null`) with settled `read-book-page` (`outcome.kind == "book-page"` returns the page text directly).
+  - Read effective home, open crystal profile, guest access, and search results via `GET /v1/housing`; auto-fill pyreals/trade notes with `preview` `housing-payment` (`operation: { kind: "fill", wcid }`) before submitting `housing` `pay`, and administer permissions/abandonment via `housing` `manage`.
 - **Chat, emotes, fellowship & `h3d.hud`**:
-  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
+  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`. Live fellowship member vitals are subscribed automatically whenever the Live API is active.
   - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
   - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), TTL 3D `hud-upsert-markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
 

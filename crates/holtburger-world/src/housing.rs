@@ -21,6 +21,7 @@ pub enum HousingHomeUpdateSource {
 
 /// Validated requirement and its single authoritative remaining-payment calculation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingRequirement {
     /// Required item template; pyreal requirements can accept trade notes.
@@ -62,6 +63,7 @@ fn requirements(payments: &[HousePayment]) -> Result<Vec<HousingRequirement>, St
 
 /// Effective-home query knowledge. Unqueried is distinct from an authoritative absence.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HomeKnowledge {
     /// No home-query response has been accepted for this character.
@@ -78,6 +80,7 @@ pub enum HomeKnowledge {
 
 /// Current maintenance interval and next deadline, calculated at the world boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingMaintenancePeriod {
     /// Beginning of the server's current period, in Unix seconds.
@@ -90,6 +93,7 @@ pub struct HousingMaintenancePeriod {
 
 /// Own-home information; the wire contract does not disclose its owner or dwelling ID.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingHome {
     /// Raw house type, retaining unknown types without inventing maintenance rules.
@@ -177,6 +181,7 @@ impl HousingHome {
 
 /// One crystal's authoritative profile; account relationship is classified in core.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingCrystal {
     /// Crystal object used for wire payment actions.

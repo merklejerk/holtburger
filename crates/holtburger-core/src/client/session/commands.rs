@@ -188,6 +188,25 @@ impl ClientRuntime {
             }
         };
 
+        if let ClientCommand::SetAutomationFellowshipUpdates { active } = cmd {
+            if let Err(error) = self.set_automation_fellowship_updates(active).await {
+                reply(
+                    ack,
+                    CommandAdmission::Rejected(CommandRejection::Failed {
+                        message: error.to_string(),
+                    }),
+                );
+                return Err(error);
+            }
+            reply(
+                ack,
+                CommandAdmission::Accepted {
+                    correlation_id: None,
+                },
+            );
+            return Ok(());
+        }
+
         if origin == ControlSource::Automation && self.is_automation_paused() {
             reply(
                 ack,
@@ -420,6 +439,15 @@ impl ClientRuntime {
                         return Ok(());
                     }
                 }
+                ClientCommand::SubmitProgressionIntent(_)
+                    if !matches!(self.conn.state, ClientState::InWorld) =>
+                {
+                    reply(
+                        ack,
+                        CommandAdmission::Rejected(CommandRejection::NotInWorld),
+                    );
+                    return Ok(());
+                }
                 _ => {}
             }
         }
@@ -632,7 +660,8 @@ impl ClientRuntime {
             ClientCommand::StartLocalSteering(_)
             | ClientCommand::StopLocalSteering
             | ClientCommand::JumpTo(_)
-            | ClientCommand::SetAutomationPaused(_) => {
+            | ClientCommand::SetAutomationPaused(_)
+            | ClientCommand::SetAutomationFellowshipUpdates { .. } => {
                 unreachable!("handled in handle_command_envelope")
             }
 
@@ -703,7 +732,9 @@ impl ClientRuntime {
                     });
                 Ok(())
             }
-            ClientCommand::SubmitProgression(_) => self.handle_progression_command(cmd).await,
+            ClientCommand::SubmitProgression(_) | ClientCommand::SubmitProgressionIntent(_) => {
+                self.handle_progression_command(cmd).await
+            }
 
             ClientCommand::ToggleCombatMode
             | ClientCommand::SetCombatMode(_)
@@ -1347,7 +1378,30 @@ impl ClientRuntime {
     async fn handle_progression_command(&mut self, cmd: ClientCommand) -> Result<()> {
         match cmd {
             ClientCommand::SubmitProgression(submitted) => self.submit_progression(submitted).await,
+            ClientCommand::SubmitProgressionIntent(intent) => {
+                self.submit_progression_intent(intent).await
+            }
             _ => unreachable!(),
+        }
+    }
+
+    async fn submit_progression_intent(
+        &mut self,
+        intent: holtburger_world::progression::ProgressionIntent,
+    ) -> Result<()> {
+        match self.quote_progression(intent) {
+            Ok(quote) => self.submit_progression(quote).await,
+            Err(unavailable) => {
+                let _ = self
+                    .client_view_event_tx
+                    .send(ClientViewEvent::ProgressionFeedback(
+                        ClientProgressionFeedback::Rejected {
+                            intent,
+                            reason: unavailable.into(),
+                        },
+                    ));
+                Ok(())
+            }
         }
     }
 
@@ -3066,5 +3120,100 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn submit_progression_intent_quotes_submits_and_guards_atomically() {
+        use crate::{ClientProgressionFeedback, ClientProgressionRejection};
+        use holtburger_common::properties::{PropertyInt64, WorldObjectPropertyAccessorsMut};
+        use holtburger_dat::file_type::XpTable;
+        use holtburger_world::progression::{ProgressionIntent, StatTarget};
+        use holtburger_world::stats::{Attribute, AttributeType};
+        use std::sync::Arc;
+
+        let mut client = build_test_client();
+        let player = Guid(0x5000_0001);
+        client
+            .world
+            .seed_local_player_entity(player, "Player", WorldPosition::default());
+        client
+            .world
+            .player_entity_mut()
+            .expect("seeded player")
+            .properties
+            .set_int64_prop(PropertyInt64::AvailableExperience, 500);
+        client.world.xp_table = Arc::new(XpTable {
+            attribute_xp_list: vec![0, 100, 300, 600],
+            ..XpTable::default()
+        });
+        client.world.player.attributes.insert(
+            AttributeType::StrengthAttr,
+            Attribute {
+                attr_type: AttributeType::StrengthAttr,
+                ranks: 1,
+                start: 10,
+                spent_xp: 100,
+                next_rank_xp: Some(300),
+                base: 11,
+                current: 11,
+                breakdown: Default::default(),
+            },
+        );
+        client.character.described_character = Some(player);
+        let mut events = client.subscribe_client_view_events();
+
+        let intent = ProgressionIntent::Raise {
+            target: StatTarget::Attribute(AttributeType::StrengthAttr),
+            ranks: 1,
+        };
+        // Read-only quote matches before submission without mutating scope_id.
+        let readonly_quote = client.evaluate_progression_readonly(intent).unwrap();
+        assert_eq!(readonly_quote.xp_spent, 200);
+        assert_eq!(readonly_quote.resulting_ranks, 2);
+
+        // First atomic submission succeeds without any prior EvaluateProgression call.
+        client
+            .handle_command(ClientCommand::SubmitProgressionIntent(intent))
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        let mut saw_submitted = false;
+        while let Ok(event) = events.try_recv() {
+            if matches!(
+                event,
+                ClientViewEvent::ProgressionFeedback(ClientProgressionFeedback::Submitted {
+                    target: StatTarget::Attribute(AttributeType::StrengthAttr)
+                })
+            ) {
+                saw_submitted = true;
+            }
+        }
+        assert!(saw_submitted, "expected Submitted progression feedback");
+
+        // Second immediate submission is rejected by the per-target guard.
+        assert_eq!(
+            client.evaluate_progression_readonly(intent),
+            Err(crate::client::progression::ClientProgressionUnavailable::AwaitingTargetUpdate)
+        );
+        client
+            .handle_command(ClientCommand::SubmitProgressionIntent(intent))
+            .await
+            .unwrap();
+        assert_eq!(client.session.game_action_sequence, 1);
+
+        let mut saw_rejected = false;
+        while let Ok(event) = events.try_recv() {
+            if matches!(
+                event,
+                ClientViewEvent::ProgressionFeedback(ClientProgressionFeedback::Rejected {
+                    reason: ClientProgressionRejection::AwaitingTargetUpdate,
+                    ..
+                })
+            ) {
+                saw_rejected = true;
+            }
+        }
+        assert!(saw_rejected, "expected guarded target rejection");
     }
 }

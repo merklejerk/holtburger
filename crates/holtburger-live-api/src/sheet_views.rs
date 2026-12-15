@@ -6,13 +6,20 @@
 //! breakdown types (which serialize in snake_case / externally-tagged form for `holtburger-3d`
 //! internal IPC) are normalized to camelCase / internally-tagged views here.
 
+use std::fmt;
+
 use holtburger_common::Guid;
 use holtburger_common::stats::{AttributeType, SkillType, TrainingLevel, VitalType};
+use holtburger_core::client::progression::{
+    ClientProgressionFeedback, ClientProgressionRejection, ClientProgressionUnavailable,
+};
 use holtburger_core::{ClientCharacterSheet, ClientCharacterTitleSelection};
 use holtburger_world::enchantments::{
     EnchantmentChannel, EnchantmentKey, EnchantmentOperation, ResolvedEnchantments,
 };
-use holtburger_world::progression::StatTarget;
+use holtburger_world::progression::{
+    ProgressionIntent, ProgressionQuote, ProgressionUnavailable, StatTarget,
+};
 use holtburger_world::stat_breakdown::{
     AttributeBreakdown, AttributeFormulaBreakdown, FormulaAttributeInput, ModifierBreakdown,
     ModifierContribution, SkillBonusContribution, SkillBonusSource, SkillBreakdown,
@@ -393,6 +400,315 @@ impl From<StatTarget> for StatTargetView {
             StatTarget::Skill(skill) => Self::Skill { skill },
         }
     }
+}
+
+impl From<StatTargetView> for StatTarget {
+    fn from(value: StatTargetView) -> Self {
+        match value {
+            StatTargetView::Attribute { attribute } => Self::Attribute(attribute),
+            StatTargetView::Vital { vital } => Self::Vital(vital),
+            StatTargetView::Skill { skill } => Self::Skill(skill),
+        }
+    }
+}
+
+/// Maximum number of progression intents accepted in a single `POST /v1/preview` batch.
+pub const MAX_PROGRESSION_PREVIEW_INTENTS: usize = 64;
+
+const fn default_raise_ranks() -> u32 {
+    1
+}
+
+/// Character advancement intent accepted by `POST /v1/command` (`progression`) and `POST /v1/preview` (`progression`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProgressionCommandSpec {
+    /// Spend XP to raise an attribute, vital, or trained/specialized skill by `ranks` (default `1`).
+    Raise {
+        target: StatTargetView,
+        #[serde(default = "default_raise_ranks")]
+        ranks: u32,
+    },
+    /// Spend available XP to raise an attribute, vital, or trained/specialized skill as many ranks as currently affordable.
+    RaiseMax { target: StatTargetView },
+    /// Spend skill credits to train an untrained skill.
+    Train { skill: SkillType },
+}
+
+impl From<ProgressionCommandSpec> for ProgressionIntent {
+    fn from(value: ProgressionCommandSpec) -> Self {
+        match value {
+            ProgressionCommandSpec::Raise { target, ranks } => Self::Raise {
+                target: target.into(),
+                ranks,
+            },
+            ProgressionCommandSpec::RaiseMax { target } => Self::RaiseMax {
+                target: target.into(),
+            },
+            ProgressionCommandSpec::Train { skill } => Self::Train { skill },
+        }
+    }
+}
+
+impl From<ProgressionIntent> for ProgressionCommandSpec {
+    fn from(value: ProgressionIntent) -> Self {
+        match value {
+            ProgressionIntent::Raise { target, ranks } => Self::Raise {
+                target: target.into(),
+                ranks,
+            },
+            ProgressionIntent::RaiseMax { target } => Self::RaiseMax {
+                target: target.into(),
+            },
+            ProgressionIntent::Train { skill } => Self::Train { skill },
+        }
+    }
+}
+
+/// Typed reason a progression intent cannot currently be executed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProgressionUnavailableView {
+    CharacterNotReady,
+    AwaitingTargetUpdate,
+    CharacterUnavailable,
+    TargetUnavailable,
+    NotTrainable,
+    AlreadyTrained,
+    SkillNotTrained,
+    InvalidRankCount,
+    RankCap,
+    InsufficientXp {
+        required: u32,
+        /// Available experience as a decimal string.
+        available: String,
+    },
+    InsufficientCredits {
+        required: u32,
+        available: u32,
+    },
+    InconsistentExperience,
+}
+
+impl From<ProgressionUnavailable> for ProgressionUnavailableView {
+    fn from(value: ProgressionUnavailable) -> Self {
+        match value {
+            ProgressionUnavailable::CharacterUnavailable => Self::CharacterUnavailable,
+            ProgressionUnavailable::TargetUnavailable => Self::TargetUnavailable,
+            ProgressionUnavailable::NotTrainable => Self::NotTrainable,
+            ProgressionUnavailable::AlreadyTrained => Self::AlreadyTrained,
+            ProgressionUnavailable::SkillNotTrained => Self::SkillNotTrained,
+            ProgressionUnavailable::InvalidRankCount => Self::InvalidRankCount,
+            ProgressionUnavailable::RankCap => Self::RankCap,
+            ProgressionUnavailable::InsufficientXp {
+                required,
+                available,
+            } => Self::InsufficientXp {
+                required,
+                available: available.to_string(),
+            },
+            ProgressionUnavailable::InsufficientCredits {
+                required,
+                available,
+            } => Self::InsufficientCredits {
+                required,
+                available,
+            },
+            ProgressionUnavailable::InconsistentExperience => Self::InconsistentExperience,
+        }
+    }
+}
+
+impl From<ClientProgressionUnavailable> for ProgressionUnavailableView {
+    fn from(value: ClientProgressionUnavailable) -> Self {
+        match value {
+            ClientProgressionUnavailable::CharacterNotReady => Self::CharacterNotReady,
+            ClientProgressionUnavailable::AwaitingTargetUpdate => Self::AwaitingTargetUpdate,
+            ClientProgressionUnavailable::World(reason) => reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for ProgressionUnavailableView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CharacterNotReady => f.write_str("character is not ready for progression"),
+            Self::AwaitingTargetUpdate => {
+                f.write_str("target already has an in-flight progression update")
+            }
+            Self::CharacterUnavailable => f.write_str("character state is unavailable"),
+            Self::TargetUnavailable => f.write_str("progression target is unavailable"),
+            Self::NotTrainable => f.write_str("skill is not trainable"),
+            Self::AlreadyTrained => f.write_str("skill is already trained or specialized"),
+            Self::SkillNotTrained => f.write_str("skill must be trained before raising ranks"),
+            Self::InvalidRankCount => f.write_str("rank count must be at least 1"),
+            Self::RankCap => f.write_str("target has already reached its maximum rank cap"),
+            Self::InsufficientXp {
+                required,
+                available,
+            } => write!(
+                f,
+                "insufficient experience: requires {required}, available {available}"
+            ),
+            Self::InsufficientCredits {
+                required,
+                available,
+            } => write!(
+                f,
+                "insufficient skill credits: requires {required}, available {available}"
+            ),
+            Self::InconsistentExperience => {
+                f.write_str("target spent experience is inconsistent with the XP table")
+            }
+        }
+    }
+}
+
+pub(crate) fn format_progression_rejection(reason: ClientProgressionRejection) -> String {
+    match reason {
+        ClientProgressionRejection::CharacterNotReady => {
+            ProgressionUnavailableView::CharacterNotReady.to_string()
+        }
+        ClientProgressionRejection::WrongScope => "progression quote scope expired".into(),
+        ClientProgressionRejection::WrongCharacter => {
+            "progression quote belongs to another character".into()
+        }
+        ClientProgressionRejection::AwaitingTargetUpdate => {
+            ProgressionUnavailableView::AwaitingTargetUpdate.to_string()
+        }
+        ClientProgressionRejection::Unavailable(reason) => {
+            ProgressionUnavailableView::from(reason).to_string()
+        }
+        ClientProgressionRejection::StaleQuote => {
+            "progression state changed before submission".into()
+        }
+    }
+}
+
+/// Evaluation outcome for one intent in `ProgressionPreview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProgressionQuoteOutcomeView {
+    Available {
+        resulting_ranks: u32,
+        xp_spent: u32,
+        credits_spent: u32,
+        /// Current available experience as a decimal string.
+        available_xp: String,
+        available_credits: u32,
+    },
+    Unavailable {
+        reason: ProgressionUnavailableView,
+    },
+}
+
+impl From<Result<ProgressionQuote, ClientProgressionUnavailable>> for ProgressionQuoteOutcomeView {
+    fn from(value: Result<ProgressionQuote, ClientProgressionUnavailable>) -> Self {
+        match value {
+            Ok(quote) => Self::Available {
+                resulting_ranks: quote.resulting_ranks,
+                xp_spent: quote.xp_spent,
+                credits_spent: quote.credits_spent,
+                available_xp: quote.available_xp.to_string(),
+                available_credits: quote.available_credits,
+            },
+            Err(reason) => Self::Unavailable {
+                reason: reason.into(),
+            },
+        }
+    }
+}
+
+/// One quoted intent row returned by `ApiPreviewRequest::Progression`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressionEvaluationView {
+    pub intent: ProgressionCommandSpec,
+    pub outcome: ProgressionQuoteOutcomeView,
+}
+
+/// Batched dry-run progression quote response (`POST /v1/preview` `progression`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressionPreview {
+    pub evaluations: Vec<ProgressionEvaluationView>,
+}
+
+/// Local progression dispatch/rejection feedback emitted on `character_sheet`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProgressionFeedbackView {
+    Submitted {
+        target: StatTargetView,
+    },
+    Rejected {
+        intent: ProgressionCommandSpec,
+        reason: String,
+    },
+    DispatchFailed {
+        intent: ProgressionCommandSpec,
+        message: String,
+    },
+}
+
+impl From<&ClientProgressionFeedback> for ProgressionFeedbackView {
+    fn from(value: &ClientProgressionFeedback) -> Self {
+        match value {
+            ClientProgressionFeedback::Submitted { target } => Self::Submitted {
+                target: (*target).into(),
+            },
+            ClientProgressionFeedback::Rejected { intent, reason } => Self::Rejected {
+                intent: (*intent).into(),
+                reason: format_progression_rejection(*reason),
+            },
+            ClientProgressionFeedback::DispatchFailed { intent, message } => Self::DispatchFailed {
+                intent: (*intent).into(),
+                message: message.clone(),
+            },
+        }
+    }
+}
+
+/// Settlement outcome of a `progression` command (`raise`, `raise-max`, or `train`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressionOutcome {
+    pub target: StatTargetView,
+    pub succeeded: bool,
+    pub previous_ranks: u32,
+    pub resulting_ranks: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub training: Option<TrainingLevel>,
+    pub xp_spent: u32,
+    pub credits_spent: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Settlement outcome of `set-character-title`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterTitleOutcome {
+    pub title_id: u32,
+    pub succeeded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Complete character sheet snapshot (`GET /v1/self/sheet`).

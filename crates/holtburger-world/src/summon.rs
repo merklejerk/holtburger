@@ -12,6 +12,7 @@ use crate::{WorldEvent, WorldState, entity::Entity};
 
 /// Observed reasons a summon stopped participating; removal does not prove death.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum SummonEndCause {
     /// An accepted health or movement observation established death.

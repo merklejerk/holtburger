@@ -28,13 +28,14 @@ use super::{
     spatial_anchor_and_cell, to_json,
 };
 use crate::event_log::{
-    project_confirmation, project_lifecycle, project_object_inspection, project_trade,
-    project_vendor,
+    project_book, project_confirmation, project_lifecycle, project_object_inspection,
+    project_trade, project_vendor,
 };
 use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudScreenshotRequest,
     HudScreenshotResponse,
 };
+use crate::housing_views::HousingView;
 use crate::sheet_views::{CharacterSheetView, EnchantmentsView, project_character_sheet};
 use crate::types::{
     ApiInfo, ApiQuery, CellPortalView, CellTopologyView, CharacterOptionsView,
@@ -70,6 +71,7 @@ impl LiveApiEngine {
             ApiQuery::Combat => to_json(self.combat().await?),
             ApiQuery::Trade => to_json(self.trade().await?),
             ApiQuery::Vendor => to_json(self.vendor().await?),
+            ApiQuery::Housing => to_json(self.housing().await?),
             ApiQuery::Social => to_json(self.social().await?),
             ApiQuery::Selection => to_json(self.selection().await?),
             ApiQuery::Waypoint => to_json(self.waypoint().await?),
@@ -91,6 +93,10 @@ impl LiveApiEngine {
         let client = self.inner.client_kind.to_string();
         let mut capabilities = self.capabilities();
         let latest_event_seq = self.inner.event_log.latest_seq();
+        #[cfg(feature = "server")]
+        let schema_hash = Some(crate::server::openapi_schema_hash().to_string());
+        #[cfg(not(feature = "server"))]
+        let schema_hash = None;
 
         self.read_runtime(move |ctx| {
             if ctx.collision_scene().is_some() {
@@ -105,6 +111,7 @@ impl LiveApiEngine {
             let lifecycle_detail = project_lifecycle(&ctx.lifecycle());
             ApiInfo {
                 api_version: LIVE_API_VERSION.into(),
+                schema_hash,
                 client,
                 capabilities,
                 lifecycle: lifecycle_detail.phase(),
@@ -371,6 +378,7 @@ impl LiveApiEngine {
                     creature_profile: entity.creature_profile.as_ref().and_then(to_camel_json),
                     weapon_profile: entity.weapon_profile.as_ref().map(project_weapon_profile),
                     spell_book: entity.spell_book.clone(),
+                    book: entity.book.as_ref().map(project_book),
                     properties: include_properties.then(|| extract_entity_properties(entity)),
                 })
             })
@@ -508,6 +516,10 @@ impl LiveApiEngine {
     pub async fn vendor(&self) -> ApiResult<Option<VendorView>> {
         self.read_runtime(|ctx| ctx.world().vendor.as_ref().map(project_vendor))
             .await
+    }
+
+    pub async fn housing(&self) -> ApiResult<HousingView> {
+        self.read_runtime(|ctx| (&ctx.housing()).into()).await
     }
 
     pub async fn social(&self) -> ApiResult<SocialView> {

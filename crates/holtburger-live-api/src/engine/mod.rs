@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use holtburger_common::Guid;
 use holtburger_common::position::WorldPosition;
+#[cfg(feature = "server")]
 use holtburger_common::properties::WorldObjectExt as _;
 use holtburger_core::client::control::ClientReadContext;
 use holtburger_core::{
@@ -20,7 +21,9 @@ use holtburger_core::{
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use crate::event_log::{EventLog, ingest_client_view_event, project_lifecycle};
+#[cfg(feature = "server")]
+use crate::event_log::project_lifecycle;
+use crate::event_log::{EventLog, ingest_client_view_event};
 use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudStatusPanel,
     HudWaypointView, StaticReferenceCatalogs,
@@ -73,10 +76,12 @@ struct LiveApiEngineInner {
 impl Drop for LiveApiEngineInner {
     fn drop(&mut self) {
         self.pump_task.abort();
+        self.handle.set_automation_fellowship_updates(false);
     }
 }
 
 /// Snapshots current lifecycle/world/character metadata for PID discovery files.
+#[cfg(feature = "server")]
 pub(crate) fn snapshot_discovery_metadata(
     ctx: &ClientReadContext<'_>,
 ) -> DiscoveryMetadataSnapshot {
@@ -91,6 +96,7 @@ pub(crate) fn snapshot_discovery_metadata(
 impl LiveApiEngine {
     /// Creates a new `LiveApiEngine` and starts its background `ClientViewEvent` ingestion task.
     pub fn start(handle: ClientRuntimeHandle, config: LiveApiEngineConfig) -> Self {
+        handle.set_automation_fellowship_updates(true);
         let event_log = EventLog::new();
         let mut rx = handle.subscribe();
         let pump_log = event_log.clone();
@@ -166,12 +172,15 @@ impl LiveApiEngine {
         let mut caps = vec![
             "core.session".into(),
             "core.self".into(),
+            "core.progression".into(),
             "core.world".into(),
+            "core.books".into(),
             "core.inventory".into(),
             "core.combat".into(),
             "core.magic".into(),
             "core.crafting".into(),
             "core.trade".into(),
+            "core.housing".into(),
             "core.social".into(),
             "core.movement".into(),
         ];

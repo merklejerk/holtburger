@@ -17,6 +17,10 @@ use crate::types::LifecyclePhase;
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveryRecord {
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_hash: Option<String>,
     pub pid: u32,
     pub client: String,
     pub base_url: String,

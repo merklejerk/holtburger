@@ -358,6 +358,37 @@ impl<'a> ClientReadContext<'a> {
     ) -> crate::client::spell_inspection::SpellFormulaBatch {
         self.runtime.read_spell_formulas(ids)
     }
+
+    /// Evaluates a character progression intent synchronously without mutating runtime state.
+    pub fn evaluate_progression(
+        &self,
+        intent: holtburger_world::progression::ProgressionIntent,
+    ) -> std::result::Result<
+        holtburger_world::progression::ProgressionQuote,
+        crate::client::progression::ClientProgressionUnavailable,
+    > {
+        self.runtime.evaluate_progression_readonly(intent)
+    }
+
+    /// Evaluates an inventory gesture preview synchronously against authoritative world state.
+    pub fn preview_inventory(
+        &self,
+        intent: crate::client::inventory_plan::InventoryIntent,
+        storage: &crate::client::inventory_storage::EquipmentStoragePolicy,
+    ) -> crate::client::inventory_plan::InventoryPreview {
+        match self.runtime.evaluate_inventory_intent(intent, storage) {
+            Ok(plan) => crate::client::inventory_plan::InventoryPreview::from(&plan),
+            Err(reason) => crate::client::inventory_plan::InventoryPreview::Rejected { reason },
+        }
+    }
+
+    /// Evaluates a housing payment draft preview synchronously against authoritative world state.
+    pub fn preview_housing_payment(
+        &self,
+        request: &crate::client::housing_payment::HousingPreviewRequest,
+    ) -> std::result::Result<crate::client::housing_payment::HousingPreviewOutcome, String> {
+        self.runtime.evaluate_housing_preview(request)
+    }
 }
 
 pub(in crate::client) type ClientReadTask = Box<dyn FnOnce(&ClientReadContext<'_>) + Send>;
@@ -404,6 +435,16 @@ impl ClientRuntimeHandle {
         self.command_tx
             .send(ClientCommandEnvelope::user(command))
             .map_err(|_| anyhow!("client runtime is no longer accepting commands"))
+    }
+
+    /// Acquires (`active = true`) or releases (`active = false`) reference-counted automation
+    /// demand for live ACE fellowship vital updates, bypassing automation pause gating.
+    pub fn set_automation_fellowship_updates(&self, active: bool) {
+        let _ = self.command_tx.send(ClientCommandEnvelope {
+            origin: ControlSource::Automation,
+            command: ClientCommand::SetAutomationFellowshipUpdates { active },
+            ack: None,
+        });
     }
 
     /// Submits an automation-originated command and awaits its synchronous admission result.

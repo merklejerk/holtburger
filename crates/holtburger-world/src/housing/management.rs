@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 
 /// Named entry permission and optional storage grant, independent of nearby occupants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingGuestAccess {
     /// Permitted character, not the house owner.
@@ -21,6 +22,7 @@ pub struct HousingGuestAccess {
 
 /// Versioned HAR provides these facts; legacy records leave the whole disclosure absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingAllegianceAccess {
     /// Server-disclosed monarch; this is not the effective-home owner.
@@ -33,6 +35,7 @@ pub struct HousingAllegianceAccess {
 
 /// Retained permission facts do not establish which account character may administer them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingAccessRecords {
     /// Public entry, distinct from storage permission.
@@ -95,6 +98,7 @@ impl TryFrom<&HouseAccess> for HousingAccessRecords {
 
 /// Available locations describe areas; the server's total counts individual houses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingSearchResults {
     /// Raw searched HouseType, including unsupported future types as retained knowledge.

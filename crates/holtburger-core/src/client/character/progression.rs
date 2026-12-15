@@ -67,6 +67,16 @@ pub enum ClientProgressionRejection {
     StaleQuote,
 }
 
+impl From<ClientProgressionUnavailable> for ClientProgressionRejection {
+    fn from(value: ClientProgressionUnavailable) -> Self {
+        match value {
+            ClientProgressionUnavailable::CharacterNotReady => Self::CharacterNotReady,
+            ClientProgressionUnavailable::AwaitingTargetUpdate => Self::AwaitingTargetUpdate,
+            ClientProgressionUnavailable::World(reason) => Self::Unavailable(reason),
+        }
+    }
+}
+
 /// Local dispatch feedback; `Submitted` never claims server purchase success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientProgressionFeedback {

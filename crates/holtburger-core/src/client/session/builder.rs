@@ -326,6 +326,7 @@ impl ClientRuntimeBuilder {
             targeted_jump: Default::default(),
             character_selection: CharacterSelectionState::new(self.account_name),
             turbine_chat: TurbineChatState::default(),
+            fellowship_updates: Default::default(),
             conn: ConnectionSessionState::with_state(ClientState::Connected),
             character: Default::default(),
             portal: Default::default(),
@@ -397,6 +398,7 @@ pub(crate) fn build_test_client(initial_state: ClientState) -> ClientRuntime {
         targeted_jump: Default::default(),
         character_selection: CharacterSelectionState::new("test".to_string()),
         turbine_chat: TurbineChatState::default(),
+        fellowship_updates: Default::default(),
         conn: ConnectionSessionState::with_state(initial_state),
         character: Default::default(),
         portal: Default::default(),
@@ -439,7 +441,17 @@ impl ClientRuntime {
     }
 
     /// Runs the command, read-closure, and 30 Hz physics tick loops until `shutdown` resolves.
-    pub async fn run_synthetic(mut self, mut shutdown: tokio::sync::oneshot::Receiver<()>) {
+    pub async fn run_synthetic(self, shutdown: tokio::sync::oneshot::Receiver<()>) {
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.run_synthetic_with_messages(shutdown, rx).await;
+    }
+
+    /// Runs the synthetic runtime loop while also feeding raw encoded `GameMessage` frames into `handle_message`.
+    pub async fn run_synthetic_with_messages(
+        mut self,
+        mut shutdown: tokio::sync::oneshot::Receiver<()>,
+        mut message_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    ) {
         let mut command_rx = self
             .command_rx
             .take()
@@ -473,6 +485,9 @@ impl ClientRuntime {
                 }
                 Some(envelope) = command_rx.recv() => {
                     let _ = self.handle_command_envelope(envelope).await;
+                }
+                Some(raw_message) = message_rx.recv() => {
+                    let _ = self.handle_message(&raw_message).await;
                 }
                 Some(read_fn) = read_rx.recv() => {
                     let ctx = crate::client::control::ClientReadContext::new(&self);

@@ -188,6 +188,7 @@ impl ClientRuntime {
             self.bump_world_generation();
         }
         self.turbine_chat.channels = None;
+        self.fellowship_updates.reset_sent();
         self.refresh_spell_inspection_context();
     }
 

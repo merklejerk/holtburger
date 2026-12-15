@@ -519,7 +519,7 @@
             "type": "object"
           },
           {
-            "description": "Grants, revokes, or toggles incoming corpse consent permissions (`action.kind`).",
+            "description": "Manages outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/\n `remove-received`) corpse-looting consent permissions (`action.kind`).",
             "properties": {
               "action": {
                 "$ref": "#/components/schemas/CorpseConsentCommandSpec"
@@ -531,6 +531,68 @@
             },
             "required": [
               "action",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Spends XP to raise an attribute, vital, or trained/specialized skill, or spends skill\n credits to train a skill (`action.kind`).",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/ProgressionCommandSpec"
+              },
+              "kind": {
+                "const": "progression",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Sets the active character's displayed title by `titleId` (see `titleSelection` on `GET /v1/self/sheet`).",
+            "properties": {
+              "kind": {
+                "const": "set-character-title",
+                "type": "string"
+              },
+              "titleId": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "titleId"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Forcibly kills the active character to return to their lifestone (`GameAction::Suicide`).",
+            "properties": {
+              "kind": {
+                "const": "suicide",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Opts the active character into PK-Lite status (`GameAction::EnterPkLite`).",
+            "properties": {
+              "kind": {
+                "const": "enter-pk-lite",
+                "type": "string"
+              }
+            },
+            "required": [
               "kind"
             ],
             "type": "object"
@@ -1010,6 +1072,23 @@
             "required": [
               "kind",
               "vendor"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Queries, searches, pays for, or administers player housing (`action.kind`).",
+            "properties": {
+              "action": {
+                "$ref": "#/components/schemas/HousingCommandSpec"
+              },
+              "kind": {
+                "const": "housing",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "kind"
             ],
             "type": "object"
           },
@@ -1637,6 +1716,23 @@
             "type": "object"
           },
           {
+            "description": "Local progression dispatch or rejection feedback emitted on `character_sheet`.",
+            "properties": {
+              "feedback": {
+                "$ref": "#/components/schemas/ProgressionFeedbackView"
+              },
+              "kind": {
+                "const": "progression-feedback",
+                "type": "string"
+              }
+            },
+            "required": [
+              "feedback",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "guid": {
                 "$ref": "#/components/schemas/Guid"
@@ -1962,6 +2058,74 @@
             "type": "object"
           },
           {
+            "description": "Authoritative effective-home, crystal, access, or search snapshot update.",
+            "properties": {
+              "housing": {
+                "$ref": "#/components/schemas/HousingView"
+              },
+              "kind": {
+                "const": "housing-updated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "housing",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Accepted housing crystal profile received after using a nearby house crystal.",
+            "properties": {
+              "crystal": {
+                "$ref": "#/components/schemas/HousingCrystalView"
+              },
+              "kind": {
+                "const": "housing-crystal-opened",
+                "type": "string"
+              }
+            },
+            "required": [
+              "crystal",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal receipt for a `housing` `pay` submission.",
+            "properties": {
+              "kind": {
+                "const": "housing-payment-finished",
+                "type": "string"
+              },
+              "result": {
+                "$ref": "#/components/schemas/HousingPaymentResultView"
+              }
+            },
+            "required": [
+              "kind",
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Terminal receipt for a `housing` `manage` submission.",
+            "properties": {
+              "kind": {
+                "const": "housing-management-finished",
+                "type": "string"
+              },
+              "result": {
+                "$ref": "#/components/schemas/HousingManagementResult"
+              }
+            },
+            "required": [
+              "kind",
+              "result"
+            ],
+            "type": "object"
+          },
+          {
             "properties": {
               "channel": {
                 "type": "string"
@@ -2224,6 +2388,77 @@
             "type": "object"
           },
           {
+            "description": "Full book/note metadata received after opening a readable object (`use-entity` / `use-item`).",
+            "properties": {
+              "book": {
+                "$ref": "#/components/schemas/BookView"
+              },
+              "guid": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "kind": {
+                "const": "book-opened",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "book",
+              "guid",
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Updated book state after a `read-book-page` response merged page text.",
+            "properties": {
+              "book": {
+                "$ref": "#/components/schemas/BookView"
+              },
+              "guid": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "kind": {
+                "const": "book-page-updated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "book",
+              "guid",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Observed end of an active player summon (death or server removal).",
+            "properties": {
+              "cause": {
+                "$ref": "#/components/schemas/SummonEndCause"
+              },
+              "guid": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "kind": {
+                "const": "summon-ended",
+                "type": "string"
+              },
+              "owner": {
+                "$ref": "#/components/schemas/Guid"
+              }
+            },
+            "required": [
+              "cause",
+              "guid",
+              "kind",
+              "owner"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Server-triggered sound cue bound to an emitting object (keyed by retail `SoundType`,\n e.g. `TriggerActivated = 156` / `0x9C` for pressure plates and switches).",
             "properties": {
               "guid": {
@@ -2296,12 +2531,14 @@
           "entities_facts",
           "entities_health",
           "appraisal",
+          "books",
           "combat",
           "magic",
           "crafting",
           "inventory",
           "trade",
           "vendor",
+          "housing",
           "chat",
           "social",
           "movement",
@@ -2373,6 +2610,13 @@
               }
             ],
             "description": "Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause)."
+          },
+          "schemaHash": {
+            "description": "Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract\n (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route,\n command, preview, event, or schema field changes.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "worldGeneration": {
             "format": "uint64",
@@ -2514,6 +2758,95 @@
             "required": [
               "kind",
               "spellId"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Evaluates one or more character progression intents (`raise`, `raise-max`, `train`) against\n current XP, skill credits, rank caps, and in-flight target guards (up to 64 intents per batch).",
+            "properties": {
+              "intents": {
+                "items": {
+                  "$ref": "#/components/schemas/ProgressionCommandSpec"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "progression",
+                "type": "string"
+              }
+            },
+            "required": [
+              "intents",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Previews the exact consequence and legality of an `inventory` intent without mutating inventory.",
+            "properties": {
+              "item": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Guid"
+                  }
+                ],
+                "description": "Source identity; container transfers also accept accessible external contents."
+              },
+              "kind": {
+                "const": "inventory",
+                "type": "string"
+              },
+              "target": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/InventoryTarget"
+                  }
+                ],
+                "description": "User-selected target identity or equipment location."
+              }
+            },
+            "required": [
+              "item",
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Quotes or auto-fills carried pyreals/trade notes/items for a housing crystal purchase or maintenance payment.",
+            "properties": {
+              "crystal": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "items": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/Guid"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "housing-payment",
+                "type": "string"
+              },
+              "operation": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/HousingPreviewOperation"
+                  }
+                ],
+                "default": {
+                  "kind": "quote"
+                }
+              },
+              "purpose": {
+                "$ref": "#/components/schemas/HousingPaymentPurpose"
+              }
+            },
+            "required": [
+              "crystal",
+              "kind",
+              "purpose"
             ],
             "type": "object"
           },
@@ -3053,6 +3386,55 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/ProgressionPreview"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "progression",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "inventory",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/InventoryPreviewView"
+              }
+            },
+            "required": [
+              "kind",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "housing-payment",
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/components/schemas/HousingPreviewOutcome"
+              }
+            },
+            "required": [
+              "kind",
+              "outcome"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/RaycastPreview"
               }
             ],
@@ -3395,6 +3777,18 @@
             "properties": {
               "kind": {
                 "const": "vendor",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "housing",
                 "type": "string"
               }
             },
@@ -3863,6 +4257,99 @@
           "stopped"
         ],
         "type": "string"
+      },
+      "BookPageOutcome": {
+        "description": "Settlement outcome of `read-book-page`.",
+        "properties": {
+          "authorName": {
+            "type": "string"
+          },
+          "book": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pageIndex": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "authorName",
+          "book",
+          "pageIndex"
+        ],
+        "type": "object"
+      },
+      "BookPageView": {
+        "description": "One page entry inside a book, note, or scroll (`EntityDetail.book.pages`).",
+        "properties": {
+          "authorName": {
+            "type": "string"
+          },
+          "index": {
+            "description": "Zero-based page index accepted by `read-book-page`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Page body text once fetched (`null` when only page metadata has arrived so far).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "authorName",
+          "index"
+        ],
+        "type": "object"
+      },
+      "BookView": {
+        "description": "Authoritative book, note, or scroll contents populated after opening (`use-entity` / `use-item`).",
+        "properties": {
+          "authorName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inscription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pageCount": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/BookPageView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pageCount",
+          "pages"
+        ],
+        "type": "object"
       },
       "BusyOperationKind": {
         "oneOf": [
@@ -4600,6 +5087,30 @@
         },
         "type": "object"
       },
+      "CharacterTitleOutcome": {
+        "description": "Settlement outcome of `set-character-title`.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "succeeded": {
+            "type": "boolean"
+          },
+          "titleId": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "succeeded",
+          "titleId"
+        ],
+        "type": "object"
+      },
       "CharacterVitalView": {
         "description": "One character vital pool (`CharacterSheetView.vitals`).",
         "properties": {
@@ -5309,6 +5820,57 @@
           {
             "allOf": [
               {
+                "$ref": "#/components/schemas/BookPageOutcome"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "book-page",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProgressionOutcome"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "progression",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CharacterTitleOutcome"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "character-title",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
                 "$ref": "#/components/schemas/ItemUseOutcome"
               }
             ],
@@ -5332,6 +5894,57 @@
             "properties": {
               "kind": {
                 "const": "vendor-trade",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingPaymentResultView"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "housing-payment",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingManagementResult"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "housing-management",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingQueryOutcome"
+              }
+            ],
+            "properties": {
+              "kind": {
+                "const": "housing-query",
                 "type": "string"
               }
             },
@@ -6117,8 +6730,10 @@
         "type": "string"
       },
       "CorpseConsentCommandSpec": {
+        "description": "Outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/`remove-received`)\n corpse-looting consent operations.\n\n Note: `list-received` asks the server to print incoming permissions as system chat text rather\n than returning a structured roster packet.",
         "oneOf": [
           {
+            "description": "Permit `playerName` to loot your corpses.",
             "properties": {
               "kind": {
                 "const": "grant",
@@ -6135,9 +6750,53 @@
             "type": "object"
           },
           {
+            "description": "Revoke `playerName`'s permission to loot your corpses.",
             "properties": {
               "kind": {
                 "const": "revoke",
+                "type": "string"
+              },
+              "playerName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "playerName"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ask the server to print incoming corpse permissions received from other players in system chat.",
+            "properties": {
+              "kind": {
+                "const": "list-received",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Clear all incoming corpse permissions received from other players.",
+            "properties": {
+              "kind": {
+                "const": "clear-received",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Discard an incoming corpse permission received from `playerName`.",
+            "properties": {
+              "kind": {
+                "const": "remove-received",
                 "type": "string"
               },
               "playerName": {
@@ -6290,7 +6949,7 @@
         "type": "string"
       },
       "EntityDetail": {
-        "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.\n\n Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly\n at the top level alongside appraisal profiles, cached `inspection`, and optional raw\n `properties`.",
+        "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.\n\n Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly\n at the top level alongside appraisal profiles, cached `inspection`, opened `book` contents,\n and optional raw `properties`.",
         "properties": {
           "armorProfile": true,
           "bodyPosition": {
@@ -6303,6 +6962,17 @@
               }
             ],
             "description": "Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped,\n or without a registered spatial body."
+          },
+          "book": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BookView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opened book/note/scroll metadata and fetched pages, populated after opening the object."
           },
           "category": {
             "type": "string"
@@ -7437,6 +8107,1427 @@
         "minimum": 0,
         "type": "integer"
       },
+      "HomeKnowledge": {
+        "description": "Effective-home query knowledge. Unqueried is distinct from an authoritative absence.",
+        "oneOf": [
+          {
+            "description": "No home-query response has been accepted for this character.",
+            "properties": {
+              "kind": {
+                "const": "unqueried",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "ACE replied to a home query with no effective home.",
+            "properties": {
+              "kind": {
+                "const": "none",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Full effective-home information, independent of the player's scene residency.",
+            "properties": {
+              "home": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/HousingHome"
+                  }
+                ],
+                "description": "Current authoritative home data and derived maintenance facts."
+              },
+              "kind": {
+                "const": "owned",
+                "type": "string"
+              }
+            },
+            "required": [
+              "home",
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingAccessRecords": {
+        "description": "Retained permission facts do not establish which account character may administer them.",
+        "properties": {
+          "allegiance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingAllegianceAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when an older wire format did not disclose allegiance rules."
+          },
+          "guests": {
+            "description": "Named guest entries; hash bucket metadata has no game permission meaning.",
+            "items": {
+              "$ref": "#/components/schemas/HousingGuestAccess"
+            },
+            "type": "array"
+          },
+          "publicEntry": {
+            "description": "Public entry, distinct from storage permission.",
+            "type": "boolean"
+          },
+          "roommates": {
+            "description": "Account roommates, excluding the owner; absent when not disclosed by that wire version.",
+            "items": {
+              "$ref": "#/components/schemas/Guid"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "guests",
+          "publicEntry"
+        ],
+        "type": "object"
+      },
+      "HousingAccessSnapshot": {
+        "description": "Access replacement state is independent of tab lifetime and query dispatch.",
+        "properties": {
+          "generation": {
+            "description": "Local effective-home epoch guards administrative requests against stale reviewed facts.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "records": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingAccessRecords"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last accepted records, absent until queried or after home invalidation."
+          },
+          "refreshing": {
+            "description": "Covers initialization, scheduled delays, and outstanding permission replies.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "generation",
+          "refreshing"
+        ],
+        "type": "object"
+      },
+      "HousingAllegianceAccess": {
+        "description": "Versioned HAR provides these facts; legacy records leave the whole disclosure absent.",
+        "properties": {
+          "entryAllowed": {
+            "description": "Storage permission also implies entry, per server access flag construction.",
+            "type": "boolean"
+          },
+          "monarch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              }
+            ],
+            "description": "Server-disclosed monarch; this is not the effective-home owner."
+          },
+          "storageAllowed": {
+            "description": "Allegiance storage permission is explicitly disclosed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entryAllowed",
+          "monarch",
+          "storageAllowed"
+        ],
+        "type": "object"
+      },
+      "HousingCommandSpec": {
+        "description": "Housing sub-commands accepted by `ApiCommand::Housing`.",
+        "oneOf": [
+          {
+            "description": "Queries the server for the active character/account's effective home.",
+            "properties": {
+              "kind": {
+                "const": "refresh",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Requests the full guest/storage permission roster for the effective home.",
+            "properties": {
+              "kind": {
+                "const": "query-access",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Searches available housing areas by `houseType` (`1=cottage`, `2=villa`, `3=mansion`, `4=apartment`).",
+            "properties": {
+              "houseType": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "search",
+                "type": "string"
+              }
+            },
+            "required": [
+              "houseType",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Submits a purchase or maintenance payment to an open nearby house `crystal` using carried `items`.",
+            "properties": {
+              "crystal": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "items": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/Guid"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "pay",
+                "type": "string"
+              },
+              "purpose": {
+                "$ref": "#/components/schemas/HousingPaymentPurpose"
+              }
+            },
+            "required": [
+              "crystal",
+              "kind",
+              "purpose"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Executes an administrative operation on the effective home (guests, storage, entry, boot, hooks, abandon).",
+            "properties": {
+              "kind": {
+                "const": "manage",
+                "type": "string"
+              },
+              "operation": {
+                "$ref": "#/components/schemas/HousingManagementActionSpec"
+              }
+            },
+            "required": [
+              "kind",
+              "operation"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingCrystal": {
+        "description": "One crystal's authoritative profile; account relationship is classified in core.",
+        "properties": {
+          "active": {
+            "description": "Whether the server allows transactions at this dwelling.",
+            "type": "boolean"
+          },
+          "buy": {
+            "description": "Validated purchase requirements with derived remaining amounts.",
+            "items": {
+              "$ref": "#/components/schemas/HousingRequirement"
+            },
+            "type": "array"
+          },
+          "crystal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              }
+            ],
+            "description": "Crystal object used for wire payment actions."
+          },
+          "dwellingId": {
+            "description": "Authored dwelling ID, distinct from the crystal object identity.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "houseType": {
+            "description": "Raw house type, retaining unknown values.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maintenanceFree": {
+            "description": "Maintenance exemption disclosed by the crystal profile.",
+            "type": "boolean"
+          },
+          "maintenancePaid": {
+            "description": "All maintenance requirements have been credited in this accepted profile.",
+            "type": "boolean"
+          },
+          "maxAllegianceRank": {
+            "description": "Maximum purchase allegiance rank; -1 is unbounded.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxLevel": {
+            "description": "Maximum purchase level; -1 is the wire's unbounded sentinel.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "minAllegianceRank": {
+            "description": "Minimum purchase allegiance rank; -1 is unbounded.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "minLevel": {
+            "description": "Minimum purchase level; -1 is the wire's unbounded sentinel.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "owner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              }
+            ],
+            "description": "Owning character, or Guid::NULL when available."
+          },
+          "ownerName": {
+            "description": "Display name of the owner, without inferring account identity.",
+            "type": "string"
+          },
+          "rent": {
+            "description": "Validated maintenance requirements with derived remaining amounts.",
+            "items": {
+              "$ref": "#/components/schemas/HousingRequirement"
+            },
+            "type": "array"
+          },
+          "requiresMonarch": {
+            "description": "Whether purchase requires a monarch.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "active",
+          "buy",
+          "crystal",
+          "dwellingId",
+          "houseType",
+          "maintenanceFree",
+          "maintenancePaid",
+          "maxAllegianceRank",
+          "maxLevel",
+          "minAllegianceRank",
+          "minLevel",
+          "owner",
+          "ownerName",
+          "rent",
+          "requiresMonarch"
+        ],
+        "type": "object"
+      },
+      "HousingCrystalView": {
+        "description": "Crystal facts with the core-owned account relationship already resolved.",
+        "properties": {
+          "crystal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingCrystal"
+              }
+            ],
+            "description": "Accepted authoritative profile and payment requirements."
+          },
+          "ownership": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingOwnership"
+              }
+            ],
+            "description": "Account relationship, independent of server-specific action eligibility."
+          }
+        },
+        "required": [
+          "crystal",
+          "ownership"
+        ],
+        "type": "object"
+      },
+      "HousingGuestAccess": {
+        "description": "Named entry permission and optional storage grant, independent of nearby occupants.",
+        "properties": {
+          "character": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              }
+            ],
+            "description": "Permitted character, not the house owner."
+          },
+          "name": {
+            "description": "Server-provided name accepted by guest/storage/boot actions.",
+            "type": "string"
+          },
+          "storageAllowed": {
+            "description": "This named guest can also use storage.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "character",
+          "name",
+          "storageAllowed"
+        ],
+        "type": "object"
+      },
+      "HousingHome": {
+        "description": "Own-home information; the wire contract does not disclose its owner or dwelling ID.",
+        "properties": {
+          "boughtAt": {
+            "description": "Known landscape purchase date; ACE does not set apartment purchase dates.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "buy": {
+            "description": "Historical purchase requirements.",
+            "items": {
+              "$ref": "#/components/schemas/HousingRequirement"
+            },
+            "type": "array"
+          },
+          "houseType": {
+            "description": "Raw house type, retaining unknown types without inventing maintenance rules.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maintenanceFree": {
+            "description": "Maintenance exemption disclosed by the effective-home query.",
+            "type": "boolean"
+          },
+          "maintenancePaid": {
+            "description": "True when every maintenance requirement has been satisfied.",
+            "type": "boolean"
+          },
+          "period": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingMaintenancePeriod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Known maintenance timing, absent for unknown house types."
+          },
+          "position": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              }
+            ],
+            "description": "Exact home position, also retained for apartments without map presentation."
+          },
+          "rent": {
+            "description": "Current-period maintenance requirements.",
+            "items": {
+              "$ref": "#/components/schemas/HousingRequirement"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "buy",
+          "houseType",
+          "maintenanceFree",
+          "maintenancePaid",
+          "position",
+          "rent"
+        ],
+        "type": "object"
+      },
+      "HousingMaintenancePeriod": {
+        "description": "Current maintenance interval and next deadline, calculated at the world boundary.",
+        "properties": {
+          "end": {
+            "description": "End of the current period, in Unix seconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "nextDue": {
+            "description": "Next due date; no date is due while maintenance is explicitly free.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "start": {
+            "description": "Beginning of the server's current period, in Unix seconds.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "end",
+          "start"
+        ],
+        "type": "object"
+      },
+      "HousingManagementActionSpec": {
+        "description": "Administrative action targeting the active character's effective home (`housing` `manage`).",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "add-guest",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "remove-guest",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "allowed": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "storage",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "allowed",
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "public-entry",
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "allegiance-entry",
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "allegiance-storage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "remove-all-guests",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "add-all-storage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "remove-all-storage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "boot-guest",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "boot-everyone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "hooks",
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "abandon",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingManagementOutcome": {
+        "description": "Distinguish confirmed abandonment from dispatched requests and local uncertainty.",
+        "oneOf": [
+          {
+            "description": "Fresh authority reports a changed or empty effective home after abandonment.",
+            "properties": {
+              "kind": {
+                "const": "confirmed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Dispatched administration; ordinary server feedback owns success or failure.",
+            "properties": {
+              "kind": {
+                "const": "requested",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Admission or structured server refusal.",
+            "properties": {
+              "kind": {
+                "const": "rejected",
+                "type": "string"
+              },
+              "reason": {
+                "description": "One admission or server refusal reason.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Dispatch failure or missing abandonment evidence; never automatically resubmit.",
+            "properties": {
+              "kind": {
+                "const": "unresolved",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Missing/contradictory evidence that prevents confirmation.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingManagementResult": {
+        "description": "Terminal outcome stays correlated independently of panel lifetime.",
+        "properties": {
+          "generation": {
+            "description": "Matches its reviewed home epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingManagementOutcome"
+              }
+            ],
+            "description": "Exact terminal evidence classification."
+          },
+          "sequence": {
+            "description": "Matches the submitted local sequence.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation",
+          "outcome",
+          "sequence"
+        ],
+        "type": "object"
+      },
+      "HousingOwnership": {
+        "description": "Relationship to a crystal owner; this does not grant management permissions.",
+        "oneOf": [
+          {
+            "const": "available",
+            "description": "No owning character was disclosed.",
+            "type": "string"
+          },
+          {
+            "const": "character",
+            "description": "The current character owns this dwelling.",
+            "type": "string"
+          },
+          {
+            "const": "account",
+            "description": "Another character in this account's server roster owns the dwelling.",
+            "type": "string"
+          },
+          {
+            "const": "other",
+            "description": "The disclosed owner is outside the account roster.",
+            "type": "string"
+          }
+        ]
+      },
+      "HousingPaymentConsumption": {
+        "description": "One physical source consumed for a quoted requirement.",
+        "properties": {
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              }
+            ],
+            "description": "Inventory object whose stack will be consumed or split."
+          },
+          "quantity": {
+            "description": "Expected number of physical items consumed from that object.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "value": {
+            "description": "Value consumed; denomination rounding may exceed the credited contribution.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "item",
+          "quantity",
+          "value"
+        ],
+        "type": "object"
+      },
+      "HousingPaymentLine": {
+        "description": "Requirement-specific consumption and shortfall, in server requirement order.",
+        "properties": {
+          "consumption": {
+            "description": "Physical sources in ACE's consumption order.",
+            "items": {
+              "$ref": "#/components/schemas/HousingPaymentConsumption"
+            },
+            "type": "array"
+          },
+          "credited": {
+            "description": "Contribution credited toward the outstanding requirement.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "effectivePaid": {
+            "description": "Already-paid progress plus this draft's effective contribution, for compact progress UI.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "excess": {
+            "description": "Consumed value exceeding credited value, including rounded-up trade notes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shortfall": {
+            "description": "Remaining amount after this draft's contribution.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sources": {
+            "description": "All selected matching GUIDs in draft order, including sources not consumed.\n Requirement-row editing uses these identities rather than consumption amounts.",
+            "items": {
+              "$ref": "#/components/schemas/Guid"
+            },
+            "type": "array"
+          },
+          "wcid": {
+            "description": "Requirement template; names and totals come from accepted housing facts.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "consumption",
+          "credited",
+          "effectivePaid",
+          "excess",
+          "shortfall",
+          "sources",
+          "wcid"
+        ],
+        "type": "object"
+      },
+      "HousingPaymentOutcome": {
+        "description": "Authoritative fulfillment differs from local dispatch and ordinary UseDone.",
+        "oneOf": [
+          {
+            "description": "Every expected source consumption and housing contribution was observed.",
+            "properties": {
+              "kind": {
+                "const": "completed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Some evidence arrived, but the reviewed payment was not fully established.",
+            "properties": {
+              "kind": {
+                "const": "partial",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Feedback describing incomplete evidence.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Admission or a housing-specific server error refused the request.",
+            "properties": {
+              "kind": {
+                "const": "rejected",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Specific refusal shown through existing feedback.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No fulfillment was established before local ownership ended.",
+            "properties": {
+              "kind": {
+                "const": "unresolved",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Explain uncertainty without claiming the server cancelled.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingPaymentPurpose": {
+        "description": "Which accepted crystal requirements the draft contributes toward.",
+        "oneOf": [
+          {
+            "const": "purchase",
+            "description": "Full purchase coverage is required at submission.",
+            "type": "string"
+          },
+          {
+            "const": "maintenance",
+            "description": "Maintenance can accept a partial contribution.",
+            "type": "string"
+          }
+        ]
+      },
+      "HousingPaymentQuote": {
+        "description": "Shared quote read by draft presentation and submission admission.",
+        "properties": {
+          "complete": {
+            "description": "True when this draft covers every outstanding requirement.",
+            "type": "boolean"
+          },
+          "contributes": {
+            "description": "True when this draft would contribute at least one required item/value.",
+            "type": "boolean"
+          },
+          "lines": {
+            "description": "One result per requirement, including already-paid requirements.",
+            "items": {
+              "$ref": "#/components/schemas/HousingPaymentLine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "complete",
+          "contributes",
+          "lines"
+        ],
+        "type": "object"
+      },
+      "HousingPaymentResultView": {
+        "description": "Correlated settlement receipt for `housing` `pay` (`ApiEvent::HousingPaymentFinished`),\n redacting core's internal UI toast-ownership flag.",
+        "properties": {
+          "crystal": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/HousingPaymentOutcome"
+          },
+          "sequence": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "crystal",
+          "outcome",
+          "sequence"
+        ],
+        "type": "object"
+      },
+      "HousingPendingManagementView": {
+        "description": "Active in-flight housing administrative request (`HousingView.pendingManagement`).",
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/HousingManagementActionSpec"
+          },
+          "sequence": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation",
+          "operation",
+          "sequence"
+        ],
+        "type": "object"
+      },
+      "HousingPendingPayment": {
+        "description": "Replacement-state admission survives HUD dismissal and subscriber recovery.",
+        "properties": {
+          "crystal": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              }
+            ],
+            "description": "Interaction owning the submitted payment."
+          },
+          "purpose": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HousingPaymentPurpose"
+              }
+            ],
+            "description": "Submitted action shown while inventory mutation remains locked."
+          },
+          "sequence": {
+            "description": "Correlation retained when a frontend replaces its local draft state.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "crystal",
+          "purpose",
+          "sequence"
+        ],
+        "type": "object"
+      },
+      "HousingPreviewOperation": {
+        "description": "Draft editing is evaluated against current inventory and requirement facts.",
+        "oneOf": [
+          {
+            "description": "Re-evaluate the existing physical selection without adding sources.",
+            "properties": {
+              "kind": {
+                "const": "quote",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Admit one physical source into the specified requirement row.",
+            "properties": {
+              "item": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/Guid"
+                  }
+                ],
+                "description": "Actual carried inventory source, never a template identifier."
+              },
+              "kind": {
+                "const": "add",
+                "type": "string"
+              },
+              "wcid": {
+                "description": "Requirement template in the draft's accepted purchase/maintenance purpose.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "item",
+              "kind",
+              "wcid"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Fill only the specified requirement, preserving every existing source.",
+            "properties": {
+              "kind": {
+                "const": "fill",
+                "type": "string"
+              },
+              "wcid": {
+                "description": "Requirement template to fill without changing other rows.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "wcid"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingPreviewOutcome": {
+        "description": "Selected objects and accounting, or a specific evaluation refusal.",
+        "oneOf": [
+          {
+            "description": "Shortfalls remain visible rather than imply affordability.",
+            "properties": {
+              "items": {
+                "description": "Existing IDs plus auto-filled IDs; no inventory transfer occurs.",
+                "items": {
+                  "$ref": "#/components/schemas/Guid"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "ready",
+                "type": "string"
+              },
+              "quote": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/HousingPaymentQuote"
+                  }
+                ],
+                "description": "World-owned consumption, contribution, excess, and shortfall."
+              },
+              "unavailable": {
+                "description": "Auto-fill exclusions, such as missing descriptions, shown in draft feedback.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "items",
+              "kind",
+              "quote",
+              "unavailable"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Current selection or interaction cannot be evaluated safely.",
+            "properties": {
+              "kind": {
+                "const": "rejected",
+                "type": "string"
+              },
+              "reason": {
+                "description": "User-facing refusal, never parsed back into execution state.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HousingQueryOutcome": {
+        "description": "Settlement outcome of `housing` `refresh`, `query-access`, or `search`.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "housing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "succeeded": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "succeeded"
+        ],
+        "type": "object"
+      },
+      "HousingRequirement": {
+        "description": "Validated requirement and its single authoritative remaining-payment calculation.",
+        "properties": {
+          "name": {
+            "description": "Singular display name disclosed by the server.",
+            "type": "string"
+          },
+          "paid": {
+            "description": "Amount the server has credited, including contributions by other players.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pluralName": {
+            "description": "Plural display name disclosed by the server.",
+            "type": "string"
+          },
+          "remaining": {
+            "description": "Outstanding amount, capped at zero when the server credits excess payment.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "required": {
+            "description": "Total amount required for this period or purchase.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wcid": {
+            "description": "Required item template; pyreal requirements can accept trade notes.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "paid",
+          "pluralName",
+          "remaining",
+          "required",
+          "wcid"
+        ],
+        "type": "object"
+      },
+      "HousingSearchResults": {
+        "description": "Available locations describe areas; the server's total counts individual houses.",
+        "properties": {
+          "areas": {
+            "description": "Distinct location cells in server order, never precise crystal identities.",
+            "items": {
+              "$ref": "#/components/schemas/Guid"
+            },
+            "type": "array"
+          },
+          "houseType": {
+            "description": "Raw searched HouseType, including unsupported future types as retained knowledge.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totalAvailable": {
+            "description": "Number of available houses, independent of area count.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "areas",
+          "houseType",
+          "totalAvailable"
+        ],
+        "type": "object"
+      },
+      "HousingSearchSnapshot": {
+        "description": "Search results and pending type survive subscriber replacement without a window replay.",
+        "properties": {
+          "pendingType": {
+            "description": "Current query type, distinct from the retained result's type.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "results": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingSearchResults"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Most recently accepted areas with their explicitly disclosed house type."
+          }
+        },
+        "type": "object"
+      },
+      "HousingView": {
+        "description": "Complete housing snapshot returned by `GET /v1/housing` and `ApiEvent::HousingUpdated`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/HousingAccessSnapshot"
+          },
+          "crystal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingCrystalView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "home": {
+            "$ref": "#/components/schemas/HomeKnowledge"
+          },
+          "pendingManagement": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingPendingManagementView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pendingPayment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HousingPendingPayment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refreshing": {
+            "type": "boolean"
+          },
+          "search": {
+            "$ref": "#/components/schemas/HousingSearchSnapshot"
+          }
+        },
+        "required": [
+          "access",
+          "home",
+          "refreshing",
+          "search"
+        ],
+        "type": "object"
+      },
       "HudActionBar": {
         "description": "One configured h3d action bar containing its occupied cells in slot order.",
         "properties": {
@@ -8242,6 +10333,151 @@
           "settledBy"
         ],
         "type": "object"
+      },
+      "InventoryPreviewView": {
+        "description": "Result of `ApiPreviewRequest::Inventory` (normalized from core's `InventoryPreview`).",
+        "oneOf": [
+          {
+            "description": "Maximum split quantity currently allowed by free inventory capacity.",
+            "properties": {
+              "kind": {
+                "const": "split",
+                "type": "string"
+              },
+              "maxAmount": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "maxAmount"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Self-drop or whole-stack split requires no server command.",
+            "properties": {
+              "kind": {
+                "const": "noop",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Exact quantity that fits into the destination stack.",
+            "properties": {
+              "amount": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "merge",
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Positional container move or unequip.",
+            "properties": {
+              "kind": {
+                "const": "move",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ground drop (including unequipping first if needed).",
+            "properties": {
+              "kind": {
+                "const": "drop",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Whole-stack give to a world recipient.",
+            "properties": {
+              "kind": {
+                "const": "give",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Equip action listing any currently equipped item GUIDs that would be displaced.",
+            "properties": {
+              "displaced": {
+                "items": {
+                  "$ref": "#/components/schemas/Guid"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "equip",
+                "type": "string"
+              }
+            },
+            "required": [
+              "displaced",
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Pack swap exchanging two carried container positions.",
+            "properties": {
+              "kind": {
+                "const": "swap",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Current state or rules prohibit this inventory intent.",
+            "properties": {
+              "kind": {
+                "const": "rejected",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "InventoryTarget": {
         "description": "Identity-based destination; no frontend array positions cross this boundary.",
@@ -9815,6 +12051,450 @@
             "const": "none",
             "description": "Non-traversable opening (window, narrow transom sliver, ceiling shaft, or high ledge).",
             "type": "string"
+          }
+        ]
+      },
+      "ProgressionCommandSpec": {
+        "description": "Character advancement intent accepted by `POST /v1/command` (`progression`) and `POST /v1/preview` (`progression`).",
+        "oneOf": [
+          {
+            "description": "Spend XP to raise an attribute, vital, or trained/specialized skill by `ranks` (default `1`).",
+            "properties": {
+              "kind": {
+                "const": "raise",
+                "type": "string"
+              },
+              "ranks": {
+                "default": 1,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "$ref": "#/components/schemas/StatTargetView"
+              }
+            },
+            "required": [
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Spend available XP to raise an attribute, vital, or trained/specialized skill as many ranks as currently affordable.",
+            "properties": {
+              "kind": {
+                "const": "raise-max",
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/components/schemas/StatTargetView"
+              }
+            },
+            "required": [
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Spend skill credits to train an untrained skill.",
+            "properties": {
+              "kind": {
+                "const": "train",
+                "type": "string"
+              },
+              "skill": {
+                "$ref": "#/components/schemas/SkillType"
+              }
+            },
+            "required": [
+              "kind",
+              "skill"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProgressionEvaluationView": {
+        "description": "One quoted intent row returned by `ApiPreviewRequest::Progression`.",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/ProgressionCommandSpec"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ProgressionQuoteOutcomeView"
+          }
+        },
+        "required": [
+          "intent",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "ProgressionFeedbackView": {
+        "description": "Local progression dispatch/rejection feedback emitted on `character_sheet`.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "submitted",
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/components/schemas/StatTargetView"
+              }
+            },
+            "required": [
+              "kind",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/ProgressionCommandSpec"
+              },
+              "kind": {
+                "const": "rejected",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "intent",
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/ProgressionCommandSpec"
+              },
+              "kind": {
+                "const": "dispatch-failed",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "intent",
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProgressionOutcome": {
+        "description": "Settlement outcome of a `progression` command (`raise`, `raise-max`, or `train`).",
+        "properties": {
+          "creditsSpent": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previousRanks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resultingRanks": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "boolean"
+          },
+          "target": {
+            "$ref": "#/components/schemas/StatTargetView"
+          },
+          "training": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrainingLevel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "xpSpent": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "creditsSpent",
+          "previousRanks",
+          "resultingRanks",
+          "succeeded",
+          "target",
+          "xpSpent"
+        ],
+        "type": "object"
+      },
+      "ProgressionPreview": {
+        "description": "Batched dry-run progression quote response (`POST /v1/preview` `progression`).",
+        "properties": {
+          "evaluations": {
+            "items": {
+              "$ref": "#/components/schemas/ProgressionEvaluationView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "evaluations"
+        ],
+        "type": "object"
+      },
+      "ProgressionQuoteOutcomeView": {
+        "description": "Evaluation outcome for one intent in `ProgressionPreview`.",
+        "oneOf": [
+          {
+            "properties": {
+              "availableCredits": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "availableXp": {
+                "description": "Current available experience as a decimal string.",
+                "type": "string"
+              },
+              "creditsSpent": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "available",
+                "type": "string"
+              },
+              "resultingRanks": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "xpSpent": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "availableCredits",
+              "availableXp",
+              "creditsSpent",
+              "kind",
+              "resultingRanks",
+              "xpSpent"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unavailable",
+                "type": "string"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ProgressionUnavailableView"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProgressionUnavailableView": {
+        "description": "Typed reason a progression intent cannot currently be executed.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "character-not-ready",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "awaiting-target-update",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "character-unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "target-unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "not-trainable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "already-trained",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "skill-not-trained",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "invalid-rank-count",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "rank-cap",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "available": {
+                "description": "Available experience as a decimal string.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "insufficient-xp",
+                "type": "string"
+              },
+              "required": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "available",
+              "kind",
+              "required"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "available": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "insufficient-credits",
+                "type": "string"
+              },
+              "required": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "available",
+              "kind",
+              "required"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "inconsistent-experience",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -11687,6 +14367,14 @@
               },
               "name": {
                 "type": "string"
+              },
+              "scope": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SquelchScope"
+                  }
+                ],
+                "default": "account"
               }
             },
             "required": [
@@ -11703,6 +14391,14 @@
               "kind": {
                 "const": "remove",
                 "type": "string"
+              },
+              "scope": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SquelchScope"
+                  }
+                ],
+                "default": "account"
               }
             },
             "required": [
@@ -11728,6 +14424,21 @@
           "name"
         ],
         "type": "object"
+      },
+      "SquelchScope": {
+        "description": "Target scope; the owning player's list always belongs to one character.",
+        "oneOf": [
+          {
+            "const": "account",
+            "description": "Every character on the target account.",
+            "type": "string"
+          },
+          {
+            "const": "character",
+            "description": "Only the named target character.",
+            "type": "string"
+          }
+        ]
       },
       "SquelchView": {
         "description": "Squelch/ignore database summary (`SocialView.squelch`).",
@@ -11901,6 +14612,21 @@
               "skill"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "SummonEndCause": {
+        "description": "Observed reasons a summon stopped participating; removal does not prove death.",
+        "oneOf": [
+          {
+            "const": "death",
+            "description": "An accepted health or movement observation established death.",
+            "type": "string"
+          },
+          {
+            "const": "server-removal",
+            "description": "The server removed the current incarnation from client tracking.",
+            "type": "string"
           }
         ]
       },
@@ -13435,7 +16161,7 @@
   "info": {
     "description": "Localhost automation and inspection API for Holtburger clients (h3d and TUI). All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; WebSocket clients connect to `/v1/ws` using the same schemas.",
     "title": "Holtburger Live API",
-    "version": "1.0"
+    "version": "1.1.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -13891,7 +16617,7 @@
                 }
               }
             },
-            "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.\n\n Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly\n at the top level alongside appraisal profiles, cached `inspection`, and optional raw\n `properties`."
+            "description": "Detailed entity view returned by `GET /v1/entities/{guid}`.\n\n Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly\n at the top level alongside appraisal profiles, cached `inspection`, opened `book` contents,\n and optional raw `properties`."
           }
         },
         "summary": "Get detailed entity state"
@@ -13986,6 +16712,23 @@
           }
         },
         "summary": "Poll or long-poll semantic events"
+      }
+    },
+    "/v1/housing": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HousingView"
+                }
+              }
+            },
+            "description": "Complete housing snapshot returned by `GET /v1/housing` and `ApiEvent::HousingUpdated`."
+          }
+        },
+        "summary": "Get player housing state, crystal profile, guest access, and search results"
       }
     },
     "/v1/hud/bars": {

@@ -65,6 +65,7 @@ pub(crate) struct HousingQueries {
 
 /// Access replacement state is independent of tab lifetime and query dispatch.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingAccessSnapshot {
     /// Local effective-home epoch guards administrative requests against stale reviewed facts.
@@ -77,6 +78,7 @@ pub struct HousingAccessSnapshot {
 
 /// Search results and pending type survive subscriber replacement without a window replay.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingSearchSnapshot {
     /// Most recently accepted areas with their explicitly disclosed house type.

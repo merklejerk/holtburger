@@ -6263,6 +6263,989 @@ async fn chat_server_command_validates_prefix_and_accepts_wire_json() {
     }
 }
 
+#[tokio::test]
+async fn books_expose_detail_events_and_settled_page_reads() {
+    use holtburger_world::book::{BookData, BookPage};
+
+    let book_guid = Guid(0x8000_7701);
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let mut book_entity =
+            Entity::new(book_guid, "Field Journal".into(), WorldPosition::default());
+        book_entity.book = Some(BookData {
+            author_name: Some("Archivist".into()),
+            inscription: Some("Read closely".into()),
+            pages: vec![
+                BookPage {
+                    index: 0,
+                    author_name: "Archivist".into(),
+                    page_text: Some("Page zero".into()),
+                },
+                BookPage {
+                    index: 1,
+                    author_name: "Archivist".into(),
+                    page_text: None,
+                },
+            ],
+        });
+        client.world_mut().entities.insert(book_entity);
+    });
+    let engine = LiveApiEngine::start(
+        fixture.handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "test",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+
+    // EntityDetail surfaces opened book contents and unfetched page text as None.
+    let detail = engine.entity_detail(book_guid, false).await.unwrap();
+    let book_view = detail.book.expect("EntityDetail should expose book");
+    assert_eq!(book_view.author_name.as_deref(), Some("Archivist"));
+    assert_eq!(book_view.inscription.as_deref(), Some("Read closely"));
+    assert_eq!(book_view.page_count, 2);
+    assert_eq!(book_view.pages[0].text.as_deref(), Some("Page zero"));
+    assert_eq!(book_view.pages[1].text, None);
+
+    // Out-of-range page index fails fast (400) instead of stalling on silent server drop.
+    let oob_err = engine
+        .execute(
+            ApiCommand::ReadBookPage {
+                book: book_guid,
+                page_index: 2,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(1_000),
+            },
+        )
+        .await
+        .expect_err("out-of-range book page should fail fast");
+    assert_eq!(oob_err.code, ApiErrorCode::InvalidRequest);
+
+    // Missing entity fails fast (404).
+    let missing_err = engine
+        .execute(
+            ApiCommand::ReadBookPage {
+                book: Guid(0x8000_9999),
+                page_index: 0,
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect_err("unknown book entity should fail fast");
+    assert_eq!(missing_err.code, ApiErrorCode::NotFound);
+
+    // Settled read-book-page resolves with page text once EntityBookUpdated arrives.
+    let event_tx = fixture.event_tx.clone();
+    let emitter = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = event_tx.send(ClientViewEvent::EntityBookUpdated {
+            guid: book_guid,
+            book: Box::new(BookData {
+                author_name: Some("Archivist".into()),
+                inscription: Some("Read closely".into()),
+                pages: vec![
+                    BookPage {
+                        index: 0,
+                        author_name: "Archivist".into(),
+                        page_text: Some("Page zero".into()),
+                    },
+                    BookPage {
+                        index: 1,
+                        author_name: "Archivist".into(),
+                        page_text: Some("Hidden lever behind the altar.".into()),
+                    },
+                ],
+            }),
+        });
+    });
+
+    let settled = engine
+        .execute(
+            ApiCommand::ReadBookPage {
+                book: book_guid,
+                page_index: 1,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("read-book-page should settle");
+    emitter.await.unwrap();
+    assert!(settled.settled);
+    assert!(!settled.timed_out);
+    match settled.outcome {
+        Some(CommandOutcome::BookPage(page)) => {
+            assert_eq!(page.book, book_guid);
+            assert_eq!(page.page_index, 1);
+            assert_eq!(page.author_name, "Archivist");
+            assert_eq!(page.text.as_deref(), Some("Hidden lever behind the altar."));
+            assert_eq!(page.error, None);
+        }
+        other => panic!("expected BookPage outcome, got {other:?}"),
+    }
+
+    // SummonEnded projects onto the `magic` topic.
+    let summon_guid = Guid(0x7000_1234);
+    let owner_guid = Guid(0x5000_0001);
+    let since = engine.event_log().latest_seq();
+    let _ = fixture.event_tx.send(ClientViewEvent::SummonEnded {
+        guid: summon_guid,
+        instance_sequence: 1,
+        owner: owner_guid,
+        cause: holtburger_world::summon::SummonEndCause::Death,
+    });
+    let topics = std::collections::HashSet::from([ApiEventTopic::Magic]);
+    let page = engine.poll_events(since, Some(&topics), 16, 500).await;
+    assert!(page.events.iter().any(|env| matches!(
+        env.event,
+        ApiEvent::SummonEnded {
+            guid,
+            owner,
+            cause: holtburger_world::summon::SummonEndCause::Death,
+        } if guid == summon_guid && owner == owner_guid
+    )));
+}
+
+fn spawn_synthetic_client_with_messages(
+    player_guid: Guid,
+    prepare: impl FnOnce(&mut ClientRuntime),
+) -> (
+    SyntheticFixture,
+    tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+) {
+    let mut client = ClientRuntime::synthetic_in_world("test_account", Some("Coldeve".into()));
+    client.seed_synthetic_player(player_guid, "TestBot", WorldPosition::default());
+    prepare(&mut client);
+
+    let handle = client.create_handle();
+    let event_tx = client.view_event_sender();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let (msg_tx, msg_rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(client.run_synthetic_with_messages(shutdown_rx, msg_rx));
+
+    (
+        SyntheticFixture {
+            handle,
+            event_tx,
+            shutdown_tx: Some(shutdown_tx),
+            task,
+        },
+        msg_tx,
+    )
+}
+
+fn seed_carried_pyreal_stack(
+    world: &mut holtburger_world::WorldState,
+    player_guid: Guid,
+    item_guid: Guid,
+    stack_size: i32,
+    max_stack_size: i32,
+) {
+    use holtburger_common::properties::InventoryEntryKind;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, InventoryPutObjInContainerEventData,
+        ViewContentsEventData,
+    };
+
+    world
+        .player_entity_mut()
+        .unwrap()
+        .set_int_prop(PropertyInt::ItemsCapacity, 102);
+    let _ = world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+        target: player_guid,
+        sequence: 0,
+        event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+            container: player_guid,
+            items: Vec::new(),
+        })),
+    })));
+    let mut stack = Entity::new(item_guid, "Pyreal".into(), WorldPosition::default());
+    stack.wcid = Some(273);
+    stack.set_int_prop(PropertyInt::StackSize, stack_size);
+    stack.set_int_prop(PropertyInt::MaxStackSize, max_stack_size);
+    stack.set_int_prop(PropertyInt::ItemType, ItemType::MISC.bits() as i32);
+    stack.set_iid_prop(PropertyInstanceId::Container, player_guid);
+    world.entities.insert(stack);
+    let _ = world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+        target: player_guid,
+        sequence: 1,
+        event: GameEvent::InventoryPutObjInContainer(Box::new(
+            InventoryPutObjInContainerEventData {
+                item_guid,
+                container_guid: player_guid,
+                slot: 0,
+                container_type: InventoryEntryKind::Item,
+            },
+        )),
+    })));
+}
+
+#[tokio::test]
+async fn progression_preview_and_settled_raise_and_train_work_end_to_end() {
+    use holtburger_common::properties::PropertyInt64;
+    use holtburger_common::stats::{AttributeType, SkillType, TrainingLevel};
+    use holtburger_dat::file_type::skill_table::{SkillBase, SkillFormula};
+    use holtburger_dat::file_type::{SkillTable, XpTable};
+    use holtburger_live_api::sheet_views::{
+        ProgressionCommandSpec, ProgressionQuoteOutcomeView, ProgressionUnavailableView,
+        StatTargetView,
+    };
+    use holtburger_protocol::messages::{
+        GameMessage, PrivateUpdateAttributeData, PrivateUpdateSkillData,
+    };
+    use holtburger_protocol::traits::ProtocolPack as _;
+    use holtburger_world::stats::{Attribute, Skill};
+
+    let player_guid = Guid(0x5000_0001);
+    let (fixture, msg_tx) = spawn_synthetic_client_with_messages(player_guid, |client| {
+        let world = client.world_mut();
+        world
+            .player_entity_mut()
+            .unwrap()
+            .properties
+            .set_int64_prop(PropertyInt64::AvailableExperience, 500);
+        world
+            .player_entity_mut()
+            .unwrap()
+            .properties
+            .set_int_prop(PropertyInt::AvailableSkillCredits, 4);
+        world.xp_table = Arc::new(XpTable {
+            attribute_xp_list: vec![0, 100, 300, 600],
+            trained_skill_xp_list: vec![0, 50, 150],
+            ..XpTable::default()
+        });
+        let mut skill_table = SkillTable::default();
+        skill_table.skill_base_hash.insert(
+            SkillType::MeleeDefense as u32,
+            SkillBase {
+                description: String::new(),
+                _align1: (),
+                name: "Melee Defense".into(),
+                _align2: (),
+                icon_id: 0,
+                trained_cost: 4,
+                specialized_cost: 8,
+                category: 1,
+                chargen_use: 1,
+                min_level: 0,
+                formula: SkillFormula {
+                    w: 0,
+                    x: 1,
+                    y: 1,
+                    z: 3,
+                    attr1: 3,
+                    attr2: 4,
+                },
+                upper_bound: 1.0,
+                lower_bound: 0.0,
+                learn_mod: 1.0,
+            },
+        );
+        world.skill_table = Arc::new(skill_table);
+        world.player.attributes.insert(
+            AttributeType::StrengthAttr,
+            Attribute {
+                attr_type: AttributeType::StrengthAttr,
+                ranks: 1,
+                start: 10,
+                spent_xp: 100,
+                next_rank_xp: Some(300),
+                base: 11,
+                current: 11,
+                breakdown: Default::default(),
+            },
+        );
+        world.player.skills.insert(
+            SkillType::MeleeDefense,
+            Skill {
+                skill_type: SkillType::MeleeDefense,
+                ranks: 0,
+                init: 0,
+                spent_xp: 0,
+                next_rank_xp: Some(50),
+                base: 0,
+                current: 0,
+                training: TrainingLevel::Untrained,
+                trained_cost: 4,
+                specialized_cost: 8,
+                breakdown: Default::default(),
+            },
+        );
+    });
+    let engine = engine_default(&fixture.handle);
+
+    // 1. Batched preview returns both available and unavailable quotes in one round-trip.
+    let preview = engine
+        .preview(ApiPreviewRequest::Progression {
+            intents: vec![
+                ProgressionCommandSpec::Raise {
+                    target: StatTargetView::Attribute {
+                        attribute: AttributeType::StrengthAttr,
+                    },
+                    ranks: 1,
+                },
+                ProgressionCommandSpec::Raise {
+                    target: StatTargetView::Attribute {
+                        attribute: AttributeType::StrengthAttr,
+                    },
+                    ranks: 2,
+                },
+                ProgressionCommandSpec::Train {
+                    skill: SkillType::MeleeDefense,
+                },
+            ],
+        })
+        .await
+        .expect("progression preview should succeed");
+    let ApiPreviewResponse::Progression(preview) = preview else {
+        panic!("expected Progression preview response");
+    };
+    assert_eq!(preview.evaluations.len(), 3);
+    assert!(matches!(
+        &preview.evaluations[0].outcome,
+        ProgressionQuoteOutcomeView::Available {
+            resulting_ranks: 2,
+            xp_spent: 200,
+            credits_spent: 0,
+            available_xp,
+            available_credits: 4,
+        } if available_xp == "500"
+    ));
+    assert!(matches!(
+        &preview.evaluations[1].outcome,
+        ProgressionQuoteOutcomeView::Available {
+            resulting_ranks: 3,
+            xp_spent: 500,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &preview.evaluations[2].outcome,
+        ProgressionQuoteOutcomeView::Available {
+            credits_spent: 4,
+            xp_spent: 0,
+            ..
+        }
+    ));
+
+    // Empty batch rejects with invalid_request.
+    let empty_err = engine
+        .preview(ApiPreviewRequest::Progression { intents: vec![] })
+        .await
+        .expect_err("empty progression preview should fail");
+    assert_eq!(empty_err.code, ApiErrorCode::InvalidRequest);
+
+    // 2. Settled attribute raise ignores the immediate local guard CharacterSheetUpdated and
+    // settles once the server's PrivateUpdateAttribute advances the rank.
+    let msg_tx_attr = msg_tx.clone();
+    let attr_server = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut bytes = Vec::new();
+        GameMessage::PrivateUpdateAttribute(Box::new(PrivateUpdateAttributeData {
+            sequence: 1,
+            object_guid: None,
+            attribute: AttributeType::StrengthAttr as u32,
+            ranks: 2,
+            start: 10,
+            xp: 300,
+        }))
+        .pack(&mut bytes);
+        let _ = msg_tx_attr.send(bytes);
+    });
+
+    let raised = engine
+        .execute(
+            ApiCommand::Progression {
+                action: ProgressionCommandSpec::Raise {
+                    target: StatTargetView::Attribute {
+                        attribute: AttributeType::StrengthAttr,
+                    },
+                    ranks: 1,
+                },
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("attribute raise should settle");
+    attr_server.await.unwrap();
+    assert!(raised.settled);
+    match raised.outcome {
+        Some(CommandOutcome::Progression(outcome)) => {
+            assert!(outcome.succeeded);
+            assert_eq!(outcome.previous_ranks, 1);
+            assert_eq!(outcome.resulting_ranks, 2);
+            assert_eq!(outcome.xp_spent, 200);
+            assert_eq!(outcome.credits_spent, 0);
+            assert_eq!(outcome.error, None);
+        }
+        other => panic!("expected Progression outcome, got {other:?}"),
+    }
+
+    // 3. Settled skill train advances training level from Untrained to Trained.
+    let msg_tx_skill = msg_tx.clone();
+    let skill_server = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut bytes = Vec::new();
+        GameMessage::PrivateUpdateSkill(Box::new(PrivateUpdateSkillData {
+            sequence: 2,
+            object_guid: None,
+            skill: SkillType::MeleeDefense as u32,
+            ranks: 0,
+            adjust_pp: 0,
+            status: TrainingLevel::Trained as u32,
+            xp: 0,
+            init: 0,
+            resistance: 0,
+            last_used: 0.0,
+        }))
+        .pack(&mut bytes);
+        let _ = msg_tx_skill.send(bytes);
+    });
+    let trained = engine
+        .execute(
+            ApiCommand::Progression {
+                action: ProgressionCommandSpec::Train {
+                    skill: SkillType::MeleeDefense,
+                },
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("skill train should settle");
+    skill_server.await.unwrap();
+    assert!(trained.settled);
+    match trained.outcome {
+        Some(CommandOutcome::Progression(outcome)) => {
+            assert!(outcome.succeeded);
+            assert_eq!(outcome.training, Some(TrainingLevel::Trained));
+            assert_eq!(outcome.credits_spent, 4);
+        }
+        other => panic!("expected Progression outcome for train, got {other:?}"),
+    }
+
+    // Re-training an already trained skill fails fast with InvalidRequest.
+    let already_err = engine
+        .execute(
+            ApiCommand::Progression {
+                action: ProgressionCommandSpec::Train {
+                    skill: SkillType::MeleeDefense,
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect_err("re-training already trained skill should fail fast");
+    assert_eq!(already_err.code, ApiErrorCode::InvalidRequest);
+
+    // Preview reports AlreadyTrained cleanly.
+    let retrain_preview = engine
+        .preview(ApiPreviewRequest::Progression {
+            intents: vec![ProgressionCommandSpec::Train {
+                skill: SkillType::MeleeDefense,
+            }],
+        })
+        .await
+        .unwrap();
+    let ApiPreviewResponse::Progression(retrain_preview) = retrain_preview else {
+        panic!("expected Progression preview");
+    };
+    assert!(matches!(
+        retrain_preview.evaluations[0].outcome,
+        ProgressionQuoteOutcomeView::Unavailable {
+            reason: ProgressionUnavailableView::AlreadyTrained
+        }
+    ));
+}
+
+#[tokio::test]
+async fn social_character_and_inventory_preview_parity_commands_work() {
+    use holtburger_core::client::inventory_plan::{InventoryIntent, InventoryTarget};
+    use holtburger_live_api::types::{
+        CorpseConsentCommandSpec, InventoryPreviewView, SquelchCommandSpec,
+    };
+    use holtburger_world::state::squelch::SquelchScope;
+
+    let player_guid = Guid(0x5000_0001);
+    let item_guid = Guid(0x8000_4444);
+    let ignored_guid = Guid(0x5000_9999);
+    let fixture = spawn_synthetic_client_with(move |client| {
+        client.seed_synthetic_player(player_guid, "TestBot", WorldPosition::default());
+        let world = client.world_mut();
+        let mut squelch = holtburger_world::state::squelch::SquelchState::default();
+        squelch.characters.insert(
+            ignored_guid,
+            holtburger_world::state::squelch::SquelchRecord {
+                name: "Spammer".into(),
+                account: false,
+                filter: holtburger_world::state::squelch::SquelchFilter {
+                    words: vec![u32::MAX; 4],
+                },
+            },
+        );
+        world.squelch = Some(squelch);
+        seed_carried_pyreal_stack(world, player_guid, item_guid, 10, 100);
+    });
+    let engine = engine_default(&fixture.handle);
+
+    // Inventory preview normalizes split maxAmount to camelCase.
+    let inv_preview = engine
+        .preview(ApiPreviewRequest::Inventory {
+            intent: InventoryIntent {
+                item: item_guid,
+                target: InventoryTarget::Split {
+                    amount: 3,
+                    container: None,
+                },
+            },
+        })
+        .await
+        .expect("inventory preview should succeed");
+    assert!(matches!(
+        inv_preview,
+        ApiPreviewResponse::Inventory {
+            outcome: InventoryPreviewView::Split { max_amount: 10 }
+        }
+    ));
+
+    // Settled set-character-title succeeds.
+    let title_resp = engine
+        .execute(
+            ApiCommand::SetCharacterTitle { title_id: 7 },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("set-character-title should settle");
+    assert!(title_resp.settled);
+    assert!(matches!(
+        title_resp.outcome,
+        Some(CommandOutcome::CharacterTitle(ref o)) if o.title_id == 7 && o.succeeded
+    ));
+
+    // Incoming corpse consent + character-scoped squelch + suicide + enter-pk-lite are admitted.
+    for cmd in [
+        ApiCommand::CorpseConsent {
+            action: CorpseConsentCommandSpec::ListReceived,
+        },
+        ApiCommand::CorpseConsent {
+            action: CorpseConsentCommandSpec::ClearReceived,
+        },
+        ApiCommand::CorpseConsent {
+            action: CorpseConsentCommandSpec::RemoveReceived {
+                player_name: "Asheron".into(),
+            },
+        },
+        ApiCommand::Squelch {
+            action: SquelchCommandSpec::Add {
+                name: "Spammer".into(),
+                scope: SquelchScope::Character,
+            },
+        },
+        ApiCommand::Squelch {
+            action: SquelchCommandSpec::Remove {
+                guid: Guid(0x5000_9999),
+                scope: SquelchScope::Character,
+            },
+        },
+        ApiCommand::Suicide,
+        ApiCommand::EnterPkLite,
+    ] {
+        let resp = engine
+            .execute(cmd, WaitPolicy::default())
+            .await
+            .expect("parity command should be accepted");
+        assert!(resp.accepted);
+    }
+}
+
+#[tokio::test]
+async fn housing_query_preview_pay_and_manage_work_end_to_end() {
+    use holtburger_live_api::housing_views::{
+        HomeKnowledgeView, HousingCommandSpec, HousingManagementActionSpec,
+        HousingManagementOutcomeView, HousingOwnership, HousingPaymentPreviewView,
+        HousingPaymentPurposeSpec, HousingPreviewOperationSpec,
+    };
+    use holtburger_protocol::messages::housing::{
+        HouseAvailableHouses, HouseData, HousePayment, HouseProfile,
+    };
+    use holtburger_protocol::messages::{GameEvent, GameEventMessage, GameMessage};
+    use holtburger_protocol::traits::ProtocolPack as _;
+    use holtburger_world::housing::{HomeKnowledge, HousingCrystal, HousingHome};
+
+    let player_guid = Guid(0x5000_0001);
+    let crystal_guid = Guid(0x8000_6100);
+    let pyreal_guid = Guid(0x8000_6101);
+
+    let (fixture, msg_tx) = spawn_synthetic_client_with_messages(player_guid, |client| {
+        let world = client.world_mut();
+        seed_carried_pyreal_stack(world, player_guid, pyreal_guid, 5_000, 25_000);
+
+        let mut crystal_entity = Entity::new(
+            crystal_guid,
+            "Cottage Crystal".into(),
+            WorldPosition::default(),
+        );
+        crystal_entity.wcid = Some(9515);
+        world.entities.insert(crystal_entity);
+
+        let home_data = HouseData {
+            buy_time: 1_700_000_000,
+            rent_time: 1_700_000_000,
+            house_type: 1,
+            maintenance_free: false,
+            buy: vec![HousePayment {
+                required: 100_000,
+                paid: 100_000,
+                wcid: 273,
+                name: "Pyreal".into(),
+                plural_name: "Pyreals".into(),
+            }],
+            rent: vec![HousePayment {
+                required: 1_000,
+                paid: 0,
+                wcid: 273,
+                name: "Pyreal".into(),
+                plural_name: "Pyreals".into(),
+            }],
+            position: WorldPosition::default(),
+        };
+        world.housing.home = HomeKnowledge::Owned {
+            home: Box::new(HousingHome::try_from(&home_data).unwrap()),
+        };
+        let profile = HouseProfile {
+            dwelling_id: 42,
+            owner: player_guid,
+            flags: 1,
+            min_level: -1,
+            max_level: -1,
+            min_allegiance_rank: -1,
+            max_allegiance_rank: -1,
+            maintenance_free: false,
+            house_type: 1,
+            owner_name: "TestBot".into(),
+            buy: home_data.buy,
+            rent: home_data.rent,
+        };
+        world.housing.crystal = Some(HousingCrystal::from_profile(crystal_guid, &profile).unwrap());
+    });
+    let engine = engine_default(&fixture.handle);
+
+    // 1. Read snapshot (`GET /v1/housing` / `ApiQuery::Housing`).
+    let snapshot = engine
+        .housing()
+        .await
+        .expect("housing snapshot should load");
+    assert!(matches!(snapshot.home, HomeKnowledgeView::Owned { .. }));
+    let crystal = snapshot.crystal.expect("crystal profile should be exposed");
+    assert_eq!(crystal.crystal.crystal, crystal_guid);
+    assert_eq!(crystal.ownership, HousingOwnership::Character);
+    assert_eq!(crystal.crystal.rent[0].remaining, 1_000);
+
+    // 2. Payment preview auto-fills carried pyreals for maintenance.
+    let preview = engine
+        .preview(ApiPreviewRequest::HousingPayment {
+            crystal: crystal_guid,
+            purpose: HousingPaymentPurposeSpec::Maintenance,
+            items: Vec::new(),
+            operation: HousingPreviewOperationSpec::Fill { wcid: 273 },
+        })
+        .await
+        .expect("housing-payment preview should succeed");
+    let ApiPreviewResponse::HousingPayment {
+        outcome:
+            HousingPaymentPreviewView::Ready {
+                items,
+                quote,
+                unavailable,
+            },
+    } = preview
+    else {
+        panic!("expected Ready housing payment preview");
+    };
+    assert_eq!(items, vec![pyreal_guid]);
+    assert!(quote.complete);
+    assert!(quote.contributes);
+    assert!(unavailable.is_empty());
+
+    // 3. Invalid payment (empty items) and invalid search type fail fast (400).
+    let empty_pay = engine
+        .execute(
+            ApiCommand::Housing {
+                action: HousingCommandSpec::Pay {
+                    crystal: crystal_guid,
+                    purpose: HousingPaymentPurposeSpec::Maintenance,
+                    items: Vec::new(),
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect_err("empty maintenance pay should fail fast");
+    assert_eq!(empty_pay.code, ApiErrorCode::InvalidRequest);
+
+    let bad_search = engine
+        .execute(
+            ApiCommand::Housing {
+                action: HousingCommandSpec::Search { house_type: 9 },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect_err("unsupported houseType should fail fast");
+    assert_eq!(bad_search.code, ApiErrorCode::InvalidRequest);
+
+    // 4. Settled housing search receives HouseAvailableHouses and returns HousingQuery.
+    let msg_tx_search = msg_tx.clone();
+    let search_server = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let mut bytes = Vec::new();
+        GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player_guid,
+            sequence: 10,
+            event: GameEvent::AvailableHouses(Box::new(HouseAvailableHouses {
+                house_type: 1,
+                total_available: 2,
+                locations: vec![0x0101_0001, 0x0102_0001],
+            })),
+        }))
+        .pack(&mut bytes);
+        let _ = msg_tx_search.send(bytes);
+    });
+    let search_resp = engine
+        .execute(
+            ApiCommand::Housing {
+                action: HousingCommandSpec::Search { house_type: 1 },
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("housing search should settle");
+    search_server.await.unwrap();
+    assert!(search_resp.settled);
+    match search_resp.outcome {
+        Some(CommandOutcome::HousingQuery(outcome)) => {
+            assert!(outcome.succeeded);
+            assert_eq!(outcome.error, None);
+            let view = outcome.housing.expect("housing snapshot should populate");
+            let results = view.search.results.expect("search results should populate");
+            assert_eq!(results.house_type, 1);
+            assert_eq!(results.total_available, 2);
+            assert_eq!(results.areas, vec![Guid(0x0101_0001), Guid(0x0102_0001)]);
+        }
+        other => panic!("expected HousingQuery outcome, got {other:?}"),
+    }
+
+    // 5. Settled housing management (`add-guest`) settles as Requested; untrimmed name fails fast.
+    let bad_guest = engine
+        .execute(
+            ApiCommand::Housing {
+                action: HousingCommandSpec::Manage {
+                    operation: HousingManagementActionSpec::AddGuest {
+                        name: " Asheron ".into(),
+                    },
+                },
+            },
+            WaitPolicy::default(),
+        )
+        .await
+        .expect_err("untrimmed guest name should fail fast");
+    assert_eq!(bad_guest.code, ApiErrorCode::InvalidRequest);
+
+    let manage_resp = engine
+        .execute(
+            ApiCommand::Housing {
+                action: HousingCommandSpec::Manage {
+                    operation: HousingManagementActionSpec::AddGuest {
+                        name: "Asheron".into(),
+                    },
+                },
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("housing manage add-guest should settle");
+    assert!(manage_resp.settled);
+    assert!(matches!(
+        manage_resp.outcome,
+        Some(CommandOutcome::HousingManagement(ref res))
+            if matches!(res.outcome, HousingManagementOutcomeView::Requested)
+    ));
+
+    // 6. Settled housing query returns structured error on non-chat ErrorNotice while ignoring chat errors.
+    let err_event_tx = fixture.event_tx.clone();
+    let err_emitter = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = err_event_tx.send(ClientViewEvent::ChatError {
+            message: "unrelated chat notice".into(),
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = err_event_tx.send(ClientViewEvent::WeenieError {
+            error: holtburger_protocol::errors::WeenieError::YouHaveMovedTooFar,
+            parameter: None,
+        });
+    });
+    let err_resp = engine
+        .execute(
+            ApiCommand::Housing {
+                action: HousingCommandSpec::Refresh,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .expect("housing refresh error should settle cleanly");
+    err_emitter.await.unwrap();
+    assert!(err_resp.settled);
+    match err_resp.outcome {
+        Some(CommandOutcome::HousingQuery(outcome)) => {
+            assert!(!outcome.succeeded);
+            assert!(outcome.housing.is_none());
+            assert!(
+                outcome
+                    .error
+                    .as_deref()
+                    .is_some_and(|msg| msg.to_ascii_lowercase().contains("moved too far")),
+                "expected weenie error message, got {:?}",
+                outcome.error
+            );
+        }
+        other => panic!("expected failed HousingQuery outcome, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn versioning_schema_hash_etag_and_legacy_discovery_work() {
+    let fixture = spawn_synthetic_client();
+    let dir = tempdir().unwrap();
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "holtburger-3d",
+            port: 0,
+            discovery_dir: Some(dir.path().to_path_buf()),
+            write_discovery: true,
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    )
+    .await
+    .expect("server should start");
+
+    let base_url = format!("http://{}", server.addr());
+    let http = reqwest::Client::new();
+    let expected_hash = holtburger_live_api::openapi_schema_hash();
+    assert_eq!(expected_hash.len(), 16);
+    assert_eq!(expected_hash, holtburger_live_api::openapi_schema_hash());
+
+    // 1. GET /v1/info surfaces apiVersion, schemaHash, and new core capabilities.
+    let info: holtburger_live_api::ApiInfo = http
+        .get(format!("{base_url}/v1/info"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info.api_version, holtburger_live_api::LIVE_API_VERSION);
+    assert_eq!(info.schema_hash.as_deref(), Some(expected_hash));
+    for cap in ["core.progression", "core.books", "core.housing"] {
+        assert!(
+            info.capabilities.iter().any(|c| c == cap),
+            "expected capability {cap} in {:?}",
+            info.capabilities
+        );
+    }
+
+    // 2. GET / header surfaces API Version, Schema Hash, and version-hygiene guidance.
+    let guide = http
+        .get(format!("{base_url}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(guide.contains(holtburger_live_api::LIVE_API_VERSION));
+    assert!(guide.contains(expected_hash));
+    assert!(guide.contains("Version & cache hygiene"));
+
+    // 3. GET /v1/openapi.json emits ETag and returns 304 Not Modified on matching If-None-Match.
+    let spec_resp = http
+        .get(format!("{base_url}/v1/openapi.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spec_resp.status(), StatusCode::OK);
+    let expected_etag = format!("\"{expected_hash}\"");
+    assert_eq!(
+        spec_resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok()),
+        Some(expected_etag.as_str())
+    );
+    let cached_resp = http
+        .get(format!("{base_url}/v1/openapi.json"))
+        .header(reqwest::header::IF_NONE_MATCH, expected_etag.as_str())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cached_resp.status(), StatusCode::NOT_MODIFIED);
+
+    // 4. DiscoveryRecord written to disk carries apiVersion and schemaHash, while legacy records
+    // lacking those fields still deserialize cleanly.
+    let pid_file = dir.path().join(format!("{}.json", std::process::id()));
+    let written: holtburger_live_api::DiscoveryRecord =
+        serde_json::from_slice(&std::fs::read(&pid_file).unwrap()).unwrap();
+    assert_eq!(
+        written.api_version.as_deref(),
+        Some(holtburger_live_api::LIVE_API_VERSION)
+    );
+    assert_eq!(written.schema_hash.as_deref(), Some(expected_hash));
+
+    let legacy_json = json!({
+        "schemaVersion": 1,
+        "pid": 1234,
+        "client": "holtburger-cli",
+        "baseUrl": "http://127.0.0.1:4242",
+        "wsUrl": "ws://127.0.0.1:4242/v1/ws",
+        "openApiUrl": "http://127.0.0.1:4242/v1/openapi.json",
+        "world": null,
+        "account": "legacy",
+        "character": null,
+        "lifecycle": "in-world",
+        "startedAtMs": 1_700_000_000_000u64
+    });
+    let legacy: holtburger_live_api::DiscoveryRecord =
+        serde_json::from_value(legacy_json).expect("legacy DiscoveryRecord must deserialize");
+    assert_eq!(legacy.api_version, None);
+    assert_eq!(legacy.schema_hash, None);
+
+    drop(server);
+}
+
 #[test]
 fn openapi_snapshot_is_up_to_date() {
     let generated = holtburger_live_api::render_openapi_json();

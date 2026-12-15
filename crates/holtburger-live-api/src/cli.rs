@@ -20,6 +20,7 @@ use tokio::net::TcpStream;
 use crate::server::discovery::{DiscoveryRecord, default_instances_dir};
 use crate::server::{
     AGENT_GUIDE_BODY, build_openapi, list_openapi_schema_names, lookup_openapi_schema,
+    openapi_schema_hash,
 };
 use crate::types::{ApiInfo, LIVE_API_VERSION, LifecyclePhase};
 
@@ -59,6 +60,8 @@ pub struct DiscoveredInstance {
     pub pid: u32,
     pub client: String,
     pub api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_hash: Option<String>,
     pub base_url: String,
     pub guide_url: String,
     pub ws_url: String,
@@ -80,6 +83,8 @@ pub struct DiscoveredInstance {
 pub struct InstancesDiscoveryOutput {
     pub schema_version: u32,
     pub api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_hash: Option<String>,
     pub discovery_dir: String,
     pub instances: Vec<DiscoveredInstance>,
 }
@@ -100,6 +105,8 @@ pub struct ApiGuideEntrypoints {
 pub struct ApiGuideOutput {
     pub schema_version: u32,
     pub api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_hash: Option<String>,
     pub discovery_dir: String,
     pub entrypoints: ApiGuideEntrypoints,
     pub guide_markdown: String,
@@ -254,9 +261,10 @@ pub async fn render_api_cli_command(
 
 /// Builds the static offline agent guide payload without requiring a running client instance.
 pub fn build_offline_guide_output(discovery_dir: &Path) -> ApiGuideOutput {
+    let schema_hash = openapi_schema_hash();
     let guide_markdown = format!(
         "# Holtburger Live API — Agent Guide\n\n\
-         - **API Version**: `{LIVE_API_VERSION}`\n\
+         - **API Version**: `{LIVE_API_VERSION}` | **Schema Hash**: `{schema_hash}`\n\
          - **Discovery**: Run `api instances --json` to locate live client endpoints (`baseUrl`, `wsUrl`, `openApiUrl`).\n\
          - **Live Entrypoints**: `GET /` (live guide + capabilities), `GET /v1/info` (live status), `GET /v1/openapi.json` (OpenAPI 3.1 contract), `WS /v1/ws` (multiplexed commands + events)\n\n\
          {AGENT_GUIDE_BODY}"
@@ -270,6 +278,7 @@ pub fn build_offline_guide_output(discovery_dir: &Path) -> ApiGuideOutput {
     ApiGuideOutput {
         schema_version: API_CLI_SCHEMA_VERSION,
         api_version: LIVE_API_VERSION.to_string(),
+        schema_hash: Some(schema_hash.to_string()),
         discovery_dir: discovery_dir.display().to_string(),
         entrypoints: ApiGuideEntrypoints {
             guide: "/".to_string(),
@@ -298,6 +307,7 @@ pub async fn discover_live_instances_in(discovery_dir: &Path) -> Result<Instance
     Ok(InstancesDiscoveryOutput {
         schema_version: API_CLI_SCHEMA_VERSION,
         api_version: LIVE_API_VERSION.to_string(),
+        schema_hash: Some(openapi_schema_hash().to_string()),
         discovery_dir: discovery_dir.display().to_string(),
         instances,
     })
@@ -346,6 +356,7 @@ fn merge_discovered_instance(record: DiscoveryRecord, info: ApiInfo) -> Discover
         pid: record.pid,
         client: info.client,
         api_version: info.api_version,
+        schema_hash: info.schema_hash.or(record.schema_hash),
         base_url,
         guide_url,
         ws_url: record.ws_url,
@@ -397,10 +408,14 @@ fn format_instances_text(output: &InstancesDiscoveryOutput) -> String {
         } else {
             instance.lifecycle.as_str().to_string()
         };
+        let version_tag = match instance.schema_hash.as_deref() {
+            Some(hash) => format!("api v{} ({hash})", instance.api_version),
+            None => format!("api v{}", instance.api_version),
+        };
         let _ = writeln!(
             text,
-            "- {} | {} [{}] | {} (pid {})",
-            instance.client, location, status, instance.base_url, instance.pid
+            "- {} | {} [{}] | {} ({}, pid {})",
+            instance.client, location, status, instance.base_url, version_tag, instance.pid
         );
         let _ = writeln!(
             text,
@@ -628,6 +643,7 @@ mod tests {
         let live_addr = listener.local_addr().unwrap();
         let live_info = ApiInfo {
             api_version: LIVE_API_VERSION.to_string(),
+            schema_hash: Some(openapi_schema_hash().to_string()),
             client: "holtburger-3d".to_string(),
             capabilities: vec!["core.world".into(), "h3d.hud".into()],
             lifecycle: LifecyclePhase::InWorld,
@@ -667,6 +683,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let live_record = DiscoveryRecord {
             schema_version: 1,
+            api_version: Some(LIVE_API_VERSION.into()),
+            schema_hash: Some(openapi_schema_hash().to_string()),
             pid: 4242,
             client: "holtburger-3d".into(),
             base_url: format!("http://{live_addr}"),
@@ -680,6 +698,8 @@ mod tests {
         };
         let dead_record = DiscoveryRecord {
             schema_version: 1,
+            api_version: None,
+            schema_hash: None,
             pid: 9999,
             client: "holtburger-cli".into(),
             base_url: format!("http://{dead_addr}"),

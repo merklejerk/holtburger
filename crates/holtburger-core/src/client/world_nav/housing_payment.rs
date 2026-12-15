@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 
 /// Which accepted crystal requirements the draft contributes toward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum HousingPaymentPurpose {
     /// Full purchase coverage is required at submission.
@@ -42,10 +43,12 @@ pub struct HousingPaymentDraft {
 }
 
 /// Draft editing is evaluated against current inventory and requirement facts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HousingPreviewOperation {
     /// Re-evaluate the existing physical selection without adding sources.
+    #[default]
     Quote,
     /// Admit one physical source into the specified requirement row.
     Add {
@@ -75,6 +78,7 @@ pub struct HousingPreviewRequest {
 
 /// Selected objects and accounting, or a specific evaluation refusal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HousingPreviewOutcome {
     /// Shortfalls remain visible rather than imply affordability.
@@ -239,7 +243,7 @@ impl ClientRuntime {
         quote_payment(requirements, &items)
     }
 
-    fn evaluate_housing_preview(
+    pub(in crate::client) fn evaluate_housing_preview(
         &self,
         request: &HousingPreviewRequest,
     ) -> Result<HousingPreviewOutcome, String> {

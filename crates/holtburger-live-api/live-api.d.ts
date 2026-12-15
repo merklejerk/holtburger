@@ -1,5 +1,5 @@
 /*
- * Generated from crates/holtburger-live-api/openapi.json (API v1.0).
+ * Generated from crates/holtburger-live-api/openapi.json (API v1.1.0).
  * Do not edit by hand; run `npm run generate:live-api-docs`.
  */
 
@@ -103,6 +103,16 @@ export type ApiCommand = {
 	action: CorpseConsentCommandSpec;
 	kind: "corpse-consent";
 } | {
+	action: ProgressionCommandSpec;
+	kind: "progression";
+} | {
+	kind: "set-character-title";
+	titleId: number;
+} | {
+	kind: "suicide";
+} | {
+	kind: "enter-pk-lite";
+} | {
 	id: number;
 	kind: "abandon-contract";
 } | {
@@ -187,6 +197,9 @@ export type ApiCommand = {
 	/** Owned item GUIDs to sell (whole stacks). */
 	sells?: Guid[];
 	vendor: Guid;
+} | {
+	action: HousingCommandSpec;
+	kind: "housing";
 } | {
 	goal: LocalSteeringGoal;
 	kind: "steer";
@@ -297,6 +310,9 @@ export type ApiEvent = {
 } | {
 	kind: "character-sheet-updated";
 } | {
+	feedback: ProgressionFeedbackView;
+	kind: "progression-feedback";
+} | {
 	guid: Guid;
 	kind: "entity-spawned";
 	name: string;
@@ -353,6 +369,18 @@ export type ApiEvent = {
 	kind: "vendor-trade-finished";
 	result: VendorTradeResultView;
 } | {
+	housing: HousingView;
+	kind: "housing-updated";
+} | {
+	crystal: HousingCrystalView;
+	kind: "housing-crystal-opened";
+} | {
+	kind: "housing-payment-finished";
+	result: HousingPaymentResultView;
+} | {
+	kind: "housing-management-finished";
+	result: HousingManagementResult;
+} | {
 	channel: string;
 	kind: "chat";
 	message: string;
@@ -398,6 +426,20 @@ export type ApiEvent = {
 	kind: "user-message";
 	text: string;
 } | {
+	book: BookView;
+	guid: Guid;
+	kind: "book-opened";
+	name: string;
+} | {
+	book: BookView;
+	guid: Guid;
+	kind: "book-page-updated";
+} | {
+	cause: SummonEndCause;
+	guid: Guid;
+	kind: "summon-ended";
+	owner: Guid;
+} | {
 	guid: Guid;
 	kind: "sound-cue";
 	soundId: number;
@@ -413,7 +455,7 @@ export interface ApiEventEnvelope {
 }
 
 /** Subscription topics for `GET /v1/events` and `WS /v1/ws`. */
-export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "chat" | "social" | "movement" | "selection" | "hud" | "audio" | "automation";
+export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "books" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "housing" | "chat" | "social" | "movement" | "selection" | "hud" | "audio" | "automation";
 
 /** Top-level metadata returned by `GET /v1/info`. */
 export interface ApiInfo {
@@ -431,6 +473,8 @@ export interface ApiInfo {
 	lifecycle: LifecyclePhase;
 	/** Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause). */
 	lifecycleDetail: LifecyclePhaseView;
+	/** Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route, command, preview, event, or schema field changes. */
+	schemaHash?: string | null;
 	worldGeneration: number;
 	worldName?: string | null;
 }
@@ -455,6 +499,21 @@ export type ApiPreviewRequest = {
 } | {
 	kind: "spell-inspection";
 	spellId: number;
+} | {
+	intents: ProgressionCommandSpec[];
+	kind: "progression";
+} | {
+	/** Source identity; container transfers also accept accessible external contents. */
+	item: Guid;
+	kind: "inventory";
+	/** User-selected target identity or equipment location. */
+	target: InventoryTarget;
+} | {
+	crystal: Guid;
+	items?: Guid[];
+	kind: "housing-payment";
+	operation?: HousingPreviewOperation;
+	purpose: HousingPaymentPurpose;
 } | {
 	/** When `true`, also tests ray occlusion against solid closed dynamic doors. */
 	includeDynamicDoors?: boolean;
@@ -564,6 +623,14 @@ export type ApiPreviewResponse = {
 	kind: "spell-inspection";
 	outcome: SpellInspectionPreview;
 } | {
+	kind: "progression";
+} & ProgressionPreview | {
+	kind: "inventory";
+	outcome: InventoryPreviewView;
+} | {
+	kind: "housing-payment";
+	outcome: HousingPreviewOutcome;
+} | {
 	kind: "raycast";
 } & RaycastPreview | {
 	kind: "sphere-sweep";
@@ -617,6 +684,8 @@ export type ApiQuery = {
 	kind: "trade";
 } | {
 	kind: "vendor";
+} | {
+	kind: "housing";
 } | {
 	kind: "social";
 } | {
@@ -716,6 +785,32 @@ export interface AutoMergeOutcome {
 
 /** Terminal status of `auto-merge-container` / `ApiEvent::AutoMergeFinished`. */
 export type AutoMergeStatus = "completed" | "rejected" | "stopped";
+
+/** Settlement outcome of `read-book-page`. */
+export interface BookPageOutcome {
+	authorName: string;
+	book: Guid;
+	error?: string | null;
+	pageIndex: number;
+	text?: string | null;
+}
+
+/** One page entry inside a book, note, or scroll (`EntityDetail.book.pages`). */
+export interface BookPageView {
+	authorName: string;
+	/** Zero-based page index accepted by `read-book-page`. */
+	index: number;
+	/** Page body text once fetched (`null` when only page metadata has arrived so far). */
+	text?: string | null;
+}
+
+/** Authoritative book, note, or scroll contents populated after opening (`use-entity` / `use-item`). */
+export interface BookView {
+	authorName?: string | null;
+	inscription?: string | null;
+	pageCount: number;
+	pages: BookPageView[];
+}
 
 export type BusyOperationKind = "use" | "use-with-target" | "spell-cast" | "buy" | "sell" | "housing-purchase" | "housing-maintenance" | "housing-management" | "recall";
 
@@ -881,6 +976,13 @@ export type CharacterSpellFormulaView = {
 	kind: "failed";
 });
 
+/** Settlement outcome of `set-character-title`. */
+export interface CharacterTitleOutcome {
+	error?: string | null;
+	succeeded: boolean;
+	titleId: number;
+}
+
 /** One character vital pool (`CharacterSheetView.vitals`). */
 export interface CharacterVitalView {
 	base: number;
@@ -1042,10 +1144,22 @@ export type CommandOutcome = {
 } & BusyOperationOutcome | {
 	kind: "appraisal";
 } & AppraisalOutcome | {
+	kind: "book-page";
+} & BookPageOutcome | {
+	kind: "progression";
+} & ProgressionOutcome | {
+	kind: "character-title";
+} & CharacterTitleOutcome | {
 	kind: "item-use";
 } & ItemUseOutcome | {
 	kind: "vendor-trade";
 } & VendorTradeResultView | {
+	kind: "housing-payment";
+} & HousingPaymentResultView | {
+	kind: "housing-management";
+} & HousingManagementResult | {
+	kind: "housing-query";
+} & HousingQueryOutcome | {
 	kind: "auto-merge";
 } & AutoMergeOutcome | {
 	kind: "close-container";
@@ -1213,11 +1327,19 @@ export interface ContractsSnapshot {
 /** Identifies whether a command originated from direct human interaction or automation. */
 export type ControlSource = "user" | "automation";
 
+/** Outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/`remove-received`) corpse-looting consent operations. Note: `list-received` asks the server to print incoming permissions as system chat text rather than returning a structured roster packet. */
 export type CorpseConsentCommandSpec = {
 	kind: "grant";
 	playerName: string;
 } | {
 	kind: "revoke";
+	playerName: string;
+} | {
+	kind: "list-received";
+} | {
+	kind: "clear-received";
+} | {
+	kind: "remove-received";
 	playerName: string;
 };
 
@@ -1266,11 +1388,13 @@ export interface EnduranceRating {
 /** Qualitative endurance tier shown on the retail character info sheet. */
 export type EnduranceTier = "none" | "poor" | "mediocre" | "hardy" | "resilient" | "indomitable";
 
-/** Detailed entity view returned by `GET /v1/entities/{guid}`. Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly at the top level alongside appraisal profiles, cached `inspection`, and optional raw `properties`. */
+/** Detailed entity view returned by `GET /v1/entities/{guid}`. Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly at the top level alongside appraisal profiles, cached `inspection`, opened `book` contents, and optional raw `properties`. */
 export interface EntityDetail {
 	armorProfile?: unknown;
 	/** Simulated/rendered spatial body pose (`SpatialScene`), or `null` when contained, equipped, or without a registered spatial body. */
 	bodyPosition?: WorldPosition | null;
+	/** Opened book/note/scroll metadata and fetched pages, populated after opening the object. */
+	book?: BookView | null;
 	category: string;
 	container?: Guid | null;
 	creatureProfile?: unknown;
@@ -1540,6 +1664,379 @@ export interface GroupCooldown {
 
 export type Guid = number;
 
+/** Effective-home query knowledge. Unqueried is distinct from an authoritative absence. */
+export type HomeKnowledge = {
+	kind: "unqueried";
+} | {
+	kind: "none";
+} | {
+	/** Current authoritative home data and derived maintenance facts. */
+	home: HousingHome;
+	kind: "owned";
+};
+
+/** Retained permission facts do not establish which account character may administer them. */
+export interface HousingAccessRecords {
+	/** Absent when an older wire format did not disclose allegiance rules. */
+	allegiance?: HousingAllegianceAccess | null;
+	/** Named guest entries; hash bucket metadata has no game permission meaning. */
+	guests: HousingGuestAccess[];
+	/** Public entry, distinct from storage permission. */
+	publicEntry: boolean;
+	/** Account roommates, excluding the owner; absent when not disclosed by that wire version. */
+	roommates?: Guid[] | null;
+}
+
+/** Access replacement state is independent of tab lifetime and query dispatch. */
+export interface HousingAccessSnapshot {
+	/** Local effective-home epoch guards administrative requests against stale reviewed facts. */
+	generation: number;
+	/** Last accepted records, absent until queried or after home invalidation. */
+	records?: HousingAccessRecords | null;
+	/** Covers initialization, scheduled delays, and outstanding permission replies. */
+	refreshing: boolean;
+}
+
+/** Versioned HAR provides these facts; legacy records leave the whole disclosure absent. */
+export interface HousingAllegianceAccess {
+	/** Storage permission also implies entry, per server access flag construction. */
+	entryAllowed: boolean;
+	/** Server-disclosed monarch; this is not the effective-home owner. */
+	monarch: Guid;
+	/** Allegiance storage permission is explicitly disclosed. */
+	storageAllowed: boolean;
+}
+
+/** Housing sub-commands accepted by `ApiCommand::Housing`. */
+export type HousingCommandSpec = {
+	kind: "refresh";
+} | {
+	kind: "query-access";
+} | {
+	houseType: number;
+	kind: "search";
+} | {
+	crystal: Guid;
+	items?: Guid[];
+	kind: "pay";
+	purpose: HousingPaymentPurpose;
+} | {
+	kind: "manage";
+	operation: HousingManagementActionSpec;
+};
+
+/** One crystal's authoritative profile; account relationship is classified in core. */
+export interface HousingCrystal {
+	/** Whether the server allows transactions at this dwelling. */
+	active: boolean;
+	/** Validated purchase requirements with derived remaining amounts. */
+	buy: HousingRequirement[];
+	/** Crystal object used for wire payment actions. */
+	crystal: Guid;
+	/** Authored dwelling ID, distinct from the crystal object identity. */
+	dwellingId: number;
+	/** Raw house type, retaining unknown values. */
+	houseType: number;
+	/** Maintenance exemption disclosed by the crystal profile. */
+	maintenanceFree: boolean;
+	/** All maintenance requirements have been credited in this accepted profile. */
+	maintenancePaid: boolean;
+	/** Maximum purchase allegiance rank; -1 is unbounded. */
+	maxAllegianceRank: number;
+	/** Maximum purchase level; -1 is the wire's unbounded sentinel. */
+	maxLevel: number;
+	/** Minimum purchase allegiance rank; -1 is unbounded. */
+	minAllegianceRank: number;
+	/** Minimum purchase level; -1 is the wire's unbounded sentinel. */
+	minLevel: number;
+	/** Owning character, or Guid::NULL when available. */
+	owner: Guid;
+	/** Display name of the owner, without inferring account identity. */
+	ownerName: string;
+	/** Validated maintenance requirements with derived remaining amounts. */
+	rent: HousingRequirement[];
+	/** Whether purchase requires a monarch. */
+	requiresMonarch: boolean;
+}
+
+/** Crystal facts with the core-owned account relationship already resolved. */
+export interface HousingCrystalView {
+	/** Accepted authoritative profile and payment requirements. */
+	crystal: HousingCrystal;
+	/** Account relationship, independent of server-specific action eligibility. */
+	ownership: HousingOwnership;
+}
+
+/** Named entry permission and optional storage grant, independent of nearby occupants. */
+export interface HousingGuestAccess {
+	/** Permitted character, not the house owner. */
+	character: Guid;
+	/** Server-provided name accepted by guest/storage/boot actions. */
+	name: string;
+	/** This named guest can also use storage. */
+	storageAllowed: boolean;
+}
+
+/** Own-home information; the wire contract does not disclose its owner or dwelling ID. */
+export interface HousingHome {
+	/** Known landscape purchase date; ACE does not set apartment purchase dates. */
+	boughtAt?: number | null;
+	/** Historical purchase requirements. */
+	buy: HousingRequirement[];
+	/** Raw house type, retaining unknown types without inventing maintenance rules. */
+	houseType: number;
+	/** Maintenance exemption disclosed by the effective-home query. */
+	maintenanceFree: boolean;
+	/** True when every maintenance requirement has been satisfied. */
+	maintenancePaid: boolean;
+	/** Known maintenance timing, absent for unknown house types. */
+	period?: HousingMaintenancePeriod | null;
+	/** Exact home position, also retained for apartments without map presentation. */
+	position: WorldPosition;
+	/** Current-period maintenance requirements. */
+	rent: HousingRequirement[];
+}
+
+/** Current maintenance interval and next deadline, calculated at the world boundary. */
+export interface HousingMaintenancePeriod {
+	/** End of the current period, in Unix seconds. */
+	end: number;
+	/** Next due date; no date is due while maintenance is explicitly free. */
+	nextDue?: number | null;
+	/** Beginning of the server's current period, in Unix seconds. */
+	start: number;
+}
+
+/** Administrative action targeting the active character's effective home (`housing` `manage`). */
+export type HousingManagementActionSpec = {
+	kind: "add-guest";
+	name: string;
+} | {
+	kind: "remove-guest";
+	name: string;
+} | {
+	allowed: boolean;
+	kind: "storage";
+	name: string;
+} | {
+	enabled: boolean;
+	kind: "public-entry";
+} | {
+	enabled: boolean;
+	kind: "allegiance-entry";
+} | {
+	enabled: boolean;
+	kind: "allegiance-storage";
+} | {
+	kind: "remove-all-guests";
+} | {
+	kind: "add-all-storage";
+} | {
+	kind: "remove-all-storage";
+} | {
+	kind: "boot-guest";
+	name: string;
+} | {
+	kind: "boot-everyone";
+} | {
+	enabled: boolean;
+	kind: "hooks";
+} | {
+	kind: "abandon";
+};
+
+/** Distinguish confirmed abandonment from dispatched requests and local uncertainty. */
+export type HousingManagementOutcome = {
+	kind: "confirmed";
+} | {
+	kind: "requested";
+} | {
+	kind: "rejected";
+	/** One admission or server refusal reason. */
+	reason: string;
+} | {
+	kind: "unresolved";
+	/** Missing/contradictory evidence that prevents confirmation. */
+	reason: string;
+};
+
+/** Terminal outcome stays correlated independently of panel lifetime. */
+export interface HousingManagementResult {
+	/** Matches its reviewed home epoch. */
+	generation: number;
+	/** Exact terminal evidence classification. */
+	outcome: HousingManagementOutcome;
+	/** Matches the submitted local sequence. */
+	sequence: number;
+}
+
+/** Relationship to a crystal owner; this does not grant management permissions. */
+export type HousingOwnership = "available" | "character" | "account" | "other";
+
+/** One physical source consumed for a quoted requirement. */
+export interface HousingPaymentConsumption {
+	/** Inventory object whose stack will be consumed or split. */
+	item: Guid;
+	/** Expected number of physical items consumed from that object. */
+	quantity: number;
+	/** Value consumed; denomination rounding may exceed the credited contribution. */
+	value: number;
+}
+
+/** Requirement-specific consumption and shortfall, in server requirement order. */
+export interface HousingPaymentLine {
+	/** Physical sources in ACE's consumption order. */
+	consumption: HousingPaymentConsumption[];
+	/** Contribution credited toward the outstanding requirement. */
+	credited: number;
+	/** Already-paid progress plus this draft's effective contribution, for compact progress UI. */
+	effectivePaid: number;
+	/** Consumed value exceeding credited value, including rounded-up trade notes. */
+	excess: number;
+	/** Remaining amount after this draft's contribution. */
+	shortfall: number;
+	/** All selected matching GUIDs in draft order, including sources not consumed. Requirement-row editing uses these identities rather than consumption amounts. */
+	sources: Guid[];
+	/** Requirement template; names and totals come from accepted housing facts. */
+	wcid: number;
+}
+
+/** Authoritative fulfillment differs from local dispatch and ordinary UseDone. */
+export type HousingPaymentOutcome = {
+	kind: "completed";
+} | {
+	kind: "partial";
+	/** Feedback describing incomplete evidence. */
+	reason: string;
+} | {
+	kind: "rejected";
+	/** Specific refusal shown through existing feedback. */
+	reason: string;
+} | {
+	kind: "unresolved";
+	/** Explain uncertainty without claiming the server cancelled. */
+	reason: string;
+};
+
+/** Which accepted crystal requirements the draft contributes toward. */
+export type HousingPaymentPurpose = "purchase" | "maintenance";
+
+/** Shared quote read by draft presentation and submission admission. */
+export interface HousingPaymentQuote {
+	/** True when this draft covers every outstanding requirement. */
+	complete: boolean;
+	/** True when this draft would contribute at least one required item/value. */
+	contributes: boolean;
+	/** One result per requirement, including already-paid requirements. */
+	lines: HousingPaymentLine[];
+}
+
+/** Correlated settlement receipt for `housing` `pay` (`ApiEvent::HousingPaymentFinished`), redacting core's internal UI toast-ownership flag. */
+export interface HousingPaymentResultView {
+	crystal: Guid;
+	outcome: HousingPaymentOutcome;
+	sequence: number;
+}
+
+/** Active in-flight housing administrative request (`HousingView.pendingManagement`). */
+export interface HousingPendingManagementView {
+	generation: number;
+	operation: HousingManagementActionSpec;
+	sequence: number;
+}
+
+/** Replacement-state admission survives HUD dismissal and subscriber recovery. */
+export interface HousingPendingPayment {
+	/** Interaction owning the submitted payment. */
+	crystal: Guid;
+	/** Submitted action shown while inventory mutation remains locked. */
+	purpose: HousingPaymentPurpose;
+	/** Correlation retained when a frontend replaces its local draft state. */
+	sequence: number;
+}
+
+/** Draft editing is evaluated against current inventory and requirement facts. */
+export type HousingPreviewOperation = {
+	kind: "quote";
+} | {
+	/** Actual carried inventory source, never a template identifier. */
+	item: Guid;
+	kind: "add";
+	/** Requirement template in the draft's accepted purchase/maintenance purpose. */
+	wcid: number;
+} | {
+	kind: "fill";
+	/** Requirement template to fill without changing other rows. */
+	wcid: number;
+};
+
+/** Selected objects and accounting, or a specific evaluation refusal. */
+export type HousingPreviewOutcome = {
+	/** Existing IDs plus auto-filled IDs; no inventory transfer occurs. */
+	items: Guid[];
+	kind: "ready";
+	/** World-owned consumption, contribution, excess, and shortfall. */
+	quote: HousingPaymentQuote;
+	/** Auto-fill exclusions, such as missing descriptions, shown in draft feedback. */
+	unavailable: string[];
+} | {
+	kind: "rejected";
+	/** User-facing refusal, never parsed back into execution state. */
+	reason: string;
+};
+
+/** Settlement outcome of `housing` `refresh`, `query-access`, or `search`. */
+export interface HousingQueryOutcome {
+	error?: string | null;
+	housing?: HousingView | null;
+	succeeded: boolean;
+}
+
+/** Validated requirement and its single authoritative remaining-payment calculation. */
+export interface HousingRequirement {
+	/** Singular display name disclosed by the server. */
+	name: string;
+	/** Amount the server has credited, including contributions by other players. */
+	paid: number;
+	/** Plural display name disclosed by the server. */
+	pluralName: string;
+	/** Outstanding amount, capped at zero when the server credits excess payment. */
+	remaining: number;
+	/** Total amount required for this period or purchase. */
+	required: number;
+	/** Required item template; pyreal requirements can accept trade notes. */
+	wcid: number;
+}
+
+/** Available locations describe areas; the server's total counts individual houses. */
+export interface HousingSearchResults {
+	/** Distinct location cells in server order, never precise crystal identities. */
+	areas: Guid[];
+	/** Raw searched HouseType, including unsupported future types as retained knowledge. */
+	houseType: number;
+	/** Number of available houses, independent of area count. */
+	totalAvailable: number;
+}
+
+/** Search results and pending type survive subscriber replacement without a window replay. */
+export interface HousingSearchSnapshot {
+	/** Current query type, distinct from the retained result's type. */
+	pendingType?: number | null;
+	/** Most recently accepted areas with their explicitly disclosed house type. */
+	results?: HousingSearchResults | null;
+}
+
+/** Complete housing snapshot returned by `GET /v1/housing` and `ApiEvent::HousingUpdated`. */
+export interface HousingView {
+	access: HousingAccessSnapshot;
+	crystal?: HousingCrystalView | null;
+	home: HomeKnowledge;
+	pendingManagement?: HousingPendingManagementView | null;
+	pendingPayment?: HousingPendingPayment | null;
+	refreshing: boolean;
+	search: HousingSearchSnapshot;
+}
+
 /** One configured h3d action bar containing its occupied cells in slot order. */
 export interface HudActionBar {
 	cells: HudActionBarCell[];
@@ -1755,6 +2252,31 @@ export interface InventoryOutcome {
 	/** Remaining stack count on `item` after a `split`. */
 	sourceStackCount?: number | null;
 }
+
+/** Result of `ApiPreviewRequest::Inventory` (normalized from core's `InventoryPreview`). */
+export type InventoryPreviewView = {
+	kind: "split";
+	maxAmount: number;
+} | {
+	kind: "noop";
+} | {
+	amount: number;
+	kind: "merge";
+} | {
+	kind: "move";
+} | {
+	kind: "drop";
+} | {
+	kind: "give";
+} | {
+	displaced: Guid[];
+	kind: "equip";
+} | {
+	kind: "swap";
+} | {
+	kind: "rejected";
+	reason: string;
+};
 
 /** Identity-based destination; no frontend array positions cross this boundary. */
 export type InventoryTarget = {
@@ -2109,6 +2631,102 @@ export interface OutdoorPathPreview {
 
 /** How a grounded actor can traverse an indoor cell portal. */
 export type PortalTraversalKind = "walk" | "drop" | "ledge" | "none";
+
+/** Character advancement intent accepted by `POST /v1/command` (`progression`) and `POST /v1/preview` (`progression`). */
+export type ProgressionCommandSpec = {
+	kind: "raise";
+	ranks?: number;
+	target: StatTargetView;
+} | {
+	kind: "raise-max";
+	target: StatTargetView;
+} | {
+	kind: "train";
+	skill: SkillType;
+};
+
+/** One quoted intent row returned by `ApiPreviewRequest::Progression`. */
+export interface ProgressionEvaluationView {
+	intent: ProgressionCommandSpec;
+	outcome: ProgressionQuoteOutcomeView;
+}
+
+/** Local progression dispatch/rejection feedback emitted on `character_sheet`. */
+export type ProgressionFeedbackView = {
+	kind: "submitted";
+	target: StatTargetView;
+} | {
+	intent: ProgressionCommandSpec;
+	kind: "rejected";
+	reason: string;
+} | {
+	intent: ProgressionCommandSpec;
+	kind: "dispatch-failed";
+	message: string;
+};
+
+/** Settlement outcome of a `progression` command (`raise`, `raise-max`, or `train`). */
+export interface ProgressionOutcome {
+	creditsSpent: number;
+	error?: string | null;
+	previousRanks: number;
+	resultingRanks: number;
+	succeeded: boolean;
+	target: StatTargetView;
+	training?: TrainingLevel | null;
+	xpSpent: number;
+}
+
+/** Batched dry-run progression quote response (`POST /v1/preview` `progression`). */
+export interface ProgressionPreview {
+	evaluations: ProgressionEvaluationView[];
+}
+
+/** Evaluation outcome for one intent in `ProgressionPreview`. */
+export type ProgressionQuoteOutcomeView = {
+	availableCredits: number;
+	/** Current available experience as a decimal string. */
+	availableXp: string;
+	creditsSpent: number;
+	kind: "available";
+	resultingRanks: number;
+	xpSpent: number;
+} | {
+	kind: "unavailable";
+	reason: ProgressionUnavailableView;
+};
+
+/** Typed reason a progression intent cannot currently be executed. */
+export type ProgressionUnavailableView = {
+	kind: "character-not-ready";
+} | {
+	kind: "awaiting-target-update";
+} | {
+	kind: "character-unavailable";
+} | {
+	kind: "target-unavailable";
+} | {
+	kind: "not-trainable";
+} | {
+	kind: "already-trained";
+} | {
+	kind: "skill-not-trained";
+} | {
+	kind: "invalid-rank-count";
+} | {
+	kind: "rank-cap";
+} | {
+	/** Available experience as a decimal string. */
+	available: string;
+	kind: "insufficient-xp";
+	required: number;
+} | {
+	available: number;
+	kind: "insufficient-credits";
+	required: number;
+} | {
+	kind: "inconsistent-experience";
+};
 
 /** Reusable missile supply, independent of combat controls and HUD formatting. */
 export type ProjectileSupply = {
@@ -2540,9 +3158,11 @@ export interface SquelchCharacterView {
 export type SquelchCommandSpec = {
 	kind: "add";
 	name: string;
+	scope?: SquelchScope;
 } | {
 	guid: Guid;
 	kind: "remove";
+	scope?: SquelchScope;
 };
 
 /** Global squelch filter summary (`SquelchView.globals`). */
@@ -2550,6 +3170,9 @@ export interface SquelchGlobalView {
 	coverage: string;
 	name: string;
 }
+
+/** Target scope; the owning player's list always belongs to one character. */
+export type SquelchScope = "account" | "character";
 
 /** Squelch/ignore database summary (`SocialView.squelch`). */
 export interface SquelchView {
@@ -2586,6 +3209,9 @@ export type StatTargetView = {
 	kind: "skill";
 	skill: SkillType;
 };
+
+/** Observed reasons a summon stopped participating; removal does not prove death. */
+export type SummonEndCause = "death" | "server-removal";
 
 /** Summoning specialty reported via `PropertyInt::SummoningMastery`. */
 export type SummoningMastery = {

@@ -5,6 +5,7 @@ pub mod cli;
 pub mod engine;
 pub mod event_log;
 pub mod hooks;
+pub mod housing_views;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod sheet_views;
@@ -30,27 +31,40 @@ pub use hooks::{
     validate_marker_color, validate_marker_namespace, validate_marker_spec,
     validate_markers_request,
 };
+pub use housing_views::{
+    HomeKnowledgeView, HousingAccessView, HousingCommandSpec, HousingCrystalInfoView,
+    HousingManagementActionSpec, HousingManagementOutcomeView, HousingManagementResultView,
+    HousingOwnership, HousingPaymentOutcomeView, HousingPaymentPreviewView,
+    HousingPaymentPurposeSpec, HousingPaymentResultView, HousingPendingManagementView,
+    HousingPendingPaymentView, HousingPreviewOperationSpec, HousingQueryOutcome, HousingSearchView,
+    HousingView,
+};
 #[cfg(feature = "server")]
 pub use server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
 #[cfg(feature = "server")]
 pub use server::{
     LiveApiServerBindConfig, LiveApiServerConfig, LiveApiServerHandle, attach_server,
-    build_openapi, render_openapi_json, start_server,
+    build_openapi, openapi_schema_hash, render_openapi_json, start_server,
 };
-pub use sheet_views::{CharacterSheetView, ContractsView, EnchantmentsView};
+pub use sheet_views::{
+    CharacterSheetView, CharacterTitleOutcome, ContractsView, EnchantmentsView,
+    MAX_PROGRESSION_PREVIEW_INTENTS, ProgressionCommandSpec, ProgressionEvaluationView,
+    ProgressionFeedbackView, ProgressionOutcome, ProgressionPreview, ProgressionQuoteOutcomeView,
+    ProgressionUnavailableView, StatTargetView,
+};
 pub use types::{
     ApiCommand, ApiEvent, ApiEventEnvelope, ApiEventTopic, ApiInfo, ApiPreviewRequest,
-    ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, CastSpellCommand,
-    CellPortalView, CellTopologyView, CloseContainerOutcome, CommandRequest, CommandResponse,
-    ContactStateView, DEFAULT_RECALL_WAIT_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, EntityDetail,
-    EntityFilter, EntityPropertiesView, EntitySummary, EquipmentBindingSpec, EquipmentSetOutcome,
-    EquipmentView, EventsPage, HudStatusView, IndoorPathFailureReason, IndoorPathPreview,
-    InspectionSubjectKind, InventoryItemDeltaView, InventoryItemView, InventoryView,
-    ItemUseCompletionView, ItemUseOutcome, JumpToPreview, LIVE_API_VERSION, LifecyclePhase,
-    LifecyclePhaseView, MAX_DRIVE_PULSE_MS, MAX_WAIT_TIMEOUT_MS, MotionEventFrame,
-    ObjectInspectionView, OutdoorAvoidZoneSpec, OutdoorCoordsView, OutdoorPathFailureReason,
-    OutdoorPathPreview, PortalTraversalKind, ProjectileSupplyView, RemovedInventoryItemView,
-    SelfView, SkillDefinitionView, SocialView, SpellDefinitionView, VendorPreviewView,
-    VendorTradeResultView, WaitPolicy, WaitUntil, WaypointView, WorldCellsView, WsClientFrame,
-    WsServerFrame,
+    ApiPreviewResponse, ApiQuery, AutoMergeOutcome, AutoMergeStatus, BookPageOutcome, BookPageView,
+    BookView, CastSpellCommand, CellPortalView, CellTopologyView, CloseContainerOutcome,
+    CommandRequest, CommandResponse, ContactStateView, DEFAULT_RECALL_WAIT_TIMEOUT_MS,
+    DEFAULT_WAIT_TIMEOUT_MS, EntityDetail, EntityFilter, EntityPropertiesView, EntitySummary,
+    EquipmentBindingSpec, EquipmentSetOutcome, EquipmentView, EventsPage, HudStatusView,
+    IndoorPathFailureReason, IndoorPathPreview, InspectionSubjectKind, InventoryItemDeltaView,
+    InventoryItemView, InventoryPreviewView, InventoryView, ItemUseCompletionView, ItemUseOutcome,
+    JumpToPreview, LIVE_API_VERSION, LifecyclePhase, LifecyclePhaseView, MAX_DRIVE_PULSE_MS,
+    MAX_WAIT_TIMEOUT_MS, MotionEventFrame, ObjectInspectionView, OutdoorAvoidZoneSpec,
+    OutdoorCoordsView, OutdoorPathFailureReason, OutdoorPathPreview, PortalTraversalKind,
+    ProjectileSupplyView, RemovedInventoryItemView, SelfView, SkillDefinitionView, SocialView,
+    SpellDefinitionView, VendorPreviewView, VendorTradeResultView, WaitPolicy, WaitUntil,
+    WaypointView, WorldCellsView, WsClientFrame, WsServerFrame,
 };

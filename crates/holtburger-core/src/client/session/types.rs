@@ -1634,6 +1634,10 @@ pub enum ClientCommand {
     SetFellowshipUpdatesSubscribed {
         enabled: bool,
     },
+    /// Reference-counted passive automation demand for live fellowship vital updates.
+    SetAutomationFellowshipUpdates {
+        active: bool,
+    },
     Identify(Guid),
     /// Priority/output-aware object appraisal request routed through shared `AppraisalSystem`.
     RequestAppraisal {
@@ -1692,6 +1696,8 @@ pub enum ClientCommand {
     },
     /// Submit the exact consequence shown by a shared progression evaluation.
     SubmitProgression(crate::client::progression::ClientProgressionQuote),
+    /// Quote and submit a progression intent atomically against the current runtime scope.
+    SubmitProgressionIntent(holtburger_world::progression::ProgressionIntent),
     /// Execute an optional sale followed by an optional purchase under one busy owner.
     VendorTrade(crate::client::vendor_transaction::VendorTradeRequest),
     /// Evaluate or auto-fill a housing draft without submitting payment.

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use holtburger_common::position::WorldPosition;
 use holtburger_common::properties::{EquipMask, WorldObjectExt as _};
 use holtburger_common::{Guid, Vector3};
+use holtburger_core::client::housing_payment::{HousingPaymentDraft, HousingPreviewRequest};
 use holtburger_core::client::salvage::SalvageToolSelection;
 use holtburger_core::client::spell_inspection::{SpellFormulaResult, SpellInspectionOutcome};
 use holtburger_core::{ClientLifecycleState, JumpExtent, TargetedJumpTarget};
@@ -14,7 +15,9 @@ use holtburger_world::item_use::{ItemUseIntent, evaluate_item_use};
 use holtburger_world::stats::VitalType;
 use holtburger_world::vendor::VendorDraft;
 
-use super::projections::{project_outdoor_coords, project_spell_inspection};
+use super::projections::{
+    default_equipment_storage_policy, project_outdoor_coords, project_spell_inspection,
+};
 use super::{
     LiveApiEngine, SPELL_COMPONENTS_CAPABILITY, local_player_pose, map_rejection,
     run_targeted_jump_solver, spatial_anchor_and_cell, validate_finite_half_open_range,
@@ -22,12 +25,17 @@ use super::{
 };
 use crate::event_log::{project_salvage_evaluation, project_vendor_preview_result};
 use crate::hooks::{ApiError, ApiErrorCode, ApiResult, parse_outdoor_coords_or_position};
+use crate::housing_views::HousingPaymentPreviewView;
+use crate::sheet_views::{
+    MAX_PROGRESSION_PREVIEW_INTENTS, ProgressionEvaluationView, ProgressionPreview,
+    ProgressionQuoteOutcomeView,
+};
 use crate::types::{
     ApiPreviewRequest, ApiPreviewResponse, DEFAULT_SPHERE_SWEEP_RADIUS, IndoorPathPreview,
-    ItemUseTargetPreview, JumpToPreview, MAX_INDOOR_PATH_CELL_FILTER_IDS, MAX_RAYCAST_BATCH,
-    MissingSpellComponentView, OutdoorAvoidZoneSpec, OutdoorCoordsPreview, OutdoorPathPreview,
-    RaycastHitView, RaycastPreview, RaycastSpec, SpellCastReadinessView, SphereSweepPreview,
-    WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
+    InventoryPreviewView, ItemUseTargetPreview, JumpToPreview, MAX_INDOOR_PATH_CELL_FILTER_IDS,
+    MAX_RAYCAST_BATCH, MissingSpellComponentView, OutdoorAvoidZoneSpec, OutdoorCoordsPreview,
+    OutdoorPathPreview, RaycastHitView, RaycastPreview, RaycastSpec, SpellCastReadinessView,
+    SphereSweepPreview, WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
 };
 
 impl LiveApiEngine {
@@ -205,6 +213,61 @@ impl LiveApiEngine {
                             .map(|catalogs| catalogs.spell_components.as_ref()),
                     ),
                 })
+            }
+            ApiPreviewRequest::Progression { intents } => {
+                if intents.is_empty() || intents.len() > MAX_PROGRESSION_PREVIEW_INTENTS {
+                    return Err(ApiError::invalid(format!(
+                        "progression preview batch size must be in 1..={MAX_PROGRESSION_PREVIEW_INTENTS}"
+                    )));
+                }
+                let evaluations = self
+                    .read_runtime(move |ctx| {
+                        intents
+                            .into_iter()
+                            .map(|intent| {
+                                let outcome = ProgressionQuoteOutcomeView::from(
+                                    ctx.evaluate_progression(intent.into()),
+                                );
+                                ProgressionEvaluationView { intent, outcome }
+                            })
+                            .collect()
+                    })
+                    .await?;
+                Ok(ApiPreviewResponse::Progression(ProgressionPreview {
+                    evaluations,
+                }))
+            }
+            ApiPreviewRequest::Inventory { intent } => {
+                let preview = self
+                    .read_runtime(move |ctx| {
+                        let storage = default_equipment_storage_policy(ctx.world());
+                        InventoryPreviewView::from(ctx.preview_inventory(intent, &storage))
+                    })
+                    .await?;
+                Ok(ApiPreviewResponse::Inventory { outcome: preview })
+            }
+            ApiPreviewRequest::HousingPayment {
+                crystal,
+                purpose,
+                items,
+                operation,
+            } => {
+                let request = HousingPreviewRequest {
+                    sequence: 0,
+                    draft: HousingPaymentDraft {
+                        crystal,
+                        purpose,
+                        items,
+                    },
+                    operation,
+                };
+                let outcome = self
+                    .read_runtime(move |ctx| {
+                        ctx.preview_housing_payment(&request)
+                            .unwrap_or_else(|reason| HousingPaymentPreviewView::Rejected { reason })
+                    })
+                    .await?;
+                Ok(ApiPreviewResponse::HousingPayment { outcome })
             }
             ApiPreviewRequest::Raycast {
                 rays,

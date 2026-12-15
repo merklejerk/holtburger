@@ -151,6 +151,7 @@ pub struct HousingPendingManagement {
 
 /// Distinguish confirmed abandonment from dispatched requests and local uncertainty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HousingManagementOutcome {
     /// Fresh authority reports a changed or empty effective home after abandonment.
@@ -171,6 +172,7 @@ pub enum HousingManagementOutcome {
 
 /// Terminal outcome stays correlated independently of panel lifetime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingManagementResult {
     /// Matches the submitted local sequence.

@@ -31,9 +31,27 @@ use crate::hooks::{
     ApiError, HudMarkersUpsertRequest, HudPlayCueRequest, HudStatusPanel, HudToastRequest,
     HudWaypointInput, HudWaypointView, UiPrintRequest,
 };
-use crate::sheet_views::ContractsView;
+use crate::housing_views::{
+    HousingCommandSpec, HousingCrystalInfoView, HousingManagementResultView,
+    HousingPaymentPreviewView, HousingPaymentPurposeSpec, HousingPaymentResultView,
+    HousingPreviewOperationSpec, HousingQueryOutcome, HousingView,
+};
+use crate::sheet_views::{
+    CharacterTitleOutcome, ContractsView, ProgressionCommandSpec, ProgressionFeedbackView,
+    ProgressionOutcome, ProgressionPreview,
+};
 
-pub const LIVE_API_VERSION: &str = "1.0";
+/// Semantic version of the Live API wire contract under `/v1/...`.
+///
+/// Versioning policy (no URL path bumps for additive changes):
+/// - Bump **minor** (`1.x.0`) when adding routes, commands, previews, events, topics, capabilities,
+///   or optional fields.
+/// - Bump **patch** (`1.x.y`) for non-structural contract bug fixes or schema documentation updates.
+/// - Bump **major** (`2.0.0`) only for breaking wire changes.
+///
+/// Whenever the wire contract or `agent_guide.md` changes, run `npm run generate:live-api-docs`
+/// to regenerate `openapi.json`, `API_REFERENCE.md`, `live-api.d.ts`, and the site reference.
+pub const LIVE_API_VERSION: &str = "1.1.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
@@ -131,6 +149,11 @@ impl LifecyclePhaseView {
 #[serde(rename_all = "camelCase")]
 pub struct ApiInfo {
     pub api_version: String,
+    /// Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract
+    /// (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route,
+    /// command, preview, event, or schema field changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_hash: Option<String>,
     pub client: String,
     pub capabilities: Vec<String>,
     /// Coarse lifecycle phase string (`"in-world"`, `"portal-space"`, etc.), unified with discovery records.
@@ -383,11 +406,34 @@ pub struct WeaponProfileView {
     pub max_velocity_estimated: u32,
 }
 
+/// One page entry inside a book, note, or scroll (`EntityDetail.book.pages`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BookPageView {
+    /// Zero-based page index accepted by `read-book-page`.
+    pub index: u32,
+    pub author_name: String,
+    /// Page body text once fetched (`null` when only page metadata has arrived so far).
+    pub text: Option<String>,
+}
+
+/// Authoritative book, note, or scroll contents populated after opening (`use-entity` / `use-item`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BookView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inscription: Option<String>,
+    pub page_count: usize,
+    pub pages: Vec<BookPageView>,
+}
+
 /// Detailed entity view returned by `GET /v1/entities/{guid}`.
 ///
 /// Flattens [`EntitySummary`] fields (including `guid`, `name`, `position`, and `facts`) directly
-/// at the top level alongside appraisal profiles, cached `inspection`, and optional raw
-/// `properties`.
+/// at the top level alongside appraisal profiles, cached `inspection`, opened `book` contents,
+/// and optional raw `properties`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EntityDetail {
@@ -400,6 +446,9 @@ pub struct EntityDetail {
     pub creature_profile: Option<Value>,
     pub weapon_profile: Option<WeaponProfileView>,
     pub spell_book: Vec<u32>,
+    /// Opened book/note/scroll metadata and fetched pages, populated after opening the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<BookView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub properties: Option<EntityPropertiesView>,
 }
@@ -1065,17 +1114,39 @@ pub enum FriendsCommandSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SquelchCommandSpec {
-    Add { name: String },
-    Remove { guid: Guid },
+    Add {
+        name: String,
+        #[serde(default)]
+        scope: holtburger_world::state::squelch::SquelchScope,
+    },
+    Remove {
+        guid: Guid,
+        #[serde(default)]
+        scope: holtburger_world::state::squelch::SquelchScope,
+    },
 }
 
+/// Outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/`remove-received`)
+/// corpse-looting consent operations.
+///
+/// Note: `list-received` asks the server to print incoming permissions as system chat text rather
+/// than returning a structured roster packet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum CorpseConsentCommandSpec {
+    /// Permit `playerName` to loot your corpses.
     #[serde(rename_all = "camelCase")]
     Grant { player_name: String },
+    /// Revoke `playerName`'s permission to loot your corpses.
     #[serde(rename_all = "camelCase")]
     Revoke { player_name: String },
+    /// Ask the server to print incoming corpse permissions received from other players in system chat.
+    ListReceived,
+    /// Clear all incoming corpse permissions received from other players.
+    ClearReceived,
+    /// Discard an incoming corpse permission received from `playerName`.
+    #[serde(rename_all = "camelCase")]
+    RemoveReceived { player_name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1188,6 +1259,28 @@ pub enum ApiPreviewRequest {
     /// Evaluates castability, components, mana cost, and range for `spellId`.
     #[serde(rename_all = "camelCase")]
     SpellInspection { spell_id: u32 },
+    /// Evaluates one or more character progression intents (`raise`, `raise-max`, `train`) against
+    /// current XP, skill credits, rank caps, and in-flight target guards (up to 64 intents per batch).
+    #[serde(rename_all = "camelCase")]
+    Progression {
+        intents: Vec<ProgressionCommandSpec>,
+    },
+    /// Previews the exact consequence and legality of an `inventory` intent without mutating inventory.
+    #[serde(rename_all = "camelCase")]
+    Inventory {
+        #[serde(flatten)]
+        intent: InventoryIntent,
+    },
+    /// Quotes or auto-fills carried pyreals/trade notes/items for a housing crystal purchase or maintenance payment.
+    #[serde(rename_all = "camelCase")]
+    HousingPayment {
+        crystal: Guid,
+        purpose: HousingPaymentPurposeSpec,
+        #[serde(default)]
+        items: Vec<Guid>,
+        #[serde(default)]
+        operation: HousingPreviewOperationSpec,
+    },
     /// Casts up to 64 finite rays against static world geometry (terrain, dungeon shells, and in
     /// h3d static objects such as stairs/pillars/rocks). Set `includeDynamicDoors: true` to also
     /// test occlusion against solid closed dynamic doors (`category == door && blocksMovement`).
@@ -1768,6 +1861,51 @@ pub struct WalkableSurfacesPreview {
     pub truncated: bool,
 }
 
+/// Result of `ApiPreviewRequest::Inventory` (normalized from core's `InventoryPreview`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum InventoryPreviewView {
+    /// Maximum split quantity currently allowed by free inventory capacity.
+    Split { max_amount: u32 },
+    /// Self-drop or whole-stack split requires no server command.
+    Noop,
+    /// Exact quantity that fits into the destination stack.
+    Merge { amount: u32 },
+    /// Positional container move or unequip.
+    Move,
+    /// Ground drop (including unequipping first if needed).
+    Drop,
+    /// Whole-stack give to a world recipient.
+    Give,
+    /// Equip action listing any currently equipped item GUIDs that would be displaced.
+    Equip { displaced: Vec<Guid> },
+    /// Pack swap exchanging two carried container positions.
+    Swap,
+    /// Current state or rules prohibit this inventory intent.
+    Rejected { reason: String },
+}
+
+impl From<holtburger_core::client::inventory_plan::InventoryPreview> for InventoryPreviewView {
+    fn from(value: holtburger_core::client::inventory_plan::InventoryPreview) -> Self {
+        use holtburger_core::client::inventory_plan::InventoryPreview as Core;
+        match value {
+            Core::Split { max_amount } => Self::Split { max_amount },
+            Core::Noop => Self::Noop,
+            Core::Merge { amount } => Self::Merge { amount },
+            Core::Move => Self::Move,
+            Core::Drop => Self::Drop,
+            Core::Give => Self::Give,
+            Core::Equip { displaced } => Self::Equip { displaced },
+            Core::Swap => Self::Swap,
+            Core::Rejected { reason } => Self::Rejected { reason },
+        }
+    }
+}
+
 /// Discriminated union of responses returned by `POST /v1/preview` and WS `preview` requests.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -1776,6 +1914,9 @@ pub enum ApiPreviewResponse {
     Salvage { outcome: SalvagePreview },
     Vendor(VendorPreviewView),
     SpellInspection { outcome: SpellInspectionPreview },
+    Progression(ProgressionPreview),
+    Inventory { outcome: InventoryPreviewView },
+    HousingPayment { outcome: HousingPaymentPreviewView },
     Raycast(RaycastPreview),
     SphereSweep(SphereSweepPreview),
     OutdoorPath(OutdoorPathPreview),
@@ -1867,8 +2008,19 @@ pub enum ApiCommand {
     Friends { action: FriendsCommandSpec },
     /// Adds or removes a squelch entry (`action.kind`).
     Squelch { action: SquelchCommandSpec },
-    /// Grants, revokes, or toggles incoming corpse consent permissions (`action.kind`).
+    /// Manages outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/
+    /// `remove-received`) corpse-looting consent permissions (`action.kind`).
     CorpseConsent { action: CorpseConsentCommandSpec },
+    /// Spends XP to raise an attribute, vital, or trained/specialized skill, or spends skill
+    /// credits to train a skill (`action.kind`).
+    Progression { action: ProgressionCommandSpec },
+    /// Sets the active character's displayed title by `titleId` (see `titleSelection` on `GET /v1/self/sheet`).
+    #[serde(rename_all = "camelCase")]
+    SetCharacterTitle { title_id: u32 },
+    /// Forcibly kills the active character to return to their lifestone (`GameAction::Suicide`).
+    Suicide,
+    /// Opts the active character into PK-Lite status (`GameAction::EnterPkLite`).
+    EnterPkLite,
     /// Abandons an active quest contract by contract ID.
     #[serde(rename_all = "camelCase")]
     AbandonContract { id: u32 },
@@ -1994,6 +2146,8 @@ pub enum ApiCommand {
         #[serde(flatten)]
         trade: VendorTradeSpec,
     },
+    /// Queries, searches, pays for, or administers player housing (`action.kind`).
+    Housing { action: HousingCommandSpec },
 
     // --- Shared Physics-Safe Steering & Bounded Drive ---
     /// Starts physics-safe local steering toward a goal (entity, point, or heading).
@@ -2361,14 +2515,32 @@ pub struct CloseContainerOutcome {
     pub settled_by: String,
 }
 
+/// Settlement outcome of `read-book-page`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BookPageOutcome {
+    pub book: Guid,
+    pub page_index: u32,
+    pub author_name: String,
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Discriminated settlement outcome carried by `CommandResponse.outcome` when `wait.until = "settled"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum CommandOutcome {
     Busy(BusyOperationOutcome),
     Appraisal(AppraisalOutcome),
+    BookPage(BookPageOutcome),
+    Progression(ProgressionOutcome),
+    CharacterTitle(CharacterTitleOutcome),
     ItemUse(ItemUseOutcome),
     VendorTrade(VendorTradeResultView),
+    HousingPayment(HousingPaymentResultView),
+    HousingManagement(HousingManagementResultView),
+    HousingQuery(HousingQueryOutcome),
     AutoMerge(AutoMergeOutcome),
     CloseContainer(CloseContainerOutcome),
     Navigation(LocalNavigationFinished),
@@ -2422,6 +2594,7 @@ pub enum ApiQuery {
     Combat,
     Trade,
     Vendor,
+    Housing,
     Social,
     Selection,
     Waypoint,
@@ -2466,12 +2639,14 @@ pub enum ApiEventTopic {
     EntitiesFacts,
     EntitiesHealth,
     Appraisal,
+    Books,
     Combat,
     Magic,
     Crafting,
     Inventory,
     Trade,
     Vendor,
+    Housing,
     Chat,
     Social,
     Movement,
@@ -2605,6 +2780,11 @@ pub enum ApiEvent {
         spell_ids: Vec<u32>,
     },
     CharacterSheetUpdated,
+    /// Local progression dispatch or rejection feedback emitted on `character_sheet`.
+    #[serde(rename_all = "camelCase")]
+    ProgressionFeedback {
+        feedback: ProgressionFeedbackView,
+    },
     #[serde(rename_all = "camelCase")]
     EntitySpawned {
         guid: Guid,
@@ -2678,6 +2858,26 @@ pub enum ApiEvent {
     VendorTradeFinished {
         result: VendorTradeResultView,
     },
+    /// Authoritative effective-home, crystal, access, or search snapshot update.
+    #[serde(rename_all = "camelCase")]
+    HousingUpdated {
+        housing: Box<HousingView>,
+    },
+    /// Accepted housing crystal profile received after using a nearby house crystal.
+    #[serde(rename_all = "camelCase")]
+    HousingCrystalOpened {
+        crystal: HousingCrystalInfoView,
+    },
+    /// Terminal receipt for a `housing` `pay` submission.
+    #[serde(rename_all = "camelCase")]
+    HousingPaymentFinished {
+        result: HousingPaymentResultView,
+    },
+    /// Terminal receipt for a `housing` `manage` submission.
+    #[serde(rename_all = "camelCase")]
+    HousingManagementFinished {
+        result: HousingManagementResultView,
+    },
     #[serde(rename_all = "camelCase")]
     Chat {
         channel: String,
@@ -2738,6 +2938,26 @@ pub enum ApiEvent {
     #[serde(rename_all = "camelCase")]
     UserMessage {
         text: String,
+    },
+    /// Full book/note metadata received after opening a readable object (`use-entity` / `use-item`).
+    #[serde(rename_all = "camelCase")]
+    BookOpened {
+        guid: Guid,
+        name: String,
+        book: BookView,
+    },
+    /// Updated book state after a `read-book-page` response merged page text.
+    #[serde(rename_all = "camelCase")]
+    BookPageUpdated {
+        guid: Guid,
+        book: BookView,
+    },
+    /// Observed end of an active player summon (death or server removal).
+    #[serde(rename_all = "camelCase")]
+    SummonEnded {
+        guid: Guid,
+        owner: Guid,
+        cause: holtburger_world::summon::SummonEndCause,
     },
     /// Server-triggered sound cue bound to an emitting object (keyed by retail `SoundType`,
     /// e.g. `TriggerActivated = 156` / `0x9C` for pressure plates and switches).

@@ -31,6 +31,7 @@ use crate::hooks::{
     ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudScreenshotRequest,
     StaticReferenceCatalogs,
 };
+use crate::housing_views::HousingView;
 use crate::server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
 use crate::sheet_views::{CharacterSheetView, EnchantmentsView};
 use crate::types::{
@@ -152,6 +153,8 @@ pub async fn attach_server(
         let base_url = format!("http://{addr}");
         let record = DiscoveryRecord {
             schema_version: 1,
+            api_version: Some(LIVE_API_VERSION.into()),
+            schema_hash: Some(openapi_schema_hash().to_string()),
             pid: std::process::id(),
             client: engine.client_kind().into(),
             ws_url: format!("ws://{addr}/v1/ws"),
@@ -295,6 +298,29 @@ pub fn render_openapi_json() -> String {
         serde_json::to_string_pretty(&value).expect("OpenAPI JSON value serializes to string");
     json.push('\n');
     json
+}
+
+/// Deterministic 64-bit FNV-1a hash formatted as 16 lowercase hex characters.
+fn fnv1a_64_hex(bytes: &[u8]) -> String {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("{hash:016x}")
+}
+
+/// Returns the cached 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract.
+///
+/// Computed once per process from [`render_openapi_json`]; identical across runs and platforms
+/// for the same compiled contract.
+pub fn openapi_schema_hash() -> &'static str {
+    static SCHEMA_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SCHEMA_HASH
+        .get_or_init(|| fnv1a_64_hex(render_openapi_json().as_bytes()))
+        .as_str()
 }
 
 fn canonicalize_json_value(value: serde_json::Value) -> serde_json::Value {
@@ -491,6 +517,12 @@ fn build_api_router() -> ApiRouter<ServerState> {
             "/v1/vendor",
             get_with(get_vendor, |op| {
                 op.summary("Get currently open vendor inventory and rates")
+            }),
+        )
+        .api_route(
+            "/v1/housing",
+            get_with(get_housing, |op| {
+                op.summary("Get player housing state, crystal profile, guest access, and search results")
             }),
         )
         .api_route(
@@ -742,11 +774,18 @@ async fn get_agent_guide(State(state): State<ServerState>) -> impl IntoResponse 
             if let Some(character) = info.character_name.as_deref() {
                 identity.push_str(&format!(" | **Character**: `{character}`"));
             }
+            let schema_hash = info
+                .schema_hash
+                .as_deref()
+                .unwrap_or_else(|| openapi_schema_hash());
             format!(
                 "# Holtburger Live API — Agent Guide\n\n\
+                 - **API Version**: `{}` | **Schema Hash**: `{}`\n\
                  - **Client**: `{}` | **Lifecycle**: `{}` | **Paused**: `{}` | **Latest seq**: `{}`{}\n\
                  - **Capabilities**: {}\n\
                  - **Entrypoints**: `GET /v1/info` (live status), `GET /v1/openapi.json` (OpenAPI 3.1 contract), `WS /v1/ws` (multiplexed commands + events)\n\n",
+                info.api_version,
+                schema_hash,
                 info.client,
                 info.lifecycle,
                 info.automation_paused,
@@ -757,8 +796,11 @@ async fn get_agent_guide(State(state): State<ServerState>) -> impl IntoResponse 
         }
         Err(_) => format!(
             "# Holtburger Live API — Agent Guide\n\n\
+             - **API Version**: `{}` | **Schema Hash**: `{}`\n\
              - **Client**: `{}` (runtime currently unavailable)\n\
              - **Entrypoints**: `GET /v1/info`, `GET /v1/openapi.json`, `WS /v1/ws`\n\n",
+            LIVE_API_VERSION,
+            openapi_schema_hash(),
             state.engine.client_kind(),
         ),
     };
@@ -792,8 +834,43 @@ pub fn lookup_openapi_schema(api: &OpenApi, name: &str) -> Option<(String, Value
     Some((canonical_name.clone(), value))
 }
 
-async fn get_openapi(State(state): State<ServerState>) -> Json<OpenApi> {
-    Json((*state.openapi).clone())
+fn if_none_match_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*"
+                || candidate == etag
+                || candidate
+                    .strip_prefix("W/")
+                    .is_some_and(|weak| weak == etag)
+        })
+}
+
+async fn get_openapi(headers: axum::http::HeaderMap, State(state): State<ServerState>) -> Response {
+    let etag = format!("\"{}\"", openapi_schema_hash());
+    if if_none_match_matches(&headers, &etag) {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "no-cache".into()),
+            ],
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::ETAG, etag),
+            (header::CACHE_CONTROL, "no-cache".into()),
+        ],
+        Json((*state.openapi).clone()),
+    )
+        .into_response()
 }
 
 async fn get_schema_names(State(state): State<ServerState>) -> HttpResult<Vec<String>> {
@@ -986,6 +1063,10 @@ async fn get_trade(State(state): State<ServerState>) -> HttpResult<TradeView> {
 
 async fn get_vendor(State(state): State<ServerState>) -> HttpResult<Option<VendorView>> {
     Ok(Json(state.engine.vendor().await?))
+}
+
+async fn get_housing(State(state): State<ServerState>) -> HttpResult<HousingView> {
+    Ok(Json(state.engine.housing().await?))
 }
 
 async fn get_social(State(state): State<ServerState>) -> HttpResult<SocialView> {

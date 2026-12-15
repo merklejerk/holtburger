@@ -36,6 +36,7 @@ pub struct HousingPaymentRequest {
 
 /// Authoritative fulfillment differs from local dispatch and ordinary UseDone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HousingPaymentOutcome {
     /// Every expected source consumption and housing contribution was observed.
@@ -73,6 +74,7 @@ pub struct HousingPaymentResult {
 
 /// Replacement-state admission survives HUD dismissal and subscriber recovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingPendingPayment {
     /// Correlation retained when a frontend replaces its local draft state.

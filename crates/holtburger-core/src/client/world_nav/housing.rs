@@ -24,6 +24,7 @@ pub(in crate::client) struct HousingOpening {
 
 /// Relationship to a crystal owner; this does not grant management permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum HousingOwnership {
     /// No owning character was disclosed.
@@ -38,6 +39,7 @@ pub enum HousingOwnership {
 
 /// Crystal facts with the core-owned account relationship already resolved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HousingCrystalView {
     /// Accepted authoritative profile and payment requirements.

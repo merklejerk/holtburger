@@ -396,6 +396,7 @@ pub struct ClientRuntime {
     targeted_jump: targeted_jump::TargetedJumpTracker,
     character_selection: CharacterSelectionState,
     turbine_chat: TurbineChatState,
+    pub(in crate::client) fellowship_updates: social::party::FellowshipUpdateDemand,
     pub(in crate::client) conn: ConnectionSessionState,
     pub(in crate::client) character: CharacterSessionState,
     pub(in crate::client) portal: PortalResyncState,
@@ -444,6 +445,30 @@ pub(super) enum ClientWorldActivationState {
 }
 
 impl ClientRuntime {
+    /// Evaluate a semantic advancement against current world facts without mutating state.
+    pub fn evaluate_progression_readonly(
+        &self,
+        intent: holtburger_world::progression::ProgressionIntent,
+    ) -> Result<holtburger_world::progression::ProgressionQuote, ClientProgressionUnavailable> {
+        if !matches!(self.conn.state, ClientState::InWorld)
+            || self.portal.activation.is_some()
+            || self.character.described_character != Some(self.world.player.guid)
+        {
+            return Err(ClientProgressionUnavailable::CharacterNotReady);
+        }
+        if self
+            .character
+            .progression
+            .guarded_targets(&self.world)
+            .contains(&intent.target())
+        {
+            return Err(ClientProgressionUnavailable::AwaitingTargetUpdate);
+        }
+        self.world
+            .evaluate_progression(intent)
+            .map_err(ClientProgressionUnavailable::World)
+    }
+
     /// Evaluate a semantic advancement against current world facts.
     pub fn quote_progression(
         &mut self,
@@ -955,6 +980,7 @@ impl ClientRuntime {
         self.portal.activation = None;
         self.set_state(ClientState::InWorld);
         if initial_entry {
+            self.sync_fellowship_updates().await?;
             self.query_home().await?;
             // Character entry retires the frontend's previous semantic baseline. Publish the
             // established player and inventory together before resuming ordinary deltas.

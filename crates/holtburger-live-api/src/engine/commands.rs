@@ -223,6 +223,9 @@ impl LiveApiEngine {
                         request_id: None,
                     }
                 }
+                ChatCommandSpec::ServerCommand { command } => {
+                    ClientCommand::Talk(normalize_server_command(command)?)
+                }
             },
             ApiCommand::Fellowship { action } => match action {
                 FellowshipCommandSpec::Create { name } => ClientCommand::CreateParty { name },
@@ -760,5 +763,51 @@ impl LiveApiEngine {
         });
         self.submit_and_wait_core_command(core_cmd, Some(SettlementMatcher::Jump), wait)
             .await
+    }
+}
+
+/// Normalizes a Live API `server-command` into the server's `@`-prefixed `Talk` payload.
+fn normalize_server_command(command: String) -> ApiResult<String> {
+    let normalized = normalize_chat_text(command);
+    let trimmed = normalized.trim();
+    let body = trimmed
+        .strip_prefix('@')
+        .or_else(|| trimmed.strip_prefix('/'))
+        .unwrap_or(trimmed)
+        .trim_start();
+    if body.is_empty() {
+        return Err(ApiError::invalid("server-command must not be empty"));
+    }
+    Ok(format!("@{body}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_server_command;
+
+    #[test]
+    fn normalize_server_command_rewrites_slash_and_bare_commands_to_at_prefix() {
+        assert_eq!(
+            normalize_server_command("/teledungeon 01D7".into()).unwrap(),
+            "@teledungeon 01D7"
+        );
+        assert_eq!(
+            normalize_server_command("@teledungeon 01D7".into()).unwrap(),
+            "@teledungeon 01D7"
+        );
+        assert_eq!(
+            normalize_server_command("teledungeon 01D7".into()).unwrap(),
+            "@teledungeon 01D7"
+        );
+        assert_eq!(
+            normalize_server_command("  /allegiance info  ".into()).unwrap(),
+            "@allegiance info"
+        );
+        for invalid in ["", "   ", "/", "@", "/   ", "@  "] {
+            assert!(
+                normalize_server_command(invalid.into()).is_err(),
+                "expected {invalid:?} to fail validation"
+            );
+        }
     }
 }

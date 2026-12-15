@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ClientChatComposer } from "./chat-composer.svelte";
 import {
 	CHAT_CHANNEL_DESTINATIONS,
+	isClearChatCommand,
 	resolveChatCompose,
 	serverCommandRequest,
 	selectedChatRecipient,
@@ -327,6 +328,24 @@ describe("chat composition", () => {
 			kind: "target",
 			target: player,
 		});
+	});
+
+	it("recognizes /clear and @clear as local chat buffer clear commands", () => {
+		for (const command of ["/clear", "@clear", "/CLEAR "]) {
+			expect(
+				resolveChatCompose(command, {
+					destination: { kind: "speech" },
+					reply: null,
+					retell: null,
+					selection: { kind: "none" },
+					emotes: null,
+				}),
+			).toMatchObject({ kind: "app-command" });
+			expect(isClearChatCommand(command)).toBe(true);
+		}
+		for (const other of ["clear", "/clear extra", "@clears", "hello"]) {
+			expect(isClearChatCommand(other)).toBe(false);
+		}
 	});
 });
 

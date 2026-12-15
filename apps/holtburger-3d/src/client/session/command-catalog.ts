@@ -206,6 +206,13 @@ export const LOCAL_COMMANDS = {
 			"Reports the frontend build identity. Development builds describe the source checkout when Vite started.",
 		],
 	},
+	clear: {
+		...invocation(["clear"], ""),
+		description: "Clear all lines from the local chat buffer.",
+		details: [
+			"Removes displayed chat history locally without sending anything to the game server.",
+		],
+	},
 	fps: {
 		...invocation(["fps"], ""),
 		description: "Toggle the FPS HUD.",

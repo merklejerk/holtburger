@@ -1012,6 +1012,14 @@ pub enum ChatCommandSpec {
     SoulEmote {
         token: String,
     },
+    /// Sends a server chat command over local `Talk` using the server's `@` prefix.
+    ///
+    /// Accepts `/cmd ...`, `@cmd ...`, or bare `cmd ...` and normalizes to `@cmd ...` so callers
+    /// do not have to remember wire-level `@` translation, while `say` remains literal local
+    /// speech. Rejects empty or prefix-only strings with `invalid_request`.
+    ServerCommand {
+        command: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

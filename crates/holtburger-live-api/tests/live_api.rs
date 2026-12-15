@@ -6221,6 +6221,48 @@ async fn entity_facts_exposes_reports_collisions_for_visible_ethereal_floor_haza
     );
 }
 
+#[tokio::test]
+async fn chat_server_command_validates_prefix_and_accepts_wire_json() {
+    let fixture = spawn_synthetic_client();
+    let engine = engine_default(&fixture.handle);
+
+    for invalid in ["", "   ", "/", "@", "/   ", "@  "] {
+        let err = engine
+            .execute(
+                ApiCommand::Chat {
+                    action: ChatCommandSpec::ServerCommand {
+                        command: invalid.into(),
+                    },
+                },
+                WaitPolicy::default(),
+            )
+            .await
+            .expect_err("empty or prefix-only server-command must be rejected");
+        assert!(
+            err.message.contains("server-command"),
+            "unexpected error for {invalid:?}: {err:?}"
+        );
+    }
+
+    for input in [
+        "/teledungeon 01D7",
+        "@teledungeon 01D7",
+        "teledungeon 01D7",
+        "  /allegiance info  ",
+    ] {
+        let parsed: ApiCommand = serde_json::from_value(json!({
+            "kind": "chat",
+            "action": { "kind": "server-command", "command": input }
+        }))
+        .expect("server-command JSON should deserialize");
+        let resp = engine
+            .execute(parsed, WaitPolicy::default())
+            .await
+            .expect("valid server-command should be accepted");
+        assert!(resp.accepted);
+    }
+}
+
 #[test]
 fn openapi_snapshot_is_up_to_date() {
     let generated = holtburger_live_api::render_openapi_json();

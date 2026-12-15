@@ -40,6 +40,7 @@
 		type ClientBookReaderState,
 	} from "../../client/inventory/book-reader";
 	import {
+		isClearChatCommand,
 		resolveChatCompose,
 		serverCommandRequest,
 		type ChatSendDestination,
@@ -2346,6 +2347,9 @@
 			);
 		} else if (isLogopolisCommand(message)) {
 			logopolisLaunchRevision += 1;
+		} else if (isClearChatCommand(message)) {
+			messages = [];
+			return;
 		} else if (runClientHelpCommand(message, appendChat)) {
 			return;
 		} else if (runClientVersionCommand(message, appendChat)) {

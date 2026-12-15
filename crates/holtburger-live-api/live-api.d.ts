@@ -917,6 +917,9 @@ export type ChatCommandSpec = {
 } | {
 	kind: "soul-emote";
 	token: string;
+} | {
+	command: string;
+	kind: "server-command";
 };
 
 /** Authoritative speaker category derived from the protocol sender GUID when available. */

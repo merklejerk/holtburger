@@ -42,7 +42,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.0**). For setup,
   - Settled `use-entity` on a locked door or chest sets `outcome.locked: true` (`succeeded: false`) directly from the lock refusal, without needing a separate appraisal round-trip; on a closed chest/corpse it also reports `outcome.openedContainer` (`false` + refusal in `outcome.error` if denied) and drains announced item spawns so `GET /v1/inventory` is populated immediately (`ContainerView.pendingItemCount` tracks any remaining in-flight items).
   - Out-of-range `use-entity` runs server approach without obstacle avoidance — `steer` close first around obstacles/cliffs. Portal summoning right after teleporting may hit `"You have been teleported too recently."` (~4–5 s backoff).
 - **Chat, emotes, fellowship & `h3d.hud`**:
-  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
+  - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`.
   - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
   - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), TTL 3D `hud-upsert-markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
 
@@ -1858,6 +1858,8 @@ Outgoing in-game chat action. In h3d clients (including recipients), outdoor coo
   Fields: `message`: `string`
 - `soul-emote`: Triggers an animated retail soul emote (e.g. `wave`, `stretch`, `nod`). Requires `peace` combat mode; rejected with `invalid_request` while in melee/missile/magic stance.
   Fields: `token`: `string`
+- `server-command`: Sends a server chat command over local `Talk` using the server's `@` prefix. Accepts `/cmd ...`, `@cmd ...`, or bare `cmd ...` and normalizes to `@cmd ...` so callers do not have to remember wire-level `@` translation, while `say` remains literal local speech. Rejects empty or prefix-only strings with `invalid_request`.
+  Fields: `command`: `string`
 
 ### ChatSpeakerKind
 

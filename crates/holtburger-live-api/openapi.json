@@ -4809,6 +4809,23 @@
               "token"
             ],
             "type": "object"
+          },
+          {
+            "description": "Sends a server chat command over local `Talk` using the server's `@` prefix.\n\n Accepts `/cmd ...`, `@cmd ...`, or bare `cmd ...` and normalizes to `@cmd ...` so callers\n do not have to remember wire-level `@` translation, while `say` remains literal local\n speech. Rejects empty or prefix-only strings with `invalid_request`.",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "server-command",
+                "type": "string"
+              }
+            },
+            "required": [
+              "command",
+              "kind"
+            ],
+            "type": "object"
           }
         ]
       },

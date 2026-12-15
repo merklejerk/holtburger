@@ -250,6 +250,7 @@
 	} from "./social/chat-policy";
 	import { ClientChatComposer } from "./social/chat-composer.svelte";
 	import {
+		isClearChatCommand,
 		resolveChatCompose,
 		selectedChatRecipient,
 		serverCommandRequest,
@@ -2089,6 +2090,10 @@
 		}
 		if (/^[/@]fps$/i.test(message.trim())) {
 			changeUi({ ...userSettings.ui, showFps: !userSettings.ui.showFps });
+			return;
+		}
+		if (isClearChatCommand(message)) {
+			chatMessages = [];
 			return;
 		}
 		if (runClientHelpCommand(message, appendChatLine)) return;

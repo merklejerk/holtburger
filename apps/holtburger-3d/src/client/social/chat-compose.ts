@@ -231,6 +231,11 @@ export function serverCommandRequest(
 	};
 }
 
+/** Matches local `/clear` and `@clear` commands that empty the client chat buffer. */
+export function isClearChatCommand(message: string): boolean {
+	return /^[/@]clear$/i.test(message.trim());
+}
+
 /** Chat commands override one message; unrecognized commands remain with the existing app dispatcher. */
 export function resolveChatCompose(
 	text: string,

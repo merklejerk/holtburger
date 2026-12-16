@@ -135,6 +135,10 @@ try {
 		...(content.noContentSearch ? ["--no-content-search"] : []),
 		...(content.clearContent ? ["--clear-content"] : []),
 		...(content.contentPath === null ? [] : ["--content", content.contentPath]),
+		...content.overlayPaths.flatMap((overlayPath) => [
+			"--overlay",
+			overlayPath,
+		]),
 		...partitioned.launchArguments,
 		...collapseRendererArguments(rendererArgs),
 	];

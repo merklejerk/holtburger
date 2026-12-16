@@ -1,4 +1,4 @@
-import { app, clipboard, ipcMain, screen } from "electron";
+import { app, clipboard, ipcMain, screen, shell } from "electron";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
@@ -8,6 +8,7 @@ import {
 } from "../src/app/desktop/app-settings-contract.js";
 import {
 	APP_LIFECYCLE_TUNING,
+	APP_OVERLAY_TUNING,
 	APP_PERSISTENCE_TUNING,
 	APP_WINDOW_TUNING,
 } from "../src/app/desktop/app-tuning.js";
@@ -39,7 +40,10 @@ import {
 import { ClientEquipmentCacheStore } from "./client-equipment-cache-store.js";
 import {
 	explorerLaunchRequestSchema,
+	launcherPlaySchema,
+	launcherServerSchema,
 	type ExplorerLaunchConfig,
+	type LauncherServer,
 	type LauncherViewMode,
 } from "../src/launcher/launcher-contract.js";
 import {
@@ -64,7 +68,17 @@ import type { DocumentAdmission, DocumentRole } from "./document-admission.js";
 import { copyHardwareInfo } from "./hardware-info.js";
 import type { SidecarHostClient } from "./host-protocol.js";
 import { LauncherStore } from "./launcher-store.js";
-import type { EntryArguments } from "./main-entry.js";
+import {
+	overlayLaunchModeSchema,
+	type OverlayPrepareResult,
+} from "../src/app/desktop/asset-overlay-contract.js";
+import { AssetOverlayStore } from "./asset-overlay-store.js";
+import {
+	AssetOverlayCoordinator,
+	convertPackWithHostBinary,
+} from "./asset-overlay-sync.js";
+import { clientServerScope } from "./client-profile-key.js";
+import { hostBinaryPath, type EntryArguments } from "./main-entry.js";
 import {
 	requireApplicationFrame,
 	requireCharacterGuid,
@@ -319,6 +333,43 @@ export async function installClientSession(
 		),
 	);
 	await launcher.load();
+	const overlayStore = new AssetOverlayStore(
+		join(app.getPath("userData"), "cache", "asset-overlays"),
+	);
+	await overlayStore.load();
+	const overlayCoordinator = new AssetOverlayCoordinator({
+		store: overlayStore,
+		convertPack: convertPackWithHostBinary(hostBinaryPath()),
+	});
+	const preparedOverlaysByServer = new Map<string, readonly string[]>();
+	let activeOverlaySyncAbort: AbortController | null = null;
+	const activeOverlayPaths = (): ReadonlySet<string> => {
+		const paths = owner.attempt?.startup.overlayPaths ?? [];
+		return new Set(paths);
+	};
+	const findServerById = (serverId: string): LauncherServer | undefined =>
+		launcher
+			.snapshot(pickerFailure, owner.canPlay)
+			.servers.find((server) => server.id === serverId);
+	const publishOverlayProbes = (
+		statuses: ReturnType<AssetOverlayCoordinator["probeStatuses"]>,
+	) => {
+		if (documents.role === "picker" && !window.native.isDestroyed()) {
+			window.webContents.send("launcher:overlay-probes", statuses);
+		}
+	};
+	const startLauncherOverlayProbes = (selectedServerId?: string | null) => {
+		const snap = launcher.snapshot(pickerFailure, owner.canPlay, pickerView);
+		const chosen =
+			selectedServerId !== undefined
+				? selectedServerId
+				: (snap.lastSelection?.serverId ?? snap.servers[0]?.id ?? null);
+		void overlayCoordinator
+			.startBackgroundProbes(snap.servers, chosen, publishOverlayProbes)
+			.catch((error) =>
+				console.error("Background overlay probe sweep failed:", error),
+			);
+	};
 	const contentPreferences = new ContentPreferenceStore(
 		join(app.getPath("userData"), CONTENT_PREFERENCE_FILENAME),
 	);
@@ -385,6 +436,7 @@ export async function installClientSession(
 			},
 		);
 		await context.navigate("picker", "launcher/index.html");
+		startLauncherOverlayProbes();
 	};
 
 	const cleanup = async (attempt: NativeAttempt) => {
@@ -419,6 +471,9 @@ export async function installClientSession(
 		launcherEnabled: !entry.noLauncher,
 		create: (configuration) => {
 			pickerFailure = null;
+			overlayCoordinator.stopBackgroundProbes();
+			activeOverlaySyncAbort?.abort();
+			activeOverlaySyncAbort = null;
 			const detach: (() => void)[] = [];
 			if (configuration.kind === "explorer") {
 				const content = createContentStartup({
@@ -428,6 +483,7 @@ export async function installClientSession(
 					store: contentPreferences,
 					clearContent,
 					overridePath: configuration.contentPath,
+					overlayPaths: configuration.overlayPaths,
 					weenieCatalogPath: configuration.weenieCatalogPath,
 					isCurrent: () => owner.attempt?.content === content,
 					detach,
@@ -466,6 +522,7 @@ export async function installClientSession(
 				store: contentPreferences,
 				clearContent,
 				overridePath: startup.contentPath,
+				overlayPaths: startup.overlayPaths,
 				isCurrent: () => owner.attempt?.content === content,
 				detach,
 				getDesktop: () => owner,
@@ -833,14 +890,119 @@ export async function installClientSession(
 			launcher.snapshot(pickerFailure, owner.canPlay).servers,
 		);
 	});
-	handle("launcher:import-server", "picker", (_event, key: unknown) =>
-		launcher.importServer(directory.select(key)),
+	handle("launcher:import-server", "picker", async (_event, key: unknown) => {
+		const addedId = await launcher.importServer(directory.select(key));
+		if (addedId !== null) startLauncherOverlayProbes(addedId);
+		return addedId;
+	});
+	handle("launcher:save-server", "picker", async (_event, value: unknown) => {
+		const saved = launcherServerSchema.parse(value);
+		await launcher.saveServer(saved);
+		overlayCoordinator.invalidateServer(saved.id);
+		preparedOverlaysByServer.delete(saved.id);
+		startLauncherOverlayProbes(saved.id);
+	});
+	handle("launcher:delete-server", "picker", async (_event, id: unknown) => {
+		const serverId = z.string().uuid().parse(id);
+		const existing = findServerById(serverId);
+		await launcher.deleteServer(serverId);
+		overlayCoordinator.invalidateServer(serverId);
+		preparedOverlaysByServer.delete(serverId);
+		if (existing !== undefined) {
+			await overlayStore.removeServer(
+				clientServerScope(existing.endpoint),
+				activeOverlayPaths(),
+			);
+		}
+	});
+	handle("launcher:overlay-probes", "picker", () =>
+		overlayCoordinator.probeStatuses(),
 	);
-	handle("launcher:save-server", "picker", (_event, value: unknown) =>
-		launcher.saveServer(value),
+	handle("launcher:open-overlay-docs", "picker", () =>
+		shell.openExternal(APP_OVERLAY_TUNING.docsUrl),
 	);
-	handle("launcher:delete-server", "picker", (_event, id: unknown) =>
-		launcher.deleteServer(z.string().uuid().parse(id)),
+	handle(
+		"launcher:overlay-cache-stats",
+		"picker",
+		async (_event, id: unknown) => {
+			const serverId = z.string().uuid().optional().parse(id);
+			if (serverId === undefined) return overlayStore.stats();
+			const target = findServerById(serverId);
+			if (target === undefined) return { packCount: 0, totalBytes: 0 };
+			return overlayStore.serverStats(clientServerScope(target.endpoint));
+		},
+	);
+	handle(
+		"launcher:clear-overlay-cache",
+		"picker",
+		async (_event, id: unknown) => {
+			const serverId = z.string().uuid().optional().parse(id);
+			if (serverId === undefined) {
+				const stats = await overlayStore.clearPacks(activeOverlayPaths());
+				preparedOverlaysByServer.clear();
+				overlayCoordinator.invalidateAll();
+				startLauncherOverlayProbes();
+				return stats;
+			}
+			const target = findServerById(serverId);
+			if (target === undefined) return { packCount: 0, totalBytes: 0 };
+			const scope = clientServerScope(target.endpoint);
+			await overlayStore.removeServer(scope, activeOverlayPaths());
+			preparedOverlaysByServer.delete(serverId);
+			overlayCoordinator.invalidateServer(serverId);
+			startLauncherOverlayProbes();
+			return overlayStore.serverStats(scope);
+		},
+	);
+	handle("launcher:cancel-overlay-sync", "picker", () => {
+		activeOverlaySyncAbort?.abort();
+	});
+	handle(
+		"launcher:prepare-overlays",
+		"picker",
+		async (_event, input: unknown): Promise<OverlayPrepareResult> => {
+			const request = z
+				.object({
+					serverId: z.string().uuid(),
+					mode: overlayLaunchModeSchema,
+				})
+				.strict()
+				.parse(input);
+			const server = findServerById(request.serverId);
+			if (server === undefined) {
+				return {
+					kind: "failed",
+					message: "Server does not exist.",
+					canUseCached: false,
+				};
+			}
+			activeOverlaySyncAbort?.abort();
+			const controller = new AbortController();
+			activeOverlaySyncAbort = controller;
+			try {
+				const prepared = await overlayCoordinator.prepareForPlay({
+					server,
+					mode: request.mode,
+					signal: controller.signal,
+					protectedPaths: activeOverlayPaths(),
+					onProgress: (progress) => {
+						if (documents.role === "picker" && !window.native.isDestroyed()) {
+							window.webContents.send("launcher:overlay-progress", progress);
+						}
+					},
+				});
+				if (prepared.kind === "ready") {
+					preparedOverlaysByServer.set(server.id, prepared.overlayPaths);
+					return { kind: "ready", overlayCount: prepared.overlayPaths.length };
+				}
+				return prepared;
+			} finally {
+				if (activeOverlaySyncAbort === controller) {
+					activeOverlaySyncAbort = null;
+				}
+				publishOverlayProbes(overlayCoordinator.probeStatuses());
+			}
+		},
 	);
 	handle("launcher:save-profile", "picker", (_event, value: unknown) =>
 		launcher.saveProfile(value),
@@ -853,10 +1015,15 @@ export async function installClientSession(
 	);
 	handle("launcher:play", "picker", (_event, selection: unknown) =>
 		owner.play(async () => {
-			const startup = await launcher.select(selection);
+			const parsed = launcherPlaySchema.parse(selection);
+			const startup = await launcher.select(parsed);
+			const preparedOverlays =
+				preparedOverlaysByServer.get(parsed.serverId) ?? [];
+			preparedOverlaysByServer.delete(parsed.serverId);
+			const overlayPaths = [...entry.overlayPaths, ...preparedOverlays];
 			const contentPath = initialContentPath ?? startup.contentPath;
 			initialContentPath = null;
-			return { kind: "client", ...startup, contentPath };
+			return { kind: "client", ...startup, contentPath, overlayPaths };
 		}),
 	);
 	handle("launcher:explorer-settings", "picker", () =>
@@ -871,6 +1038,7 @@ export async function installClientSession(
 			return {
 				kind: "explorer",
 				contentPath,
+				overlayPaths: [...entry.overlayPaths],
 				weenieCatalogPath: parsed.weenieCatalogPath,
 				initialLocation: parsed.initialLocation,
 			};
@@ -891,6 +1059,8 @@ export async function installClientSession(
 	window.on("close", (event: Electron.Event) => {
 		event.preventDefault();
 		updates.stop();
+		overlayCoordinator.stopBackgroundProbes();
+		activeOverlaySyncAbort?.abort();
 		context.markQuitting();
 		void owner.quit();
 	});

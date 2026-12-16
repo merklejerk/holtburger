@@ -28,6 +28,7 @@ const helpCommands: readonly [string, string[]][] = [
     "plan",
     "prepare-source",
     "assemble",
+    "assemble-tool",
     "verify",
     "manifest",
     "publish",

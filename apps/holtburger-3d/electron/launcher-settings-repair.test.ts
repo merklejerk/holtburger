@@ -43,6 +43,7 @@ function catalog() {
 				name: "Test",
 				endpoint: { host: "test.local", port: 9000 },
 				contentPath: null,
+				assetOverlay: { mode: "auto" },
 			},
 		],
 		profiles: [
@@ -402,5 +403,23 @@ describe("bounded launcher settings repair", () => {
 			expect(store.snapshot(null, true).servers).toEqual(original.servers);
 			await expect(store.flush()).resolves.toBeUndefined();
 		}
+	});
+
+	it("upgrades version six server records cleanly with auto asset overlays", () => {
+		const original = catalog();
+		const v6 = {
+			...original,
+			version: 6,
+			servers: original.servers.map((server) => ({
+				id: server.id,
+				name: server.name,
+				endpoint: server.endpoint,
+				contentPath: server.contentPath,
+			})),
+		};
+		const { document, notices } = repairLauncherSettings(v6, window);
+		expect(document.version).toBe(7);
+		expect(document.servers[0]?.assetOverlay).toEqual({ mode: "auto" });
+		expect(notices).toEqual(["Upgraded launcher settings from version 6"]);
 	});
 });

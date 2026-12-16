@@ -75,6 +75,7 @@ export function extractEntryArguments(args) {
 /** Consume shared content selection before entry, client, or renderer argument parsing. */
 export function extractContentArguments(args, invocationDirectory) {
 	let contentPath = null;
+	const overlayPaths = [];
 	const flags = new Set();
 	const remaining = [];
 	for (let index = 0; index < args.length; index += 1) {
@@ -90,6 +91,16 @@ export function extractContentArguments(args, invocationDirectory) {
 			argument.startsWith("--clear-content=")
 		)
 			throw new Error(`${argument.split("=", 1)[0]} does not take a value`);
+		if (argument === "--overlay" || argument.startsWith("--overlay=")) {
+			const value =
+				argument === "--overlay"
+					? args[++index]
+					: argument.slice("--overlay=".length);
+			if (value === undefined || value.length === 0 || value.startsWith("--"))
+				throw new Error("--overlay requires a nonempty path");
+			overlayPaths.push(resolve(invocationDirectory, value));
+			continue;
+		}
 		if (argument !== "--content" && !argument.startsWith("--content=")) {
 			remaining.push(argument);
 			continue;
@@ -106,6 +117,7 @@ export function extractContentArguments(args, invocationDirectory) {
 	}
 	return {
 		contentPath,
+		overlayPaths,
 		noContentSearch: flags.has("--no-content-search"),
 		clearContent: flags.has("--clear-content"),
 		args: remaining,

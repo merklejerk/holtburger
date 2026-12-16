@@ -36,6 +36,7 @@ describe("TreeStats server directory", () => {
 			id: "existing",
 			name: "My label",
 			contentPath: null,
+			assetOverlay: { mode: "auto" as const },
 			endpoint: { host: "PLAY.EXAMPLE.ORG", port: 9000 },
 		};
 		expect(catalog.view([saved])).toEqual({

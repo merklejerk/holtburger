@@ -38,6 +38,10 @@ export const navigation = [
 				label: 'Game data'
 			},
 			{
+				slug: 'startup/server-overlays',
+				label: 'Server asset overlays'
+			},
+			{
 				slug: 'startup/characters',
 				label: 'Choose or create a character'
 			}

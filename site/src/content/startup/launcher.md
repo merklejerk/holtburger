@@ -44,7 +44,7 @@ For failed connections, see [Help](/holtburger/3d/help/).
 Open **App settings** in the launcher to manage application-wide preferences:
 
 - **Graphics:** Choose a graphics backend and toggle **Synchronize frames with the display (VSync)** or **Use GPU compositing**. Changing graphics settings switches the primary button to **Save and restart**.
-- **Content:** Set or change the default [game-data folder](/holtburger/startup/game-data/) shared by the client and World Explorer without restarting.
+- **Content:** Set or change the default [game-data folder](/holtburger/startup/game-data/) shared by the client and World Explorer without restarting, and inspect or clear cached [server asset overlays](/holtburger/startup/server-overlays/).
 - **Live API:** Enable the opt-in localhost [Live API](/holtburger/live-api/) for future client launches and optionally pick a fixed port (leave blank for automatic discovery).
 - **Diagnostics:** View current graphics details and **Copy hardware info** when reporting visual issues.
 

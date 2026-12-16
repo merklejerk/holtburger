@@ -29,6 +29,19 @@ async fn main() {
         return;
     }
 
+    if args.first().map(String::as_str) == Some("overlay") {
+        match holtburger_3d_host::overlay_cli::run_overlay_cli(&args[1..]) {
+            Ok(output) => {
+                print!("{output}");
+                return;
+            }
+            Err(error) => {
+                eprintln!("holtburger-3d overlay failed: {error:#}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // The framed sidecar protocol owns stdout; runtime diagnostics belong on stderr.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .target(env_logger::Target::Stderr)

@@ -13,10 +13,11 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { sha256, writeJson } from "../io.ts";
 import {
+  CLI_EXECUTABLES,
   executableArchitecture,
-  TOOLS,
   validateManifest,
   verifyBundle,
+  verifyToolBundle,
 } from "./artifacts.ts";
 import { verifyPayload } from "../filesystem.ts";
 import { cliScripts } from "./cli-scripts.ts";
@@ -51,6 +52,9 @@ test("missing/duplicate product, target and installer inventories are refused", 
     },
     (doc: ReturnType<typeof createManifestFixture>) => {
       doc.installers.pop();
+    },
+    (doc: ReturnType<typeof createManifestFixture>) => {
+      doc.tools?.pop();
     },
     (doc: ReturnType<typeof createManifestFixture>) => {
       doc.assets[0] = doc.assets[1];
@@ -167,6 +171,24 @@ test("manifest admission preserves historical pre-bundling 3D schema 2 releases 
     }
   }
   assert.equal(validateManifest(legacyCli).identity.version, "0.2.0");
+
+  const legacyNoTools = structuredClone(createManifestFixture());
+  const toolArchives = new Set(
+    (legacyNoTools.tools ?? []).map((record) => record.archive),
+  );
+  delete legacyNoTools.tools;
+  legacyNoTools.assets = legacyNoTools.assets.filter(
+    (asset) => !toolArchives.has(asset.name),
+  );
+  assert.equal(validateManifest(legacyNoTools).identity.version, "0.2.0");
+
+  const badToolFilename = createManifestFixture();
+  assert.ok(badToolFilename.tools !== undefined);
+  badToolFilename.tools[0].archive = "wrong-tool.zip";
+  assert.throws(
+    () => validateManifest(badToolFilename),
+    /Standalone tool archive filename mismatch/,
+  );
 });
 
 test("Flatpak family/app identity, installer source digests and asset bytes are bound", () => {
@@ -255,7 +277,7 @@ test("native CLI admission requires exact content/scripts, notices, executable p
   const header = Buffer.alloc(64);
   Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(header);
   header.writeUInt16LE(62, 18);
-  for (const name of TOOLS)
+  for (const name of CLI_EXECUTABLES)
     writeFileSync(join(bundle, name), header, { mode: 0o755 });
   for (const name of cliScripts(root))
     writeFileSync(join(bundle, "scripts", name), name);
@@ -293,9 +315,9 @@ test("native CLI admission requires exact content/scripts, notices, executable p
       join(bundle, "content/navigation.hnav"),
       contents["navigation.hnav"],
     );
-    chmodSync(join(bundle, TOOLS[0]), 0o644);
+    chmodSync(join(bundle, CLI_EXECUTABLES[0]), 0o644);
     assert.throws(() => verifyBundle(bundle, root));
-    chmodSync(join(bundle, TOOLS[0]), 0o755);
+    chmodSync(join(bundle, CLI_EXECUTABLES[0]), 0o755);
 
     // Model macOS temporary directories reached through a symlinked parent.
     symlinkSync(".", join(root, "alias"), "dir");
@@ -404,3 +426,38 @@ test("installed payload verification detects substitution, inventory, links and 
   writeFileSync(join(target, "unexpected"), "extra");
   assert.throws(() => verifyPayload(source, target), /inventory differs/);
 });
+
+test(
+  "standalone tool bundle admission verifies executable header, permissions, notices and exact layout",
+  { skip: process.platform !== "linux" },
+  (t) => {
+    const root = scratch(t),
+      bundle = join(root, "tool-bundle");
+    mkdirSync(bundle, { recursive: true });
+    const header = Buffer.alloc(64);
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(header);
+    header.writeUInt16LE(62, 18);
+    writeFileSync(join(bundle, "ac-overlay-pack"), header, { mode: 0o755 });
+    writeFileSync(join(bundle, "THIRD_PARTY_NOTICES.html"), "notices");
+    writeFileSync(join(bundle, "LICENSE.md"), "license");
+    writeJson(join(bundle, "build-info.json"), {
+      version: "0.2.0",
+      commit: "a".repeat(40),
+      modified: false,
+      kind: "release",
+      channel: "beta",
+      tool: "ac-overlay-pack",
+      target: "x86_64-unknown-linux-gnu",
+      noticesSha256: sha256(Buffer.from("notices")),
+    });
+    assert.equal(verifyToolBundle(bundle).tool, "ac-overlay-pack");
+    chmodSync(join(bundle, "ac-overlay-pack"), 0o644);
+    assert.throws(() => verifyToolBundle(bundle));
+    chmodSync(join(bundle, "ac-overlay-pack"), 0o755);
+    writeFileSync(join(bundle, "extra.txt"), "rogue");
+    assert.throws(
+      () => verifyToolBundle(bundle),
+      /Unexpected or missing ac-overlay-pack bundle root entries/,
+    );
+  },
+);

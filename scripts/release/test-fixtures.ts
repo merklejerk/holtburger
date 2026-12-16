@@ -8,7 +8,9 @@ import {
   installerFilename,
   manifestSchema,
   PRODUCTS,
+  STANDALONE_TOOLS,
   TARGETS,
+  toolFilename,
 } from "./contracts.ts";
 import { distribution, git } from "./identity.ts";
 
@@ -68,6 +70,15 @@ export function createManifestFixture(
     installer: installerFilename(target, shared.version),
     sha256: sha256(Buffer.from(`installer/${target.triple}`)),
   }));
+  const tools = STANDALONE_TOOLS.flatMap((tool) =>
+    TARGETS.map((target) => ({
+      ...shared,
+      tool,
+      target: target.triple,
+      archive: toolFilename(tool, shared.version, target),
+      sha256: sha256(Buffer.from(`tool/${tool}/${target.triple}`)),
+    })),
+  );
   const assets = [
     { name: "THIRD_PARTY_NOTICES.html", sha256: shared.noticesSha256 },
     ...native.map((record) => ({
@@ -75,6 +86,10 @@ export function createManifestFixture(
       sha256: record.sha256,
     })),
     ...flatpaks.map((record) => ({
+      name: record.archive,
+      sha256: record.sha256,
+    })),
+    ...tools.map((record) => ({
       name: record.archive,
       sha256: record.sha256,
     })),
@@ -89,6 +104,7 @@ export function createManifestFixture(
     native,
     flatpaks,
     installers,
+    tools,
     assets,
   });
 }

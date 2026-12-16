@@ -38,6 +38,8 @@ export function resolveLiveApiLaunch(
 export interface ClientLaunchConfiguration {
 	/** Session asset selection; null uses the application default. */
 	contentPath: string | null;
+	/** Optional ordered local overlay `.hba` paths (highest-precedence first). */
+	overlayPaths?: readonly string[];
 	host: string;
 	port: number;
 	account: string;
@@ -55,6 +57,8 @@ export interface ExplorerLaunchConfiguration {
 	readonly kind: "explorer";
 	/** Session asset selection; null uses the application default. */
 	contentPath: string | null;
+	/** Optional ordered local overlay `.hba` paths (highest-precedence first). */
+	readonly overlayPaths?: readonly string[];
 	/** Optional explicit path to a weenies.hwc catalog file; null uses sibling discovery. */
 	weenieCatalogPath: string | null;
 	/** Optional initial residence target string; null uses the Explorer default starting location. */

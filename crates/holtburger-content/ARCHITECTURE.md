@@ -47,9 +47,13 @@ opening APIs remain available to artifact consumers, independently of installati
 The TUI retains ownership of its HBA/HNAV admission; the 3D host owns visual admission.
 
 
-Retail role identification uses header dataset/subset, allowing one base portal, optional highres
-portal, cell, and language archive per installation. Highres shares `eor/portal` and takes precedence
-when it contains the requested resource, matching retail archive precedence. Duplicate roles are errors. HBA and DAT resources are not silently mixed.
+Directory DAT scanning admits only canonical retail filenames case-insensitively
+(`client_portal.dat`, `client_highres.dat`, `client_cell_1.dat`, and `client_local_<locale>.dat`)
+so stray backups or third-party `.dat` files in an installation directory are ignored. Retail role
+identification still uses header dataset/subset, allowing one base portal, optional highres portal,
+cell, and language archive per installation. Highres shares `eor/portal` and takes precedence when
+it contains the requested resource, matching retail archive precedence. Duplicate roles are errors.
+HBA and DAT resources are not silently mixed. Exact single-file `.dat` selections remain unrestricted.
 HBA ordering remains namespace breadth followed by path, with full records preferred over pruned
 records by the existing layered resolver.
 
@@ -62,6 +66,20 @@ building does not decompress all resources to normalize those sizes.
 read/decode failures. Necessity belongs to the consuming operation; missing optional content does
 not become a required-content failure merely because a lookup was attempted. Application setup,
 remembered locations, and recovery UI remain outside this crate.
+
+### Server Asset Overlays ([src/overlay.rs](src/overlay.rs))
+
+`overlay.rs` owns the network-free AC Asset Overlay v1 types (`OverlayManifest`, `OverlayPackEntry`,
+`OverlayNamespace`), canonical `.zip` entry path validation (`<namespace>/<8-hex>.bin`), and
+bounded atomic ZIP-to-HBA conversion (`convert_zip_pack_to_hba`, applying intra-pack `highres > portal`
+precedence while counting actual decompressed bytes).
+
+`ContentRepository::with_hba_overlays` and `ResolvedContent::with_hba_overlays` prepend ordered
+overlay `.hba` archives (highest-precedence first) ahead of the admitted base installation's
+`mounts`, `mounted_sources`, and `resource_index`, reset `MaterialFacts`, and rebuild
+`env_cells_by_landblock`. Base visual admission always runs before overlays are mounted, and
+`mounted_sources` retains the full ordered stack so downstream caches (such as `WorldMapService`)
+invalidate automatically. HTTP transport, discovery, and cache GC remain outside this crate.
 
 ### Shared Decode Cache ([src/decode_cache.rs](src/decode_cache.rs))
 

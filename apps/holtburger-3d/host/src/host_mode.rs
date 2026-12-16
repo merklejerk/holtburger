@@ -84,14 +84,17 @@ pub struct HostLaunch {
     pub mode: HostLaunchMode,
     /// Content selection for this process lifetime.
     pub content: HostContentSelection,
+    /// Optional ordered HBA overlay paths layered ahead of the base installation (highest precedence first).
+    pub overlays: Vec<PathBuf>,
 }
 
 impl HostLaunch {
-    /// Accepts exactly one mode, one content selection, and optional Explorer-only overrides.
+    /// Accepts exactly one mode, one content selection, optional overlays, and Explorer-only overrides.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
         let mut mode = None;
         let mut content = None;
         let mut weenie_catalog = None;
+        let mut overlays = Vec::new();
         let mut args = args.into_iter();
         while let Some(argument) = args.next() {
             if argument.starts_with("--mode=") {
@@ -106,6 +109,10 @@ impl HostLaunch {
             if name == "--weenie-catalog" {
                 ensure_unique(&weenie_catalog, "weenie catalog")?;
                 weenie_catalog = Some(take_path_arg(name, inline, &mut args)?);
+                continue;
+            }
+            if name == "--overlay" {
+                overlays.push(take_path_arg(name, inline, &mut args)?);
                 continue;
             }
             if !matches!(name, "--content" | "--discovery-root") {
@@ -133,6 +140,7 @@ impl HostLaunch {
             mode,
             content: content
                 .ok_or_else(|| anyhow::anyhow!("missing --content or --discovery-root"))?,
+            overlays,
         })
     }
 }
@@ -325,6 +333,59 @@ mod tests {
                 ]
                 .into_iter()
                 .map(String::from),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn host_launch_parses_repeatable_overlays_in_order_for_client_and_explorer() {
+        let client = HostLaunch::parse(
+            [
+                "--mode=client",
+                "--content",
+                "/tmp/dats",
+                "--overlay",
+                "/tmp/rollup.hba",
+                "--overlay=/tmp/core.hba",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(
+            client.overlays,
+            vec![
+                PathBuf::from("/tmp/rollup.hba"),
+                PathBuf::from("/tmp/core.hba")
+            ]
+        );
+
+        let explorer = HostLaunch::parse(
+            [
+                "--mode=explorer",
+                "--discovery-root=/tmp/root",
+                "--overlay=/tmp/custom.hba",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(explorer.overlays, vec![PathBuf::from("/tmp/custom.hba")]);
+
+        assert!(
+            HostLaunch::parse(
+                ["--mode=client", "--content", "/tmp/dats", "--overlay="]
+                    .into_iter()
+                    .map(String::from),
+            )
+            .is_err()
+        );
+        assert!(
+            HostLaunch::parse(
+                ["--mode=client", "--content", "/tmp/dats", "--overlay"]
+                    .into_iter()
+                    .map(String::from),
             )
             .is_err()
         );

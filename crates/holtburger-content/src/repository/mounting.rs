@@ -143,6 +143,36 @@ impl ResolvedContent {
         crate::installation::require_directory(path)?;
         Self::open_preferred(path.to_path_buf(), accepts)
     }
+
+    /// Layers ordered HBA overlay archives ahead of the admitted base installation.
+    ///
+    /// `overlay_paths` must be ordered highest-precedence first; `self.location` stays bound to
+    /// the base installation directory.
+    pub fn with_hba_overlays(mut self, overlay_paths: &[PathBuf]) -> Result<Self> {
+        self.repository = self.repository.with_hba_overlays(overlay_paths)?;
+        Ok(self)
+    }
+}
+
+/// Returns whether a directory entry has a canonical retail Asheron's Call DAT filename
+/// (matched case-insensitively): `client_portal.dat`, `client_highres.dat`,
+/// `client_cell_1.dat`, or `client_local_<locale>.dat`.
+///
+/// Directory scanning admits only these names so backup or third-party `.dat` files sitting in
+/// a retail or ACE installation folder are ignored while binary header inspection still
+/// validates each admitted archive's role and integrity.
+pub fn is_retail_dat_filename(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "client_portal.dat" | "client_highres.dat" | "client_cell_1.dat"
+    ) || lower
+        .strip_prefix("client_local_")
+        .and_then(|rest| rest.strip_suffix(".dat"))
+        .is_some_and(|locale| !locale.is_empty())
 }
 
 /// Archive format controls directory family selection, never resource semantics.
@@ -293,8 +323,11 @@ pub(super) fn open_selection(
             }
         });
         candidates.extend(paths.into_iter().filter_map(|path| {
-            (ArchiveFamily::for_path(&path) == Some(selected_family))
-                .then_some((path, selected_family))
+            let admitted = match selected_family {
+                ArchiveFamily::Hba => ArchiveFamily::for_path(&path) == Some(ArchiveFamily::Hba),
+                ArchiveFamily::Dat => is_retail_dat_filename(&path),
+            };
+            admitted.then_some((path, selected_family))
         }));
     } else {
         let selected_family = ArchiveFamily::for_path(&path)
@@ -345,6 +378,49 @@ pub(super) fn open_selection(
         repository.mounted_sources.push(archive.revision);
         repository.resource_index.extend(archive.entries);
     }
+    rebuild_env_cells_index(&mut repository);
+    Ok(repository)
+}
+
+/// Prepends ordered HBA overlay archives (highest-precedence first) onto an existing repository.
+pub(super) fn prepend_hba_overlays(
+    mut base: ContentRepository,
+    overlay_paths: &[PathBuf],
+) -> Result<ContentRepository> {
+    if overlay_paths.is_empty() {
+        return Ok(base);
+    }
+    let mut overlay_mounts = Vec::with_capacity(overlay_paths.len() + base.mounts.len());
+    let mut overlay_sources = Vec::with_capacity(overlay_paths.len() + base.mounted_sources.len());
+    let mut overlay_entries = Vec::new();
+    for path in overlay_paths {
+        let mut archive = open_archive(path, ArchiveFamily::Hba).map_err(|source| {
+            ContentSelectionError::Archive {
+                path: path.clone(),
+                source,
+            }
+        })?;
+        archive.entries.sort_by(|left, right| {
+            (&left.namespace, left.file_id).cmp(&(&right.namespace, right.file_id))
+        });
+        overlay_mounts.push(archive.source);
+        overlay_sources.push(archive.revision);
+        overlay_entries.extend(archive.entries);
+    }
+    overlay_mounts.extend(base.mounts);
+    overlay_sources.extend(base.mounted_sources);
+    overlay_entries.extend(base.resource_index);
+    base.mounts = overlay_mounts;
+    base.mounted_sources = overlay_sources;
+    base.resource_index = overlay_entries;
+    // Reset cached material facts so overlaid textures, surfaces, or palettes take effect cleanly.
+    base.material_facts = crate::material_graph::MaterialFacts::default();
+    rebuild_env_cells_index(&mut base);
+    Ok(base)
+}
+
+fn rebuild_env_cells_index(repository: &mut ContentRepository) {
+    repository.env_cells_by_landblock.clear();
     for entry in &repository.resource_index {
         if entry.namespace == holtburger_dat::EOR_CELL_NAMESPACE
             && (0x0100..0xfffe).contains(&(entry.file_id & 0xffff))
@@ -360,5 +436,4 @@ pub(super) fn open_selection(
         cells.sort_unstable();
         cells.dedup();
     }
-    Ok(repository)
 }

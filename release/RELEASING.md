@@ -211,10 +211,11 @@ nested compiler. Build validation checks its committed export; release assembly 
 the files selected by the TUI's `scripts/bundle.json` into the native bundle's
 `scripts/` directory.
 
-CLI includes `holtburger-cli`, `dat2hba`, `dat-tool`, fighter/mage scripts and sidecars,
+CLI includes `holtburger-cli`, fighter/mage scripts and sidecars,
 `content/`, metadata, license/notices, and its CLI quickstart. 3D includes `h3d/` with the
 packaged client/Explorer, private host/runtime/resources, metadata, license/notices, and its
-3D quickstart. Assembly selects `release/quickstarts/PRODUCT/PLATFORM.md` for the
+3D quickstart. Standalone utilities (currently `ac-overlay-pack`) are assembled into their own
+per-target archives containing the executable, metadata, and license/notices. Assembly selects `release/quickstarts/PRODUCT/PLATFORM.md` for the
 target and ships it as the bundle's only `QUICKSTART.md`. Each guide stands alone;
 Linux guides cover portable and Flatpak installation, and 3D Windows/macOS guides
 cover installer and portable installation. Installers and Flatpaks retain the guide from
@@ -228,6 +229,9 @@ npm run --silent release -- assemble --product cli \
 npm run --silent release -- assemble --product 3d \
   --target x86_64-unknown-linux-gnu --package apps/holtburger-3d/out/holtburger-3d-linux-x64 \
   --content .holtburger-local/explorer-content \
+  --notices .github/licenses/THIRD_PARTY_NOTICES.html --output .holtburger-local/release-artifacts
+npm run --silent release -- assemble-tool --tool ac-overlay-pack \
+  --target x86_64-unknown-linux-gnu \
   --notices .github/licenses/THIRD_PARTY_NOTICES.html --output .holtburger-local/release-artifacts
 ```
 
@@ -305,7 +309,7 @@ Diagnostics select `purpose=diagnostic` and one or both products/targets. They d
 tags or publish releases. Complete release/nightly builds require both products and
 all supported targets. The old cargo-dist and CLI-only nightly publishers are retired.
 
-The aggregator requires every native target, both Flatpaks, Windows setup, macOS DMG, matching
+The aggregator requires every native target, every standalone tool archive (`ac-overlay-pack`), both Flatpaks, Windows setup, macOS DMG, matching
 notices/content/source/version/channel/kind, and exact file digests/names. It writes schema 2
 `release-manifest.json` and `SHA256SUMS`. Promotion uses the same inventory validator; publication
 additionally checks every payload byte. A partially successful build cannot publish.
@@ -324,7 +328,7 @@ Both products use the runtime generation selected by the 3D recipe (currently Fr
 Portable native Linux builds use Ubuntu 22.04; Flatpak builds use headless Ubuntu 24.04 and
 its newer builder. CI builds and installs the Flatpak container for static inventory, byte,
 identity, helper, and runtime metadata checks against the verified native product. Runtime probes
-for sidecar startup, content loading, portal services, and tool I/O are manual diagnostics.
+for sidecar startup, content loading, and portal services are manual diagnostics.
 The standalone `.github/flatpak/verify-installed` and `verify-cli-installed` scripts
 require a configured local Flatpak installation and their documented display/D-Bus context.
 

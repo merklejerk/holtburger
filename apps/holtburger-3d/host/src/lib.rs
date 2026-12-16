@@ -43,6 +43,7 @@ pub mod map_geometry;
 pub mod object_resource_closure;
 pub mod object_texture;
 pub mod outdoor_static_source;
+pub mod overlay_cli;
 pub mod particle_emitter_source;
 pub mod particle_mesh_source;
 pub mod physics_script_source;

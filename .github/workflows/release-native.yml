@@ -89,9 +89,9 @@ jobs:
           echo "HOLTBURGER_PACKAGE_WEENIE_CATALOG=$GITHUB_WORKSPACE/.holtburger-local/explorer-content/weenies.hwc" >> "$GITHUB_ENV"
       - name: Build selected executables together
         run: |
-          PACKAGES=()
+          PACKAGES=(-p holtburger-tools --bin ac-overlay-pack)
           if [[ "$HOLTBURGER_PRODUCT" != '3d' ]]; then
-            PACKAGES+=(-p holtburger-cli --bin tui -p holtburger-tools --bin dat2hba --bin dat-tool)
+            PACKAGES+=(-p holtburger-cli --bin tui)
           fi
           if [[ "$HOLTBURGER_PRODUCT" != 'cli' ]]; then
             PACKAGES+=(-p holtburger-3d-host --bin holtburger-3d-host)
@@ -101,6 +101,18 @@ jobs:
           if [[ "$RUNNER_OS" == 'Windows' ]]; then SUFFIX='.exe'; fi
           echo "HOLTBURGER_HOST_BIN=$GITHUB_WORKSPACE/target/${{ matrix.triple }}/release/holtburger-3d-host$SUFFIX" >> "$GITHUB_ENV"
           echo "HOLTBURGER_PACKAGE_HOST=$GITHUB_WORKSPACE/target/${{ matrix.triple }}/release/holtburger-3d-host$SUFFIX" >> "$GITHUB_ENV"
+      - name: Assemble the ac-overlay-pack tool archive
+        run: |
+          npm run --silent release -- assemble-tool --tool ac-overlay-pack \
+            --target '${{ matrix.triple }}' \
+            --notices .holtburger-local/release-notices/THIRD_PARTY_NOTICES.html \
+            --output .holtburger-local/release-artifacts/tools
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-tool-ac-overlay-pack-${{ matrix.triple }}
+          path: .holtburger-local/release-artifacts/tools/*
+          if-no-files-found: error
+          compression-level: 0
       - name: Assemble the CLI native archive
         if: inputs.product != '3d'
         run: |

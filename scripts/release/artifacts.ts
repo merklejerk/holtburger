@@ -22,16 +22,21 @@ import {
   installerNamed,
   manifestSchema,
   PRODUCTS,
+  STANDALONE_TOOLS,
   TARGETS,
   targetNamed,
+  toolBundleInfo,
+  toolFilename,
   type BundleInfo,
   type NativeTarget,
+  type StandaloneTool,
+  type ToolBundleInfo,
 } from "./contracts.ts";
 import { distribution, type Distribution } from "./identity.ts";
 import { validateChannelVersion } from "./version.ts";
 
-/** Native CLI tools included with the terminal frontend. */
-export const TOOLS = ["holtburger-cli", "dat2hba", "dat-tool"] as const;
+/** Native executables included with the terminal frontend. */
+export const CLI_EXECUTABLES = ["holtburger-cli"] as const;
 /** A complete inventory carries validated identity and exact downloadable byte identities. */
 export interface ReleaseInventory {
   /** Identity computed once while admitting the managed manifest. */
@@ -192,6 +197,27 @@ export function validateManifest(document: unknown): ReleaseInventory {
     PRODUCTS,
     "Release manifest requires both product Flatpaks",
   );
+  if (doc.tools !== undefined) {
+    for (const record of doc.tools) {
+      requireFields(
+        record,
+        shared,
+        "Release identity mismatch for standalone tool archive",
+      );
+      const target = targetNamed(record.target);
+      const filename = toolFilename(record.tool, doc.version, target);
+      if (record.archive !== filename)
+        throw new Error("Standalone tool archive filename mismatch");
+      assets.set(filename, record.sha256);
+    }
+    exactNames(
+      doc.tools.map((record) => `${record.tool}/${record.target}`),
+      STANDALONE_TOOLS.flatMap((tool) =>
+        TARGETS.map((target) => `${tool}/${target.triple}`),
+      ),
+      "Release manifest requires every standalone tool on every native target",
+    );
+  }
   exactNames(
     doc.assets.map((record) => record.name),
     [...assets.keys()],
@@ -258,7 +284,7 @@ export function executablePaths(
 ): readonly string[] {
   const suffix = target.platform === "win32" ? ".exe" : "";
   if (product === "cli")
-    return TOOLS.map((name) => join(bundle, `${name}${suffix}`));
+    return CLI_EXECUTABLES.map((name) => join(bundle, `${name}${suffix}`));
   const app = join(bundle, "h3d");
   return target.platform === "darwin"
     ? [
@@ -282,6 +308,57 @@ export function explorerCatalogPath(
     : join(app, "resources/weenies.hwc");
 }
 
+/** One layout owner locates the standalone utility binary inside its extracted bundle. */
+export function toolExecutablePath(
+  bundle: string,
+  target: NativeTarget,
+  tool: StandaloneTool,
+): string {
+  return join(bundle, `${tool}${target.platform === "win32" ? ".exe" : ""}`);
+}
+
+/** Reject symlinks that escape the canonical bundle directory. */
+function assertContainedSymlinks(bundle: string): void {
+  const canonicalBundle = realpathSync(bundle);
+  for (const path of walk(bundle)) {
+    if (lstatSync(path).isSymbolicLink()) {
+      const rel = relative(canonicalBundle, realpathSync(path));
+      if (rel === ".." || rel.startsWith(`..${sep}`))
+        throw new Error(`Bundle symlink escapes installation: ${path}`);
+    }
+  }
+}
+
+/** Validate a standalone utility archive's layout, identity, executable header and notices. */
+export function verifyToolBundle(bundle: string): ToolBundleInfo {
+  const info = toolBundleInfo.parse(readJson(join(bundle, "build-info.json")));
+  const target = targetNamed(info.target);
+  if (process.platform !== target.platform)
+    throw new Error("Bundle inspection must run on its native platform");
+  validateChannelVersion(info.channel, info.version, info.kind);
+  distribution(info.kind, info.version, info.commit);
+  const resources = ["LICENSE.md", "THIRD_PARTY_NOTICES.html"];
+  const executableName = `${info.tool}${target.platform === "win32" ? ".exe" : ""}`;
+  exactNames(
+    readdirSync(bundle),
+    [...resources, "build-info.json", executableName],
+    `Unexpected or missing ${info.tool} bundle root entries`,
+  );
+  if (digest(join(bundle, "THIRD_PARTY_NOTICES.html")) !== info.noticesSha256)
+    throw new Error("Bundle dependency notices digest mismatch");
+  for (const resource of resources)
+    if (statSync(join(bundle, resource)).size === 0)
+      throw new Error(`Empty bundle resource: ${resource}`);
+  const executable = toolExecutablePath(bundle, target, info.tool);
+  if (executableArchitecture(executable) !== target.architecture)
+    throw new Error(
+      `Executable architecture does not match ${target.triple}: ${executable}`,
+    );
+  if (target.platform !== "win32") accessSync(executable, constants.X_OK);
+  assertContainedSymlinks(bundle);
+  return info;
+}
+
 /** Validate downloaded native payload shape, source facts, executable headers and notices. */
 export function verifyBundle(bundle: string, root: string): BundleInfo {
   const info = bundleInfo.parse(readJson(join(bundle, "build-info.json")));
@@ -297,7 +374,7 @@ export function verifyBundle(bundle: string, root: string): BundleInfo {
     expected.push(
       "scripts",
       "content",
-      ...TOOLS.map(
+      ...CLI_EXECUTABLES.map(
         (name) => `${name}${target.platform === "win32" ? ".exe" : ""}`,
       ),
     );

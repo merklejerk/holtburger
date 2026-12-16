@@ -36,6 +36,7 @@ export interface ContentStartupContext {
 	readonly store: ContentPreferenceStore;
 	readonly clearContent: boolean;
 	readonly overridePath: string | null;
+	readonly overlayPaths?: readonly string[];
 	readonly weenieCatalogPath?: string | null;
 	readonly isCurrent: () => boolean;
 	readonly detach: (() => void)[];
@@ -65,6 +66,7 @@ export function createContentStartup(
 		launch: (selection) =>
 			launchHost(mode, entry.ignoreWorldMapCache, selection, {
 				weenieCatalogPath: context.weenieCatalogPath,
+				overlayPaths: context.overlayPaths,
 			}),
 		admit: async (client) => {
 			for (const event of hostEventNamesForMode(mode)) {

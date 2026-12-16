@@ -5,6 +5,7 @@ import {
 	launcherSelectionSchema,
 	type LauncherSettings,
 } from "../src/launcher/launcher-contract.js";
+import { DEFAULT_SERVER_ASSET_OVERLAY } from "../src/app/desktop/asset-overlay-contract.js";
 import type { ClientWindowSettings } from "../src/app/desktop/window-settings-contract.js";
 import { repairSettingsValue } from "./settings-value-repair.js";
 
@@ -52,11 +53,21 @@ export function repairLauncherSettings(
 		);
 	const catalog = parsed.data;
 	const notices: string[] = [];
+	const serverInputs = catalog.servers.map((rawServer) => {
+		if (catalog.version >= 7) return rawServer;
+		const record = recordSchema.safeParse(rawServer);
+		if (!record.success || "assetOverlay" in record.data) return rawServer;
+		return { ...record.data, assetOverlay: DEFAULT_SERVER_ASSET_OVERLAY };
+	});
 	let servers = repairCatalog(
-		catalog.servers,
+		serverInputs,
 		serverIdentitySchema,
 		launcherServerSchema,
-		(identity) => ({ ...identity, contentPath: null }),
+		(identity) => ({
+			...identity,
+			contentPath: null,
+			assetOverlay: DEFAULT_SERVER_ASSET_OVERLAY,
+		}),
 		"servers",
 		notices,
 	);

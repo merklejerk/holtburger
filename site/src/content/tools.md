@@ -22,11 +22,11 @@ For launching Explorer directly from a terminal, see the [Windows](/holtburger/s
 
 Both the 3D and terminal clients include an opt-in, localhost-only HTTP/WebSocket API for external bots, companion tools, and AI agents. See [Live API & AI agents](/holtburger/live-api/) for enabling it in the launcher or CLI and using `/api prompt` to connect an agent.
 
-## Data utilities
+## Server overlay authoring (`ac-overlay-pack`)
 
-Terminal-client bundles also include `dat-tool` and `dat2hba`. Use their `--help` output for available inspection and conversion commands. Ordinary TUI play uses the prepared data in the bundle; ordinary 3D play can use a retail installation directly.
+Server operators distributing custom DAT assets can download standalone `ac-overlay-pack` archives for Windows, macOS, and Linux from [GitHub Releases](https://github.com/merklejerk/holtburger/releases). See [Server asset overlays](/holtburger/startup/server-overlays/) for the pack format and publishing workflow.
 
-On Linux Flatpak, external input/output folders need explicit grants. The [terminal quickstart](/holtburger/tui/install/linux/#optional-scripts-and-tools) includes the command pattern.
+Developer-oriented data inspection and conversion utilities (`dat-tool`, `dat2hba`, and `export-weenie-catalog`) live in the `holtburger-tools` workspace crate and can be built from source with `cargo run -p holtburger-tools --bin <tool>`. Ordinary TUI play uses the prepared data bundled with the terminal client; ordinary 3D play reads retail DATs directly.
 
 ## Development
 

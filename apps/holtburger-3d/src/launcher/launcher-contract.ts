@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { clientWindowSettingsSchema } from "../app/desktop/window-settings-contract.js";
+import { serverAssetOverlaySchema } from "../app/desktop/asset-overlay-contract.js";
 
 /** Server identity belongs to the launcher; game caches still use the selected endpoint. */
 export const launcherServerSchema = z
@@ -8,6 +9,8 @@ export const launcherServerSchema = z
 		name: z.string().trim().min(1),
 		/** Null inherits the application default for every account on this server. */
 		contentPath: z.string().min(1).nullable(),
+		/** HTTP/HTTPS asset overlay discovery policy for this server. */
+		assetOverlay: serverAssetOverlaySchema,
 		endpoint: z
 			.object({
 				host: z.string().trim().min(1),
@@ -47,10 +50,10 @@ export const launcherSelectionSchema = z
 		profileId: z.string().uuid().nullable(),
 	})
 	.strict();
-/** Version six keeps server content and credential presets in one validated launcher catalog. */
+/** Version seven adds per-server HTTP asset overlay policies to the validated launcher catalog. */
 export const launcherSettingsSchema = z
 	.object({
-		version: z.literal(6),
+		version: z.literal(7),
 		servers: z.array(launcherServerSchema),
 		profiles: z.array(launcherProfileSchema),
 		window: clientWindowSettingsSchema,

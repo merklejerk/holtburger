@@ -75,6 +75,27 @@ contextBridge.exposeInMainWorld("holtburgerLauncher", {
 	play: (value: unknown) => invoke("launcher:play", value),
 	launchExplorer: (value: unknown) => invoke("launcher:launch-explorer", value),
 	back: (diagnostic: string | null) => invoke("launcher:back", diagnostic),
+	overlayProbes: () => invoke("launcher:overlay-probes"),
+	listenOverlayProbes(handler: (statuses: unknown) => void): () => void {
+		const listener = (_event: unknown, statuses: unknown) => handler(statuses);
+		ipcRenderer.on("launcher:overlay-probes", listener);
+		return () =>
+			ipcRenderer.removeListener("launcher:overlay-probes", listener);
+	},
+	prepareOverlays: (value: unknown) =>
+		invoke("launcher:prepare-overlays", value),
+	cancelOverlaySync: () => invoke("launcher:cancel-overlay-sync"),
+	listenOverlayProgress(handler: (progress: unknown) => void): () => void {
+		const listener = (_event: unknown, progress: unknown) => handler(progress);
+		ipcRenderer.on("launcher:overlay-progress", listener);
+		return () =>
+			ipcRenderer.removeListener("launcher:overlay-progress", listener);
+	},
+	openOverlayDocs: () => invoke("launcher:open-overlay-docs"),
+	overlayCacheStats: (serverId?: string) =>
+		invoke("launcher:overlay-cache-stats", serverId),
+	clearOverlayCache: (serverId?: string) =>
+		invoke("launcher:clear-overlay-cache", serverId),
 });
 
 type HostListener = (payload: unknown) => void;

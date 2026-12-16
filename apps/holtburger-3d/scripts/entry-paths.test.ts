@@ -75,6 +75,7 @@ describe("shared content arguments", () => {
 			),
 		).toEqual({
 			contentPath: resolve("/invocation", "AC data"),
+			overlayPaths: [],
 			noContentSearch: true,
 			clearContent: true,
 			args: ["client", "--debug"],
@@ -101,6 +102,7 @@ describe("shared content arguments", () => {
 			);
 			expect(result).toEqual({
 				contentPath: resolve("/invocation", "AC data"),
+				overlayPaths: [],
 				noContentSearch: false,
 				clearContent: false,
 				args: [entry, "--debug"],
@@ -115,10 +117,40 @@ describe("shared content arguments", () => {
 			extractContentArguments(["--content=AC data"], "/invocation"),
 		).toEqual({
 			contentPath: resolve("/invocation", "AC data"),
+			overlayPaths: [],
 			noContentSearch: false,
 			clearContent: false,
 			args: [],
 		});
+	});
+	it("extracts repeatable --overlay paths in order and rejects blank values", () => {
+		expect(
+			extractContentArguments(
+				[
+					"explorer",
+					"--overlay",
+					"packs/rollup.hba",
+					"--overlay=packs/core.hba",
+					"--debug",
+				],
+				"/invocation",
+			),
+		).toEqual({
+			contentPath: null,
+			overlayPaths: [
+				resolve("/invocation", "packs/rollup.hba"),
+				resolve("/invocation", "packs/core.hba"),
+			],
+			noContentSearch: false,
+			clearContent: false,
+			args: ["explorer", "--debug"],
+		});
+		expect(() => extractContentArguments(["--overlay"], "/invocation")).toThrow(
+			"--overlay",
+		);
+		expect(() =>
+			extractContentArguments(["--overlay="], "/invocation"),
+		).toThrow("--overlay");
 	});
 	it.each([
 		["--content"],

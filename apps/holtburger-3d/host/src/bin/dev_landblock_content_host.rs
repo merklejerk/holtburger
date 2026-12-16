@@ -27,7 +27,12 @@ use holtburger_content::{ContentDecodeCache, ContentRepository};
 use holtburger_core::{ContentAssetRuntime, ContentAssetService};
 use holtburger_world::EntityAppearance;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::Arc, time::Duration, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+    time::Instant,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -37,6 +42,7 @@ const MAX_HEADER_BYTES: usize = 32 * 1024;
 #[derive(Debug)]
 struct Args {
     content: holtburger_3d_host::host_mode::HostContentSelection,
+    overlays: Vec<PathBuf>,
     host: String,
     port: u16,
 }
@@ -149,7 +155,7 @@ struct DevHostState {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = parse_args()?;
-    let state = Arc::new(discover_host_state(args.content)?);
+    let state = Arc::new(discover_host_state(args.content, &args.overlays)?);
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let address = listener.local_addr()?;
     println!(
@@ -785,8 +791,10 @@ async fn handle_connection(mut stream: TcpStream, state: &DevHostState) -> anyho
 
 fn discover_host_state(
     selection: holtburger_3d_host::host_mode::HostContentSelection,
+    overlays: &[PathBuf],
 ) -> anyhow::Result<DevHostState> {
-    let resolved = holtburger_3d_host::content_selection::resolve(selection)?;
+    let resolved =
+        holtburger_3d_host::content_selection::resolve(selection)?.with_hba_overlays(overlays)?;
     let repository = Arc::new(resolved.repository);
     let world_map = holtburger_3d_host::world_map::WorldMapService::new(
         Arc::clone(&repository),
@@ -971,6 +979,7 @@ fn parse_args() -> anyhow::Result<Args> {
         content: holtburger_3d_host::host_mode::HostContentSelection::Automatic(
             std::env::current_exe()?.with_file_name("dats"),
         ),
+        overlays: Vec::new(),
     };
     let mut content_args = vec!["--mode=explorer".to_owned()];
     let mut values = std::env::args().skip(1);
@@ -982,11 +991,20 @@ fn parse_args() -> anyhow::Result<Args> {
                     .with_context(|| format!("{value} requires a path"))?;
                 content_args.extend([value, path]);
             }
+            "--overlay" => {
+                let path = values.next().context("--overlay requires a path")?;
+                args.overlays.push(PathBuf::from(path));
+            }
+            _ if value.starts_with("--overlay=") => {
+                let path = &value["--overlay=".len()..];
+                anyhow::ensure!(!path.is_empty(), "--overlay requires a nonempty path");
+                args.overlays.push(PathBuf::from(path));
+            }
             "--host" => args.host = values.next().context("--host requires a value")?,
             "--port" => args.port = values.next().context("--port requires a value")?.parse()?,
             "--help" | "-h" => {
                 println!(
-                    "Usage: dev_landblock_content_host [--host <host>] [--port <port>] [--content <path> | --discovery-root <path>]"
+                    "Usage: dev_landblock_content_host [--host <host>] [--port <port>] [--content <path> | --discovery-root <path>] [--overlay <path>]..."
                 );
                 return Ok(args);
             }

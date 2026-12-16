@@ -24,6 +24,7 @@ async function setup() {
 		id: randomUUID(),
 		name: "Test",
 		contentPath: null,
+		assetOverlay: { mode: "auto" as const },
 		endpoint: { host: "test.local", port: 9000 },
 	};
 	const profile = {
@@ -381,7 +382,7 @@ describe("independent launcher persistence", () => {
 		expect(after.profiles).toEqual(before.profiles);
 		expect(after.servers).toEqual([
 			app.server,
-			{ ...candidate, id, contentPath: null },
+			{ ...candidate, id, contentPath: null, assetOverlay: { mode: "auto" } },
 		]);
 		expect(
 			await app.store.importServer({
@@ -598,6 +599,7 @@ describe("independent launcher persistence", () => {
 				id: randomUUID(),
 				name: "Duplicate",
 				contentPath: null,
+				assetOverlay: { mode: "auto" },
 				endpoint: duplicateEndpoint,
 			}),
 		).rejects.toThrow("already exists");

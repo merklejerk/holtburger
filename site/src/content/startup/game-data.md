@@ -33,6 +33,8 @@ Edit the server and expand **Advanced**. Under **Content path override**, use th
 
 To return a server to the application default folder, clear **Content path override** with the **×** button, then press **Save**. An empty field shows **Use application default**.
 
+Servers that publish custom asset packs over HTTP/HTTPS can also deliver delta updates automatically without duplicating your base DAT folder — see [Server asset overlays](/holtburger/startup/server-overlays/).
+
 For Linux Flatpak folder-access problems, see the [Linux installation guide](/holtburger/start/3d/linux/#troubleshooting).
 
 </IllustratedProse>

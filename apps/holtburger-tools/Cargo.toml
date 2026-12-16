@@ -11,6 +11,10 @@ default-run = "dat2hba"
 name = "export-weenie-catalog"
 path = "src/bin/export-weenie-catalog.rs"
 
+[[bin]]
+name = "ac-overlay-pack"
+path = "src/bin/ac-overlay-pack.rs"
+
 [dependencies]
 holtburger-common = { workspace = true }
 holtburger-content = { path = "../../crates/holtburger-content" }
@@ -28,6 +32,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 reqwest.workspace = true
 zip.workspace = true
+sha2.workspace = true
+hex.workspace = true
 regex.workspace = true
 # `minimal-rust` drops the `derive` proc-macro stack and the C zlib backend; the exporter
 # only uses `Conn`/`Opts`/`Queryable`, so neither is reachable.

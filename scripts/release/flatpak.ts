@@ -15,9 +15,9 @@ import { digest, readJson, writeJson, type Runner } from "../io.ts";
 import { verifyPayload } from "../filesystem.ts";
 import { extractBundle } from "./archives.ts";
 import {
+  CLI_EXECUTABLES,
   executableArchitecture,
   requireFields,
-  TOOLS,
   verifyBundle,
 } from "./artifacts.ts";
 import {
@@ -224,11 +224,14 @@ export function recordFlatpak(
   verifyPayload(native, installed);
   let helper: { sandboxHelperCommit: string } | Record<string, never> = {};
   if (info.product === "cli") {
-    for (const tool of TOOLS)
+    for (const executable of CLI_EXECUTABLES)
       if (
-        readlinkSync(join(files, "bin", tool)) !== `/app/lib/holtburger/${tool}`
+        readlinkSync(join(files, "bin", executable)) !==
+        `/app/lib/holtburger/${executable}`
       )
-        throw new Error(`Installed Flatpak tool entry differs: ${tool}`);
+        throw new Error(
+          `Installed Flatpak executable entry differs: ${executable}`,
+        );
   } else {
     const recipes = join(root, ".github/flatpak");
     if (

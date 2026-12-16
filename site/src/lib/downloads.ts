@@ -21,6 +21,7 @@ const platforms = [
 		id: 'windows',
 		title: 'Windows',
 		hardware: 'Intel or AMD · 64-bit',
+		tool: { suffix: '-x86_64-pc-windows-msvc.zip', label: 'Download ZIP' },
 		formats: {
 			'3d': [
 				{
@@ -36,6 +37,7 @@ const platforms = [
 		id: 'macos',
 		title: 'Mac',
 		hardware: 'Apple silicon · M1 or newer',
+		tool: { suffix: '-aarch64-apple-darwin.zip', label: 'Download ZIP' },
 		formats: {
 			'3d': [
 				{ suffix: '-aarch64-apple-darwin.dmg', label: 'Download DMG' },
@@ -48,6 +50,10 @@ const platforms = [
 		id: 'linux',
 		title: 'Linux',
 		hardware: 'Intel or AMD · 64-bit',
+		tool: {
+			suffix: '-x86_64-unknown-linux-gnu.tar.gz',
+			label: 'Download tar.gz'
+		},
 		formats: {
 			'3d': [
 				{ suffix: '-x86_64.flatpak', label: 'Download Flatpak' },
@@ -84,9 +90,33 @@ export function readRelease(value: unknown) {
 				return { url, label };
 			})
 		}));
+	const toolGroups = (tool: 'ac-overlay-pack') => {
+		const prefix = `${tool}-${release.version}-`;
+		const present = Object.entries(release.assets).filter(([name]) =>
+			name.startsWith(prefix)
+		);
+		if (present.length === 0) return null;
+		return platforms.map((platform) => {
+			const matches = present.filter(([name]) =>
+				name.endsWith(platform.tool.suffix)
+			);
+			if (matches.length !== 1)
+				throw new Error(
+					`Expected one ${tool} download for ${platform.id}: ${platform.tool.suffix}`
+				);
+			const [[, url]] = matches;
+			return {
+				platform: platform.id,
+				title: platform.title,
+				hardware: platform.hardware,
+				files: [{ url, label: platform.tool.label }]
+			};
+		});
+	};
 	return {
 		version: release.version,
 		url: release.url,
-		products: { '3d': groups('3d'), cli: groups('cli') }
+		products: { '3d': groups('3d'), cli: groups('cli') },
+		tools: { 'ac-overlay-pack': toolGroups('ac-overlay-pack') }
 	};
 }

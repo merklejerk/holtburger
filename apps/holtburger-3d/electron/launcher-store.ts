@@ -26,6 +26,7 @@ import {
 	type LauncherServer,
 	type LauncherViewMode,
 } from "../src/launcher/launcher-contract.js";
+import { DEFAULT_SERVER_ASSET_OVERLAY } from "../src/app/desktop/asset-overlay-contract.js";
 import type { ClientWindowSettings } from "../src/app/desktop/window-settings-contract.js";
 import type { ClientLaunchConfiguration } from "./client-launch.js";
 
@@ -208,7 +209,7 @@ export class LauncherStore {
 	/** Add one directory server durably; matching endpoints preserve existing identities and credentials. */
 	async importServer(input: unknown): Promise<string | null> {
 		const candidate = launcherServerSchema
-			.omit({ id: true, contentPath: true })
+			.omit({ id: true, contentPath: true, assetOverlay: true })
 			.parse(input);
 		let added: string | null = null;
 		await this.#write((value) => {
@@ -224,7 +225,12 @@ export class LauncherStore {
 				...value,
 				servers: [
 					...value.servers,
-					{ ...candidate, id: added, contentPath: null },
+					{
+						...candidate,
+						id: added,
+						contentPath: null,
+						assetOverlay: DEFAULT_SERVER_ASSET_OVERLAY,
+					},
 				],
 			};
 		});

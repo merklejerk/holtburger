@@ -25,6 +25,14 @@
 		LauncherCredentials,
 		LauncherViewMode,
 	} from "./launcher-contract";
+	import {
+		formatOverlayBytes,
+		type OverlayCacheStats,
+		type OverlayLaunchMode,
+		type OverlaySyncProgress,
+		type ServerAssetOverlay,
+		type ServerOverlayProbeMap,
+	} from "../app/desktop/asset-overlay-contract";
 
 	const transport = launcherTransport();
 	const { keyboard } = provideAppInputPolicy();
@@ -99,11 +107,28 @@
 				port: number;
 				/** Empty inherits the application default; edits persist only on Save. */
 				contentPath: string;
+				overlayMode: ServerAssetOverlay["mode"];
+				overlayManifestUrl: string;
 		  }
 		| { kind: "delete-server"; value: LauncherServer }
 		| { kind: "delete-profile"; value: LauncherProfileView }
 		| { kind: "new-profile"; name: string };
 	let editor = $state<Editor | null>(null);
+	/** Per-server cached overlay stats loaded for the active Edit Server dialog. */
+	let serverOverlayCache = $state<OverlayCacheStats | null>(null);
+	let overlayProbes = $state<ServerOverlayProbeMap>({});
+	type OverlaySyncDialog =
+		| { readonly kind: "progress"; readonly progress: OverlaySyncProgress }
+		| {
+				readonly kind: "failed";
+				readonly serverName: string;
+				readonly message: string;
+				readonly canUseCached: boolean;
+		  };
+	let overlaySync = $state<OverlaySyncDialog | null>(null);
+	const selectedOverlayStatus = $derived(
+		server === null ? null : (overlayProbes[server.id] ?? null),
+	);
 
 	function diagnostic(error: unknown): string {
 		return error instanceof Error ? error.message : String(error);
@@ -166,6 +191,58 @@
 		failure = null;
 		dismissedSnapshotFailure = snapshot?.failure ?? null;
 	}
+	function openEditServer(item: LauncherServer): void {
+		serverOverlayCache = null;
+		editor = {
+			kind: "server",
+			mode: "edit",
+			id: item.id,
+			name: item.name,
+			contentPath: item.contentPath ?? "",
+			overlayMode: item.assetOverlay.mode,
+			overlayManifestUrl:
+				item.assetOverlay.mode === "custom"
+					? item.assetOverlay.manifestUrl
+					: "",
+			...item.endpoint,
+		};
+		const targetId = item.id;
+		void transport
+			.overlayCacheStats(targetId)
+			.then((stats) => {
+				if (
+					editor?.kind === "server" &&
+					editor.mode === "edit" &&
+					editor.id === targetId
+				) {
+					serverOverlayCache = stats;
+				}
+			})
+			.catch((error) => {
+				if (
+					editor?.kind === "server" &&
+					editor.mode === "edit" &&
+					editor.id === targetId
+				) {
+					failure = diagnostic(error);
+				}
+			});
+	}
+	async function clearServerOverlayCache(): Promise<void> {
+		const draft = editor;
+		if (draft?.kind !== "server" || draft.mode !== "edit") return;
+		const targetId = draft.id;
+		await run(async () => {
+			const stats = await transport.clearOverlayCache(targetId);
+			if (
+				editor?.kind === "server" &&
+				editor.mode === "edit" &&
+				editor.id === targetId
+			) {
+				serverOverlayCache = stats;
+			}
+		});
+	}
 	async function saveEditor(): Promise<void> {
 		const value = editor;
 		if (!value) return;
@@ -184,6 +261,10 @@
 						name: value.name,
 						endpoint: { host: value.host, port: value.port },
 						contentPath: value.contentPath === "" ? null : value.contentPath,
+						assetOverlay:
+							value.overlayMode === "custom"
+								? { mode: "custom", manifestUrl: value.overlayManifestUrl }
+								: { mode: value.overlayMode },
 					});
 					if (value.mode === "add") {
 						selectedServerId = value.id;
@@ -223,17 +304,40 @@
 		await refresh();
 		await chooseProfile(id);
 	}
-	async function play(): Promise<void> {
+	async function play(overlayMode: OverlayLaunchMode = "sync"): Promise<void> {
 		if (server === null || busy || snapshot?.canPlay !== true || !account)
 			return;
-		const serverId = server.id;
+		const targetServer = server;
+		overlaySync = null;
 		await run(async () => {
-			await transport.play({
-				serverId,
-				profileId: profile?.id ?? null,
-				credentials: { account, password },
-			});
-			password = "";
+			try {
+				const prepared = await transport.prepareOverlays({
+					serverId: targetServer.id,
+					mode: overlayMode,
+				});
+				if (prepared.kind === "cancelled") {
+					overlaySync = null;
+					return;
+				}
+				if (prepared.kind === "failed") {
+					overlaySync = {
+						kind: "failed",
+						serverName: targetServer.name,
+						message: prepared.message,
+						canUseCached: prepared.canUseCached,
+					};
+					return;
+				}
+				overlaySync = null;
+				await transport.play({
+					serverId: targetServer.id,
+					profileId: profile?.id ?? null,
+					credentials: { account, password },
+				});
+				password = "";
+			} finally {
+				if (overlaySync?.kind === "progress") overlaySync = null;
+			}
 		});
 	}
 	async function launchExplorer(request: ExplorerLaunchRequest): Promise<void> {
@@ -262,8 +366,22 @@
 	}
 	onMount(() => {
 		const unmount = keyboard.mount(document);
+		const stopProbes = transport.listenOverlayProbes((statuses) => {
+			overlayProbes = statuses;
+		});
+		const stopProgress = transport.listenOverlayProgress((progress) => {
+			// Avoid flashing a modal during quick checking; show progress once downloading or converting.
+			if (progress.phase !== "checking") {
+				overlaySync = { kind: "progress", progress };
+			}
+		});
 		void run(async () => {
 			await refresh();
+			try {
+				overlayProbes = await transport.overlayProbes();
+			} catch {
+				// Non-fatal: background updates arrive via listenOverlayProbes.
+			}
 			if (snapshot?.initialView === "explorer") viewMode = "explorer";
 			try {
 				explorerDefaults = await transport.explorerSettings();
@@ -276,7 +394,11 @@
 				snapshot?.lastProfileByServer[selectedServerId] ?? "",
 			);
 		});
-		return unmount;
+		return () => {
+			stopProbes();
+			stopProgress();
+			unmount();
+		};
 	});
 </script>
 
@@ -406,15 +528,7 @@
 											disabled={busy}
 											aria-label={`Edit ${item.name}`}
 											title={`Edit ${item.name}`}
-											onclick={() =>
-												(editor = {
-													kind: "server",
-													mode: "edit",
-													id: item.id,
-													name: item.name,
-													contentPath: item.contentPath ?? "",
-													...item.endpoint,
-												})}
+											onclick={() => openEditServer(item)}
 											><span class="pregame-icon" aria-hidden="true"
 												><EditIcon /></span
 											></button
@@ -448,6 +562,8 @@
 										host: "",
 										port: 9000,
 										contentPath: "",
+										overlayMode: "auto",
+										overlayManifestUrl: "",
 									})}>Add server</button
 							>
 							<button
@@ -563,6 +679,25 @@
 								>Save to new profile</button
 							>
 						</div>
+						{#if selectedOverlayStatus?.kind === "ready"}
+							<p class="launcher-overlay-status" role="status">
+								{#if selectedOverlayStatus.pendingDownloadBytes > 0}
+									Custom assets available ({formatOverlayBytes(
+										selectedOverlayStatus.pendingDownloadBytes,
+									)} download)
+								{:else}
+									Custom assets ready ({selectedOverlayStatus.packCount}
+									{selectedOverlayStatus.packCount === 1 ? "pack" : "packs"})
+								{/if}
+							</p>
+						{:else if selectedOverlayStatus?.kind === "error"}
+							<p
+								class="launcher-overlay-status launcher-overlay-status-error"
+								role="status"
+							>
+								Custom assets unavailable: {selectedOverlayStatus.message}
+							</p>
+						{/if}
 						<button
 							bind:this={playButton}
 							class="pregame-primary pregame-action ui-button launcher-play"
@@ -728,6 +863,79 @@
 									</div>
 								</div>
 							</div>
+							<div class="launcher-content-field">
+								<div class="launcher-overlay-header">
+									<label for="server-overlay-mode">Asset overlays</label>
+									<button
+										class="launcher-inline-link"
+										type="button"
+										onclick={() => void transport.openOverlayDocs()}
+										>What are overlays?</button
+									>
+								</div>
+								<select
+									id="server-overlay-mode"
+									class="ui-input"
+									bind:value={editor.overlayMode}
+									disabled={busy}
+								>
+									<option value="auto">Auto (.well-known)</option>
+									<option value="custom">Custom manifest URL</option>
+									<option value="disabled">Disabled</option>
+								</select>
+								{#if editor.overlayMode === "custom"}
+									<div class="launcher-content-input">
+										<input
+											id="server-overlay-url"
+											class="ui-input"
+											type="url"
+											required
+											bind:value={editor.overlayManifestUrl}
+											placeholder="https://assets.example.com/manifest.json"
+											disabled={busy}
+										/>
+										{#if editor.overlayManifestUrl}
+											<div class="launcher-content-actions">
+												<button
+													class="ui-button ui-icon-button pregame-quiet"
+													type="button"
+													aria-label="Clear manifest URL"
+													title="Clear manifest URL"
+													disabled={busy}
+													onclick={() => {
+														if (editor?.kind === "server")
+															editor.overlayManifestUrl = "";
+													}}>×</button
+												>
+											</div>
+										{/if}
+									</div>
+								{/if}
+								{#if editor.mode === "edit"}
+									<div class="launcher-overlay-cache-row">
+										<small>
+											{#if serverOverlayCache === null}
+												Checking cached packs…
+											{:else if serverOverlayCache.packCount === 0}
+												No cached overlay packs
+											{:else}
+												{formatOverlayBytes(serverOverlayCache.totalBytes)} cached
+												({serverOverlayCache.packCount}
+												{serverOverlayCache.packCount === 1 ? "pack" : "packs"})
+											{/if}
+										</small>
+										<button
+											class="ui-button pregame-quiet"
+											type="button"
+											disabled={busy ||
+												serverOverlayCache === null ||
+												serverOverlayCache.packCount === 0}
+											onclick={() => void clearServerOverlayCache()}
+											>Clear cache</button
+										>
+									</div>
+								{/if}
+							</div>
 						</div>
 					</details>
 				{:else if editor.kind === "new-profile"}
@@ -765,6 +973,76 @@
 			</form>
 		</UiDialog>
 	{/if}
+	{#if overlaySync?.kind === "progress"}
+		<UiDialog
+			className="launcher-dialog"
+			title="Preparing server assets"
+			onCancel={() => void transport.cancelOverlaySync()}
+		>
+			<div class="ui-body launcher-overlay-dialog">
+				<p role="status">
+					{#if overlaySync.progress.phase === "converting"}
+						Preparing pack {overlaySync.progress.packIndex} of
+						{overlaySync.progress.packCount}…
+					{:else}
+						Downloading pack {overlaySync.progress.packIndex} of
+						{overlaySync.progress.packCount}
+						({formatOverlayBytes(overlaySync.progress.downloadedBytes)} /
+						{formatOverlayBytes(overlaySync.progress.totalBytes)})…
+					{/if}
+				</p>
+				<div class="ui-dialog-actions">
+					<button
+						class="pregame-action ui-button"
+						type="button"
+						onclick={() => void transport.cancelOverlaySync()}>Cancel</button
+					>
+				</div>
+			</div>
+		</UiDialog>
+	{:else if overlaySync?.kind === "failed"}
+		<UiDialog
+			className="launcher-dialog"
+			title="Server asset overlays"
+			onCancel={() => (overlaySync = null)}
+		>
+			<div class="ui-body launcher-overlay-dialog">
+				<p>
+					Could not prepare custom assets for {overlaySync.serverName}.
+				</p>
+				<p role="alert" class="launcher-overlay-error">{overlaySync.message}</p>
+				<div class="ui-dialog-actions launcher-overlay-recovery-actions">
+					<button
+						class="pregame-action ui-button"
+						type="button"
+						disabled={busy}
+						onclick={() => (overlaySync = null)}>Cancel</button
+					>
+					<button
+						class="pregame-action ui-button"
+						type="button"
+						disabled={busy}
+						onclick={() => void play("none")}>Play Without Overlays</button
+					>
+					{#if overlaySync.canUseCached}
+						<button
+							class="pregame-action ui-button"
+							type="button"
+							disabled={busy}
+							onclick={() => void play("use-cached")}
+							>Use Cached Overlays</button
+						>
+					{/if}
+					<button
+						class="pregame-primary pregame-action ui-button"
+						type="button"
+						disabled={busy}
+						onclick={() => void play("sync")}>Retry</button
+					>
+				</div>
+			</div>
+		</UiDialog>
+	{/if}
 </PregameScreen>
 
 {#snippet heading()}
@@ -779,6 +1057,49 @@
 		.launcher-settings-icon {
 			width: 1.6em;
 			height: 1.6em;
+		}
+		.launcher-overlay-header {
+			display: flex;
+			align-items: baseline;
+			justify-content: space-between;
+			gap: 8px;
+		}
+		.launcher-overlay-cache-row {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 12px;
+			margin-top: 4px;
+		}
+		.launcher-inline-link {
+			border: 0;
+			background: transparent;
+			padding: 0;
+			color: var(--ui-color-accent);
+			font: inherit;
+			font-size: 0.85em;
+			text-decoration: underline;
+			cursor: pointer;
+		}
+		.launcher-inline-link:hover {
+			color: var(--ui-color-highlight);
+		}
+		.launcher-overlay-status {
+			color: var(--ui-color-muted);
+			font-size: 0.85em;
+		}
+		.launcher-overlay-status-error {
+			color: var(--ui-color-danger, var(--ui-color-accent));
+		}
+		.launcher-overlay-dialog {
+			display: grid;
+			gap: 12px;
+		}
+		.launcher-overlay-error {
+			overflow-wrap: anywhere;
+		}
+		.launcher-overlay-recovery-actions {
+			flex-wrap: wrap;
 		}
 		.launcher-mode-tabs :global(.ui-tabs) {
 			background: transparent;

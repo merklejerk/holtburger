@@ -2,6 +2,7 @@ pub mod cli_content;
 pub mod creature_weaknesses;
 pub mod dat2hba;
 pub mod error;
+pub mod overlay_pack;
 pub mod spell_export;
 pub mod weenie_catalog_export;
 pub mod weenie_catalog_survey;

@@ -23,7 +23,7 @@ pub struct MotionReferenceData {
 
 mod mounting;
 
-pub use mounting::{ContentSelectionError, ResolvedContent};
+pub use mounting::{ContentSelectionError, ResolvedContent, is_retail_dat_filename};
 
 /// Filesystem revision of an archive captured from its opened handle at mounting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,14 @@ impl ContentRepository {
     /// Opens the HBA family in a directory without mounting retail DATs underneath it.
     pub fn from_hba_dir(path: impl Into<PathBuf>) -> Result<Self> {
         mounting::open_selection(path.into(), Some(mounting::ArchiveFamily::Hba))
+    }
+
+    /// Layers ordered HBA overlay archives ahead of this repository's mounted sources.
+    ///
+    /// `overlay_paths` must be ordered highest-precedence first. Base admission and canonical
+    /// location identity remain owned by the caller.
+    pub fn with_hba_overlays(self, overlay_paths: &[PathBuf]) -> Result<Self> {
+        mounting::prepend_hba_overlays(self, overlay_paths)
     }
 
     /// Mounts already-constructed sources without a resource index.

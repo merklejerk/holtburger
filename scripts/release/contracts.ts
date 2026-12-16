@@ -5,6 +5,12 @@ import { commitSchema } from "./identity.ts";
 
 /** Supported product names are also used in artifact names and Flatpak identities. */
 export const productSchema = z.enum(["cli", "3d"]);
+/** Standalone utility tools packaged independently from client bundles. */
+export const standaloneToolSchema = z.enum(["ac-overlay-pack"]);
+/** A supported standalone tool name. */
+export type StandaloneTool = z.infer<typeof standaloneToolSchema>;
+/** Complete standalone tool inventory published alongside every release. */
+export const STANDALONE_TOOLS = standaloneToolSchema.options;
 /** Target facts consumed by build matrices, native inspectors and archive naming. */
 export const TARGETS = [
   {
@@ -101,6 +107,17 @@ export const bundleInfo = z.discriminatedUnion("product", [
 ]);
 /** Validated native installation metadata used by packaging and installers. */
 export type BundleInfo = z.infer<typeof bundleInfo>;
+/** Validated standalone utility metadata carried inside each tool archive. */
+export const toolBundleInfo = bundleFields.extend({
+  tool: standaloneToolSchema,
+});
+/** Standalone utility bundle metadata. */
+export type ToolBundleInfo = z.infer<typeof toolBundleInfo>;
+/** Downloadable standalone tool archive receipt. */
+export const toolRecord = toolBundleInfo.extend({
+  archive: z.string(),
+  sha256: digestSchema,
+});
 /** Downloadable native archive receipt for current builds. */
 export const nativeRecord = z.discriminatedUnion("product", [
   bundleFields.extend({
@@ -190,6 +207,8 @@ export const manifestSchema = identityFields.omit({ modified: true }).extend({
   native: z.array(publishedNativeRecord),
   flatpaks: z.array(publishedFlatpakRecord),
   installers: z.array(installerRecord),
+  /** Historical schema 2 releases prior to standalone tool packaging omit this field. */
+  tools: z.array(toolRecord).optional(),
   assets: z.array(z.object({ name: z.string(), sha256: digestSchema })),
 });
 
@@ -215,6 +234,15 @@ export function installerFilename(
   version: string,
 ): string {
   return `holtburger-3d-${version}-${installer.triple}${installer.suffix}`;
+}
+
+/** Canonical downloadable standalone tool archive name. */
+export function toolFilename(
+  tool: StandaloneTool,
+  version: string,
+  target: NativeTarget,
+): string {
+  return `${tool}-${version}-${target.triple}${target.platform === "linux" ? ".tar.gz" : ".zip"}`;
 }
 
 /** Canonical source runtime reference for both products' Flatpak receipts. */

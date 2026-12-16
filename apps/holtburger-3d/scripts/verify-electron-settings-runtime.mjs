@@ -92,6 +92,20 @@ await import(
 );
 await import(
 	new URL(
+		"../dist-electron/src/app/desktop/asset-overlay-contract.js",
+		import.meta.url,
+	).href
+);
+await import(
+	new URL("../dist-electron/electron/asset-overlay-store.js", import.meta.url)
+		.href
+);
+await import(
+	new URL("../dist-electron/electron/asset-overlay-sync.js", import.meta.url)
+		.href
+);
+await import(
+	new URL(
 		"../dist-electron/src/client/session/exit-contract.js",
 		import.meta.url,
 	).href

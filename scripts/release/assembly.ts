@@ -22,8 +22,10 @@ import { archiveBundle, extractBundle } from "./archives.ts";
 import {
   executablePaths,
   explorerCatalogPath,
+  toolExecutablePath,
   validateManifest,
   verifyBundle,
+  verifyToolBundle,
 } from "./artifacts.ts";
 import {
   bundleInfo,
@@ -34,10 +36,15 @@ import {
   manifestSchema,
   nativeRecord,
   PRODUCTS,
+  STANDALONE_TOOLS,
   targetNamed,
   TARGETS,
+  toolBundleInfo,
+  toolFilename,
+  toolRecord,
   type BundleInfo,
   type NativeTarget,
+  type StandaloneTool,
 } from "./contracts.ts";
 import {
   verifyStagedContent,
@@ -65,6 +72,18 @@ export type AssemblyInput = {
   | { readonly product: "cli"; readonly weaknesses: string }
   | { readonly product: "3d"; readonly package: string }
 );
+
+/** Standalone utility assembly inputs. */
+export interface ToolAssemblyInput {
+  /** Standalone utility name matching the Cargo binary name. */
+  readonly tool: StandaloneTool;
+  /** Native target selects the archive format and executable inspection. */
+  readonly target: string;
+  /** Reviewed suite notice document copied into this archive. */
+  readonly notices: string;
+  /** Artifact directory receiving the archive and its inspected receipt. */
+  readonly output: string;
+}
 
 /** Bind packaged hosts to Cargo, retaining both sides of a macOS signing mutation. */
 export function verifyHostOrigin(
@@ -94,15 +113,15 @@ export function verifyHostOrigin(
     );
 }
 
-/** Capture native linkage evidence and reject unresolved Linux runtime libraries. */
-export function inspectLinkage(
+/** Capture native linkage evidence for explicit executable paths and reject unresolved Linux libraries. */
+function inspectExecutableLinkage(
   bundle: string,
   target: NativeTarget,
-  product: BundleInfo["product"],
+  paths: readonly string[],
   command: Runner,
 ): Record<string, string> {
   return Object.fromEntries(
-    executablePaths(bundle, target, product).map((path) => {
+    paths.map((path) => {
       let report: string;
       if (target.platform === "linux") {
         report = command("ldd", [resolve(path)], bundle);
@@ -126,6 +145,21 @@ export function inspectLinkage(
       }
       return [relative(bundle, path).replaceAll("\\", "/"), report];
     }),
+  );
+}
+
+/** Capture native linkage evidence and reject unresolved Linux runtime libraries. */
+export function inspectLinkage(
+  bundle: string,
+  target: NativeTarget,
+  product: BundleInfo["product"],
+  command: Runner,
+): Record<string, string> {
+  return inspectExecutableLinkage(
+    bundle,
+    target,
+    executablePaths(bundle, target, product),
+    command,
   );
 }
 
@@ -178,15 +212,10 @@ export async function assemble(
         weaknesses,
         expectedWeaknesses,
       );
-      for (const [original, published] of [
-        ["tui", "holtburger-cli"],
-        ["dat2hba", "dat2hba"],
-        ["dat-tool", "dat-tool"],
-      ])
-        cpSync(
-          join(binaries, `${original}${suffix}`),
-          join(bundle, `${published}${suffix}`),
-        );
+      cpSync(
+        join(binaries, `tui${suffix}`),
+        join(bundle, `holtburger-cli${suffix}`),
+      );
       mkdirSync(join(bundle, "scripts"));
       for (const script of cliScripts(root))
         cpSync(
@@ -275,6 +304,79 @@ export async function assemble(
   }
 }
 
+/** Assemble and round-trip one standalone utility archive before recording its downloadable receipt. */
+export async function assembleTool(
+  root: string,
+  input: ToolAssemblyInput,
+  env: Readonly<NodeJS.ProcessEnv>,
+  command: Runner,
+): Promise<string> {
+  const target = targetNamed(input.target);
+  if (target.platform !== process.platform)
+    throw new Error("Build each bundle on its native platform");
+  const source = sourceFacts(root, env),
+    channel = readChannel(root);
+  const identity = source.identity;
+  const output = resolve(input.output);
+  mkdirSync(output, { recursive: true });
+  const name = `${input.tool}-${identity.version}-${target.triple}`;
+  const temporary = mkdtempSync(join(tmpdir(), "holtburger-tool-bundle-"));
+  try {
+    const bundle = join(temporary, name);
+    mkdirSync(bundle);
+    const binaries = join(root, "target", target.triple, "release"),
+      suffix = target.platform === "win32" ? ".exe" : "";
+    cpSync(
+      join(binaries, `${input.tool}${suffix}`),
+      join(bundle, `${input.tool}${suffix}`),
+    );
+    cpSync(join(root, "LICENSE.md"), join(bundle, "LICENSE.md"));
+    cpSync(input.notices, join(bundle, "THIRD_PARTY_NOTICES.html"));
+    const info = toolBundleInfo.parse({
+      version: identity.version,
+      commit: identity.commit,
+      kind: identity.kind,
+      modified: source.modified,
+      channel,
+      tool: input.tool,
+      target: target.triple,
+      noticesSha256: digest(input.notices),
+    });
+    writeJson(join(bundle, "build-info.json"), info);
+    verifyToolBundle(bundle);
+    const linkage = inspectExecutableLinkage(
+      bundle,
+      target,
+      [toolExecutablePath(bundle, target, input.tool)],
+      command,
+    );
+    const destination = join(
+      output,
+      toolFilename(input.tool, identity.version, target),
+    );
+    await archiveBundle(bundle, destination, target.platform);
+    const extracted = mkdtempSync(join(tmpdir(), "holtburger-tool-extracted-"));
+    try {
+      verifyToolBundle(await extractBundle(destination, extracted));
+    } finally {
+      rmSync(extracted, { recursive: true, force: true });
+    }
+    writeJson(
+      join(output, `metadata-tool-${input.tool}-${target.triple}.json`),
+      {
+        ...info,
+        archive: basename(destination),
+        sha256: digest(destination),
+        linkage,
+        runner: target.runner,
+      },
+    );
+    return destination;
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 /** Immutable local file facts used by staging without deriving names or digests again. */
 export interface ReleaseFile {
   /** Actual verified payload location. */
@@ -322,9 +424,18 @@ export function freezeManifest(
       readJson(join(artifacts, `metadata-3d-installer-${target.triple}.json`)),
     ),
   );
+  const tools = STANDALONE_TOOLS.flatMap((tool) =>
+    TARGETS.map((target) =>
+      toolRecord.parse(
+        readJson(
+          join(artifacts, `metadata-tool-${tool}-${target.triple}.json`),
+        ),
+      ),
+    ),
+  );
   const assets = [
     { name: basename(notices), sha256: digest(notices) },
-    ...[...native, ...flatpaks].map((record) => ({
+    ...[...native, ...flatpaks, ...tools].map((record) => ({
       name: record.archive,
       sha256: record.sha256,
     })),
@@ -343,6 +454,7 @@ export function freezeManifest(
     native,
     flatpaks,
     installers,
+    tools,
     assets,
   });
   const inventory = validateManifest(document),

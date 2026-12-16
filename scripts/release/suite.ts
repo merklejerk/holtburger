@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   commandLine,
   nonEmpty,
@@ -6,11 +6,11 @@ import {
   scalarChoice,
   runCli,
 } from "../cli.ts";
-import { ROOT, run } from "../io.ts";
+import { ROOT, readJson, run } from "../io.ts";
 import { github } from "../github.ts";
-import { assemble, freezeManifest } from "./assembly.ts";
-import { verifyBundle } from "./artifacts.ts";
-import { PRODUCTS, TARGETS } from "./contracts.ts";
+import { assemble, assembleTool, freezeManifest } from "./assembly.ts";
+import { verifyBundle, verifyToolBundle } from "./artifacts.ts";
+import { PRODUCTS, STANDALONE_TOOLS, TARGETS } from "./contracts.ts";
 import { flatpakManifest, prepareFlatpak, recordFlatpak } from "./flatpak.ts";
 import { prepareSource, sourceDistribution } from "./identity.ts";
 import { planRelease } from "./publication.ts";
@@ -142,15 +142,58 @@ async function main(args: string[]): Promise<void> {
         },
       )
       .command(
+        "assemble-tool",
+        "Assemble a standalone utility archive from a built native binary",
+        (builder) =>
+          builder
+            .option("tool", {
+              ...scalarChoice(STANDALONE_TOOLS),
+              demandOption: true,
+              describe: "Standalone tool to assemble",
+            })
+            .option("target", {
+              ...scalarChoice(targets),
+              demandOption: true,
+              describe: "Native target triple",
+            })
+            .option("notices", {
+              ...requiredString,
+              describe: "Third-party notice document",
+            })
+            .option("output", {
+              ...requiredString,
+              describe: "Artifact destination directory",
+            }),
+        async (args) => {
+          await assembleTool(
+            ROOT,
+            {
+              tool: args.tool,
+              target: args.target,
+              notices: resolve(args.notices),
+              output: resolve(args.output),
+            },
+            process.env,
+            run,
+          );
+        },
+      )
+      .command(
         "verify <bundle>",
-        "Verify an unpacked native distribution",
+        "Verify an unpacked native distribution or standalone tool bundle",
         (builder) =>
           builder.positional("bundle", {
             ...requiredString,
             describe: "Unpacked bundle directory",
           }),
         (args) => {
-          console.log(JSON.stringify(verifyBundle(resolve(args.bundle), ROOT)));
+          const bundle = resolve(args.bundle);
+          const meta = readJson(join(bundle, "build-info.json"));
+          const verified =
+            typeof meta === "object" && meta !== null && "tool" in meta
+              ? verifyToolBundle(bundle)
+              : verifyBundle(bundle, ROOT);
+          console.log(JSON.stringify(verified));
         },
       )
       .command(

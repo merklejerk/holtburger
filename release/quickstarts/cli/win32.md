@@ -13,7 +13,7 @@ Change 9000 if your server uses a different port. There is no login screen.
 Press Ctrl+D or Ctrl+Q to open the exit confirmation. Enter/Y exits; Esc/N cancels.
 
 The game data needed by the terminal client is included. Keep `content/` and
-`scripts/` beside the executables. You do not need to supply retail DAT files.
+`scripts/` beside the executable. You do not need to supply retail DAT files.
 
 ## Troubleshooting
 
@@ -39,15 +39,9 @@ Movement is simplified: jumping, falling, gravity, and stairs are not simulated
 locally, and movement prediction does not account for furniture or other players.
 The server can correct your position or reject actions.
 
-## Optional: scripts and tools
+## Optional: scripts
 
-The download includes `fighter.js`, `mage.js`, and conversion/export tools.
+The download includes `fighter.js` and `mage.js`.
 Use `--script-dir DIR` or set `SCRIPT_DIR` to a writable folder for personal scripts
 and preferences. The CLI option takes precedence. `--script-bundle-dir DIR`
 overrides `SCRIPT_BUNDLE_DIR` when selecting a separate shipped-script directory.
-To see the tools' commands:
-
-```powershell
-.\dat-tool.exe --help
-.\dat2hba.exe --help
-```

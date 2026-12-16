@@ -8,6 +8,10 @@
 		AppSettingsSnapshot,
 		DefaultContentSnapshot,
 	} from "../app/desktop/app-settings-contract";
+	import {
+		formatOverlayBytes,
+		type OverlayCacheStats,
+	} from "../app/desktop/asset-overlay-contract";
 	import { launcherTransport } from "./launcher-transport";
 	import { probeLauncherHardware } from "./launcher-hardware-info";
 
@@ -53,13 +57,19 @@
 		apiPortDraft: string;
 		content: DefaultContentSnapshot;
 		contentDraft: string;
+		overlayCache: OverlayCacheStats;
 	} | null>(null);
 	/** Loading is cancellable; accepted save/copy/browse actions finish before the modal closes. */
-	let operation = $state<"loading" | "idle" | "saving" | "browsing">("loading");
+	let operation = $state<
+		"loading" | "idle" | "saving" | "browsing" | "clearing-cache"
+	>("loading");
 	/** Failure reports remain available while the native graphics query is pending. */
 	let copying = $state(false);
 	const busy = $derived(
-		operation === "saving" || operation === "browsing" || copying,
+		operation === "saving" ||
+			operation === "browsing" ||
+			operation === "clearing-cache" ||
+			copying,
 	);
 	let failure = $state<string | null>(null);
 	/** Brief acknowledgement in the copy button after a successful clipboard write. */
@@ -124,9 +134,10 @@
 		operation = "loading";
 		failure = null;
 		try {
-			const [snapshot, content] = await Promise.all([
+			const [snapshot, content, overlayCache] = await Promise.all([
 				transport.appSettings(),
 				transport.defaultContent(),
+				transport.overlayCacheStats(),
 			]);
 			loaded = {
 				snapshot,
@@ -140,6 +151,7 @@
 						: String(snapshot.settings.liveApi.port),
 				content,
 				contentDraft: content.location ?? "",
+				overlayCache,
 			};
 		} catch (error) {
 			failure = error instanceof Error ? error.message : String(error);
@@ -216,6 +228,18 @@
 			if (picked !== null) {
 				loaded.contentDraft = picked;
 			}
+		} catch (error) {
+			failure = error instanceof Error ? error.message : String(error);
+		} finally {
+			operation = "idle";
+		}
+	}
+	async function clearOverlayCache(): Promise<void> {
+		if (loaded === null || operation !== "idle") return;
+		operation = "clearing-cache";
+		failure = null;
+		try {
+			loaded.overlayCache = await transport.clearOverlayCache();
 		} catch (error) {
 			failure = error instanceof Error ? error.message : String(error);
 		} finally {
@@ -377,6 +401,33 @@
 					{#if loaded.content.diagnostic}
 						<p role="alert">{loaded.content.diagnostic}</p>
 					{/if}
+					<div class="content-field">
+						<span>Server asset cache</span>
+						<div class="overlay-cache-row">
+							<span class="overlay-cache-summary">
+								{#if loaded.overlayCache.packCount === 0}
+									Empty
+								{:else}
+									{formatOverlayBytes(loaded.overlayCache.totalBytes)} cached ({loaded
+										.overlayCache.packCount}
+									{loaded.overlayCache.packCount === 1 ? "pack" : "packs"})
+								{/if}
+							</span>
+							<button
+								class="ui-button"
+								type="button"
+								disabled={busy || loaded.overlayCache.packCount === 0}
+								onclick={() => void clearOverlayCache()}
+								>{operation === "clearing-cache"
+									? "Clearing…"
+									: "Clear cache"}</button
+							>
+						</div>
+						<small>
+							Downloaded per-server asset overlay packs. Base game files are
+							never modified.
+						</small>
+					</div>
 				{:else if operation === "loading"}
 					<p role="status">Loading app settings…</p>
 				{/if}
@@ -526,6 +577,15 @@
 			display: flex;
 			flex-wrap: wrap;
 			gap: var(--ui-overlay-gap);
+		}
+		.overlay-cache-row {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: var(--ui-overlay-gap);
+		}
+		.overlay-cache-summary {
+			color: var(--ui-color-muted);
 		}
 		label {
 			display: grid;

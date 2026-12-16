@@ -5,19 +5,28 @@
 	let {
 		product,
 		platform
-	}: { product: '3d' | 'cli'; platform?: 'windows' | 'macos' | 'linux' } =
-		$props();
+	}: {
+		product: '3d' | 'cli' | 'ac-overlay-pack';
+		platform?: 'windows' | 'macos' | 'linux';
+	} = $props();
 	const release = $derived(downloads.release);
-	const groups = $derived(
+	const availableGroups = $derived(
 		release === null
+			? null
+			: product === 'ac-overlay-pack'
+				? release.tools['ac-overlay-pack']
+				: release.products[product]
+	);
+	const groups = $derived(
+		availableGroups === null
 			? []
-			: release.products[product].filter(
+			: availableGroups.filter(
 					(group) => platform === undefined || group.platform === platform
 				)
 	);
 </script>
 
-{#if release !== null}
+{#if release !== null && availableGroups !== null}
 	<p>
 		Latest release: <strong>Holtburger {release.version}</strong> ·
 		<a href={release.url}>Release notes</a>
@@ -30,7 +39,7 @@
 				{#each group.files as file, index}
 					<p><a class:button={index === 0} href={file.url}>{file.label}</a></p>
 				{/each}
-				{#if platform === undefined}<a
+				{#if platform === undefined && product !== 'ac-overlay-pack'}<a
 						href={resolve('/[...slug]', {
 							slug: `${product === '3d' ? 'start/3d' : 'tui/install'}/${group.platform}`
 						})}>Installation guide →</a

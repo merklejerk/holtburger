@@ -19,6 +19,7 @@ pub mod navigation_bundle;
 pub mod navigation_scene;
 pub mod navigation_source;
 pub mod object_collision;
+pub mod overlay;
 mod record_cache;
 pub mod render_surface_pixels;
 pub mod repository;
@@ -91,8 +92,16 @@ pub use object_collision::{
     compose_landblock_placement, resolve_gfx_obj_collision_shape,
     resolve_setup_volume_collision_shapes, resolve_static_object_collision_parts,
 };
+pub use overlay::{
+    MAX_ENTRIES_PER_PACK, MAX_ENTRY_UNCOMPRESSED_BYTES, MAX_MANIFEST_BYTES,
+    MAX_PACK_COMPRESSED_BYTES, MAX_PACK_UNCOMPRESSED_BYTES, MAX_PACKS_PER_MANIFEST,
+    MAX_TOTAL_MANIFEST_COMPRESSED_BYTES, OVERLAY_SCHEMA_VERSION, OverlayConversionLimits,
+    OverlayConversionReport, OverlayManifest, OverlayNamespace, OverlayPackEntry,
+    convert_zip_pack_to_hba, format_pack_entry_path, is_valid_sha256_hex, parse_pack_entry_path,
+};
 pub use repository::{
     ContentRepository, ContentSelectionError, MotionReferenceData, ResolvedContent,
+    is_retail_dat_filename,
 };
 pub use resource_error::{ContentResourceError, ContentResourceErrorKind};
 pub use scene_source::SceneContentSource;

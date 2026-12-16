@@ -17,9 +17,23 @@ import { test, type TestContext } from "node:test";
 import { z } from "zod";
 import { digest, readJson, writeJson, type Runner } from "../io.ts";
 import { extractBundle, writeZip } from "./archives.ts";
-import { TOOLS, verifyBundle } from "./artifacts.ts";
-import { assemble, freezeManifest, verifyHostOrigin } from "./assembly.ts";
-import { flatpakRecord, nativeRecord, targetNamed } from "./contracts.ts";
+import {
+  CLI_EXECUTABLES,
+  verifyBundle,
+  verifyToolBundle,
+} from "./artifacts.ts";
+import {
+  assemble,
+  assembleTool,
+  freezeManifest,
+  verifyHostOrigin,
+} from "./assembly.ts";
+import {
+  flatpakRecord,
+  nativeRecord,
+  targetNamed,
+  toolRecord,
+} from "./contracts.ts";
 import {
   NAVIGATION_FORMAT_VERSION,
   NAVIGATION_HEADER_SIZE,
@@ -72,7 +86,7 @@ async function cliSource(t: TestContext) {
   header.writeUInt16LE(62, 18);
   const binaries = join(root, "target", target, "release");
   mkdirSync(binaries, { recursive: true });
-  for (const name of ["tui", "dat2hba", "dat-tool"]) {
+  for (const name of ["tui", "ac-overlay-pack"]) {
     writeFileSync(join(binaries, name), header);
     chmodSync(join(binaries, name), 0o755);
   }
@@ -170,7 +184,7 @@ test(
     );
     assert.deepEqual(
       calls,
-      TOOLS.flatMap(() => ["ldd", "readelf"]),
+      CLI_EXECUTABLES.flatMap(() => ["ldd", "readelf"]),
     );
     assert.equal(statSync(join(native, "holtburger-cli")).mode & 0o777, 0o755);
     const receipt = nativeRecord.parse(
@@ -244,7 +258,7 @@ test(
       installed = join(files, "lib/holtburger");
     cpSync(native, installed, { recursive: true, verbatimSymlinks: true });
     mkdirSync(join(files, "bin"));
-    for (const name of TOOLS)
+    for (const name of CLI_EXECUTABLES)
       symlinkSync(`/app/lib/holtburger/${name}`, join(files, "bin", name));
     const runtime = "org.freedesktop.Platform/x86_64/26.08";
     writeFileSync(
@@ -258,7 +272,7 @@ test(
     const record = flatpakRecord.parse(readJson(receipt));
     assert.equal(record.runtime, runtime);
     assert.equal(record.sha256, digest(bundle));
-    const executable = join(installed, "dat-tool");
+    const executable = join(installed, "holtburger-cli");
     chmodSync(executable, 0o644);
     assert.throws(
       () => recordFlatpak(root, files, native, bundle, receipt, {}, command),
@@ -354,6 +368,17 @@ test("release freezing validates actual bytes, source pins and complete receipts
       record,
     );
   }
+  for (const record of document.tools ?? []) {
+    record.commit = commit;
+    writeFileSync(
+      join(artifacts, record.archive),
+      `tool/${record.tool}/${record.target}`,
+    );
+    writeJson(
+      join(artifacts, `metadata-tool-${record.tool}-${record.target}.json`),
+      record,
+    );
+  }
   const frozen = freezeManifest(root, artifacts, {});
   assert.equal(frozen.identity.commit, commit);
   assert.equal(frozen.files.length, document.assets.length + 2);
@@ -377,6 +402,7 @@ test("release freezing validates actual bytes, source pins and complete receipts
     ...document.native,
     ...document.flatpaks,
     ...document.installers,
+    ...(document.tools ?? []),
   ])
     record.commit = bumpedCommit;
   for (const record of document.native)
@@ -392,6 +418,11 @@ test("release freezing validates actual bytes, source pins and complete receipts
   for (const record of document.installers)
     writeJson(
       join(artifacts, `metadata-3d-installer-${record.target}.json`),
+      record,
+    );
+  for (const record of document.tools ?? [])
+    writeJson(
+      join(artifacts, `metadata-tool-${record.tool}-${record.target}.json`),
       record,
     );
   assert.throws(
@@ -431,3 +462,43 @@ test("macOS host provenance binds both unsigned Cargo bytes and final signed byt
     /different packaged host/,
   );
 });
+
+test(
+  "standalone tool assembly round-trips ac-overlay-pack binary, notices, modes and receipt",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { root, target } = await cliSource(t);
+    const notices = join(root, "notices.html"),
+      toolOutput = join(root, "output/tools"),
+      calls: string[] = [];
+    const command: Runner = (program) => {
+      calls.push(program);
+      return "linked libraries";
+    };
+    const toolArchive = await assembleTool(
+      root,
+      { tool: "ac-overlay-pack", target, notices, output: toolOutput },
+      {},
+      command,
+    );
+    assert.deepEqual(calls, ["ldd", "readelf"]);
+    const extracted = await extractBundle(
+      toolArchive,
+      join(root, "extracted-tool"),
+    );
+    const info = verifyToolBundle(extracted);
+    assert.equal(info.tool, "ac-overlay-pack");
+    assert.equal(info.modified, false);
+    assert.equal(
+      statSync(join(extracted, "ac-overlay-pack")).mode & 0o777,
+      0o755,
+    );
+    const receipt = toolRecord.parse(
+      readJson(
+        join(toolOutput, `metadata-tool-ac-overlay-pack-${target}.json`),
+      ),
+    );
+    assert.equal(receipt.sha256, digest(toolArchive));
+    assert.equal(receipt.commit, git(root, "rev-parse", "HEAD"));
+  },
+);

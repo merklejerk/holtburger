@@ -11,6 +11,7 @@ import {
 	type DefaultContentSnapshot,
 } from "../app/desktop/app-settings-contract";
 import {
+	launcherServerSchema,
 	explorerLaunchRequestSchema,
 	type ExplorerLaunchRequest,
 	type LauncherSnapshot,
@@ -20,6 +21,14 @@ import {
 	type LauncherCredentials,
 	type LauncherSelection,
 } from "./launcher-contract";
+import {
+	overlayLaunchModeSchema,
+	type OverlayCacheStats,
+	type OverlayLaunchMode,
+	type OverlayPrepareResult,
+	type OverlaySyncProgress,
+	type ServerOverlayProbeMap,
+} from "../app/desktop/asset-overlay-contract";
 
 /** Narrow launcher capabilities; encrypted envelopes stay native; credentials are loaded only by the admitted picker. */
 interface LauncherBridge {
@@ -58,6 +67,29 @@ interface LauncherBridge {
 	launchExplorer(value: ExplorerLaunchRequest): Promise<void>;
 	/** Preserve the current page diagnostic when leaving a failed game attempt. */
 	back(diagnostic: string | null): Promise<void>;
+	/** Current background overlay probe status snapshot keyed by server ID. */
+	overlayProbes(): Promise<ServerOverlayProbeMap>;
+	/** Subscribe to background overlay probe updates while the Launcher is open. */
+	listenOverlayProbes(
+		handler: (statuses: ServerOverlayProbeMap) => void,
+	): () => void;
+	/** Resolve, download, and verify overlay packs for one server before Play. */
+	prepareOverlays(request: {
+		readonly serverId: string;
+		readonly mode: OverlayLaunchMode;
+	}): Promise<OverlayPrepareResult>;
+	/** Cancel an in-flight overlay download or conversion. */
+	cancelOverlaySync(): Promise<void>;
+	/** Subscribe to live download and conversion progress during prepareOverlays. */
+	listenOverlayProgress(
+		handler: (progress: OverlaySyncProgress) => void,
+	): () => void;
+	/** Open the public server asset overlays guide in the user's browser. */
+	openOverlayDocs(): Promise<void>;
+	/** Inspect local disk usage of cached overlay packs globally or for one server. */
+	overlayCacheStats(serverId?: string): Promise<OverlayCacheStats>;
+	/** Delete cached overlay packs globally or for one server (preserving mounted packs). */
+	clearOverlayCache(serverId?: string): Promise<OverlayCacheStats>;
 }
 declare global {
 	interface Window {
@@ -77,6 +109,12 @@ export function launcherTransport(): LauncherBridge {
 			bridge.saveDefaultContent(defaultContentLocationSchema.parse(location)),
 		copyHardwareInfo: (value) =>
 			bridge.copyHardwareInfo(hardwareInfoRequestSchema.parse(value)),
+		saveServer: (value) => bridge.saveServer(launcherServerSchema.parse(value)),
+		prepareOverlays: (request) =>
+			bridge.prepareOverlays({
+				serverId: request.serverId,
+				mode: overlayLaunchModeSchema.parse(request.mode),
+			}),
 		launchExplorer: (value) =>
 			bridge.launchExplorer(explorerLaunchRequestSchema.parse(value)),
 	};

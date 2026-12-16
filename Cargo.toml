@@ -68,6 +68,7 @@ indicatif = "0.18"
 directories = "6.0"
 unicode-width = "0.2"
 hex = "0.4.3"
+sha2 = "0.10"
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 zip = "8.5"
 regex = "1.12"

@@ -880,7 +880,8 @@ pub async fn run_stdio(launch: crate::host_mode::HostLaunch) -> anyhow::Result<(
     });
     let event_sink = Arc::new(StdioEventSink::new(sender.clone()));
     let initialize = || -> anyhow::Result<_> {
-        let selection = crate::content_selection::resolve(launch.content)?;
+        let selection = crate::content_selection::resolve(launch.content)?
+            .with_hba_overlays(&launch.overlays)?;
         let mut content = crate::shared_host_content::SharedHostContent::from_repository(
             Arc::new(selection.repository),
         )?;

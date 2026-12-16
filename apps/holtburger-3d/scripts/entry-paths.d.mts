@@ -19,6 +19,8 @@ export function extractContentArguments(
 	invocationDirectory: string,
 ): {
 	contentPath: string | null;
+	/** Optional ordered local overlay `.hba` paths supplied via `--overlay`. */
+	overlayPaths: string[];
 	/** Suppress default discovery for this desktop launch. */
 	noContentSearch: boolean;
 	/** Forget the saved location before desktop startup. */

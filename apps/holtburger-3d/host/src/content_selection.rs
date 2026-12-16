@@ -115,4 +115,61 @@ mod tests {
         ));
         assert!(format!("{error:#}").contains(CONTENT_GUIDANCE));
     }
+
+    #[test]
+    fn base_admission_precedes_overlays_and_overlays_override_records_and_mount_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let base_dir = directory.path().join("base");
+        std::fs::create_dir(&base_dir).unwrap();
+        let mut base = HbaWriter::new();
+        base.add(
+            VISUAL_CONTENT_SENTINEL.namespace,
+            VISUAL_CONTENT_SENTINEL.file_id,
+            DatFileType::SurfaceTexture as u32,
+            vec![1, 2, 3],
+        )
+        .unwrap();
+        base.write(base_dir.join("assets.hba")).unwrap();
+
+        let overlay_path = directory.path().join("overlay.hba");
+        let mut overlay = HbaWriter::new();
+        overlay
+            .add(
+                VISUAL_CONTENT_SENTINEL.namespace,
+                VISUAL_CONTENT_SENTINEL.file_id,
+                DatFileType::SurfaceTexture as u32,
+                vec![9, 9, 9],
+            )
+            .unwrap();
+        overlay.write(&overlay_path).unwrap();
+
+        let base_only = resolve(HostContentSelection::Explicit(base_dir.clone())).unwrap();
+        let overlaid = resolve(HostContentSelection::Explicit(base_dir))
+            .unwrap()
+            .with_hba_overlays(std::slice::from_ref(&overlay_path))
+            .unwrap();
+
+        assert_eq!(
+            base_only
+                .repository
+                .read_resource(VISUAL_CONTENT_SENTINEL)
+                .unwrap()
+                .bytes,
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            overlaid
+                .repository
+                .read_resource(VISUAL_CONTENT_SENTINEL)
+                .unwrap()
+                .bytes,
+            vec![9, 9, 9]
+        );
+        // Mounted source stamps differ so WorldMapService isolates cached tiles automatically.
+        assert_ne!(
+            base_only.repository.mounted_sources(),
+            overlaid.repository.mounted_sources()
+        );
+        assert_eq!(overlaid.location, base_only.location);
+    }
 }

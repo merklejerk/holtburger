@@ -350,7 +350,7 @@ fn archived_env_cells_are_unique_sorted_and_scoped_to_the_cell_namespace_and_own
 fn directories_prefer_hba_and_preserve_full_over_pruned_resolution() {
     let root = tempdir().unwrap();
     let id = 0x0100_0001;
-    write_dat(&root.path().join("retail.dat"), 1, id, b"DAT");
+    write_dat(&root.path().join("client_portal.dat"), 1, id, b"DAT");
     write_hba(
         &root.path().join("a.hba"),
         EOR_PORTAL_NAMESPACE,
@@ -378,13 +378,28 @@ fn directories_prefer_hba_and_preserve_full_over_pruned_resolution() {
 }
 
 #[test]
-fn dat_directories_mount_distinct_namespaces_and_reject_duplicates() {
+fn dat_directories_mount_distinct_namespaces_ignore_stray_dats_and_reject_duplicates() {
     let root = tempdir().unwrap();
     let id = 0x0100_0001;
-    write_dat(&root.path().join("portal.dat"), 1, id, b"portal");
-    write_dat(&root.path().join("cell.dat"), 2, id, b"cell");
+    write_dat(&root.path().join("client_portal.dat"), 1, id, b"portal");
+    write_dat(&root.path().join("client_cell_1.dat"), 2, id, b"cell");
+    write_dat(
+        &root.path().join("client_local_English.dat"),
+        3,
+        0x2300_0001,
+        b"english",
+    );
+    // Unrelated/backup DATs (including corrupt non-AC files) must be ignored in directory scans.
+    write_dat(
+        &root.path().join("client_portal_backup.dat"),
+        1,
+        id,
+        b"backup",
+    );
+    fs::write(root.path().join("plugin.dat"), b"not an ac dat").unwrap();
+
     let repository = ContentRepository::open_selected(root.path()).unwrap();
-    assert_eq!(repository.resource_index().len(), 2);
+    assert_eq!(repository.resource_index().len(), 3);
     assert_eq!(
         repository
             .read_resource(ResourceKey::new(EOR_CELL_NAMESPACE, id))
@@ -392,21 +407,70 @@ fn dat_directories_mount_distinct_namespaces_and_reject_duplicates() {
             .bytes,
         b"cell"
     );
-    write_dat(&root.path().join("duplicate.dat"), 1, id, b"duplicate");
+    assert_eq!(
+        repository
+            .read_resource(ResourceKey::new(
+                holtburger_dat::EOR_LANGUAGE_NAMESPACE,
+                0x2300_0001
+            ))
+            .unwrap()
+            .bytes,
+        b"english"
+    );
+    // Two admitted retail language DATs in the same directory still fail loudly.
+    write_dat(
+        &root.path().join("client_local_French.dat"),
+        3,
+        0x2300_0001,
+        b"french",
+    );
     let error = ContentRepository::open_selected(root.path()).unwrap_err();
     assert!(matches!(
         error.downcast_ref::<ContentSelectionError>(),
-        Some(ContentSelectionError::DuplicateDatKind { .. })
+        Some(ContentSelectionError::DuplicateDatKind {
+            kind: holtburger_dat::RetailDatKind::Language,
+            ..
+        })
     ));
+}
+
+#[test]
+fn retail_dat_filename_allowlist_matches_case_insensitively_and_rejects_non_retail_names() {
+    use super::is_retail_dat_filename;
+    for accepted in [
+        "client_portal.dat",
+        "Client_Portal.DAT",
+        "client_highres.dat",
+        "client_cell_1.dat",
+        "client_local_English.dat",
+        "CLIENT_LOCAL_GERMAN.DAT",
+    ] {
+        assert!(
+            is_retail_dat_filename(Path::new(accepted)),
+            "expected {accepted} to be admitted"
+        );
+    }
+    for rejected in [
+        "client_portal_backup.dat",
+        "client_cell_2.dat",
+        "client_local_.dat",
+        "portal.dat",
+        "plugin.dat",
+        "assets.hba",
+    ] {
+        assert!(
+            !is_retail_dat_filename(Path::new(rejected)),
+            "expected {rejected} to be ignored"
+        );
+    }
 }
 
 #[test]
 fn retail_highres_shares_portal_namespace_and_wins_by_membership() {
     let root = tempdir().unwrap();
     let shared_id = 0x0600_0001;
-    // The base name sorts first and neither filename identifies its role.
-    let portal = root.path().join("a.dat");
-    let highres = root.path().join("z.dat");
+    let portal = root.path().join("client_portal.dat");
+    let highres = root.path().join("client_highres.dat");
     write_dat(&portal, 1, shared_id, b"base texture");
     let base = ContentRepository::open_selected(root.path()).unwrap();
     assert_eq!(
@@ -460,8 +524,9 @@ fn retail_highres_shares_portal_namespace_and_wins_by_membership() {
         b"other texture"
     );
 
+    // Two admitted retail filenames claiming the same header role remain a duplicate-kind error.
     write_dat_subset(
-        &root.path().join("duplicate.dat"),
+        &root.path().join("client_cell_1.dat"),
         1,
         DAT_HIGHRES_SUBSET,
         shared_id + 2,
@@ -483,9 +548,14 @@ fn layered_portal_inventory_projects_each_resolved_key_once() {
     use binrw::BinRead;
     let root = tempdir().unwrap();
     let id = 0x0300_0001;
-    write_dat(&root.path().join("base.dat"), 1, id, &1u32.to_le_bytes());
+    write_dat(
+        &root.path().join("client_portal.dat"),
+        1,
+        id,
+        &1u32.to_le_bytes(),
+    );
     write_dat_subset(
-        &root.path().join("highres.dat"),
+        &root.path().join("client_highres.dat"),
         1,
         DAT_HIGHRES_SUBSET,
         id,
@@ -553,4 +623,134 @@ fn discover_candidates(
         let selection = ResolvedContent::open_directory(path, &accepts)?;
         Ok(accepts(&selection.repository).then_some(selection))
     })
+}
+
+#[test]
+fn hba_overlays_take_precedence_over_earlier_overlays_and_base_dats() {
+    let root = tempdir().unwrap();
+    let base_dir = root.path().join("base");
+    fs::create_dir(&base_dir).unwrap();
+    write_dat(
+        &base_dir.join("client_portal.dat"),
+        1,
+        0x0600_0001,
+        b"base-a",
+    );
+    write_dat_subset(
+        &base_dir.join("client_highres.dat"),
+        1,
+        DAT_HIGHRES_SUBSET,
+        0x0600_0001,
+        b"base-highres-a",
+    );
+    write_dat(
+        &base_dir.join("client_cell_1.dat"),
+        2,
+        0xA1B2_0100,
+        b"base-cell-0",
+    );
+
+    let pack_core = root.path().join("core.hba");
+    {
+        let mut writer = HbaWriter::new();
+        writer
+            .add(
+                EOR_PORTAL_NAMESPACE,
+                0x0600_0001,
+                DatFileType::Texture as u32,
+                b"core-a".to_vec(),
+            )
+            .unwrap();
+        writer
+            .add(
+                EOR_PORTAL_NAMESPACE,
+                0x0600_0002,
+                DatFileType::Texture as u32,
+                b"core-b".to_vec(),
+            )
+            .unwrap();
+        writer
+            .add(
+                EOR_CELL_NAMESPACE,
+                0xA1B2_0101,
+                DatFileType::EnvCell as u32,
+                b"overlay-cell-1".to_vec(),
+            )
+            .unwrap();
+        writer.write(&pack_core).unwrap();
+    }
+
+    let pack_rollup = root.path().join("rollup.hba");
+    write_hba(
+        &pack_rollup,
+        EOR_PORTAL_NAMESPACE,
+        0x0600_0001,
+        b"rollup-a",
+        false,
+    );
+
+    let base_canonical = fs::canonicalize(&base_dir).unwrap();
+    // Highest-precedence first: rollup overrides core, core overrides base (including retail highres).
+    let resolved = ResolvedContent::open(&base_dir)
+        .unwrap()
+        .with_hba_overlays(&[pack_rollup.clone(), pack_core.clone()])
+        .unwrap();
+    assert_eq!(resolved.location, base_canonical);
+
+    let repo = resolved.repository;
+    assert_eq!(
+        repo.read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, 0x0600_0001))
+            .unwrap()
+            .bytes,
+        b"rollup-a"
+    );
+    assert_eq!(
+        repo.read_resource(ResourceKey::new(EOR_PORTAL_NAMESPACE, 0x0600_0002))
+            .unwrap()
+            .bytes,
+        b"core-b"
+    );
+    assert_eq!(
+        repo.read_resource(ResourceKey::new(EOR_CELL_NAMESPACE, 0xA1B2_0100))
+            .unwrap()
+            .bytes,
+        b"base-cell-0"
+    );
+    assert_eq!(
+        repo.archived_env_cells(0xA1B2_FFFF),
+        &[0xA1B2_0100, 0xA1B2_0101]
+    );
+    assert_eq!(repo.mounted_sources().len(), 5);
+    assert_eq!(
+        repo.mounted_sources()[0].path,
+        fs::canonicalize(&pack_rollup).unwrap()
+    );
+    assert_eq!(
+        repo.mounted_sources()[1].path,
+        fs::canonicalize(&pack_core).unwrap()
+    );
+}
+
+#[test]
+fn corrupt_or_missing_hba_overlay_fails_as_archive_error() {
+    let root = tempdir().unwrap();
+    let base_dir = root.path().join("base");
+    fs::create_dir(&base_dir).unwrap();
+    write_hba(
+        &base_dir.join("assets.hba"),
+        EOR_PORTAL_NAMESPACE,
+        0x0600_0001,
+        b"base",
+        false,
+    );
+    let broken = root.path().join("broken.hba");
+    fs::write(&broken, b"not-an-hba").unwrap();
+    let error = ContentRepository::open_selected(&base_dir)
+        .unwrap()
+        .with_hba_overlays(&[broken])
+        .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<ContentSelectionError>(),
+        Some(ContentSelectionError::Archive { .. })
+    ));
 }

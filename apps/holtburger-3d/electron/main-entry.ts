@@ -50,6 +50,7 @@ export function entryArguments(): {
 	settingsFile: string | null;
 	liveApiOverride: LiveApiCliOverride | null;
 	contentPath: string | null;
+	overlayPaths: readonly string[];
 	noContentSearch: boolean;
 	clearContent: boolean;
 } {
@@ -87,7 +88,11 @@ export function entryArguments(): {
 		clientStartup =
 			parsed.startup === null
 				? undefined
-				: { ...parsed.startup, contentPath: extracted.contentPath };
+				: {
+						...parsed.startup,
+						contentPath: extracted.contentPath,
+						overlayPaths: extracted.overlayPaths,
+					};
 		initialLauncherView = parsed.initialLauncherView;
 		noLauncher = parsed.noLauncher;
 		noUpdates = parsed.noUpdates;
@@ -107,6 +112,7 @@ export function entryArguments(): {
 		explorerStartup = {
 			...parsed.startup,
 			contentPath: extracted.contentPath,
+			overlayPaths: extracted.overlayPaths,
 		};
 		noLauncher = parsed.noLauncher;
 		noUpdates = parsed.noUpdates;
@@ -137,6 +143,7 @@ export function entryArguments(): {
 		settingsFile,
 		liveApiOverride,
 		contentPath: extracted.contentPath,
+		overlayPaths: extracted.overlayPaths,
 		noContentSearch: extracted.noContentSearch,
 		clearContent: extracted.clearContent,
 	};
@@ -178,7 +185,7 @@ function workspaceRoot(): string {
 	return resolve(app.getAppPath(), "../..");
 }
 
-function hostBinaryPath(): string {
+export function hostBinaryPath(): string {
 	if (!app.isPackaged && process.env.HOLTBURGER_HOST_BIN)
 		return process.env.HOLTBURGER_HOST_BIN;
 	const executable =
@@ -209,7 +216,10 @@ export function launchHost(
 	mode: HostMode,
 	ignoreWorldMapCache: boolean,
 	selection: HostContentSelection,
-	options?: { readonly weenieCatalogPath?: string | null },
+	options?: {
+		readonly weenieCatalogPath?: string | null;
+		readonly overlayPaths?: readonly string[];
+	},
 ): SidecarHostClient {
 	const args =
 		selection.kind === "explicit"
@@ -217,6 +227,9 @@ export function launchHost(
 			: ["--discovery-root", selection.root];
 	if (mode === "explorer" && options?.weenieCatalogPath) {
 		args.push("--weenie-catalog", options.weenieCatalogPath);
+	}
+	for (const overlayPath of options?.overlayPaths ?? []) {
+		args.push("--overlay", overlayPath);
 	}
 	const child = spawn(hostBinaryPath(), [`--mode=${mode}`, ...args], {
 		env: hostEnvironment(ignoreWorldMapCache),

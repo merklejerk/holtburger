@@ -6,9 +6,12 @@ section: 'Startup'
 
 <script>
 import Downloads from '#lib/components/Downloads.svelte';
+import OverlayFlowDiagram from '#lib/components/OverlayFlowDiagram.svelte';
 </script>
 
 Server asset overlays let custom Asheron's Call servers deliver modified or newly authored DAT records (models, textures, icons, spells, audio, landblocks, and dungeons) over HTTP or HTTPS without modifying or duplicating your base game-data folder.
+
+<OverlayFlowDiagram />
 
 ## How overlays work for players
 
@@ -72,7 +75,7 @@ Field requirements:
 
 - `schema`: integer, MUST equal `1`.
 - `packs`: array of pack objects, ordered **lowest-to-highest precedence** (later packs override earlier packs; all packs override the user's base archive). An empty array `[]` is valid and indicates no active overlays.
-- `packs[i].url`: non-empty URL string (absolute `http://`/`https://` URL, including cross-origin CDN/object-storage URLs, or a relative URL resolved against the final manifest URL after redirects). The resolved URL MUST use `http:` or `https:`.
+- `packs[i].url`: non-empty URL string (absolute `http://`/`https://` URL, including cross-origin CDN/object-storage URLs, or a relative URL resolved against the final manifest URL after redirects per RFC 3986). The resolved URL MUST use `http:` or `https:`. If `/.well-known/ac-assets.json` is served directly rather than redirected to `/manifest.json`, use root-relative paths (`/packs/...`) or absolute URLs so they do not resolve under `/.well-known/`.
 - `packs[i].sha256`: 64-character hexadecimal SHA-256 digest of the exact `.zip` file bytes (case-insensitive on read, lowercase recommended on write).
 - `packs[i].bytes`: non-negative integer giving the exact compressed `.zip` file size in bytes.
 - Clients SHOULD ignore unknown optional properties (for forward-compatible extensions).
@@ -112,6 +115,34 @@ Rules:
 - Clients MUST NOT send cookies or ambient credentials (`credentials: "omit"`).
 - When `manifest.json` is fetched from a non-loopback host, clients SHOULD reject pack URLs targeting loopback or link-local addresses (`localhost`, `127.0.0.0/8`, `::1`, `169.254.0.0/16`, `fe80::/10`, `0.0.0.0`).
 - Clients SHOULD enforce hard limits on manifest size (1 MiB), pack count (256), per-pack compressed size (512 MiB), total manifest compressed size (2 GiB), uncompressed pack size (1 GiB, counted from actual decompressed bytes rather than trusting ZIP headers), single-record size (64 MiB), entry count (100,000), HTTP redirect hops (5, re-validating each redirect target), and download stall timeouts.
+
+### 5. Implementing overlays in a client
+
+#### Asset resolution and payloads
+
+- **Lookup precedence:** To resolve a record, walk `packs` in reverse order (from the last entry in `manifest.json` down to index `0`), then fall back to the user's base DATs.
+  - For portal-domain lookups, check `highres/<id>.bin` before `portal/<id>.bin` within the same pack, then move to the next earlier pack.
+  - `cell/` and `language/` are separate namespaces and do not collide with `portal/`/`highres/`.
+- **Duplicate `sha256` entries:** If the same `sha256` appears more than once in `packs`, download and cache it once and apply it at its highest-precedence position.
+- **Payload bytes:** Each `<id>.bin` file contains the exact raw DAT record payload (including any leading `id: u32` header that retail records carry). Clients can pass the bytes directly to their DAT record parser without additional framing.
+- **No tombstones:** v1 is strictly add/replace. Removing an override from a pack reveals the lower pack or base DAT record automatically; there is no deletion marker.
+- **Base archive assumptions:** v1 does not negotiate base-DAT versions; packs are authored against standard End-of-Retail (EoR) DATs.
+
+#### Mounting strategies
+
+Never modify the user's base DAT files in place — overlays are per-server and non-destructive.
+
+- **Custom / alternative clients:** Mount verified packs as a read-only overlay stack ahead of the base archive reader. Clients may read directly from verified `.zip` files or transcode each pack once (keyed by `sha256`) into their own indexed binary format for O(1) lookups at runtime.
+- **Retail client launchers:** Because the closed-source retail client only reads on-disk `.dat` files, a launcher can maintain a per-server DAT workspace — cloning base DATs (using copy-on-write reflinks where supported) and writing verified `.bin` payloads into the corresponding `.dat` files in manifest order (`packs[0]` through `packs[n - 1]`, with `portal/` before `highres/` within each pack). Record the workspace's ordered `sha256` list and rebuild only when it changes.
+
+#### Sync lifecycle, error handling, and cache GC
+
+1. **Fetch the manifest fresh:** Request `manifest.json` with `Cache-Control: no-cache` or conditional headers (`ETag` / `If-None-Match`). Packs are content-addressed by `sha256` and can be cached indefinitely.
+2. **Distinguish "no overlays" from errors:**
+   - In Auto (`.well-known`) mode, HTTP `404`, `403`, or `410` means the server does not publish overlays; launch normally with base assets.
+   - Transport failures, `5xx` responses, malformed JSON, hash/size mismatches, or any error on an explicit custom URL should be reported to the user rather than silently ignored. Offer retry, fallback to the server's last complete cached pack set (if available), or launch with base assets only.
+3. **Commit atomically:** Download each missing pack to a temporary file and verify its byte count, `sha256`, ZIP entry paths, and decompressed size limits _before_ moving it into the content-addressed cache or updating the server's active pack list.
+4. **Garbage collection:** Store packs in a shared `sha256`-keyed cache and track each server's active `sha256` list separately. Once no server references a cached `sha256`, its file (and any derived index/transcoded file) can be deleted safely.
 
 ---
 

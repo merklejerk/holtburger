@@ -787,11 +787,7 @@
 		if (uiElement === null) return;
 		settings.ui.uiScale;
 		const observer = new ResizeObserver(([entry]) => {
-			if (
-				entry === undefined ||
-				(entry.contentRect.width === 0 && entry.contentRect.height === 0)
-			)
-				return;
+			if (entry === undefined) return;
 			viewport = {
 				width: entry.contentRect.width,
 				height: entry.contentRect.height,
@@ -978,8 +974,8 @@
 	{/if}
 	<div
 		class="gameplay-controls"
+		class:hud-hidden={shell.hudHidden}
 		bind:this={uiElement}
-		hidden={shell.hudHidden}
 		inert={shell.hudHidden}
 		use:applyUiScale={settings.ui.uiScale}
 	>
@@ -1917,9 +1913,6 @@
 			inset: 0;
 			pointer-events: none;
 		}
-		.gameplay-controls[hidden] {
-			display: none;
-		}
 		/* The scaling boundary has a real box; only its surfaces may intercept the world.
 		 * Low specificity preserves each surface's explicit pass-through policy. */
 		:where(.gameplay-controls) > :global(*) {
@@ -1949,6 +1942,15 @@
 			.nearby-alert-active {
 				animation: none;
 			}
+		}
+	}
+	/* Keep layout boxes intact while hiding the HUD so ResizeObservers (e.g. HudTray, Minimap)
+	 * never observe 0x0 bounds, while overriding component-layer visibility/pointer rules. */
+	@layer overrides {
+		.gameplay-controls.hud-hidden,
+		.gameplay-controls.hud-hidden :global(*) {
+			visibility: hidden;
+			pointer-events: none;
 		}
 	}
 </style>

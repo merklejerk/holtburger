@@ -2815,6 +2815,13 @@ export interface RaycastHitView {
 	uncovered: boolean;
 }
 
+/** World point accepted by `POST /v1/preview` (`kind: "raycast"`). Accepts either a rotation-free `WorldPoint` (`{ landblockId, coords }`, such as `ScreenshotCameraView.position`) or a full `WorldPosition` (the optional `rotation` field is accepted and ignored so callers can also pass `self.position` or `entity.position` directly). */
+export interface RaycastPoint {
+	coords: Vector3;
+	landblockId: Guid;
+	rotation?: Quaternion | null;
+}
+
 /** Result of `ApiPreviewRequest::Raycast`. */
 export interface RaycastPreview {
 	results: RaycastHitView[];
@@ -2823,9 +2830,9 @@ export interface RaycastPreview {
 /** One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`). Rays automatically cross indoor EnvCell portals and indoor/outdoor building doorways along `from -> to`. Indoors, set `from.landblockId` to the EnvCell containing `from.coords` (when `from.coords` lies outside `from.landblockId`, placement recovers only if a single resident cell volume contains it). */
 export interface RaycastSpec {
 	/** Start position; defaults to the local player's position + 1.5m eye height when omitted. */
-	from?: WorldPosition | null;
+	from?: RaycastPoint | null;
 	/** End target position in world coordinates. */
-	to: WorldPosition;
+	to: RaycastPoint;
 }
 
 /** Built-in travel actions; spell casting and privileged map teleport are separate behaviors. */
@@ -2914,11 +2921,45 @@ export interface SchemaNamePath {
 	name: string;
 }
 
+/** AC-space pinhole camera projection matching the exact frame captured by `GET /v1/screenshot`. To unproject a 0-indexed pixel `(u, v)` (top-left origin, pixel center `(u + 0.5, v + 0.5)`) into a unit ray direction in AC world axes (`+X` east, `+Y` north, `+Z` up): - `ndcX = ((u + 0.5) / width) * 2.0 - 1.0` - `ndcY = 1.0 - ((v + 0.5) / height) * 2.0` - `tanHalfFov = tan(fovYDeg * PI / 360.0)` - `dir = normalize(forward + right * (ndcX * tanHalfFov * aspect) + up * (ndcY * tanHalfFov))` Pass `position` directly as `from` and `{ landblockId: position.landblockId, coords: position.coords + dir * maxDistance }` as `to` in `POST /v1/preview` (`kind: "raycast"`). */
+export interface ScreenshotCameraView {
+	/** Exact renderer projection aspect ratio (`renderWidth / renderHeight`), preserved even if `maxWidth` rounding introduces sub-pixel aspect drift between `width` and `height`. */
+	aspect: number;
+	/** Far clip plane distance in meters. */
+	far: number;
+	/** Unit camera forward axis in AC world space (`+X` east, `+Y` north, `+Z` up). */
+	forward: Vector3;
+	/** Vertical field of view in degrees. */
+	fovYDeg: number;
+	/** Encoded image height in pixels (after `maxWidth` scaling). */
+	height: number;
+	/** Near clip plane distance in meters. */
+	near: number;
+	/** Camera eye position in AC world space (`landblockId` is the eye's indoor EnvCell when indoors, or the outdoor landblock owner `0xXXXXFFFF` when outdoors). */
+	position: WorldPoint;
+	/** Unit camera right axis in AC world space. */
+	right: Vector3;
+	/** Unit camera up axis in AC world space. */
+	up: Vector3;
+	/** Encoded image width in pixels (after `maxWidth` scaling). */
+	width: number;
+}
+
 export interface ScreenshotQuery {
 	/** Maximum image width in pixels (`64..=2560`, default `960`; aspect ratio preserved). */
 	maxWidth?: number;
 	/** JPEG quality in `[0.1, 1.0]` (default `0.8`). */
 	quality?: number;
+}
+
+/** Encoded HUD-free 3D viewport screenshot and frame-atomic camera projection (`GET /v1/screenshot`). */
+export interface ScreenshotView {
+	/** Frame-atomic AC-space camera projection for the rendered world frame, or `null` when captured on a non-world screen (such as character selection). */
+	camera?: ScreenshotCameraView | null;
+	/** MIME type of the encoded image (e.g. `"image/jpeg"`). */
+	contentType: string;
+	/** Standard base64-encoded image bytes. */
+	dataBase64: string;
 }
 
 /** Currently selected entity in the frontend UI (`GET /v1/selection`). */

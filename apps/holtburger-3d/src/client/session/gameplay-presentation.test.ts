@@ -656,6 +656,7 @@ describe("ClientGameplayPresentation", () => {
 		});
 		expect(presentation.frame(1_000)).toMatchObject({
 			rendered: true,
+			renderedView: null,
 			status: { kind: "loading-player" },
 		});
 		expect(runtime.portalTransitionRenderTimes).toEqual([1]);

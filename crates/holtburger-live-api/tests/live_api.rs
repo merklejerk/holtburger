@@ -20,9 +20,9 @@ use holtburger_live_api::hooks::{
     ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, DEFAULT_MARKER_TTL_MS, HudActionBar,
     HudActionBarCell, HudActionBarCellContent, HudAudioCue, HudBarsView, HudItemActionMode,
     HudLoadoutBinding, HudMarkerGeometry, HudMarkerView, HudMarkersUpsertRequest, HudMarkersView,
-    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudSpellBar, HudSpellBarSlot,
-    HudSpellBarTab, HudStatusPanel, HudToastRequest, HudWaypointInput, HudWaypointView,
-    MAX_API_MARKERS, MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS, UiPrintRequest,
+    HudPlayCueRequest, HudScreenshotRequest, HudSpellBar, HudSpellBarSlot, HudSpellBarTab,
+    HudStatusPanel, HudToastRequest, HudWaypointInput, HudWaypointView, MAX_API_MARKERS,
+    MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS, ScreenshotView, UiPrintRequest,
     resolve_waypoint_input,
 };
 use holtburger_live_api::server::{LiveApiServerConfig, LiveApiServerHandle, start_server};
@@ -172,13 +172,27 @@ impl ClientHudHook for TestHudHook {
         Ok(())
     }
 
-    async fn capture_screenshot(
-        &self,
-        _req: HudScreenshotRequest,
-    ) -> ApiResult<HudScreenshotResponse> {
-        Ok(HudScreenshotResponse {
+    async fn capture_screenshot(&self, req: HudScreenshotRequest) -> ApiResult<ScreenshotView> {
+        let width = req.max_width.min(960);
+        let height = (width * 9 / 16).max(1);
+        Ok(ScreenshotView {
             content_type: "image/jpeg".into(),
-            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            data_base64: "/9j/2Q==".into(),
+            camera: Some(holtburger_live_api::ScreenshotCameraView {
+                width,
+                height,
+                position: holtburger_live_api::WorldPoint {
+                    landblock_id: Guid(0x8802_02ac),
+                    coords: Vector3::new(224.0, -16.5, 2.25),
+                },
+                forward: Vector3::new(0.0, 1.0, 0.0),
+                right: Vector3::new(1.0, 0.0, 0.0),
+                up: Vector3::new(0.0, 0.0, 1.0),
+                fov_y_deg: 60.0,
+                aspect: 16.0 / 9.0,
+                near: 0.1,
+                far: 1500.0,
+            }),
         })
     }
 }
@@ -1169,24 +1183,44 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
     let bad_cmd_body: Value = bad_cmd_resp.json().await.unwrap();
     assert_eq!(bad_cmd_body["code"], "invalid_request");
 
-    // 2c. GET /v1/screenshot returns image/jpeg bytes from the mounted h3d HUD hook.
+    // 2c. GET /v1/screenshot returns JSON with base64 image data and frame-atomic camera projection.
     let shot_resp = http
         .get(format!("{base}/v1/screenshot?maxWidth=640&quality=0.75"))
         .send()
         .await
         .unwrap();
     assert_eq!(shot_resp.status(), StatusCode::OK);
-    assert_eq!(
-        shot_resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok()),
-        Some("image/jpeg")
-    );
-    assert_eq!(
-        shot_resp.bytes().await.unwrap().as_ref(),
-        &[0xff, 0xd8, 0xff, 0xd9]
-    );
+    let shot: Value = shot_resp.json().await.unwrap();
+    assert_eq!(shot["contentType"], "image/jpeg");
+    assert_eq!(shot["dataBase64"], "/9j/2Q==");
+    assert_eq!(shot["camera"]["width"], 640);
+    assert_eq!(shot["camera"]["height"], 360);
+    assert_eq!(shot["camera"]["position"]["landblockId"], 0x8802_02acu32);
+    assert_eq!(shot["camera"]["fovYDeg"], 60.0);
+    assert_eq!(shot["camera"]["forward"]["y"], 1.0);
+    assert_eq!(shot["camera"]["right"]["x"], 1.0);
+    assert_eq!(shot["camera"]["up"]["z"], 1.0);
+
+    // 2d. POST /v1/preview raycast accepts rotation-free camera.position directly as `from`/`to`.
+    let ray_from = shot["camera"]["position"].clone();
+    let ray_to = serde_json::json!({
+        "landblockId": shot["camera"]["position"]["landblockId"],
+        "coords": { "x": 224.0, "y": -10.0, "z": 2.25 }
+    });
+    let ray_resp = http
+        .post(format!("{base}/v1/preview"))
+        .json(&serde_json::json!({
+            "kind": "raycast",
+            "rays": [{ "from": ray_from, "to": ray_to }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    // Synthetic fixture has no spatial collision scene (501 unsupported_capability), proving
+    // rotation-free camera.position passed deserialization rather than failing with 400.
+    assert_eq!(ray_resp.status(), StatusCode::NOT_IMPLEMENTED);
+    let ray_body: Value = ray_resp.json().await.unwrap();
+    assert_eq!(ray_body["code"], "unsupported_capability");
 
     // 3. Long-poll GET /v1/events wakes on matching chat event & ignores motion floods.
     for i in 0..(EVENT_LOG_CAPACITY + 50) {

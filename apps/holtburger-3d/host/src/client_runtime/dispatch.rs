@@ -553,9 +553,10 @@ pub async fn dispatch_client(
             request_id,
             content_type,
             base64_data,
+            camera,
             error,
         } => {
-            runtime.submit_api_screenshot(&request_id, content_type, base64_data, error);
+            runtime.submit_api_screenshot(&request_id, content_type, base64_data, camera, error);
             Ok(HostResponse::Unit)
         }
         LogoutClient => unit_result(runtime.logout().await).await,

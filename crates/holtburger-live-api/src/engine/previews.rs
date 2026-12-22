@@ -300,11 +300,15 @@ impl LiveApiEngine {
                     let fallback_doors = door_partition.fallback;
                     let mut results = Vec::with_capacity(rays.len());
                     for RaycastSpec { from, to } in rays {
-                        let origin = from.or(default_origin).ok_or_else(|| {
-                            ApiError::invalid(
-                                "raycast `from` omitted and local player position is unavailable",
-                            )
-                        })?;
+                        let origin = from
+                            .map(crate::types::RaycastPoint::to_world_position)
+                            .or(default_origin)
+                            .ok_or_else(|| {
+                                ApiError::invalid(
+                                    "raycast `from` omitted and local player position is unavailable",
+                                )
+                            })?;
+                        let to = to.to_world_position();
                         if origin.landblock_id.is_null() || to.landblock_id.is_null() {
                             return Err(ApiError::invalid(
                                 "raycast `from` and `to` require non-null landblockId",

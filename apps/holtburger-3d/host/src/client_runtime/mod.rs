@@ -414,10 +414,11 @@ impl ClientHostRuntime {
         request_id: &str,
         content_type: Option<String>,
         base64_data: Option<String>,
+        camera: Option<holtburger_live_api::ScreenshotCameraView>,
         error: Option<String>,
     ) {
         self.screenshots
-            .resolve(request_id, content_type, base64_data, error);
+            .resolve(request_id, content_type, base64_data, camera, error);
     }
 
     /// Enables or disables the localhost Live API HTTP/WS server for the current session without

@@ -53,6 +53,8 @@
 	import { sceneMapPoint } from "../lib/game/map/map-coordinates";
 	import type { MapWaypointTarget } from "../lib/game/map/map-waypoint";
 	import { ClientApiCuePlayer } from "./hud/api-cue-player";
+	import { sampleScreenshotCamera } from "../lib/game/selection/presented-camera-ray";
+	import type { PrimaryCameraView } from "../lib/game/runtime/types";
 	import {
 		EMPTY_HUD_BARS_REPORT,
 		projectHudBarsReport,
@@ -1842,7 +1844,10 @@
 		}
 	}
 
-	function drainPendingScreenshots(canvas: HTMLCanvasElement): void {
+	function drainPendingScreenshots(
+		canvas: HTMLCanvasElement,
+		primaryView: PrimaryCameraView | null,
+	): void {
 		if (pendingScreenshotRequests.length === 0) return;
 		const batch = pendingScreenshotRequests.splice(0);
 		const activeSession = session;
@@ -1880,10 +1885,15 @@
 					});
 					continue;
 				}
+				const camera =
+					primaryView === null
+						? null
+						: sampleScreenshotCamera(primaryView, outWidth, outHeight);
 				submitApiScreenshotReply(activeSession, {
 					requestId: req.requestId,
 					contentType: "image/jpeg",
 					base64Data: dataUrl.slice(comma + 1),
+					camera,
 				});
 			} catch (error) {
 				submitApiScreenshotReply(activeSession, {
@@ -2774,7 +2784,10 @@
 					(result.kind === "gameplay" && result.frame.rendered) ||
 					(result.kind === "pregame" && result.rendered)
 				) {
-					drainPendingScreenshots(canvas);
+					drainPendingScreenshots(
+						canvas,
+						result.kind === "gameplay" ? result.frame.renderedView : null,
+					);
 				} else if (result.kind === "failed") {
 					rejectPendingScreenshots(result.message);
 				}

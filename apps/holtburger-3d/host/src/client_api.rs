@@ -12,10 +12,10 @@ use holtburger_common::position::{MAP_DEGREE_ORIGIN, METERS_PER_MAP_DEGREE, Worl
 use holtburger_live_api::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudBarsView,
     HudMarkerGeometry, HudMarkerSpec, HudMarkerView, HudMarkersUpsertRequest, HudMarkersView,
-    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel, HudToastLevel,
-    HudToastRequest, HudWaypointInput, HudWaypointView, MAX_API_MARKERS, MAX_WAYPOINT_LABEL_CHARS,
-    UiPrintRequest, UiPrintStyle, normalize_marker_spec, resolve_waypoint_input,
-    sanitize_single_line_label,
+    HudPlayCueRequest, HudScreenshotRequest, HudStatusPanel, HudToastLevel, HudToastRequest,
+    HudWaypointInput, HudWaypointView, MAX_API_MARKERS, MAX_WAYPOINT_LABEL_CHARS,
+    ScreenshotCameraView, ScreenshotView, UiPrintRequest, UiPrintStyle, normalize_marker_spec,
+    resolve_waypoint_input, sanitize_single_line_label,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -131,11 +131,11 @@ pub enum ClientApiHudEventWire {
 #[derive(Clone, Default)]
 pub struct H3dScreenshotBroker {
     next_id: Arc<AtomicU64>,
-    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<ApiResult<HudScreenshotResponse>>>>>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<ApiResult<ScreenshotView>>>>>,
 }
 
 impl H3dScreenshotBroker {
-    fn register(&self) -> (u64, oneshot::Receiver<ApiResult<HudScreenshotResponse>>) {
+    fn register(&self) -> (u64, oneshot::Receiver<ApiResult<ScreenshotView>>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -160,12 +160,14 @@ impl H3dScreenshotBroker {
             .clear();
     }
 
-    /// Completes a pending screenshot request from renderer IPC (base64 payload or error string).
+    /// Completes a pending screenshot request from renderer IPC (base64 payload, optional camera
+    /// projection, or error string).
     pub fn resolve(
         &self,
         request_id: &str,
         content_type: Option<String>,
         base64_data: Option<String>,
+        camera: Option<ScreenshotCameraView>,
         error: Option<String>,
     ) {
         let Ok(id) = request_id.parse::<u64>() else {
@@ -181,13 +183,18 @@ impl H3dScreenshotBroker {
         };
         let outcome = if let Some(message) = error {
             Err(ApiError::runtime(message))
+        } else if camera.as_ref().is_some_and(|cam| !cam.is_valid()) {
+            Err(ApiError::runtime(
+                "screenshot reply contained invalid camera projection metadata",
+            ))
         } else {
             match (content_type, base64_data) {
                 (Some(ct), Some(b64)) => base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map(|bytes| HudScreenshotResponse {
+                    .decode(&b64)
+                    .map(|_| ScreenshotView {
                         content_type: ct,
-                        bytes,
+                        data_base64: b64,
+                        camera,
                     })
                     .map_err(|e| ApiError::runtime(format!("invalid screenshot base64: {e}"))),
                 _ => Err(ApiError::runtime("screenshot reply missing image data")),
@@ -547,10 +554,7 @@ impl ClientHudHook for H3dHudHook {
             .map_err(|e| ApiError::runtime(e.to_string()))
     }
 
-    async fn capture_screenshot(
-        &self,
-        req: HudScreenshotRequest,
-    ) -> ApiResult<HudScreenshotResponse> {
+    async fn capture_screenshot(&self, req: HudScreenshotRequest) -> ApiResult<ScreenshotView> {
         struct CancelGuard {
             broker: H3dScreenshotBroker,
             id: u64,
@@ -930,5 +934,70 @@ mod tests {
         assert_eq!(mirror.get_status(), None);
         assert_eq!(mirror.get_bars(), HudBarsView::default());
         assert!(mirror.get_markers(Instant::now()).markers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn screenshot_broker_round_trips_camera_metadata_and_rejects_invalid_camera() {
+        let broker = H3dScreenshotBroker::default();
+        let valid_camera = ScreenshotCameraView {
+            width: 960,
+            height: 540,
+            position: WorldPoint {
+                landblock_id: Guid(0x8802_02ac),
+                coords: Vector3::new(224.0, -16.5, 2.25),
+            },
+            forward: Vector3::new(0.0, 1.0, 0.0),
+            right: Vector3::new(1.0, 0.0, 0.0),
+            up: Vector3::new(0.0, 0.0, 1.0),
+            fov_y_deg: 60.0,
+            aspect: 16.0 / 9.0,
+            near: 0.1,
+            far: 1500.0,
+        };
+
+        let (id, rx) = broker.register();
+        broker.resolve(
+            &id.to_string(),
+            Some("image/jpeg".into()),
+            Some("/9j/2Q==".into()),
+            Some(valid_camera),
+            None,
+        );
+        let view = rx.await.unwrap().expect("valid screenshot should resolve");
+        assert_eq!(view.content_type, "image/jpeg");
+        assert_eq!(view.data_base64, "/9j/2Q==");
+        assert_eq!(view.camera, Some(valid_camera));
+
+        let (bad_id, bad_rx) = broker.register();
+        let mut invalid_camera = valid_camera;
+        invalid_camera.fov_y_deg = f32::NAN;
+        broker.resolve(
+            &bad_id.to_string(),
+            Some("image/jpeg".into()),
+            Some("/9j/2Q==".into()),
+            Some(invalid_camera),
+            None,
+        );
+        let err = bad_rx
+            .await
+            .unwrap()
+            .expect_err("NaN camera metadata must be rejected");
+        assert_eq!(err.code, ApiErrorCode::RuntimeUnavailable);
+
+        let (unnorm_id, unnorm_rx) = broker.register();
+        let mut unnormalized_camera = valid_camera;
+        unnormalized_camera.forward = Vector3::new(0.0, 2.0, 0.0);
+        broker.resolve(
+            &unnorm_id.to_string(),
+            Some("image/jpeg".into()),
+            Some("/9j/2Q==".into()),
+            Some(unnormalized_camera),
+            None,
+        );
+        let unnorm_err = unnorm_rx
+            .await
+            .unwrap()
+            .expect_err("non-unit camera basis must be rejected");
+        assert_eq!(unnorm_err.code, ApiErrorCode::RuntimeUnavailable);
     }
 }

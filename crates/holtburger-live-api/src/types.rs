@@ -2,9 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use holtburger_common::Guid;
-use holtburger_common::Vector3;
 use holtburger_common::position::WorldPosition;
+use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_content::spells::SpellComponentCategory;
 use holtburger_core::client::inventory::component_targets::ComponentTargetChanges;
 use holtburger_core::client::inventory_plan::InventoryIntent;
@@ -29,7 +28,7 @@ use serde_json::Value;
 
 use crate::hooks::{
     ApiError, HudMarkersUpsertRequest, HudPlayCueRequest, HudStatusPanel, HudToastRequest,
-    HudWaypointInput, HudWaypointView, UiPrintRequest,
+    HudWaypointInput, HudWaypointView, UiPrintRequest, WorldPoint,
 };
 use crate::housing_views::{
     HousingCommandSpec, HousingCrystalInfoView, HousingManagementResultView,
@@ -865,6 +864,50 @@ pub struct WorldCellsView {
     pub cells: Vec<CellTopologyView>,
 }
 
+/// World point accepted by `POST /v1/preview` (`kind: "raycast"`).
+///
+/// Accepts either a rotation-free `WorldPoint` (`{ landblockId, coords }`, such as
+/// `ScreenshotCameraView.position`) or a full `WorldPosition` (the optional `rotation` field is
+/// accepted and ignored so callers can also pass `self.position` or `entity.position` directly).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RaycastPoint {
+    pub landblock_id: Guid,
+    pub coords: Vector3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Quaternion>,
+}
+
+impl RaycastPoint {
+    pub fn to_world_position(self) -> WorldPosition {
+        WorldPosition {
+            landblock_id: self.landblock_id,
+            coords: self.coords,
+            rotation: self.rotation.unwrap_or_else(Quaternion::identity),
+        }
+    }
+}
+
+impl From<WorldPosition> for RaycastPoint {
+    fn from(pos: WorldPosition) -> Self {
+        Self {
+            landblock_id: pos.landblock_id,
+            coords: pos.coords,
+            rotation: Some(pos.rotation),
+        }
+    }
+}
+
+impl From<WorldPoint> for RaycastPoint {
+    fn from(point: WorldPoint) -> Self {
+        Self {
+            landblock_id: point.landblock_id,
+            coords: point.coords,
+            rotation: None,
+        }
+    }
+}
+
 /// One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`).
 ///
 /// Rays automatically cross indoor EnvCell portals and indoor/outdoor building doorways along
@@ -876,9 +919,9 @@ pub struct WorldCellsView {
 pub struct RaycastSpec {
     /// Start position; defaults to the local player's position + 1.5m eye height when omitted.
     #[serde(default)]
-    pub from: Option<WorldPosition>,
+    pub from: Option<RaycastPoint>,
     /// End target position in world coordinates.
-    pub to: WorldPosition,
+    pub to: RaycastPoint,
 }
 
 /// Maximum number of rays accepted in a single `POST /v1/preview` `raycast` batch.
@@ -3113,5 +3156,43 @@ mod tests {
                 "nestedItems": [{ "mergeKey": 1, "alreadyCamel": true, "ItemType": 4, "ALL_CAPS": 9 }],
             })
         );
+    }
+
+    #[test]
+    fn raycast_spec_accepts_world_point_and_world_position_and_rejects_unknown_fields() {
+        let from_point: RaycastSpec = serde_json::from_value(json!({
+            "from": { "landblockId": 0x8802_02acu32, "coords": { "x": 1.0, "y": 2.0, "z": 3.0 } },
+            "to": { "landblockId": 0x8802_02acu32, "coords": { "x": 4.0, "y": 5.0, "z": 6.0 } },
+        }))
+        .expect("rotation-free WorldPoint must deserialize into RaycastSpec");
+        assert_eq!(
+            from_point.from.unwrap().to_world_position().rotation,
+            Quaternion::identity()
+        );
+
+        let from_position: RaycastSpec = serde_json::from_value(json!({
+            "from": {
+                "landblockId": 0x8802_02acu32,
+                "coords": { "x": 1.0, "y": 2.0, "z": 3.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+            "to": {
+                "landblockId": 0x8802_02acu32,
+                "coords": { "x": 4.0, "y": 5.0, "z": 6.0 },
+                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+            },
+        }))
+        .expect("full WorldPosition must deserialize into RaycastSpec");
+        assert!(from_position.from.unwrap().rotation.is_some());
+
+        let unknown_field = serde_json::from_value::<RaycastSpec>(json!({
+            "from": {
+                "landblockId": 0x8802_02acu32,
+                "coords": { "x": 1.0, "y": 2.0, "z": 3.0 },
+                "bogus": true
+            },
+            "to": { "landblockId": 0x8802_02acu32, "coords": { "x": 4.0, "y": 5.0, "z": 6.0 } },
+        }));
+        assert!(unknown_field.is_err());
     }
 }

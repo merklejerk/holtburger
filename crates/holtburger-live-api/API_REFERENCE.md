@@ -49,7 +49,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v2.0.0**). For setu
 - **Chat, emotes, fellowship & `h3d.hud`**:
   - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`. Live fellowship member vitals are subscribed automatically whenever the Live API is active.
   - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
-  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), 3D `hud-upsert-markers` (rotation-free `WorldPoint`, optional `lineWidth`/`depthTest`, and `ttlMs: null` for persistent markers) / `GET /v1/hud/markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
+  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), 3D `hud-upsert-markers` (rotation-free `WorldPoint`, optional `lineWidth`/`depthTest`, and `ttlMs: null` for persistent markers) / `GET /v1/hud/markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` (returns JSON `{ contentType, dataBase64, camera }` with frame-atomic AC-space pinhole `camera` projection — unproject pixel `(u, v)` via `dir = normalize(forward + right * (ndcX * tan(fovYDeg/2) * aspect) + up * (ndcY * tan(fovYDeg/2)))` and pass `camera.position` directly as `from` in `preview` `raycast`) are available even while paused.
 
 ### Navigation, Jumps & Combat
 
@@ -83,7 +83,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v2.0.0**). For setu
 | `POST` | `/v1/preview` | Evaluate a read-only world preview |
 | `GET` | `/v1/schema/{name}` | Get one OpenAPI component schema by name |
 | `GET` | `/v1/schemas` | List OpenAPI component schema names |
-| `GET` | `/v1/screenshot` | Capture a HUD-free 3D viewport screenshot (h3d only) |
+| `GET` | `/v1/screenshot` | Capture a HUD-free 3D viewport screenshot and camera projection (h3d only) |
 | `GET` | `/v1/selection` | Get currently selected entity GUID |
 | `GET` | `/v1/self` | Get local player vitals, pose, and status |
 | `GET` | `/v1/self/component-targets` | Get saved component restock targets |
@@ -276,12 +276,14 @@ Get player housing state, crystal profile, guest access, and search results
 
 ### `GET /v1/screenshot`
 
-**Capture a HUD-free 3D viewport screenshot (h3d only).** Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `image/jpeg` bytes (optional `maxWidth` and `quality` query parameters).
+**Capture a HUD-free 3D viewport screenshot and camera projection (h3d only).** Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `ScreenshotView` JSON containing base64-encoded `image/jpeg` bytes plus frame-atomic AC-space pinhole camera projection (`camera`, or `null` on non-world screens). Optional `maxWidth` and `quality` query parameters.
 
 | Parameter | In | Type | Required | Description |
 | --------- | -- | ---- | -------- | ----------- |
 | `maxWidth` | `query` | `integer` (uint32) | No | Maximum image width in pixels (`64..=2560`, default `960`; aspect ratio preserved). |
 | `quality` | `query` | `number` (float) | No | JPEG quality in `[0.1, 1.0]` (default `0.8`). |
+
+**Responses:** `200` → [`ScreenshotView`](#screenshotview)
 
 ### `GET /v1/selection`
 
@@ -3843,6 +3845,20 @@ One ray result within `RaycastPreview`.
 | `position` | [`WorldPosition`](#worldposition) \| `null` | No | Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or outdoor cell, ready to pass into markers/pathing), or `null` on miss. |
 | `uncovered` | `boolean` | Yes | `true` when part of the ray crossed an unloaded/uncovered landblock. |
 
+### RaycastPoint
+
+World point accepted by `POST /v1/preview` (`kind: "raycast"`).
+
+ Accepts either a rotation-free `WorldPoint` (`{ landblockId, coords }`, such as
+ `ScreenshotCameraView.position`) or a full `WorldPosition` (the optional `rotation` field is
+ accepted and ignored so callers can also pass `self.position` or `entity.position` directly).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `coords` | [`Vector3`](#vector3) | Yes | — |
+| `landblockId` | [`Guid`](#guid) | Yes | — |
+| `rotation` | [`Quaternion`](#quaternion) \| `null` | No | — |
+
 ### RaycastPreview
 
 Result of `ApiPreviewRequest::Raycast`.
@@ -3862,8 +3878,8 @@ One ray segment for batch static collision raycasting (`POST /v1/preview` `rayca
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `from` | [`WorldPosition`](#worldposition) \| `null` | No | Start position; defaults to the local player's position + 1.5m eye height when omitted. (default `null`) |
-| `to` | [`WorldPosition`](#worldposition) | Yes | End target position in world coordinates. |
+| `from` | [`RaycastPoint`](#raycastpoint) \| `null` | No | Start position; defaults to the local player's position + 1.5m eye height when omitted. (default `null`) |
+| `to` | [`RaycastPoint`](#raycastpoint) | Yes | End target position in world coordinates. |
 
 ### RecallDestination
 
@@ -3976,12 +3992,49 @@ Typed dispatch outcome emitted by `ApiEvent::SalvageSubmitted`.
 | ----- | ---- | -------- | ----------- |
 | `name` | `string` | Yes | OpenAPI component schema name (e.g. `ApiCommand`, `EntitySummary`, `CharacterSheetView`). |
 
+### ScreenshotCameraView
+
+AC-space pinhole camera projection matching the exact frame captured by `GET /v1/screenshot`.
+
+ To unproject a 0-indexed pixel `(u, v)` (top-left origin, pixel center `(u + 0.5, v + 0.5)`)
+ into a unit ray direction in AC world axes (`+X` east, `+Y` north, `+Z` up):
+ - `ndcX = ((u + 0.5) / width) * 2.0 - 1.0`
+ - `ndcY = 1.0 - ((v + 0.5) / height) * 2.0`
+ - `tanHalfFov = tan(fovYDeg * PI / 360.0)`
+ - `dir = normalize(forward + right * (ndcX * tanHalfFov * aspect) + up * (ndcY * tanHalfFov))`
+
+ Pass `position` directly as `from` and `{ landblockId: position.landblockId, coords: position.coords + dir * maxDistance }`
+ as `to` in `POST /v1/preview` (`kind: "raycast"`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `aspect` | `number` (float) | Yes | Exact renderer projection aspect ratio (`renderWidth / renderHeight`), preserved even if `maxWidth` rounding introduces sub-pixel aspect drift between `width` and `height`. |
+| `far` | `number` (float) | Yes | Far clip plane distance in meters. |
+| `forward` | [`Vector3`](#vector3) | Yes | Unit camera forward axis in AC world space (`+X` east, `+Y` north, `+Z` up). |
+| `fovYDeg` | `number` (float) | Yes | Vertical field of view in degrees. |
+| `height` | `integer` (uint32) | Yes | Encoded image height in pixels (after `maxWidth` scaling). |
+| `near` | `number` (float) | Yes | Near clip plane distance in meters. |
+| `position` | [`WorldPoint`](#worldpoint) | Yes | Camera eye position in AC world space (`landblockId` is the eye's indoor EnvCell when indoors, or the outdoor landblock owner `0xXXXXFFFF` when outdoors). |
+| `right` | [`Vector3`](#vector3) | Yes | Unit camera right axis in AC world space. |
+| `up` | [`Vector3`](#vector3) | Yes | Unit camera up axis in AC world space. |
+| `width` | `integer` (uint32) | Yes | Encoded image width in pixels (after `maxWidth` scaling). |
+
 ### ScreenshotQuery
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `maxWidth` | `integer` (uint32) | No | Maximum image width in pixels (`64..=2560`, default `960`; aspect ratio preserved). (default `960`) |
 | `quality` | `number` (float) | No | JPEG quality in `[0.1, 1.0]` (default `0.8`). (default `0.800000011920929`) |
+
+### ScreenshotView
+
+Encoded HUD-free 3D viewport screenshot and frame-atomic camera projection (`GET /v1/screenshot`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `camera` | [`ScreenshotCameraView`](#screenshotcameraview) \| `null` | No | Frame-atomic AC-space camera projection for the rendered world frame, or `null` when captured on a non-world screen (such as character selection). |
+| `contentType` | `string` | Yes | MIME type of the encoded image (e.g. `"image/jpeg"`). |
+| `dataBase64` | `string` | Yes | Standard base64-encoded image bytes. |
 
 ### SelectionView
 

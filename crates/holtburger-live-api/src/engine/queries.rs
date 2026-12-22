@@ -33,7 +33,7 @@ use crate::event_log::{
 };
 use crate::hooks::{
     ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudMarkerGeometry,
-    HudMarkersView, HudScreenshotRequest, HudScreenshotResponse,
+    HudMarkersView, HudScreenshotRequest, ScreenshotView,
 };
 use crate::housing_views::HousingView;
 use crate::sheet_views::{CharacterSheetView, EnchantmentsView, project_character_sheet};
@@ -642,10 +642,7 @@ impl LiveApiEngine {
         .await
     }
 
-    pub async fn capture_screenshot(
-        &self,
-        req: HudScreenshotRequest,
-    ) -> ApiResult<HudScreenshotResponse> {
+    pub async fn capture_screenshot(&self, req: HudScreenshotRequest) -> ApiResult<ScreenshotView> {
         self.require_hud()?.capture_screenshot(req).await
     }
 

@@ -650,11 +650,86 @@ pub struct HudScreenshotRequest {
     pub quality: f32,
 }
 
-/// Encoded viewport screenshot returned by `ClientHudHook::capture_screenshot`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HudScreenshotResponse {
+/// AC-space pinhole camera projection matching the exact frame captured by `GET /v1/screenshot`.
+///
+/// To unproject a 0-indexed pixel `(u, v)` (top-left origin, pixel center `(u + 0.5, v + 0.5)`)
+/// into a unit ray direction in AC world axes (`+X` east, `+Y` north, `+Z` up):
+/// - `ndcX = ((u + 0.5) / width) * 2.0 - 1.0`
+/// - `ndcY = 1.0 - ((v + 0.5) / height) * 2.0`
+/// - `tanHalfFov = tan(fovYDeg * PI / 360.0)`
+/// - `dir = normalize(forward + right * (ndcX * tanHalfFov * aspect) + up * (ndcY * tanHalfFov))`
+///
+/// Pass `position` directly as `from` and `{ landblockId: position.landblockId, coords: position.coords + dir * maxDistance }`
+/// as `to` in `POST /v1/preview` (`kind: "raycast"`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScreenshotCameraView {
+    /// Encoded image width in pixels (after `maxWidth` scaling).
+    pub width: u32,
+    /// Encoded image height in pixels (after `maxWidth` scaling).
+    pub height: u32,
+    /// Camera eye position in AC world space (`landblockId` is the eye's indoor EnvCell when
+    /// indoors, or the outdoor landblock owner `0xXXXXFFFF` when outdoors).
+    pub position: WorldPoint,
+    /// Unit camera forward axis in AC world space (`+X` east, `+Y` north, `+Z` up).
+    pub forward: Vector3,
+    /// Unit camera right axis in AC world space.
+    pub right: Vector3,
+    /// Unit camera up axis in AC world space.
+    pub up: Vector3,
+    /// Vertical field of view in degrees.
+    pub fov_y_deg: f32,
+    /// Exact renderer projection aspect ratio (`renderWidth / renderHeight`), preserved even if
+    /// `maxWidth` rounding introduces sub-pixel aspect drift between `width` and `height`.
+    pub aspect: f32,
+    /// Near clip plane distance in meters.
+    pub near: f32,
+    /// Far clip plane distance in meters.
+    pub far: f32,
+}
+
+impl ScreenshotCameraView {
+    /// Returns true when every dimension, coordinate, basis axis, and clip parameter is finite
+    /// and geometrically valid.
+    pub fn is_valid(&self) -> bool {
+        let finite_vec = |v: Vector3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        let unit_vec = |v: Vector3| {
+            if !finite_vec(v) {
+                return false;
+            }
+            let len_sq = v.x * v.x + v.y * v.y + v.z * v.z;
+            (len_sq - 1.0).abs() < 1e-2
+        };
+        self.width > 0
+            && self.height > 0
+            && !self.position.landblock_id.is_null()
+            && finite_vec(self.position.coords)
+            && unit_vec(self.forward)
+            && unit_vec(self.right)
+            && unit_vec(self.up)
+            && self.fov_y_deg.is_finite()
+            && self.fov_y_deg > 0.0
+            && self.fov_y_deg < 180.0
+            && self.aspect.is_finite()
+            && self.aspect > 0.0
+            && self.near.is_finite()
+            && self.near > 0.0
+            && self.far.is_finite()
+            && self.far > self.near
+    }
+}
+
+/// Encoded HUD-free 3D viewport screenshot and frame-atomic camera projection (`GET /v1/screenshot`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotView {
+    /// MIME type of the encoded image (e.g. `"image/jpeg"`).
     pub content_type: String,
-    pub bytes: Vec<u8>,
+    /// Standard base64-encoded image bytes.
+    pub data_base64: String,
+    /// Frame-atomic AC-space camera projection for the rendered world frame, or `null` when
+    /// captured on a non-world screen (such as character selection).
+    pub camera: Option<ScreenshotCameraView>,
 }
 
 /// Activation mode of an inventory-backed action-bar item shortcut.
@@ -793,10 +868,7 @@ pub trait ClientHudHook: Send + Sync {
     async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()>;
     async fn get_bars(&self) -> ApiResult<HudBarsView>;
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()>;
-    async fn capture_screenshot(
-        &self,
-        req: HudScreenshotRequest,
-    ) -> ApiResult<HudScreenshotResponse>;
+    async fn capture_screenshot(&self, req: HudScreenshotRequest) -> ApiResult<ScreenshotView>;
 }
 
 /// Static reference catalogs already loaded by both h3d and TUI.

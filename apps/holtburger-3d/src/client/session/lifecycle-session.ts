@@ -1,5 +1,6 @@
 import { ClientPackAffinities } from "../settings/pack-affinities";
 import type { ClientHudBarsReport } from "../hud/api-bars-report";
+import type { ClientApiScreenshotCamera } from "../../lib/game/selection/presented-camera-ray";
 import {
 	localMotionFeedbackSchema,
 	socialMotionReadySchema,
@@ -1540,11 +1541,12 @@ export class ClientLifecycleSession {
 		await this.#transport.invoke("send_client_api_message", { text });
 	}
 
-	/** Submits a HUD-free WebGL2 viewport screenshot back to a pending Live API request. */
+	/** Submits a HUD-free WebGL2 viewport screenshot and frame-atomic camera projection back to a pending Live API request. */
 	async submitApiScreenshot(payload: {
 		requestId: string;
 		contentType?: string;
 		base64Data?: string;
+		camera?: ClientApiScreenshotCamera | null;
 		error?: string;
 	}): Promise<void> {
 		await this.#transport.invoke("submit_client_api_screenshot", payload);

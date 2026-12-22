@@ -151,6 +151,8 @@ export interface ClientGameplayPresentationStatus {
 
 export interface ClientGameplayPresentationFrame {
 	readonly rendered: boolean;
+	/** Exact world camera committed to this rendered frame, or null on non-world/portal-only frames. */
+	readonly renderedView: PrimaryCameraView | null;
 	readonly status: ClientGameplayPresentationStatus;
 }
 
@@ -803,17 +805,17 @@ export class ClientGameplayPresentation {
 		const resources = this.#activeResources;
 		const playerGuid = this.#playerGuid;
 		if (this.#destroyed || resources === null) {
-			return { rendered: false, status: this.#status };
+			return this.#unrenderedFrame();
 		}
 		resources.runtime.advanceCombatEffects(nowMs);
 		if (this.#terminalPresentationError !== null) {
 			this.#setStatus("error", this.#terminalPresentationError);
-			return { rendered: false, status: this.#status };
+			return this.#unrenderedFrame();
 		}
 		this.#environment.refreshIfDue(nowMs);
 		if (this.#session.mirror.isAwaitingSnapshot()) {
 			this.#setStatus("awaiting-snapshot");
-			return { rendered: false, status: this.#status };
+			return this.#unrenderedFrame();
 		}
 		const lifecycle = this.#session.state().lifecycle;
 		const portal = lifecycle?.kind === "portal-space";
@@ -823,7 +825,7 @@ export class ClientGameplayPresentation {
 			!portal
 		) {
 			this.#setStatus("stopped");
-			return { rendered: false, status: this.#status };
+			return this.#unrenderedFrame();
 		}
 		if (portal) {
 			this.#scenePortal.ensurePortalTransition(
@@ -850,7 +852,7 @@ export class ClientGameplayPresentation {
 			);
 			return portal
 				? this.#renderPortalLoadingFrame(resources, nowMs)
-				: { rendered: false, status: this.#status };
+				: this.#unrenderedFrame();
 		}
 		if (lifecycle.kind === "entering-world") {
 			this.#setStatus(
@@ -859,7 +861,7 @@ export class ClientGameplayPresentation {
 			);
 			return portal
 				? this.#renderPortalLoadingFrame(resources, nowMs)
-				: { rendered: false, status: this.#status };
+				: this.#unrenderedFrame();
 		}
 		const player = this.#authoritativePlayer(playerGuid);
 		if (player === null) {
@@ -871,7 +873,7 @@ export class ClientGameplayPresentation {
 			);
 			return portal
 				? this.#renderPortalLoadingFrame(resources, nowMs)
-				: { rendered: false, status: this.#status };
+				: this.#unrenderedFrame();
 		}
 		if (player.placement.kind !== "world") {
 			resources.runtime.setViewerEntity(null);
@@ -882,7 +884,7 @@ export class ClientGameplayPresentation {
 			);
 			return portal
 				? this.#renderPortalLoadingFrame(resources, nowMs)
-				: { rendered: false, status: this.#status };
+				: this.#unrenderedFrame();
 		}
 		if (portal) {
 			if (portalGeneration === null) {
@@ -950,6 +952,7 @@ export class ClientGameplayPresentation {
 		}
 		return {
 			rendered: true,
+			renderedView: primaryView.view,
 			status: this.#status,
 		};
 	}
@@ -1424,20 +1427,20 @@ export class ClientGameplayPresentation {
 			const failure = resources.runtime.dynamicEntityBodyFailure(playerGuid);
 			if (failure !== null) {
 				this.#setStatus("error", formatError(failure));
-				return { earlyReturn: { rendered: false, status: this.#status } };
+				return { earlyReturn: this.#unrenderedFrame() };
 			}
 			this.#setStatus(
 				"loading-player",
 				"The authoritative local player has no installed runtime presentation.",
 			);
-			return { earlyReturn: { rendered: false, status: this.#status } };
+			return { earlyReturn: this.#unrenderedFrame() };
 		}
 		if (
 			resolvedOrigin.envCellId !== null &&
 			!resources.runtime.hasEnvCellScope(resolvedOrigin)
 		) {
 			this.#setStatus("loading-activation");
-			return { earlyReturn: { rendered: false, status: this.#status } };
+			return { earlyReturn: this.#unrenderedFrame() };
 		}
 		const sessionState = this.#session.state();
 		const worldIdleBlocked =
@@ -1460,7 +1463,7 @@ export class ClientGameplayPresentation {
 		);
 		if (cameraView.kind === "waiting") {
 			this.#setStatus(cameraView.status, cameraView.diagnostic);
-			return { earlyReturn: { rendered: false, status: this.#status } };
+			return { earlyReturn: this.#unrenderedFrame() };
 		}
 		return { view: cameraView.primaryView };
 	}
@@ -1486,7 +1489,7 @@ export class ClientGameplayPresentation {
 		this.#scenePortal.acknowledgePresented(receipt);
 		this.#hasRenderedFrame = true;
 		this.#renderedFrameCount += 1;
-		return { rendered: true, status: this.#status };
+		return { rendered: true, renderedView: null, status: this.#status };
 	}
 
 	/** Retire every portal-owned presentation edge and latch the explicit black error surface. */
@@ -1498,7 +1501,11 @@ export class ClientGameplayPresentation {
 		resources.runtime.clearPresentation();
 		this.#terminalPresentationError = diagnostic;
 		this.#setStatus("error", diagnostic);
-		return { rendered: false, status: this.#status };
+		return this.#unrenderedFrame();
+	}
+
+	#unrenderedFrame(): ClientGameplayPresentationFrame {
+		return { rendered: false, renderedView: null, status: this.#status };
 	}
 
 	#authoritativePlayer(guid: number): DynamicEntityView | null {

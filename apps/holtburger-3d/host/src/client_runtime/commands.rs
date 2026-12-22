@@ -712,6 +712,8 @@ pub enum ClientHostCommand {
         #[serde(default, rename = "base64Data")]
         base64_data: Option<String>,
         #[serde(default)]
+        camera: Option<holtburger_live_api::ScreenshotCameraView>,
+        #[serde(default)]
         error: Option<String>,
     },
     /// Graceful character logout, preserving the login session.

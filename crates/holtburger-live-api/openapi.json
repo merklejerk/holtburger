@@ -12862,6 +12862,33 @@
         ],
         "type": "object"
       },
+      "RaycastPoint": {
+        "additionalProperties": false,
+        "description": "World point accepted by `POST /v1/preview` (`kind: \"raycast\"`).\n\n Accepts either a rotation-free `WorldPoint` (`{ landblockId, coords }`, such as\n `ScreenshotCameraView.position`) or a full `WorldPosition` (the optional `rotation` field is\n accepted and ignored so callers can also pass `self.position` or `entity.position` directly).",
+        "properties": {
+          "coords": {
+            "$ref": "#/components/schemas/Vector3"
+          },
+          "landblockId": {
+            "$ref": "#/components/schemas/Guid"
+          },
+          "rotation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Quaternion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "coords",
+          "landblockId"
+        ],
+        "type": "object"
+      },
       "RaycastPreview": {
         "description": "Result of `ApiPreviewRequest::Raycast`.",
         "properties": {
@@ -12884,7 +12911,7 @@
           "from": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/WorldPosition"
+                "$ref": "#/components/schemas/RaycastPoint"
               },
               {
                 "type": "null"
@@ -12896,7 +12923,7 @@
           "to": {
             "allOf": [
               {
-                "$ref": "#/components/schemas/WorldPosition"
+                "$ref": "#/components/schemas/RaycastPoint"
               }
             ],
             "description": "End target position in world coordinates."
@@ -13288,6 +13315,89 @@
         ],
         "type": "object"
       },
+      "ScreenshotCameraView": {
+        "additionalProperties": false,
+        "description": "AC-space pinhole camera projection matching the exact frame captured by `GET /v1/screenshot`.\n\n To unproject a 0-indexed pixel `(u, v)` (top-left origin, pixel center `(u + 0.5, v + 0.5)`)\n into a unit ray direction in AC world axes (`+X` east, `+Y` north, `+Z` up):\n - `ndcX = ((u + 0.5) / width) * 2.0 - 1.0`\n - `ndcY = 1.0 - ((v + 0.5) / height) * 2.0`\n - `tanHalfFov = tan(fovYDeg * PI / 360.0)`\n - `dir = normalize(forward + right * (ndcX * tanHalfFov * aspect) + up * (ndcY * tanHalfFov))`\n\n Pass `position` directly as `from` and `{ landblockId: position.landblockId, coords: position.coords + dir * maxDistance }`\n as `to` in `POST /v1/preview` (`kind: \"raycast\"`).",
+        "properties": {
+          "aspect": {
+            "description": "Exact renderer projection aspect ratio (`renderWidth / renderHeight`), preserved even if\n `maxWidth` rounding introduces sub-pixel aspect drift between `width` and `height`.",
+            "format": "float",
+            "type": "number"
+          },
+          "far": {
+            "description": "Far clip plane distance in meters.",
+            "format": "float",
+            "type": "number"
+          },
+          "forward": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Unit camera forward axis in AC world space (`+X` east, `+Y` north, `+Z` up)."
+          },
+          "fovYDeg": {
+            "description": "Vertical field of view in degrees.",
+            "format": "float",
+            "type": "number"
+          },
+          "height": {
+            "description": "Encoded image height in pixels (after `maxWidth` scaling).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "near": {
+            "description": "Near clip plane distance in meters.",
+            "format": "float",
+            "type": "number"
+          },
+          "position": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorldPoint"
+              }
+            ],
+            "description": "Camera eye position in AC world space (`landblockId` is the eye's indoor EnvCell when\n indoors, or the outdoor landblock owner `0xXXXXFFFF` when outdoors)."
+          },
+          "right": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Unit camera right axis in AC world space."
+          },
+          "up": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Vector3"
+              }
+            ],
+            "description": "Unit camera up axis in AC world space."
+          },
+          "width": {
+            "description": "Encoded image width in pixels (after `maxWidth` scaling).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aspect",
+          "far",
+          "forward",
+          "fovYDeg",
+          "height",
+          "near",
+          "position",
+          "right",
+          "up",
+          "width"
+        ],
+        "type": "object"
+      },
       "ScreenshotQuery": {
         "additionalProperties": false,
         "properties": {
@@ -13305,6 +13415,35 @@
             "type": "number"
           }
         },
+        "type": "object"
+      },
+      "ScreenshotView": {
+        "description": "Encoded HUD-free 3D viewport screenshot and frame-atomic camera projection (`GET /v1/screenshot`).",
+        "properties": {
+          "camera": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenshotCameraView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Frame-atomic AC-space camera projection for the rendered world frame, or `null` when\n captured on a non-world screen (such as character selection)."
+          },
+          "contentType": {
+            "description": "MIME type of the encoded image (e.g. `\"image/jpeg\"`).",
+            "type": "string"
+          },
+          "dataBase64": {
+            "description": "Standard base64-encoded image bytes.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "contentType",
+          "dataBase64"
+        ],
         "type": "object"
       },
       "SelectionView": {
@@ -17067,7 +17206,7 @@
     },
     "/v1/screenshot": {
       "get": {
-        "description": "Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `image/jpeg` bytes (optional `maxWidth` and `quality` query parameters).",
+        "description": "Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `ScreenshotView` JSON containing base64-encoded `image/jpeg` bytes plus frame-atomic AC-space pinhole camera projection (`camera`, or `null` on non-world screens). Optional `maxWidth` and `quality` query parameters.",
         "parameters": [
           {
             "description": "Maximum image width in pixels (`64..=2560`, default `960`; aspect ratio preserved).",
@@ -17095,7 +17234,19 @@
             "style": "form"
           }
         ],
-        "summary": "Capture a HUD-free 3D viewport screenshot (h3d only)"
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreenshotView"
+                }
+              }
+            },
+            "description": "Encoded HUD-free 3D viewport screenshot and frame-atomic camera projection (`GET /v1/screenshot`)."
+          }
+        },
+        "summary": "Capture a HUD-free 3D viewport screenshot and camera projection (h3d only)"
       }
     },
     "/v1/selection": {

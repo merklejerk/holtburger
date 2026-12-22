@@ -32,7 +32,7 @@ use serde_json::Value;
 use crate::engine::{LiveApiEngine, LiveApiEngineConfig, snapshot_discovery_metadata};
 use crate::hooks::{
     ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudMarkersView,
-    HudScreenshotRequest, StaticReferenceCatalogs,
+    HudScreenshotRequest, ScreenshotView, StaticReferenceCatalogs,
 };
 use crate::housing_views::HousingView;
 use crate::server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
@@ -578,8 +578,8 @@ fn build_api_router() -> ApiRouter<ServerState> {
         .api_route(
             "/v1/screenshot",
             get_with(get_screenshot, |op| {
-                op.summary("Capture a HUD-free 3D viewport screenshot (h3d only)")
-                    .description("Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `image/jpeg` bytes (optional `maxWidth` and `quality` query parameters).")
+                op.summary("Capture a HUD-free 3D viewport screenshot and camera projection (h3d only)")
+                    .description("Captures the next WebGL2 3D world frame without 2D HUD overlays and returns `ScreenshotView` JSON containing base64-encoded `image/jpeg` bytes plus frame-atomic AC-space pinhole camera projection (`camera`, or `null` on non-world screens). Optional `maxWidth` and `quality` query parameters.")
             }),
         )
         .api_route(
@@ -1174,30 +1174,10 @@ fn default_screenshot_quality() -> f32 {
     0.8
 }
 
-struct BinaryImageResponse {
-    content_type: String,
-    bytes: Vec<u8>,
-}
-
-impl IntoResponse for BinaryImageResponse {
-    fn into_response(self) -> Response {
-        (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, self.content_type)],
-            self.bytes,
-        )
-            .into_response()
-    }
-}
-
-impl aide::OperationOutput for BinaryImageResponse {
-    type Inner = Vec<u8>;
-}
-
 async fn get_screenshot(
     State(state): State<ServerState>,
     ApiQueryExtractor(query): ApiQueryExtractor<ScreenshotQuery>,
-) -> Result<BinaryImageResponse, ApiJsonError> {
+) -> HttpResult<ScreenshotView> {
     let max_width = query.max_width.clamp(64, 2560);
     let quality = if query.quality.is_finite() {
         query.quality.clamp(0.1, 1.0)
@@ -1208,10 +1188,7 @@ async fn get_screenshot(
         .engine
         .capture_screenshot(HudScreenshotRequest { max_width, quality })
         .await?;
-    Ok(BinaryImageResponse {
-        content_type: shot.content_type,
-        bytes: shot.bytes,
-    })
+    Ok(Json(shot))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

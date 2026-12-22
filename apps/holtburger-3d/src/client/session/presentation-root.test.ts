@@ -71,6 +71,7 @@ function fixture() {
 		start: vi.fn(async () => {}),
 		frame: vi.fn(() => ({
 			rendered: true,
+			renderedView: null,
 			status: { kind: "ready" as const, diagnostic: null },
 		})),
 		destroy: vi.fn(async () => {}),

@@ -15,7 +15,7 @@ import Media from '#lib/components/Media.svelte';
 
 Interact with the vendor to open its shop. Drag stock into the trade queue to buy; drag carried items into the queue to sell.
 
-Equipment in vendor stock is appraised automatically to show [cantrip-tier borders](/holtburger/3d/inventory/#recognize-cantrip-tiers). Inspect the item for its spells and requirements before deciding.
+Equipment in vendor stock is appraised automatically to show [cantrip-tier borders](/holtburger/3d/inventory/#recognize-cantrip-tiers). Selecting a vendor stock or queued item updates the selected-entity HUD and lets you press **E** to inspect its spells and requirements before deciding.
 
 Check quantities and the projected currency balances. Remove unwanted entries or use **Clear** to start over. Press **Trade** when the queue and totals are right.
 

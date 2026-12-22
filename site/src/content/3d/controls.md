@@ -39,6 +39,7 @@ See [movement](/holtburger/3d/movement-camera/) and [jumping](/holtburger/3d/mov
 | Interact with selection                    | R                                |
 | Examine                                    | E or right-click the object/item |
 | Give selected item to remembered recipient | G                                |
+| Drop selected item                         | Shift+G                          |
 | Split selected stack                       | Y                                |
 
 Start with [Smart Tab](/holtburger/3d/combat/) for everyday targeting.
@@ -71,6 +72,7 @@ Number-key actions depend on the current controls and focused bar. Use the displ
 | Toggle chat-history interaction   | Ctrl+C outside text editors           |
 | Temporarily interact with history | Hold Control; Command on macOS        |
 | Page chat history                 | PageUp / PageDown when chat has focus |
+| Hide or show UI                   | Ctrl+Shift+H                          |
 | Cancel current action or context  | Escape                                |
 
 [Resting](/holtburger/3d/controls/#chat-emotes-and-resting) speeds health and stamina recovery. The cycle moves through kneeling, sitting, lying down and standing.

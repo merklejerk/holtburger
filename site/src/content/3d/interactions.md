@@ -21,7 +21,7 @@ For looting, the [controls reference](/holtburger/3d/controls/#select-and-intera
 
 The selected-entity HUD keeps the name, health bar and relevant actions together. The magnifying glass opens [inspection](/holtburger/3d/inspecting/).
 
-Open **Selected entity actions** beside the name for actions suited to your selection. A player can offer Tell, Trade or Invite to party; an item can offer Split stack or Salvage; world entities offer [Tag / Untag](/holtburger/3d/community/#tag-targets-for-yourself-or-your-party); and any selection offers **Mention in chat** to insert a clickable link into the composer.
+Open **Selected entity actions** beside the name for actions suited to your selection. A player can offer Tell, Trade or Invite to party; an owned item can offer Split stack, Drop or Salvage; world entities offer [Tag / Untag](/holtburger/3d/community/#tag-targets-for-yourself-or-your-party); and any selection offers **Mention in chat** to insert a clickable link into the composer.
 
 <Media id="selected-hud" detail />
 
@@ -54,3 +54,7 @@ Holtburger remembers the selected recipient while you browse items, so you can c
 For an exchange of offers, use [player trading](/holtburger/3d/trading/#trade-with-another-player).
 
 To hand over part of a stack, [split it first](/holtburger/3d/inventory/#split-a-stack).
+
+## Drop an item
+
+Select an item you carry or wear and press **Shift+G**, or choose **Drop** in the selected-entity HUD, then confirm. You can optionally suppress the drop confirmation prompt for one hour.

@@ -57,7 +57,7 @@ The [theme authoring guide](https://github.com/merklejerk/holtburger/blob/main/a
 
 Vital warnings, progression feedback and the selected-target HUD help you notice changes without opening another panel. Under **Settings → UI → Display**, **Nameplate mode** switches world labels between **Minimal** (selected, hovered and alert matches), **Smart** (focus, alerts and nearby targets in front of you) and **Always**.
 
-Use `/fps` to toggle the FPS display when adjusting graphics. For startup or rendering trouble, see [Help](/holtburger/3d/help/).
+Use `/fps` to toggle the FPS display when adjusting graphics. For a clean view of the world, press **Ctrl+Shift+H** or run `/hideui` to hide 2D HUD panels and viewport indicators while keeping 3D nameplates and markers visible; press **Ctrl+Shift+H** again or **Escape** to restore the HUD. For startup or rendering trouble, see [Help](/holtburger/3d/help/).
 
 ## Save the right things
 

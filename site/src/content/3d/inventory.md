@@ -30,7 +30,7 @@ Items remember the last pack they were in, even across restarts. Unequipping gea
 
 The equipment strip keeps worn gear beside your pack contents. Hover a slot to dim items that cannot go there; drag an item to narrow the strip to compatible slots. Drop it onto a slot to equip it, or drag worn gear back into a bag to unequip it.
 
-Helmet and cloak visibility controls sit below the strip, alongside **Create loadout** for [saved gear swaps](/holtburger/3d/equipment-loadouts/).
+Helmet and cloak visibility controls sit below the strip, alongside **Create loadout** for [saved gear swaps](/holtburger/3d/equipment-loadouts/). Items included in a saved loadout or an open loadout draft display a small corner badge and list their loadouts in tooltips.
 
 {#snippet illustration()}
 <Media id="equipment-strip" detail />
@@ -77,6 +77,10 @@ Open the bag's context menu and choose **Auto-merge** to combine its compatible 
 Auto-merge applies to the chosen bag when requested. If it stops after merging some stacks, those completed merges remain in place; inspect the bag before retrying.
 
 <Media id="inventory-merge" detail />
+
+## Drop an item
+
+Select a carried or equipped item and press **Shift+G** (or choose **Drop** in the selected-entity actions), then confirm. Confirmation can be suppressed for one hour if you are clearing several items.
 
 ## Keep frequently used items close
 

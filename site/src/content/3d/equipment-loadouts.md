@@ -35,7 +35,12 @@ For example, include only your weapon slots to swap weapons while leaving your a
 
 Activate the saved [action-bar cell](/holtburger/3d/action-bars/) to apply the loadout. If an item is missing or a change fails, read the feedback and check your equipment. Other changes may already have succeeded.
 
-To update a saved loadout later, right-click its action-bar cell and choose **Edit loadout…**. The editor highlights any missing items, lets you adjust included slots, name, or badge in place, and offers **Recapture equipped** to refresh the loadout from what you are currently wearing.
+To update a saved loadout later, right-click its action-bar cell and choose **Edit loadout…**. The editor highlights any missing items and lets you adjust included slots, name, or badge in place:
+
+- **Drag items into slots:** Drag any carried or equipped item from Inventory directly onto a compatible slot in the open builder. Incompatible slots dim while dragging.
+- **Recapture or clear:** Hover a slot to recapture just that slot from your currently worn gear or clear it (**×**), recapture an entire slot group, or use the top recapture button to refresh all checked slots while keeping unchecked slots unchanged.
+
+Items belonging to a saved loadout—or the loadout draft you are currently editing—show a subtle corner badge in Inventory and on the equipment strip, with matching loadout names listed in their tooltip.
 
 Loadouts are saved with that character's action bars.
 

@@ -280,64 +280,66 @@
 		<div class="character-selection-content">
 			<form class="character-roster" use:focusCharacter onsubmit={handleSubmit}>
 				<h1 id="character-roster-heading">Choose a character</h1>
-				<fieldset
-					class="client-character-list"
-					aria-labelledby="character-roster-heading"
-					disabled={blocked}
-					use:keyboard.scope={{
-						nativeControls: true,
-						keydown: navigateCharacters,
-					}}
-				>
-					{#each selection.characters as character, index (character.guid)}
-						<div class="character-row">
-							<button
-								type="button"
-								class="client-character ui-button ui-option"
-								class:character-deleted={character.deleteTime !== 0}
-								data-ui-tooltip={character.deleteTime !== 0
-									? `Pending deletion · ${new Date(character.deleteTime * 1000).toLocaleString()}`
-									: undefined}
-								name="character"
-								value={character.guid}
-								aria-pressed={selectedGuid === character.guid}
-								tabindex={selectedGuid === character.guid ||
-								(selectedGuid === null && index === 0)
-									? 0
-									: -1}
-								onclick={() => onChoose(character.guid)}
-							>
-								<span class="character-selection-marker"
-									><SelectionMarker /></span
-								>
-								<strong>{character.name}</strong>
-							</button>
-							{#if characterActions !== null}
+				<div class="client-character-list-scroll">
+					<fieldset
+						class="client-character-list"
+						aria-labelledby="character-roster-heading"
+						disabled={blocked}
+						use:keyboard.scope={{
+							nativeControls: true,
+							keydown: navigateCharacters,
+						}}
+					>
+						{#each selection.characters as character, index (character.guid)}
+							<div class="character-row">
 								<button
 									type="button"
-									class="character-row-action ui-button ui-icon-button pregame-quiet"
-									aria-label={`${character.deleteTime === 0 ? "Delete" : "Restore"} ${character.name}`}
-									title={character.deleteTime === 0
-										? "Delete character"
-										: "Restore character"}
-									onclick={() =>
-										character.deleteTime === 0
-											? openDeletion(character.guid, character.name)
-											: void manageCharacter("restore", character.guid)}
+									class="client-character ui-button ui-option"
+									class:character-deleted={character.deleteTime !== 0}
+									data-ui-tooltip={character.deleteTime !== 0
+										? `Pending deletion · ${new Date(character.deleteTime * 1000).toLocaleString()}`
+										: undefined}
+									name="character"
+									value={character.guid}
+									aria-pressed={selectedGuid === character.guid}
+									tabindex={selectedGuid === character.guid ||
+									(selectedGuid === null && index === 0)
+										? 0
+										: -1}
+									onclick={() => onChoose(character.guid)}
 								>
-									<span class="pregame-icon" aria-hidden="true"
-										>{#if character.deleteTime === 0}<DeleteIcon
-											/>{:else}<RestoreIcon />{/if}</span
+									<span class="character-selection-marker"
+										><SelectionMarker /></span
 									>
+									<strong>{character.name}</strong>
 								</button>
-							{/if}
-						</div>
-					{:else}
-						<p class="ui-muted">
-							Your adventure starts here. Create your first character.
-						</p>
-					{/each}
-				</fieldset>
+								{#if characterActions !== null}
+									<button
+										type="button"
+										class="character-row-action ui-button ui-icon-button pregame-quiet"
+										aria-label={`${character.deleteTime === 0 ? "Delete" : "Restore"} ${character.name}`}
+										title={character.deleteTime === 0
+											? "Delete character"
+											: "Restore character"}
+										onclick={() =>
+											character.deleteTime === 0
+												? openDeletion(character.guid, character.name)
+												: void manageCharacter("restore", character.guid)}
+									>
+										<span class="pregame-icon" aria-hidden="true"
+											>{#if character.deleteTime === 0}<DeleteIcon
+												/>{:else}<RestoreIcon />{/if}</span
+										>
+									</button>
+								{/if}
+							</div>
+						{:else}
+							<p class="ui-muted">
+								Your adventure starts here. Create your first character.
+							</p>
+						{/each}
+					</fieldset>
+				</div>
 
 				<div class="client-actions">
 					<button
@@ -527,14 +529,17 @@
 			margin: 0;
 			text-align: center;
 		}
-		.client-character-list {
+		/* A plain block wrapper owns flex shrinking and scrolling; <fieldset> does not clip reliably in Blink. */
+		.client-character-list-scroll {
 			flex: 0 1 auto;
+			min-height: 0;
+			overflow-y: auto;
+		}
+		.client-character-list {
 			display: grid;
 			align-content: start;
 			grid-auto-rows: max-content;
 			gap: 4px;
-			min-height: 0;
-			overflow-y: auto;
 			padding: 4px;
 			margin: 0;
 			border: 0;
@@ -591,7 +596,7 @@
 			.character-roster {
 				max-height: none;
 			}
-			.client-character-list {
+			.client-character-list-scroll {
 				max-height: calc(var(--ui-viewport-height) * 0.4);
 			}
 			.character-roster::before {

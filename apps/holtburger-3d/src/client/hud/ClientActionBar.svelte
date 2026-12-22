@@ -570,9 +570,7 @@
 			display: grid;
 		}
 		.action-menu-strip {
-			font-size: calc(
-				var(--ui-action-bar-label-font-size) * var(--ui-text-scale)
-			);
+			font-size: var(--ui-action-bar-label-font-size);
 			--ui-button-background-color: color-mix(
 				in srgb,
 				var(--ui-color-control) var(--ui-action-bar-strip-background-opacity),

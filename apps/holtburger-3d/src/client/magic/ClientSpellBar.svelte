@@ -659,7 +659,7 @@
 			min-width: 0;
 			min-height: 0;
 			padding: 0;
-			font-size: calc(var(--ui-spell-tab-font-size) * var(--ui-text-scale));
+			font-size: var(--ui-spell-tab-font-size);
 			color: var(--ui-spell-tab-color, var(--ui-color-text));
 			border: var(--ui-spell-tab-border, 0);
 			border-radius: var(--ui-spell-tab-radius, 0);

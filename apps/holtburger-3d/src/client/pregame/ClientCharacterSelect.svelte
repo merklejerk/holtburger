@@ -484,17 +484,17 @@
 		}
 		.character-roster {
 			position: relative;
-			display: grid;
-			/* The heading and actions retain their size; the list owns the remaining height. */
-			grid-template-rows: auto minmax(0, 1fr) auto;
+			display: flex;
+			flex-direction: column;
 			align-self: start;
-			height: min(100%, calc(var(--ui-viewport-height) * 0.5));
+			max-height: 100%;
 			gap: 24px;
 			min-width: 0;
 			min-height: 0;
 		}
 		.character-roster h1 {
 			margin: 0;
+			flex: none;
 		}
 		.character-roster::before {
 			/* Anchor the fade to the actual roster edge; the screen clips the overscan. */
@@ -528,6 +528,7 @@
 			text-align: center;
 		}
 		.client-character-list {
+			flex: 0 1 auto;
 			display: grid;
 			align-content: start;
 			grid-auto-rows: max-content;
@@ -579,13 +580,16 @@
 			cursor: not-allowed;
 		}
 		.client-actions {
+			flex: none;
 			display: grid;
 			gap: 12px;
 		}
+		.character-roster > .ui-error {
+			flex: none;
+		}
 		@container pregame-viewport (max-width: 640px) {
 			.character-roster {
-				grid-template-rows: auto auto auto;
-				height: auto;
+				max-height: none;
 			}
 			.client-character-list {
 				max-height: calc(var(--ui-viewport-height) * 0.4);

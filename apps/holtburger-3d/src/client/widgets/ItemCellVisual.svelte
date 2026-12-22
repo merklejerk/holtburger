@@ -144,9 +144,7 @@
 			border-radius: 2px;
 			background: var(--ui-item-equipped-background);
 			color: var(--ui-item-equipped-color);
-			font: bold
-				calc(var(--ui-item-equipped-font-size) * var(--ui-text-scale)) / 1.2
-				sans-serif;
+			font: bold var(--ui-item-equipped-font-size) / 1.2 sans-serif;
 			pointer-events: none;
 		}
 		.item-equipped.above-count {
@@ -208,7 +206,7 @@
 			z-index: 1;
 			pointer-events: none;
 			max-width: calc(100% - 2 * var(--ui-item-count-inset));
-			font: bold calc(var(--ui-item-count-font-size) * var(--ui-text-scale)) / 1
+			font: bold var(--ui-item-count-font-size) / 1
 				var(--ui-item-count-font-family);
 			color: var(--ui-item-count-color);
 			text-shadow: var(--ui-item-count-shadow);

@@ -1475,10 +1475,13 @@
 					model={inventory.vendor}
 					spells={combatMagic.spells}
 					spellTabs={combatMagic.spellBar.tabs}
+					selectedGuid={world.selectedEntityGuid}
 					placement={settings.hudLayout.vendor}
 					{viewport}
 					onPlacementChange={(placement) =>
 						changeHudPlacement("vendor", placement)}
+					onSelectItem={(guid) =>
+						inventory.onSelectContentsItem(guid, "select")}
 					onExamineItem={world.onExamineItem}
 				/>
 			{/key}

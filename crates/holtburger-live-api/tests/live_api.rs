@@ -7406,6 +7406,87 @@ async fn versioning_schema_hash_etag_and_legacy_discovery_work() {
     drop(server);
 }
 
+#[tokio::test]
+async fn set_selection_accepts_open_vendor_offers_and_rejects_unknown_guids() {
+    use holtburger_world::vendor::{CoreVendorItem, VendorState};
+
+    const VENDOR: Guid = Guid(0x8800_0010);
+    const OFFER: Guid = Guid(0x8800_0011);
+    const UNKNOWN: Guid = Guid(0x8800_0099);
+
+    let fixture = spawn_synthetic_client_with(|client| {
+        let player = client.world_mut().player.guid;
+        client.seed_synthetic_player(player, "TestBot", WorldPosition::default());
+        client.world_mut().vendor = Some(VendorState {
+            vendor_guid: VENDOR,
+            items: vec![CoreVendorItem {
+                guid: OFFER,
+                wcid: 689,
+                ..Default::default()
+            }],
+            buy_multiplier: 1.0,
+            sell_multiplier: 1.0,
+            merchandise_item_types: ItemType::SPELL_COMPONENTS.bits(),
+            value_limits: Default::default(),
+            alternate_currency_wcid: 0,
+            alternate_currency_amount: 0,
+            alternate_currency_name: String::new(),
+        });
+    });
+
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: Some(Arc::new(TestUiHook::default())),
+            hud: None,
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let base = server.base_url();
+
+    // Selecting an active vendor offer succeeds and updates GET /v1/selection.
+    let select_res = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "set-selection", "guid": OFFER.0 }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(select_res.status(), StatusCode::OK);
+    let selection: Value = http
+        .get(format!("{base}/v1/selection"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(selection["guid"], OFFER.0);
+
+    // An unknown GUID outside both world.entities and vendor.items still fails with 404.
+    let missing_res = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "set-selection", "guid": UNKNOWN.0 }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_res.status(), StatusCode::NOT_FOUND);
+    let missing_body: Value = missing_res.json().await.unwrap();
+    assert_eq!(missing_body["code"], "not_found");
+
+    drop(server);
+}
+
 #[test]
 fn openapi_snapshot_is_up_to_date() {
     let generated = holtburger_live_api::render_openapi_json();

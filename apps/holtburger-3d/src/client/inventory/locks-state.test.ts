@@ -119,6 +119,7 @@ function fixture(
 		lifecycle: {
 			entities,
 			tradeSnapshot: () => ({ trade: null }),
+			vendorSnapshot: () => null,
 			subscribe: (receive) => {
 				listeners.add(receive);
 				return () => listeners.delete(receive);

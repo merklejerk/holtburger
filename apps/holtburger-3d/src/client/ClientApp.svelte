@@ -3031,6 +3031,7 @@
 			(vendorGuid) =>
 				sampleEntityDistanceMeters(owner.entities, owner.mirror, vendorGuid),
 			() => spellReferences.components(),
+			(closedOffers) => entitySelection?.clearIfSelected(closedOffers),
 		);
 		vendor = vendorOwner;
 		const houseCrystalOwner = new ClientHouseCrystalState(

@@ -40,9 +40,12 @@
 		readonly model: ClientVendorState;
 		readonly spells: ClientSpellServices | null;
 		readonly spellTabs: ClientSpellBarBindings["tabs"];
+		/** Shared entity selection also covers active vendor catalog offers. */
+		readonly selectedGuid: number | null;
 		readonly placement: ClientHudPlacement;
 		readonly viewport: ClientHudViewport;
 		readonly onPlacementChange: (placement: ClientHudPlacement) => void;
+		readonly onSelectItem: (guid: number) => void;
 		readonly onExamineItem: (guid: number) => void;
 	}
 	const {
@@ -51,9 +54,11 @@
 		model,
 		spells,
 		spellTabs,
+		selectedGuid,
 		placement,
 		viewport,
 		onPlacementChange,
+		onSelectItem,
 		onExamineItem,
 	}: Props = $props();
 	const examineShortcut = $derived(
@@ -69,7 +74,6 @@
 	/** Immutable sampled views preserve quantity-request identity across display refreshes. */
 	let view = $state.raw<VendorView | null>(null);
 	let displays = $state<ReadonlyMap<string, UiIconDisplay>>(new Map());
-	let selected = $state<number | null>(null);
 	let fillMenu = $state<{ vendor: number; anchor: HTMLButtonElement } | null>(
 		null,
 	);
@@ -137,7 +141,7 @@
 		if (queued !== null && event.key === "Enter") {
 			event.preventDefault();
 			if (event.repeat || event.isComposing || queued.disabled) return;
-			selected = Number(queued.dataset.vendorQueuedItem);
+			onSelectItem(Number(queued.dataset.vendorQueuedItem));
 			return;
 		}
 		if (
@@ -149,13 +153,6 @@
 				guid = Number(offer.dataset.vendorOffer);
 			else if (queued !== null && !queued.disabled)
 				guid = Number(queued.dataset.vendorQueuedItem);
-			else if (
-				offer === null &&
-				queued === null &&
-				selected !== null &&
-				view.queue.some((cell) => cell.sources[0] === selected)
-			)
-				guid = selected;
 			if (guid !== null) {
 				event.preventDefault();
 				if (!event.repeat && !event.isComposing) onExamineItem(guid);
@@ -271,9 +268,9 @@
 											aria-label={label}
 											aria-describedby={usageId}
 											title=""
-											aria-pressed={selected === offer.guid}
+											aria-pressed={selectedGuid === offer.guid}
 											disabled={locked || offer.supply === 0}
-											onclick={() => (selected = offer.guid)}
+											onclick={() => onSelectItem(offer.guid)}
 											ondblclick={() => act(() => model.queueBuy(offer.guid))}
 											oncontextmenu={(event) => {
 												event.preventDefault();
@@ -283,7 +280,7 @@
 											<span
 												class="offer-icon ui-item-cell"
 												data-cantrip-tier={cantripTier}
-												data-selected={selected === offer.guid || undefined}
+												data-selected={selectedGuid === offer.guid || undefined}
 												><UiIcon
 													display={displays.get(cell.iconKey)}
 												/><CantripBorderSpecular tier={cantripTier} /></span
@@ -389,8 +386,8 @@
 												aria-label={label}
 												title=""
 												data-ui-tooltip={label}
-												aria-pressed={selected === cell.sources[0]}
-												onclick={() => (selected = cell.sources[0])}
+												aria-pressed={selectedGuid === cell.sources[0]}
+												onclick={() => onSelectItem(cell.sources[0])}
 												oncontextmenu={(event) => {
 													event.preventDefault();
 													onExamineItem(cell.sources[0]);

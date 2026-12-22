@@ -1429,6 +1429,7 @@
 			(message) => inventoryToasts.publish({ message, tone: "warning" }),
 			() => 0,
 			() => references.components(),
+			(closedOffers) => selection.clearIfSelected(closedOffers),
 		);
 		vendor = vendorOwner;
 		const houseCrystalOwner = new ClientHouseCrystalState(

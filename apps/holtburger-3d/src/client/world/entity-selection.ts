@@ -17,6 +17,10 @@ export interface ClientEntitySelectionLifecyclePort {
 			readonly partner_side: { readonly items: readonly number[] };
 		} | null;
 	};
+	/** Active vendor offers admit catalog items that do not enter the entity mirror. */
+	vendorSnapshot(): {
+		readonly offers: readonly { readonly guid: number }[];
+	} | null;
 	subscribe(listener: (event: ClientLifecycleSessionEvent) => void): () => void;
 }
 
@@ -66,7 +70,12 @@ export class ClientEntitySelection {
 			}
 			if (event.type === "resyncing" || event.type === "current-state")
 				this.beginAcquisition("external");
-			if (event.type === "entities" || event.type === "current-state")
+			if (
+				event.type === "entities" ||
+				event.type === "current-state" ||
+				event.type === "vendor-approached" ||
+				event.type === "vendor-snapshot"
+			)
 				this.maintainSelection();
 		});
 	}
@@ -110,6 +119,17 @@ export class ClientEntitySelection {
 	select(guid: number | null): void {
 		if (this.#destroyed) return;
 		this.commitAcquisition(this.beginAcquisition("external"), guid);
+	}
+
+	/** Clear selection only when it still matches one of the retired identities. */
+	clearIfSelected(guids: ReadonlySet<number>): void {
+		if (
+			this.#destroyed ||
+			this.#selected === null ||
+			!guids.has(this.#selected)
+		)
+			return;
+		this.select(null);
 	}
 
 	/** Acquire a roster target only from known local facts, leaving unavailable targets unchanged. */
@@ -156,7 +176,7 @@ export class ClientEntitySelection {
 			this.commitAcquisition(intent, read.level.playerGuid);
 	}
 
-	/** Select owned or accessible external contents using accepted facts; no scene body is required. */
+	/** Select owned or accessible external contents (including active vendor offers) using accepted facts. */
 	selectContentsItem(guid: number, mode: "toggle" | "select"): void {
 		if (this.#destroyed) return;
 		this.beginAcquisition("external");
@@ -164,10 +184,19 @@ export class ClientEntitySelection {
 		if (read.kind === "pending") return;
 		const entity = read.level.entities.get(guid);
 		if (
-			entity !== undefined &&
-			this.#canSelectContentsEntity(read.level, entity)
+			(entity !== undefined &&
+				this.#canSelectContentsEntity(read.level, entity)) ||
+			this.#hasVendorOffer(guid)
 		)
 			this.#publish(mode === "toggle" && this.#selected === guid ? null : guid);
+	}
+
+	#hasVendorOffer(guid: number): boolean {
+		return (
+			this.#lifecycle
+				.vendorSnapshot()
+				?.offers.some((offer) => offer.guid === guid) ?? false
+		);
 	}
 
 	#canSelectContentsEntity(
@@ -215,7 +244,7 @@ export class ClientEntitySelection {
 		const entity = read.level.entities.get(guid);
 		if (entity?.ownedByPlayer) return;
 		if (entity === undefined) {
-			this.#publish(null);
+			if (!this.#hasVendorOffer(guid)) this.#publish(null);
 			return;
 		}
 		// ACE drops clear ownership before publishing ground placement. Retain the

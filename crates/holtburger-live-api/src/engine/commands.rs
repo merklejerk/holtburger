@@ -79,7 +79,11 @@ impl LiveApiEngine {
                                 "cannot select an entity while not in-world",
                             ));
                         }
-                        if ctx.world().get_visible_entity(target).is_none() {
+                        let selectable = ctx.world().get_visible_entity(target).is_some()
+                            || ctx.world().vendor.as_ref().is_some_and(|vendor| {
+                                vendor.items.iter().any(|item| item.guid == target)
+                            });
+                        if !selectable {
                             return Err(ApiError::not_found(format!(
                                 "entity {} not found in world state",
                                 target.0

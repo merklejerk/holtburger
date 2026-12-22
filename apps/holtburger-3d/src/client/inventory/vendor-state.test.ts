@@ -115,6 +115,7 @@ async function fixture(
 	});
 	const submitVendor = vi.fn<VendorSession["submitVendor"]>(async () => {});
 	const failure = vi.fn();
+	const onClosed = vi.fn<(offers: ReadonlySet<number>) => void>();
 	const icons = new UiIconRepository({
 		prepare: async (requests) =>
 			requests.map(({ key }) => ({
@@ -159,6 +160,7 @@ async function fixture(
 					},
 				],
 			]),
+		onClosed,
 	);
 	const pending = () => {
 		const request = requests.at(-1);
@@ -187,6 +189,7 @@ async function fixture(
 		previewVendor,
 		submitVendor,
 		failure,
+		onClosed,
 		setVendorDistance: (distance: number | null) => {
 			vendorDistance = distance;
 		},
@@ -1062,5 +1065,29 @@ describe("vendor draft presentation", () => {
 		expect(f.failure).toHaveBeenCalledWith(
 			"Sold 1 of 2 queued items; purchase failed. Not enough currency",
 		);
+	});
+
+	it("notifies onClosed once with the closed catalog's offer GUIDs when closing manually or by range", async () => {
+		const f = await fixture();
+		f.model.close();
+		expect(f.onClosed).toHaveBeenCalledTimes(1);
+		expect([...(f.onClosed.mock.calls[0]?.[0] ?? [])]).toEqual([
+			singleOffer.guid,
+			stackOffer.guid,
+		]);
+		// Closing an already closed window does not fire again.
+		f.model.close();
+		expect(f.onClosed).toHaveBeenCalledTimes(1);
+
+		// Reopening and walking out of range triggers onClosed again.
+		f.emit({ type: "vendor-approached", vendor: catalog });
+		await f.answer(blank);
+		f.setVendorDistance(999);
+		f.model.reconcileRange();
+		expect(f.onClosed).toHaveBeenCalledTimes(2);
+		expect([...(f.onClosed.mock.calls[1]?.[0] ?? [])]).toEqual([
+			singleOffer.guid,
+			stackOffer.guid,
+		]);
 	});
 });

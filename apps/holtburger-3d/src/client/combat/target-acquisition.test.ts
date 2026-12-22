@@ -41,6 +41,7 @@ function controller(candidates: readonly CycleCandidate[]) {
 		lifecycle: {
 			entities,
 			tradeSnapshot: () => ({ trade: null }),
+			vendorSnapshot: () => null,
 			subscribe: () => () => {},
 		},
 		presentation: () => null,

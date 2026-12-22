@@ -47,7 +47,7 @@ export const EMPTY_CLIENT_SELECTED_DISPLAY: ClientSelectedEntityDisplay = {
 
 type TrackingLifecycle = Pick<
 	ClientLifecycleSession,
-	"state" | "subscribe" | "queryEntityHealth" | "entities"
+	"state" | "subscribe" | "queryEntityHealth" | "entities" | "vendorSnapshot"
 >;
 type TrackingSelection = Pick<
 	ClientEntitySelection,
@@ -91,7 +91,9 @@ export class ClientSelectedEntityTracking {
 				event.type === "current-state" ||
 				event.type === "lifecycle" ||
 				event.type === "resyncing" ||
-				event.type === "presentation-discontinuity"
+				event.type === "presentation-discontinuity" ||
+				event.type === "vendor-approached" ||
+				event.type === "vendor-snapshot"
 			) {
 				this.#reconcile();
 			}
@@ -106,7 +108,26 @@ export class ClientSelectedEntityTracking {
 		if (this.#destroyed || guid === null || read.kind === "pending")
 			return EMPTY_CLIENT_SELECTED_DISPLAY;
 		const record = read.level.entities.get(guid);
-		if (record === undefined || record.description.kind === "pending")
+		if (record === undefined) {
+			const offer = this.#lifecycle
+				.vendorSnapshot()
+				?.offers.find((candidate) => candidate.guid === guid);
+			if (offer === undefined) return EMPTY_CLIENT_SELECTED_DISPLAY;
+			return {
+				name: entityDisplayName(offer.name, guid),
+				nameColor: selectedEntityNameColor(
+					{ mapCategory: "other", consumable: null },
+					false,
+					false,
+				),
+				stackCount: offer.stack_count > 1 ? offer.stack_count : null,
+				structure: { current: null, max: null },
+				interactionLabel: "Interact",
+				canInteract: false,
+				health: { kind: "not-applicable" },
+			};
+		}
+		if (record.description.kind === "pending")
 			return EMPTY_CLIENT_SELECTED_DISPLAY;
 		const worldGeneration = this.#lifecycle.state().worldGeneration;
 		const target =

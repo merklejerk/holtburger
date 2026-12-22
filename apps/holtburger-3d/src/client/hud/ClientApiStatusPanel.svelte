@@ -281,7 +281,7 @@
 			min-height: 0;
 			overflow: hidden;
 			color: var(--ui-color-text);
-			font-size: var(--ui-font-size-small, 0.8125rem);
+			font-size: calc(var(--ui-font-size-micro) * var(--ui-text-scale));
 			line-height: 1.4;
 			pointer-events: none;
 		}
@@ -372,9 +372,9 @@
 		}
 		.api-status-checkbox {
 			flex: 0 0 auto;
-			width: 13px;
-			height: 13px;
-			margin-top: 2px;
+			width: 1em;
+			height: 1em;
+			margin-top: calc((1lh - 1em) / 2);
 			border-radius: 3px;
 			border: 1px solid var(--ui-color-border, rgba(255, 255, 255, 0.35));
 			display: inline-flex;
@@ -388,8 +388,8 @@
 			background: color-mix(in srgb, var(--ui-color-accent) 18%, transparent);
 		}
 		.api-status-checkbox svg {
-			width: 10px;
-			height: 10px;
+			width: 0.77em;
+			height: 0.77em;
 			display: block;
 		}
 		.api-status-task-label {

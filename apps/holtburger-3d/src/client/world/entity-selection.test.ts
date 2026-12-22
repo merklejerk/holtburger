@@ -133,6 +133,47 @@ describe("ClientEntitySelection", () => {
 		selection.destroy();
 	});
 
+	it("selects and retains active vendor offers outside the entity mirror until stock retires them", () => {
+		const lifecycle = new FakeLifecycle();
+		const selection = new ClientEntitySelection({
+			lifecycle,
+			presentation: () => null,
+		});
+		const offerGuid = 5001;
+		selection.selectContentsItem(offerGuid, "select");
+		expect(selection.selectedGuid()).toBeNull();
+
+		lifecycle.vendorOfferGuids = [offerGuid, 5002];
+		selection.selectContentsItem(offerGuid, "select");
+		expect(selection.selectedGuid()).toBe(offerGuid);
+
+		// Entity deltas must not drop a selected vendor offer that has no entity-mirror record.
+		lifecycle.update([entityFacts(7)], []);
+		expect(selection.selectedGuid()).toBe(offerGuid);
+
+		// Replacing vendor stock without the offer clears selection.
+		lifecycle.vendorOfferGuids = [5002];
+		lifecycle.emit({ type: "vendor-snapshot", vendor: null });
+		expect(selection.selectedGuid()).toBeNull();
+
+		// Closing the vendor snapshot clears a retained offer selection.
+		lifecycle.vendorOfferGuids = [5002];
+		selection.selectContentsItem(5002, "select");
+		expect(selection.selectedGuid()).toBe(5002);
+		lifecycle.vendorOfferGuids = null;
+		lifecycle.emit({ type: "vendor-snapshot", vendor: null });
+		expect(selection.selectedGuid()).toBeNull();
+
+		// Local UI close clears only when the active selection is one of the retired offers.
+		lifecycle.vendorOfferGuids = [offerGuid, 5002];
+		selection.selectContentsItem(offerGuid, "select");
+		selection.clearIfSelected(new Set([5002]));
+		expect(selection.selectedGuid()).toBe(offerGuid);
+		selection.clearIfSelected(new Set([offerGuid, 5002]));
+		expect(selection.selectedGuid()).toBeNull();
+		selection.destroy();
+	});
+
 	it.each([
 		"removed",
 		"unplaced",
@@ -1027,6 +1068,7 @@ describe("ClientEntitySelection", () => {
 class FakeLifecycle implements ClientEntitySelectionLifecyclePort {
 	readonly entities = new ClientEntityMirror();
 	partnerTradeItems: readonly number[] | null = null;
+	vendorOfferGuids: readonly number[] | null = null;
 	tradeSnapshot() {
 		return {
 			trade:
@@ -1034,6 +1076,11 @@ class FakeLifecycle implements ClientEntitySelectionLifecyclePort {
 					? null
 					: { partner_side: { items: this.partnerTradeItems } },
 		};
+	}
+	vendorSnapshot() {
+		return this.vendorOfferGuids === null
+			? null
+			: { offers: this.vendorOfferGuids.map((guid) => ({ guid })) };
 	}
 	constructor() {
 		this.entities.commit(

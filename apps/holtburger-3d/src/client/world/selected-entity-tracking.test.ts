@@ -480,4 +480,76 @@ describe("ClientSelectedEntityTracking", () => {
 		]);
 		f.destroy();
 	});
+
+	it("displays active vendor offers in the selected-entity HUD and retires creature health queries", async () => {
+		const f = await fixture();
+		f.selection.select(7);
+		f.invoke.mockClear();
+		f.emit("client-vendor-approached", {
+			vendor: 100,
+			currency: { wcid: 273, name: "Pyreals" },
+			offers: [
+				{
+					guid: 5001,
+					wcid: 689,
+					name: "Iron Scarab",
+					item_type: 0x1000,
+					category: "spell-components",
+					stack_count: 10,
+					stackable: true,
+					supply: null,
+					icon: {
+						base: 1,
+						underlay: null,
+						overlay: null,
+						uiEffects: 0,
+					},
+					price: { kind: "quoted", amount: 500, quantity: 10 },
+					equipment_cantrip: null,
+				},
+				{
+					guid: 5002,
+					wcid: 700,
+					name: "Health Kit",
+					item_type: 0x0100,
+					category: "miscellaneous",
+					stack_count: 1,
+					stackable: false,
+					supply: 1,
+					icon: {
+						base: 2,
+						underlay: null,
+						overlay: null,
+						uiEffects: 0,
+					},
+					price: { kind: "quoted", amount: 25, quantity: 1 },
+					equipment_cantrip: null,
+				},
+			],
+		});
+
+		f.selection.selectContentsItem(5001, "select");
+		expect(f.selection.selectedGuid()).toBe(5001);
+		expect(f.invoke).toHaveBeenLastCalledWith("query_client_entity_health", {
+			guid: 0,
+		});
+		expect(f.interactions.display(false)).toEqual({
+			name: "Iron Scarab",
+			nameColor: `var(--ui-entity-name-other-color, ${SHARED_FRONTEND_TUNING.rendering.nameplates.appearance.fillColors.other})`,
+			stackCount: 10,
+			structure: { current: null, max: null },
+			health: { kind: "not-applicable" },
+			canInteract: false,
+			interactionLabel: "Interact",
+		});
+
+		f.selection.selectContentsItem(5002, "select");
+		expect(f.interactions.display(false).name).toBe("Health Kit");
+		expect(f.interactions.display(false).stackCount).toBeNull();
+
+		f.emit("client-vendor-snapshot", null);
+		expect(f.selection.selectedGuid()).toBeNull();
+		expect(f.interactions.display(false).name).toBeNull();
+		f.destroy();
+	});
 });

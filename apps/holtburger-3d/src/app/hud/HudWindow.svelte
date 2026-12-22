@@ -221,9 +221,11 @@
 		}
 
 		.hud-window-titlebar {
+			--hud-window-close-height: max(26px, calc(1.35em + 6px));
 			display: flex;
-			align-items: center;
+			align-items: flex-start;
 			justify-content: space-between;
+			gap: 6px;
 			padding-right: var(--ui-hud-window-close-inset);
 			cursor: move;
 			touch-action: none;
@@ -236,20 +238,28 @@
 			display: inline-flex;
 			min-width: 0;
 			overflow-wrap: anywhere;
-			align-items: center;
+			align-items: flex-start;
 			gap: 6px;
+			/* Center a single title line with the close control while keeping wrapped titles top-aligned. */
+			padding-block: max(0px, calc((var(--hud-window-close-height) - 1lh) / 2));
 		}
 		.hud-window-icon {
+			display: inline-flex;
+			align-items: center;
+			width: 1em;
+			height: 1lh;
+			flex: none;
+		}
+		.hud-window-icon :global(svg) {
 			width: 1em;
 			height: 1em;
-			flex: none;
 		}
 
 		.hud-window-close {
 			position: relative;
 			z-index: 3;
 			width: max(28px, calc(1em + 10px));
-			height: max(26px, calc(1.35em + 6px));
+			height: var(--hud-window-close-height, max(26px, calc(1.35em + 6px)));
 			min-height: 26px;
 			flex: none;
 			cursor: pointer;

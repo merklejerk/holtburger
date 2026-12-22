@@ -361,6 +361,8 @@ export class ClientVendorState {
 		/** Current accepted player-to-vendor distance, absent until both poses exist. */
 		readonly distanceToVendor: (vendor: number) => number | null,
 		private readonly loadComponentDefinitions: SpellReferences["components"],
+		/** Notifies selection owners when the vendor UI closes while retaining session stock. */
+		private readonly onClosed?: (offerGuids: ReadonlySet<number>) => void,
 	) {
 		this.#owner = icons.createOwner("persistent");
 		this.#unsubscribe = session.subscribe((event) => this.#receive(event));
@@ -626,6 +628,7 @@ export class ClientVendorState {
 	}
 
 	close(): void {
+		const closedOffers = this.#visible ? new Set(this.#catalog.keys()) : null;
 		this.#visible = false;
 		this.#entityLevel = null;
 		this.#quantityRequest = null;
@@ -637,6 +640,8 @@ export class ClientVendorState {
 			this.#quote = null;
 			this.#collectArtwork();
 		}
+		if (closedOffers !== null && closedOffers.size > 0)
+			this.onClosed?.(closedOffers);
 	}
 
 	destroy(): void {

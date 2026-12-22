@@ -3836,6 +3836,18 @@
           {
             "properties": {
               "kind": {
+                "const": "hud-markers",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
                 "const": "hud-status",
                 "type": "string"
               }
@@ -7134,6 +7146,7 @@
         "type": "object"
       },
       "EntityDetailQuery": {
+        "additionalProperties": false,
         "properties": {
           "properties": {
             "default": false,
@@ -7260,6 +7273,7 @@
         "type": "object"
       },
       "EntityFilter": {
+        "additionalProperties": false,
         "description": "Filter parameters for `GET /v1/entities` and `ApiQuery::Entities`.",
         "properties": {
           "category": {
@@ -7698,6 +7712,7 @@
         "type": "object"
       },
       "EventsQuery": {
+        "additionalProperties": false,
         "properties": {
           "limit": {
             "default": 100,
@@ -9755,13 +9770,28 @@
         "description": "World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes.",
         "oneOf": [
           {
-            "description": "Ground ring anchored at an AC `WorldPosition`.",
+            "additionalProperties": false,
+            "description": "Ground ring anchored at a rotation-free AC `WorldPoint`.",
             "properties": {
+              "depthTest": {
+                "default": true,
+                "description": "Whether scene geometry occludes this ring (`true` by default; `false` draws over walls/floors within the active portal domain).",
+                "type": "boolean"
+              },
+              "lineWidth": {
+                "description": "Optional radial band width in meters (`(0.0, radius]`; defaults to `28%` of `radius`).",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "position": {
-                "$ref": "#/components/schemas/WorldPosition"
+                "$ref": "#/components/schemas/WorldPoint"
               },
               "radius": {
                 "default": 1.25,
+                "description": "Outer radius in meters (`(0.0, 25.0]`, default `1.25`).",
                 "format": "float",
                 "type": "number"
               },
@@ -9781,11 +9811,23 @@
             "type": "object"
           },
           {
-            "description": "3D polyline connecting ordered AC `WorldPosition` waypoints.",
+            "additionalProperties": false,
+            "description": "3D polyline connecting ordered rotation-free AC `WorldPoint` vertices.",
             "properties": {
+              "depthTest": {
+                "default": true,
+                "description": "Whether scene geometry occludes this polyline (`true` by default; `false` draws over walls/floors within the active portal domain).",
+                "type": "boolean"
+              },
+              "lineWidth": {
+                "default": 3.0,
+                "description": "Ribbon stroke width in drawing pixels (`1.0..=24.0`, default `3.0`).",
+                "format": "float",
+                "type": "number"
+              },
               "points": {
                 "items": {
-                  "$ref": "#/components/schemas/WorldPosition"
+                  "$ref": "#/components/schemas/WorldPoint"
                 },
                 "type": "array"
               },
@@ -9801,6 +9843,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Entity-anchored callout tracking a dynamic world object by GUID.",
             "properties": {
               "beacon": {
@@ -9838,7 +9881,8 @@
         ]
       },
       "HudMarkerSpec": {
-        "description": "One keyed 3D HUD marker with an automatic expiration TTL.",
+        "additionalProperties": false,
+        "description": "One keyed 3D HUD marker with an optional automatic expiration TTL.",
         "properties": {
           "color": {
             "default": [
@@ -9873,15 +9917,104 @@
           },
           "ttlMs": {
             "default": 60000,
-            "description": "Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`).",
+            "description": "Auto-expiration duration in milliseconds (`250..=3_600_000`, default `60_000` when omitted),\n or `null` to persist until explicitly cleared, evicted by the 128-marker cap, or disconnected.",
             "format": "uint32",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
           "geometry",
           "id"
+        ],
+        "type": "object"
+      },
+      "HudMarkerView": {
+        "description": "One active 3D HUD marker returned by `GET /v1/hud/markers` and `ApiQuery::HudMarkers`.",
+        "properties": {
+          "color": {
+            "items": {
+              "format": "float",
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/HudMarkerGeometry"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remainingTtlMs": {
+            "description": "Remaining duration before expiration in milliseconds, or `null` when persistent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "renderScopes": {
+            "description": "Unique renderer portal scope key(s) projected for spatial markers in first-seen order\n (`\"outdoor\"` or `\"0xXXXXXXXX\"`), empty for entity-anchored markers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resident": {
+            "description": "Whether the referenced entity GUID (for `entity`) or indoor EnvCell(s) (for indoor\n `ring`/`polyline`) are currently tracked/resident in authoritative world state (`true` for\n outdoor spatial markers).",
+            "type": "boolean"
+          },
+          "ttlMs": {
+            "description": "Configured TTL in milliseconds, or `null` when persistent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "color",
+          "geometry",
+          "id",
+          "renderScopes",
+          "resident"
+        ],
+        "type": "object"
+      },
+      "HudMarkersView": {
+        "description": "Read-only snapshot of active 3D HUD markers (`GET /v1/hud/markers`, h3d only).",
+        "properties": {
+          "capacity": {
+            "description": "Maximum concurrently retained markers before oldest entries are evicted.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "markers": {
+            "description": "Active non-expired markers in ascending revision order (oldest first).",
+            "items": {
+              "$ref": "#/components/schemas/HudMarkerView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "capacity",
+          "markers"
         ],
         "type": "object"
       },
@@ -12673,20 +12806,8 @@
       "RaycastHitView": {
         "description": "One ray result within `RaycastPreview`.",
         "properties": {
-          "anchor": {
-            "$ref": "#/components/schemas/Guid"
-          },
-          "cellId": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Guid"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "distance": {
+            "description": "Hit distance from `from` in meters, or `null` on miss.",
             "format": "float",
             "type": [
               "number",
@@ -12705,6 +12826,7 @@
             "description": "Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door."
           },
           "hit": {
+            "description": "`true` when the ray intersected static geometry or a blocking dynamic door before reaching `to`.",
             "type": "boolean"
           },
           "normal": {
@@ -12715,24 +12837,26 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "Unit surface normal at the hit point in AC coordinates (`+Z` up), or `null` on miss."
           },
-          "point": {
+          "position": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Vector3"
+                "$ref": "#/components/schemas/WorldPosition"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or\n outdoor cell, ready to pass into markers/pathing), or `null` on miss."
           },
           "uncovered": {
+            "description": "`true` when part of the ray crossed an unloaded/uncovered landblock.",
             "type": "boolean"
           }
         },
         "required": [
-          "anchor",
           "hit",
           "uncovered"
         ],
@@ -12754,7 +12878,8 @@
         "type": "object"
       },
       "RaycastSpec": {
-        "description": "One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`).",
+        "additionalProperties": false,
+        "description": "One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`).\n\n Rays automatically cross indoor EnvCell portals and indoor/outdoor building doorways along\n `from -> to`. Indoors, set `from.landblockId` to the EnvCell containing `from.coords` (when\n `from.coords` lies outside `from.landblockId`, placement recovers only if a single resident\n cell volume contains it).",
         "properties": {
           "from": {
             "anyOf": [
@@ -13164,6 +13289,7 @@
         "type": "object"
       },
       "ScreenshotQuery": {
+        "additionalProperties": false,
         "properties": {
           "maxWidth": {
             "default": 960,
@@ -13894,6 +14020,7 @@
         "type": "object"
       },
       "SpellComponentsQuery": {
+        "additionalProperties": false,
         "properties": {
           "search": {
             "description": "Case-insensitive substring match on component name.",
@@ -14195,6 +14322,7 @@
         ]
       },
       "SpellQuery": {
+        "additionalProperties": false,
         "properties": {
           "include": {
             "anyOf": [
@@ -14240,6 +14368,7 @@
         "type": "object"
       },
       "SpellsQuery": {
+        "additionalProperties": false,
         "properties": {
           "hasComponents": {
             "default": false,
@@ -15865,6 +15994,7 @@
         "type": "object"
       },
       "WorldCellsQuery": {
+        "additionalProperties": false,
         "properties": {
           "landblock": {
             "default": null,
@@ -15916,6 +16046,23 @@
         "required": [
           "cells",
           "isOutdoor",
+          "landblockId"
+        ],
+        "type": "object"
+      },
+      "WorldPoint": {
+        "additionalProperties": false,
+        "description": "Rotation-free Asheron's Call world point (`landblockId` + local `coords`).\n\n Used by API surfaces where orientation has no meaning (e.g. ground ring centers and polyline\n vertices). Indoors, `landblockId` is an EnvCell GUID (`0xXXXX0100..=0xXXXXFFFE`); outdoors, it\n is an outdoor landblock/cell GUID.",
+        "properties": {
+          "coords": {
+            "$ref": "#/components/schemas/Vector3"
+          },
+          "landblockId": {
+            "$ref": "#/components/schemas/Guid"
+          }
+        },
+        "required": [
+          "coords",
           "landblockId"
         ],
         "type": "object"
@@ -16161,7 +16308,7 @@
   "info": {
     "description": "Localhost automation and inspection API for Holtburger clients (h3d and TUI). All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; WebSocket clients connect to `/v1/ws` using the same schemas.",
     "title": "Holtburger Live API",
-    "version": "1.1.0"
+    "version": "2.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -16747,6 +16894,24 @@
           }
         },
         "summary": "Get configured action bars and spell bar (h3d only)"
+      }
+    },
+    "/v1/hud/markers": {
+      "get": {
+        "description": "Returns all active non-expired 3D HUD markers mirrored by h3d (with ID, namespace, configured and remaining TTL, projected portal scope keys, and authoritative residency status) plus the maximum marker capacity.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HudMarkersView"
+                }
+              }
+            },
+            "description": "Read-only snapshot of active 3D HUD markers (`GET /v1/hud/markers`, h3d only)."
+          }
+        },
+        "summary": "Get active 3D HUD markers (h3d only)"
       }
     },
     "/v1/hud/status": {

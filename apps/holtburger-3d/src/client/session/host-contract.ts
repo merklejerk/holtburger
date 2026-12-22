@@ -1566,8 +1566,10 @@ const clientApiWorldMarkerSchema = z.discriminatedUnion("kind", [
 			renderScopeKey: z.string(),
 			radius: z.number().finite().positive(),
 			spin: z.boolean(),
+			lineWidth: z.number().finite().positive().nullable(),
+			depthTest: z.boolean(),
 			color: rgbaColorSchema,
-			ttlMs: z.number().int().positive(),
+			ttlMs: z.number().int().positive().nullable(),
 		})
 		.strict(),
 	z
@@ -1577,8 +1579,10 @@ const clientApiWorldMarkerSchema = z.discriminatedUnion("kind", [
 			namespace: z.string().nullable(),
 			points: z.array(finiteVec3Schema).min(2),
 			renderScopeKeys: z.array(z.string()).min(2),
+			lineWidth: z.number().finite().positive(),
+			depthTest: z.boolean(),
 			color: rgbaColorSchema,
-			ttlMs: z.number().int().positive(),
+			ttlMs: z.number().int().positive().nullable(),
 		})
 		.strict(),
 	z
@@ -1594,7 +1598,7 @@ const clientApiWorldMarkerSchema = z.discriminatedUnion("kind", [
 			beacon: z.boolean(),
 			throughWall: z.boolean(),
 			color: rgbaColorSchema,
-			ttlMs: z.number().int().positive(),
+			ttlMs: z.number().int().positive().nullable(),
 		})
 		.strict(),
 ]);

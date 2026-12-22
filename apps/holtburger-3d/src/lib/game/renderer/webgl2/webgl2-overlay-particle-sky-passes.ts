@@ -962,8 +962,9 @@ export class SkyParticleOverlayAndSelectionPasses {
 				for (const marker of [indicator.marker, indicator.landingMarker]) {
 					if (
 						marker &&
-						portal.visibility.selectedScopeOrdinal(marker.renderScopeKey) !==
-							null
+						portal.visibility.selectedRenderDomainOrdinal(
+							marker.renderScopeKey,
+						) !== null
 					) {
 						this.drawWorldMarker(view, marker, {
 							key: marker.renderScopeKey,
@@ -989,8 +990,9 @@ export class SkyParticleOverlayAndSelectionPasses {
 			for (const marker of overlays.markers) {
 				if (portal !== null) {
 					if (
-						portal.visibility.selectedScopeOrdinal(marker.renderScopeKey) !==
-						null
+						portal.visibility.selectedRenderDomainOrdinal(
+							marker.renderScopeKey,
+						) !== null
 					) {
 						this.drawWorldMarker(view, marker, {
 							key: marker.renderScopeKey,
@@ -1035,6 +1037,12 @@ export class SkyParticleOverlayAndSelectionPasses {
 				center,
 				clipFromAnchor: view.clipFromAnchor,
 				color: marker.color,
+				...(marker.innerRadiusRatio === undefined
+					? {}
+					: { innerRadiusRatio: marker.innerRadiusRatio }),
+				...(marker.depthTest === undefined
+					? {}
+					: { depthTest: marker.depthTest }),
 				normal: marker.normal,
 				radius: Math.max(marker.radius, Math.min(2.4, cameraDistance * 0.012)),
 				shape: marker.shape,

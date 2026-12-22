@@ -46,8 +46,8 @@ use super::{
     map_rejection, run_targeted_jump_solver, settled_response, validate_optional_jump_power,
 };
 use crate::hooks::{
-    ApiError, ApiErrorCode, ApiResult, HudPlayCueRequest, normalize_status_panel,
-    validate_marker_namespace, validate_markers_request,
+    ApiError, ApiErrorCode, ApiResult, HudPlayCueRequest, normalize_marker_namespace,
+    normalize_markers_request, normalize_status_panel,
 };
 use crate::housing_views::{HousingCommandSpec, HousingManagementActionSpec};
 use crate::sheet_views::{ProgressionCommandSpec, ProgressionUnavailableView};
@@ -118,14 +118,14 @@ impl LiveApiEngine {
             }
             ApiCommand::HudUpsertMarkers { request } => {
                 let hud = self.require_hud()?;
-                validate_markers_request(&request)?;
-                hud.upsert_markers(request).await?;
+                let normalized = normalize_markers_request(request)?;
+                hud.upsert_markers(normalized).await?;
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
             ApiCommand::HudClearMarkers { namespace } => {
                 let hud = self.require_hud()?;
-                validate_marker_namespace(namespace.as_deref())?;
-                hud.clear_markers(namespace).await?;
+                let normalized = normalize_marker_namespace(namespace)?;
+                hud.clear_markers(normalized).await?;
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
             ApiCommand::HudSetWaypoint { mut waypoint } => {

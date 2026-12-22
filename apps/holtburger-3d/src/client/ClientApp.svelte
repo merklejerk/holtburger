@@ -2151,11 +2151,17 @@
 				appendChatLine,
 				undefined,
 				{
-					clearOverlays: () =>
-						gameplayPresentation?.clearApiWorldMarkers(
-							null,
-							performance.now(),
-						) ?? false,
+					clearOverlays: () => {
+						const removed =
+							gameplayPresentation?.clearApiWorldMarkers(
+								null,
+								performance.now(),
+							) ?? false;
+						void currentSession
+							.reportHudMarkersCleared()
+							.catch(() => undefined);
+						return removed;
+					},
 					isAudioMuted: () => apiAudioMuted,
 					setAudioMuted: (muted) => {
 						apiAudioMuted = muted;
@@ -3555,6 +3561,7 @@
 				},
 				onClearOverlays: () => {
 					gameplayPresentation?.clearApiWorldMarkers(null, performance.now());
+					void session?.reportHudMarkersCleared().catch(() => undefined);
 				},
 			};
 		},

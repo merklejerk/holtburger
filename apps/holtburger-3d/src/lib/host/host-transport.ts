@@ -247,6 +247,7 @@ const CLIENT_HOST_COMMAND_NAMES = [
 	"report_client_selected_entity",
 	"report_client_navigation_waypoint",
 	"report_client_hud_bars",
+	"report_client_hud_markers_cleared",
 	"set_client_api_enabled",
 	"set_client_automation_paused",
 	"send_client_api_message",

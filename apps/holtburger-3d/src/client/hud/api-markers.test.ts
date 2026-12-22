@@ -13,6 +13,8 @@ describe("ApiWorldMarkersStore", () => {
 			renderScopeKey: "outdoor",
 			radius: 1.5,
 			spin: true,
+			lineWidth: 0.6,
+			depthTest: false,
 			color: [0.1, 0.9, 0.2, 1],
 			ttlMs: 2_000,
 		};
@@ -26,8 +28,10 @@ describe("ApiWorldMarkersStore", () => {
 				[10, 1, -10],
 			],
 			renderScopeKeys: ["outdoor", "outdoor", "0x01020105"],
+			lineWidth: 6,
+			depthTest: false,
 			color: [1, 0.5, 0, 0.8],
-			ttlMs: 5_000,
+			ttlMs: null,
 		};
 
 		store.upsert([ring, path], 1_000);
@@ -35,16 +39,21 @@ describe("ApiWorldMarkersStore", () => {
 		expect(snap1.markers).toHaveLength(1);
 		expect(snap1.markers[0].radius).toBe(1.5);
 		expect(snap1.markers[0].pending).toBe(true);
+		expect(snap1.markers[0].innerRadiusRatio).toBeCloseTo(0.6);
+		expect(snap1.markers[0].depthTest).toBe(false);
 		expect(snap1.polylines).toHaveLength(1);
 		expect(snap1.polylines[0].segments).toHaveLength(2);
+		expect(snap1.polylines[0].lineWidth).toBe(6);
+		expect(snap1.polylines[0].depthTest).toBe(false);
 
 		// Unchanged snapshot reuses the exact cached object (zero per-frame alloc).
 		expect(store.snapshot(1_600)).toBe(snap1);
 
-		// Ring expires at t = 3_000ms while polyline survives until t = 6_000ms.
+		// Ring expires at t = 3_000ms while persistent polyline (`ttlMs: null`) survives indefinitely.
 		const snap2 = store.snapshot(3_000);
 		expect(snap2.markers).toHaveLength(0);
 		expect(snap2.polylines).toHaveLength(1);
+		expect(store.snapshot(99_999_999).polylines).toHaveLength(1);
 
 		// Clearing by unrelated namespace leaves combat polyline intact.
 		expect(store.clear("nav")).toBe(false);
@@ -103,6 +112,8 @@ describe("ApiWorldMarkersStore", () => {
 					renderScopeKey: "outdoor",
 					radius: 1,
 					spin: false,
+					lineWidth: null,
+					depthTest: true,
 					color: [0, 1, 0, 1],
 					ttlMs: 5_000,
 				},
@@ -128,6 +139,8 @@ describe("ApiWorldMarkersStore", () => {
 				renderScopeKey: "outdoor",
 				radius: 1,
 				spin: false,
+				lineWidth: null,
+				depthTest: true,
 				color: [0.5, 0.5, 1, 1],
 				ttlMs: 20_000,
 			});

@@ -1,5 +1,5 @@
 /*
- * Generated from crates/holtburger-live-api/openapi.json (API v1.1.0).
+ * Generated from crates/holtburger-live-api/openapi.json (API v2.0.0).
  * Do not edit by hand; run `npm run generate:live-api-docs`.
  */
 
@@ -692,6 +692,8 @@ export type ApiQuery = {
 	kind: "selection";
 } | {
 	kind: "waypoint";
+} | {
+	kind: "hud-markers";
 } | {
 	kind: "hud-status";
 } | {
@@ -2096,12 +2098,21 @@ export interface HudLoadoutBinding {
 
 /** World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes. */
 export type HudMarkerGeometry = {
-	position: WorldPosition;
+	/** Whether scene geometry occludes this ring (`true` by default; `false` draws over walls/floors within the active portal domain). */
+	depthTest?: boolean;
+	/** Optional radial band width in meters (`(0.0, radius]`; defaults to `28%` of `radius`). */
+	lineWidth?: number | null;
+	position: WorldPoint;
+	/** Outer radius in meters (`(0.0, 25.0]`, default `1.25`). */
 	radius?: number;
 	shape: "ring";
 	spin?: boolean;
 } | {
-	points: WorldPosition[];
+	/** Whether scene geometry occludes this polyline (`true` by default; `false` draws over walls/floors within the active portal domain). */
+	depthTest?: boolean;
+	/** Ribbon stroke width in drawing pixels (`1.0..=24.0`, default `3.0`). */
+	lineWidth?: number;
+	points: WorldPoint[];
 	shape: "polyline";
 } | {
 	/** Draw a colored 3D hollow cylinder beacon around the entity (default `true`). */
@@ -2114,7 +2125,7 @@ export type HudMarkerGeometry = {
 	throughWall?: boolean;
 };
 
-/** One keyed 3D HUD marker with an automatic expiration TTL. */
+/** One keyed 3D HUD marker with an optional automatic expiration TTL. */
 export interface HudMarkerSpec {
 	/** Linear RGBA color components in `[0.0, 1.0]`. */
 	color?: number[];
@@ -2123,8 +2134,32 @@ export interface HudMarkerSpec {
 	id: string;
 	/** Optional logical group (e.g. `"nav"`, `"combat"`) used for targeted clearing. */
 	namespace?: string | null;
-	/** Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`). */
-	ttlMs?: number;
+	/** Auto-expiration duration in milliseconds (`250..=3_600_000`, default `60_000` when omitted), or `null` to persist until explicitly cleared, evicted by the 128-marker cap, or disconnected. */
+	ttlMs?: number | null;
+}
+
+/** One active 3D HUD marker returned by `GET /v1/hud/markers` and `ApiQuery::HudMarkers`. */
+export interface HudMarkerView {
+	color: number[];
+	geometry: HudMarkerGeometry;
+	id: string;
+	namespace?: string | null;
+	/** Remaining duration before expiration in milliseconds, or `null` when persistent. */
+	remainingTtlMs?: number | null;
+	/** Unique renderer portal scope key(s) projected for spatial markers in first-seen order (`"outdoor"` or `"0xXXXXXXXX"`), empty for entity-anchored markers. */
+	renderScopes: string[];
+	/** Whether the referenced entity GUID (for `entity`) or indoor EnvCell(s) (for indoor `ring`/`polyline`) are currently tracked/resident in authoritative world state (`true` for outdoor spatial markers). */
+	resident: boolean;
+	/** Configured TTL in milliseconds, or `null` when persistent. */
+	ttlMs?: number | null;
+}
+
+/** Read-only snapshot of active 3D HUD markers (`GET /v1/hud/markers`, h3d only). */
+export interface HudMarkersView {
+	/** Maximum concurrently retained markers before oldest entries are evicted. */
+	capacity: number;
+	/** Active non-expired markers in ascending revision order (oldest first). */
+	markers: HudMarkerView[];
 }
 
 /** Read-only snapshot of h3d's configured spell bar. */
@@ -2766,14 +2801,17 @@ export type RangedMastery = {
 
 /** One ray result within `RaycastPreview`. */
 export interface RaycastHitView {
-	anchor: Guid;
-	cellId?: Guid | null;
+	/** Hit distance from `from` in meters, or `null` on miss. */
 	distance?: number | null;
 	/** Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door. */
 	entityGuid?: Guid | null;
+	/** `true` when the ray intersected static geometry or a blocking dynamic door before reaching `to`. */
 	hit: boolean;
+	/** Unit surface normal at the hit point in AC coordinates (`+Z` up), or `null` on miss. */
 	normal?: Vector3 | null;
-	point?: Vector3 | null;
+	/** Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or outdoor cell, ready to pass into markers/pathing), or `null` on miss. */
+	position?: WorldPosition | null;
+	/** `true` when part of the ray crossed an unloaded/uncovered landblock. */
 	uncovered: boolean;
 }
 
@@ -2782,7 +2820,7 @@ export interface RaycastPreview {
 	results: RaycastHitView[];
 }
 
-/** One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`). */
+/** One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`). Rays automatically cross indoor EnvCell portals and indoor/outdoor building doorways along `from -> to`. Indoors, set `from.landblockId` to the EnvCell containing `from.coords` (when `from.coords` lies outside `from.landblockId`, placement recovers only if a single resident cell volume contains it). */
 export interface RaycastSpec {
 	/** Start position; defaults to the local player's position + 1.5m eye height when omitted. */
 	from?: WorldPosition | null;
@@ -3544,6 +3582,12 @@ export interface WorldCellsView {
 	/** True when the local player is currently outdoors. */
 	isOutdoor: boolean;
 	/** Normalized landblock owner GUID (`(id & 0xFFFF_0000) | 0xFFFF`). */
+	landblockId: Guid;
+}
+
+/** Rotation-free Asheron's Call world point (`landblockId` + local `coords`). Used by API surfaces where orientation has no meaning (e.g. ground ring centers and polyline vertices). Indoors, `landblockId` is an EnvCell GUID (`0xXXXX0100..=0xXXXXFFFE`); outdoors, it is an outdoor landblock/cell GUID. */
+export interface WorldPoint {
+	coords: Vector3;
 	landblockId: Guid;
 }
 

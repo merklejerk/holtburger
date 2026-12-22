@@ -20,16 +20,18 @@ pub use cli::{
 pub use engine::{DiscoveryMetadataSnapshot, LiveApiEngine, LiveApiEngineConfig};
 pub use event_log::{EVENT_LOG_CAPACITY, EventLog};
 pub use hooks::{
-    ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudActionBar, HudActionBarCell,
-    HudActionBarCellContent, HudAudioCue, HudBarsView, HudItemActionMode, HudLoadoutBinding,
-    HudMarkerGeometry, HudMarkerSpec, HudMarkersUpsertRequest, HudPlayCueRequest,
+    ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, DEFAULT_MARKER_TTL_MS,
+    DEFAULT_POLYLINE_LINE_WIDTH, HudActionBar, HudActionBarCell, HudActionBarCellContent,
+    HudAudioCue, HudBarsView, HudItemActionMode, HudLoadoutBinding, HudMarkerGeometry,
+    HudMarkerSpec, HudMarkerView, HudMarkersUpsertRequest, HudMarkersView, HudPlayCueRequest,
     HudScreenshotRequest, HudScreenshotResponse, HudSpellBar, HudSpellBarSlot, HudSpellBarTab,
     HudStatusPanel, HudToastLevel, HudToastRequest, HudWaypointInput, HudWaypointView,
-    MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS, MAX_STATUS_TITLE_CHARS,
-    MAX_WAYPOINT_LABEL_CHARS, StaticReferenceCatalogs, UiPrintRequest, UiPrintStyle,
-    normalize_status_panel, resolve_waypoint_input, sanitize_single_line_label,
-    validate_marker_color, validate_marker_namespace, validate_marker_spec,
-    validate_markers_request,
+    MAX_API_MARKERS, MAX_MARKER_LABEL_CHARS, MAX_MARKER_TTL_MS, MAX_POLYLINE_LINE_WIDTH,
+    MAX_RING_RADIUS_M, MAX_STATUS_CONTENT_CHARS, MAX_STATUS_TITLE_CHARS, MAX_WAYPOINT_LABEL_CHARS,
+    MIN_MARKER_TTL_MS, MIN_POLYLINE_LINE_WIDTH, StaticReferenceCatalogs, UiPrintRequest,
+    UiPrintStyle, WorldPoint, normalize_marker_namespace, normalize_marker_spec,
+    normalize_markers_request, normalize_status_panel, resolve_waypoint_input,
+    sanitize_single_line_label, validate_marker_color,
 };
 pub use housing_views::{
     HomeKnowledgeView, HousingAccessView, HousingCommandSpec, HousingCrystalInfoView,

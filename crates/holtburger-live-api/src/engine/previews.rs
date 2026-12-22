@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use holtburger_common::position::WorldPosition;
 use holtburger_common::properties::{EquipMask, WorldObjectExt as _};
-use holtburger_common::{Guid, Vector3};
+use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_core::client::housing_payment::{HousingPaymentDraft, HousingPreviewRequest};
 use holtburger_core::client::salvage::SalvageToolSelection;
 use holtburger_core::client::spell_inspection::{SpellFormulaResult, SpellInspectionOutcome};
@@ -318,7 +318,7 @@ impl LiveApiEngine {
                         }
                         let (anchor, previous_cell) = spatial_anchor_and_cell(origin.landblock_id);
                         if distance <= 1e-5 {
-                            results.push(raycast_miss(anchor, false));
+                            results.push(raycast_miss(false));
                             continue;
                         }
                         let direction = displacement * (1.0 / distance);
@@ -375,7 +375,7 @@ impl LiveApiEngine {
                                         uncovered,
                                     )
                                 }
-                                None => raycast_miss(anchor, uncovered),
+                                None => raycast_miss(uncovered),
                             }
                         } else {
                             let query = scene
@@ -395,7 +395,7 @@ impl LiveApiEngine {
                                     None,
                                     uncovered,
                                 ),
-                                None => raycast_miss(anchor, uncovered),
+                                None => raycast_miss(uncovered),
                             }
                         };
                         if include_dynamic_doors && !fallback_doors.is_empty() {
@@ -1170,14 +1170,12 @@ struct WalkableSurfacesQuery {
     from: Option<WorldPosition>,
 }
 
-fn raycast_miss(anchor: Guid, uncovered: bool) -> RaycastHitView {
+fn raycast_miss(uncovered: bool) -> RaycastHitView {
     RaycastHitView {
         hit: false,
-        anchor,
         distance: None,
-        point: None,
+        position: None,
         normal: None,
-        cell_id: None,
         entity_guid: None,
         uncovered,
     }
@@ -1192,13 +1190,28 @@ fn raycast_hit(
     entity_guid: Option<Guid>,
     uncovered: bool,
 ) -> RaycastHitView {
+    let raw = WorldPosition {
+        landblock_id: anchor,
+        coords: point,
+        rotation: Quaternion::identity(),
+    };
+    let position = match cell_id {
+        Some(cell) => {
+            let target_owner = Guid((cell.0 & 0xffff_0000) | 0xffff);
+            let mut rebased = raw.reanchor_to_landblock_owner(target_owner).unwrap_or(raw);
+            rebased.landblock_id = cell;
+            rebased
+        }
+        None => raw
+            .normalize_outdoor_landblock_frame()
+            .map(WorldPosition::normalize_outdoor_cell)
+            .unwrap_or(raw),
+    };
     RaycastHitView {
         hit: true,
-        anchor,
         distance: Some(distance),
-        point: Some(point),
+        position: Some(position),
         normal: Some(normal),
-        cell_id,
         entity_guid,
         uncovered,
     }
@@ -1257,5 +1270,49 @@ mod tests {
         assert_eq!(zones.len(), 1);
         assert_eq!(zones[0].position, side_portal);
         assert_eq!(zones[0].radius, 4.0);
+    }
+
+    #[test]
+    fn raycast_hit_normalizes_outdoor_and_indoor_positions_and_omits_legacy_fields() {
+        let outdoor_anchor = Guid(0x7F90_FFFF);
+        let outdoor_hit = raycast_hit(
+            outdoor_anchor,
+            1.5,
+            Vector3::new(96.0, 48.0, 24.5),
+            Vector3::new(0.0, 0.0, 1.0),
+            None,
+            None,
+            false,
+        );
+        let pos = outdoor_hit.position.expect("hit must populate position");
+        assert!(!WorldPosition::is_indoor_cell_id(pos.landblock_id));
+        assert_eq!(pos.landblock_id.0 & 0xffff_0000, 0x7F90_0000);
+        assert_eq!(pos.coords, Vector3::new(96.0, 48.0, 24.5));
+        let json = serde_json::to_value(&outdoor_hit).unwrap();
+        assert!(json.get("position").is_some());
+        assert!(json.get("anchor").is_none());
+        assert!(json.get("point").is_none());
+        assert!(json.get("cellId").is_none());
+
+        // Cross-landblock indoor hit rebases coordinates into the hit cell's landblock frame.
+        let indoor_cell = Guid(0x8090_02C0);
+        let indoor_hit = raycast_hit(
+            outdoor_anchor,
+            10.0,
+            Vector3::new(192.0 + 12.0, 5.0, 1.5),
+            Vector3::new(-1.0, 0.0, 0.0),
+            Some(indoor_cell),
+            None,
+            false,
+        );
+        let indoor_pos = indoor_hit
+            .position
+            .expect("indoor hit must populate position");
+        assert_eq!(indoor_pos.landblock_id, indoor_cell);
+        assert_eq!(indoor_pos.coords, Vector3::new(12.0, 5.0, 1.5));
+
+        let miss = raycast_miss(false);
+        assert!(!miss.hit);
+        assert_eq!(miss.position, None);
     }
 }

@@ -914,17 +914,10 @@ mod tests {
     #[test]
     fn player_burden_uses_cached_strength_and_player_properties() {
         let player_guid = Guid(1);
-        let item_guid = Guid(2);
 
         let mut player = Entity::new(player_guid, "Player".to_string(), WorldPosition::default());
         player.set_int_prop(PropertyInt::AugmentationIncreasedCarryingCapacity, 1);
-
-        let mut item = Entity::new(item_guid, "Pack Item".to_string(), WorldPosition::default());
-        item.set_int_prop(PropertyInt::EncumbranceVal, 300);
-        item.properties.iids.insert(
-            holtburger_common::properties::PropertyInstanceId::Container,
-            player_guid,
-        );
+        player.set_int_prop(PropertyInt::EncumbranceVal, 300);
 
         let data = GameData {
             player_guid: Some(player_guid),
@@ -941,8 +934,7 @@ mod tests {
                     breakdown: Default::default(),
                 },
             )]),
-            entities: std::collections::HashMap::from([(player_guid, player), (item_guid, item)]),
-            inventory: std::collections::HashSet::from([item_guid]),
+            entities: std::collections::HashMap::from([(player_guid, player)]),
             ..Default::default()
         };
 

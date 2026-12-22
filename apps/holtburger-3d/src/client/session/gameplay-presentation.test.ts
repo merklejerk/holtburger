@@ -2591,6 +2591,8 @@ describe("ClientGameplayPresentation", () => {
 					renderScopeKey: "outdoor",
 					radius: 1,
 					spin: false,
+					lineWidth: null,
+					depthTest: true,
 					color: [0.1, 0.8, 0.2, 1],
 					ttlMs: 60_000,
 				},

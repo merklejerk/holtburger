@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -11,11 +11,11 @@ use holtburger_common::Guid;
 use holtburger_common::position::{MAP_DEGREE_ORIGIN, METERS_PER_MAP_DEGREE, WorldPosition};
 use holtburger_live_api::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudBarsView,
-    HudMarkerGeometry, HudMarkerSpec, HudMarkersUpsertRequest, HudPlayCueRequest,
-    HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel, HudToastLevel, HudToastRequest,
-    HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_WAYPOINT_LABEL_CHARS,
-    UiPrintRequest, UiPrintStyle, resolve_waypoint_input, sanitize_single_line_label,
-    validate_marker_spec,
+    HudMarkerGeometry, HudMarkerSpec, HudMarkerView, HudMarkersUpsertRequest, HudMarkersView,
+    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudStatusPanel, HudToastLevel,
+    HudToastRequest, HudWaypointInput, HudWaypointView, MAX_API_MARKERS, MAX_WAYPOINT_LABEL_CHARS,
+    UiPrintRequest, UiPrintStyle, normalize_marker_spec, resolve_waypoint_input,
+    sanitize_single_line_label,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -59,16 +59,20 @@ pub enum ClientApiWorldMarkerWire {
         render_scope_key: String,
         radius: f32,
         spin: bool,
+        line_width: Option<f32>,
+        depth_test: bool,
         color: [f32; 4],
-        ttl_ms: u32,
+        ttl_ms: Option<u32>,
     },
     Polyline {
         id: String,
         namespace: Option<String>,
         points: Vec<[f32; 3]>,
         render_scope_keys: Vec<String>,
+        line_width: f32,
+        depth_test: bool,
         color: [f32; 4],
-        ttl_ms: u32,
+        ttl_ms: Option<u32>,
     },
     Entity {
         id: String,
@@ -78,7 +82,7 @@ pub enum ClientApiWorldMarkerWire {
         beacon: bool,
         through_wall: bool,
         color: [f32; 4],
-        ttl_ms: u32,
+        ttl_ms: Option<u32>,
     },
 }
 
@@ -193,17 +197,26 @@ impl H3dScreenshotBroker {
     }
 }
 
+#[derive(Clone)]
+struct MirroredMarker {
+    spec: HudMarkerSpec,
+    render_scopes: Vec<String>,
+    expires_at: Option<Instant>,
+}
+
 #[derive(Default)]
 struct FrontendMirrorInner {
     selection: Option<Guid>,
     waypoint: Option<HudWaypointView>,
     status: Option<HudStatusPanel>,
     bars: HudBarsView,
+    /// Active 3D HUD markers in ascending revision order (oldest first), capped at `MAX_API_MARKERS`.
+    markers: Vec<MirroredMarker>,
 }
 
 /// Session-scoped mirror of renderer-owned UI state (`selection`, outdoor `waypoint`, persistent
-/// API `status` panel, and configured action/spell `bars`) synchronized between the h3d renderer
-/// and `LiveApiEngine`.
+/// API `status` panel, active 3D HUD `markers`, and configured action/spell `bars`) synchronized
+/// between the h3d renderer and `LiveApiEngine`.
 #[derive(Clone, Default)]
 pub struct H3dFrontendMirror {
     inner: Arc<Mutex<FrontendMirrorInner>>,
@@ -273,6 +286,75 @@ impl H3dFrontendMirror {
             .bars = bars;
     }
 
+    pub fn upsert_markers(&self, incoming: Vec<(HudMarkerSpec, Vec<String>)>, now: Instant) {
+        if incoming.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
+        guard
+            .markers
+            .retain(|entry| entry.expires_at.is_none_or(|exp| exp > now));
+        for (spec, render_scopes) in incoming {
+            guard
+                .markers
+                .retain(|entry| entry.spec.id != spec.id || entry.spec.namespace != spec.namespace);
+            let expires_at = spec
+                .ttl_ms
+                .map(|ttl_ms| now + Duration::from_millis(u64::from(ttl_ms)));
+            guard.markers.push(MirroredMarker {
+                spec,
+                render_scopes,
+                expires_at,
+            });
+            while guard.markers.len() > MAX_API_MARKERS {
+                guard.markers.remove(0);
+            }
+        }
+    }
+
+    pub fn clear_markers(&self, namespace: Option<&str>) {
+        let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
+        match namespace {
+            None => guard.markers.clear(),
+            Some(ns) => guard
+                .markers
+                .retain(|entry| entry.spec.namespace.as_deref() != Some(ns)),
+        }
+    }
+
+    pub fn get_markers(&self, now: Instant) -> HudMarkersView {
+        let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
+        guard
+            .markers
+            .retain(|entry| entry.expires_at.is_none_or(|exp| exp > now));
+        let markers = guard
+            .markers
+            .iter()
+            .map(|entry| {
+                let remaining_ttl_ms = entry.expires_at.map(|exp| {
+                    exp.saturating_duration_since(now)
+                        .as_millis()
+                        .min(u128::from(u32::MAX)) as u32
+                });
+                HudMarkerView {
+                    id: entry.spec.id.clone(),
+                    namespace: entry.spec.namespace.clone(),
+                    color: entry.spec.color,
+                    ttl_ms: entry.spec.ttl_ms,
+                    remaining_ttl_ms,
+                    render_scopes: entry.render_scopes.clone(),
+                    // Populated authoritatively by `LiveApiEngine::hud_markers` from WorldState/CollisionScene.
+                    resident: false,
+                    geometry: entry.spec.geometry.clone(),
+                }
+            })
+            .collect();
+        HudMarkersView {
+            capacity: MAX_API_MARKERS,
+            markers,
+        }
+    }
+
     /// Clears all mirrored session state symmetrically on disconnect or shutdown.
     pub fn clear(&self) {
         let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
@@ -280,6 +362,7 @@ impl H3dFrontendMirror {
         guard.waypoint = None;
         guard.status = None;
         guard.bars = HudBarsView::default();
+        guard.markers.clear();
     }
 }
 
@@ -373,24 +456,37 @@ impl ClientHudHook for H3dHudHook {
             .map_err(|e| ApiError::runtime(e.to_string()))
     }
 
+    async fn get_markers(&self) -> ApiResult<HudMarkersView> {
+        Ok(self.mirror.get_markers(Instant::now()))
+    }
+
     async fn upsert_markers(&self, req: HudMarkersUpsertRequest) -> ApiResult<()> {
         let mut projected = Vec::with_capacity(req.markers.len());
+        let mut mirrored = Vec::with_capacity(req.markers.len());
         for marker in req.markers {
-            projected.push(project_world_marker(marker)?);
+            let (wire, normalized_spec, render_scopes) = project_world_marker_with_meta(marker)?;
+            projected.push(wire);
+            mirrored.push((normalized_spec, render_scopes));
         }
         self.event_sink
             .publish_client_event(ClientHostEvent::ApiHud(
                 ClientApiHudEventWire::UpsertMarkers { markers: projected },
             ))
-            .map_err(|e| ApiError::runtime(e.to_string()))
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+        self.mirror.upsert_markers(mirrored, Instant::now());
+        Ok(())
     }
 
     async fn clear_markers(&self, namespace: Option<String>) -> ApiResult<()> {
         self.event_sink
             .publish_client_event(ClientHostEvent::ApiHud(
-                ClientApiHudEventWire::ClearMarkers { namespace },
+                ClientApiHudEventWire::ClearMarkers {
+                    namespace: namespace.clone(),
+                },
             ))
-            .map_err(|e| ApiError::runtime(e.to_string()))
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+        self.mirror.clear_markers(namespace.as_deref());
+        Ok(())
     }
 
     async fn get_waypoint(&self) -> ApiResult<Option<HudWaypointView>> {
@@ -491,45 +587,69 @@ impl ClientHudHook for H3dHudHook {
 }
 
 pub fn project_world_marker(marker: HudMarkerSpec) -> ApiResult<ClientApiWorldMarkerWire> {
-    validate_marker_spec(&marker)?;
+    project_world_marker_with_meta(marker).map(|(wire, _, _)| wire)
+}
+
+fn project_world_marker_with_meta(
+    marker: HudMarkerSpec,
+) -> ApiResult<(ClientApiWorldMarkerWire, HudMarkerSpec, Vec<String>)> {
+    let marker = normalize_marker_spec(marker)?;
     let color = marker.color;
-    let ttl_ms = marker.ttl_ms.clamp(1_000, 300_000);
-    match marker.geometry {
+    let ttl_ms = marker.ttl_ms;
+    match &marker.geometry {
         HudMarkerGeometry::Ring {
             position,
             radius,
             spin,
+            line_width,
+            depth_test,
         } => {
-            let (scene_pos, render_scope_key) = world_position_to_scene_point(&position)
-                .map_err(|e| ApiError::invalid(e.to_string()))?;
-            Ok(ClientApiWorldMarkerWire::Ring {
-                id: marker.id,
-                namespace: marker.namespace,
+            let (scene_pos, render_scope_key) =
+                world_position_to_scene_point(&position.to_world_position())
+                    .map_err(|e| ApiError::invalid(e.to_string()))?;
+            let scopes = vec![render_scope_key.clone()];
+            let wire = ClientApiWorldMarkerWire::Ring {
+                id: marker.id.clone(),
+                namespace: marker.namespace.clone(),
                 position: scene_pos,
                 render_scope_key,
-                radius: radius.min(25.0),
-                spin,
+                radius: *radius,
+                spin: *spin,
+                line_width: *line_width,
+                depth_test: *depth_test,
                 color,
                 ttl_ms,
-            })
+            };
+            Ok((wire, marker, scopes))
         }
-        HudMarkerGeometry::Polyline { points } => {
+        HudMarkerGeometry::Polyline {
+            points,
+            line_width,
+            depth_test,
+        } => {
             let mut scene_points = Vec::with_capacity(points.len());
             let mut scopes = Vec::with_capacity(points.len());
-            for point in &points {
-                let (scene_pos, scope) = world_position_to_scene_point(point)
+            let mut unique_scopes = Vec::new();
+            for point in points.iter() {
+                let (scene_pos, scope) = world_position_to_scene_point(&point.to_world_position())
                     .map_err(|e| ApiError::invalid(e.to_string()))?;
+                if !unique_scopes.contains(&scope) {
+                    unique_scopes.push(scope.clone());
+                }
                 scene_points.push(scene_pos);
                 scopes.push(scope);
             }
-            Ok(ClientApiWorldMarkerWire::Polyline {
-                id: marker.id,
-                namespace: marker.namespace,
+            let wire = ClientApiWorldMarkerWire::Polyline {
+                id: marker.id.clone(),
+                namespace: marker.namespace.clone(),
                 points: scene_points,
                 render_scope_keys: scopes,
+                line_width: *line_width,
+                depth_test: *depth_test,
                 color,
                 ttl_ms,
-            })
+            };
+            Ok((wire, marker, unique_scopes))
         }
         HudMarkerGeometry::Entity {
             guid,
@@ -537,18 +657,17 @@ pub fn project_world_marker(marker: HudMarkerSpec) -> ApiResult<ClientApiWorldMa
             beacon,
             through_wall,
         } => {
-            let label =
-                sanitize_single_line_label(label.as_deref(), MAX_MARKER_LABEL_CHARS, "label")?;
-            Ok(ClientApiWorldMarkerWire::Entity {
-                id: marker.id,
-                namespace: marker.namespace,
-                guid,
-                label,
-                beacon,
-                through_wall,
+            let wire = ClientApiWorldMarkerWire::Entity {
+                id: marker.id.clone(),
+                namespace: marker.namespace.clone(),
+                guid: *guid,
+                label: label.clone(),
+                beacon: *beacon,
+                through_wall: *through_wall,
                 color,
                 ttl_ms,
-            })
+            };
+            Ok((wire, marker, Vec::new()))
         }
     }
 }
@@ -558,6 +677,7 @@ mod tests {
     use super::*;
     use holtburger_common::position::WorldPosition;
     use holtburger_common::{Quaternion, Vector3};
+    use holtburger_live_api::hooks::WorldPoint;
 
     #[derive(Default)]
     struct CaptureSink {
@@ -604,27 +724,35 @@ mod tests {
                     id: "r1".into(),
                     namespace: Some("bot".into()),
                     color: [0.2, 0.9, 0.3, 1.0],
-                    ttl_ms: 5_000,
+                    ttl_ms: None,
                     geometry: HudMarkerGeometry::Ring {
-                        position: outdoor,
+                        position: WorldPoint::from(outdoor),
                         radius: 1.5,
                         spin: false,
+                        line_width: Some(0.5),
+                        depth_test: false,
                     },
                 },
                 HudMarkerSpec {
                     id: "p1".into(),
                     namespace: Some("bot".into()),
                     color: [0.1, 0.5, 1.0, 0.8],
-                    ttl_ms: 5_000,
+                    ttl_ms: Some(5_000),
                     geometry: HudMarkerGeometry::Polyline {
-                        points: vec![outdoor, interior],
+                        points: vec![
+                            WorldPoint::from(outdoor),
+                            WorldPoint::from(interior),
+                            WorldPoint::from(interior),
+                        ],
+                        line_width: 6.0,
+                        depth_test: false,
                     },
                 },
                 HudMarkerSpec {
                     id: "e1".into(),
                     namespace: Some("combat".into()),
                     color: [1.0, 0.25, 0.2, 0.95],
-                    ttl_ms: 10_000,
+                    ttl_ms: Some(10_000),
                     geometry: HudMarkerGeometry::Entity {
                         guid: Guid(0x8000_0099),
                         label: Some("  Kill 1st  ".into()),
@@ -637,13 +765,25 @@ mod tests {
         .await
         .unwrap();
 
+        let mirrored = hud.get_markers().await.unwrap();
+        assert_eq!(mirrored.capacity, MAX_API_MARKERS);
+        assert_eq!(mirrored.markers.len(), 3);
+        assert_eq!(mirrored.markers[0].ttl_ms, None);
+        assert_eq!(mirrored.markers[0].remaining_ttl_ms, None);
+        assert_eq!(mirrored.markers[0].render_scopes, vec!["outdoor"]);
+        assert_eq!(
+            mirrored.markers[1].render_scopes,
+            vec!["outdoor", "0x01020105"]
+        );
+        assert!(mirrored.markers[2].remaining_ttl_ms.is_some());
+
         // Reject out-of-range RGBA and null entity GUID before reaching renderer.
         assert!(
             project_world_marker(HudMarkerSpec {
                 id: "bad-color".into(),
                 namespace: None,
                 color: [1.2, 0.0, 0.0, 1.0],
-                ttl_ms: 5_000,
+                ttl_ms: Some(5_000),
                 geometry: HudMarkerGeometry::Entity {
                     guid: Guid(0x8000_0099),
                     label: None,
@@ -658,7 +798,7 @@ mod tests {
                 id: "null-guid".into(),
                 namespace: None,
                 color: [1.0, 0.0, 0.0, 1.0],
-                ttl_ms: 5_000,
+                ttl_ms: Some(5_000),
                 geometry: HudMarkerGeometry::Entity {
                     guid: Guid(0),
                     label: None,
@@ -737,7 +877,7 @@ mod tests {
                     ClientApiWorldMarkerWire::Polyline {
                         render_scope_keys, ..
                     } => {
-                        assert_eq!(render_scope_keys, &["outdoor", "0x01020105"]);
+                        assert_eq!(render_scope_keys, &["outdoor", "0x01020105", "0x01020105"]);
                     }
                     other => panic!("expected polyline, got {other:?}"),
                 }
@@ -789,5 +929,6 @@ mod tests {
         assert_eq!(mirror.get_waypoint(), None);
         assert_eq!(mirror.get_status(), None);
         assert_eq!(mirror.get_bars(), HudBarsView::default());
+        assert!(mirror.get_markers(Instant::now()).markers.is_empty());
     }
 }

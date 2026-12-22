@@ -441,11 +441,7 @@ impl WorldState {
             pyreal_balance: self
                 .player_int_property(PropertyInt::CoinValue)
                 .map(|value| u32::try_from(value).expect("coin balance must be non-negative")),
-            burden: if self.storage_coverage(self.player.guid) == Some(RosterCoverage::Announced) {
-                self.player_burden()
-            } else {
-                None
-            },
+            burden: self.player_burden(),
             aetheria_activation: self.player_aetheria_activation(),
         }
     }

@@ -687,6 +687,8 @@ pub enum ClientHostCommand {
         #[serde(default)]
         bars: holtburger_live_api::HudBarsView,
     },
+    /// Mirrors a user-initiated local overlay clear (`/api clear` or HUD pill) into `H3dFrontendMirror`.
+    ReportClientHudMarkersCleared,
     /// Enables or disables the localhost Live API HTTP/WS server for the current session.
     SetClientApiEnabled {
         enabled: bool,

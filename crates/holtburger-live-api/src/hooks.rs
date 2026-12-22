@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use holtburger_common::Guid;
 use holtburger_common::position::{WorldCoordinates, WorldPosition, parse_printed_outdoor_coords};
+use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_core::client::vendor_transaction::SpellComponentCatalog;
 use holtburger_dat::file_type::SkillTable;
 use holtburger_world::spell::SpellCatalog;
@@ -140,6 +140,22 @@ pub struct HudToastRequest {
 
 /// Maximum Unicode scalar value length for a single-line entity callout label.
 pub const MAX_MARKER_LABEL_CHARS: usize = 48;
+/// Maximum number of concurrently retained Live API 3D markers before oldest entries are evicted.
+pub const MAX_API_MARKERS: usize = 128;
+/// Default auto-expiration TTL for 3D HUD markers when `ttlMs` is omitted (60 seconds).
+pub const DEFAULT_MARKER_TTL_MS: u32 = 60_000;
+/// Minimum finite TTL accepted for 3D HUD markers (250 ms).
+pub const MIN_MARKER_TTL_MS: u32 = 250;
+/// Maximum finite TTL accepted for 3D HUD markers (1 hour); pass `ttlMs: null` for persistent markers.
+pub const MAX_MARKER_TTL_MS: u32 = 3_600_000;
+/// Maximum ring radius in meters accepted for ground ring markers.
+pub const MAX_RING_RADIUS_M: f32 = 25.0;
+/// Default stroke width in drawing pixels for polyline markers.
+pub const DEFAULT_POLYLINE_LINE_WIDTH: f32 = 3.0;
+/// Minimum stroke width in drawing pixels for polyline markers.
+pub const MIN_POLYLINE_LINE_WIDTH: f32 = 1.0;
+/// Maximum stroke width in drawing pixels for polyline markers.
+pub const MAX_POLYLINE_LINE_WIDTH: f32 = 24.0;
 /// Maximum Unicode scalar value length for a single-line navigation waypoint label.
 pub const MAX_WAYPOINT_LABEL_CHARS: usize = 64;
 /// Maximum Unicode scalar value length for the persistent API status HUD title.
@@ -200,22 +216,69 @@ pub fn normalize_status_panel(
     }))
 }
 
+/// Rotation-free Asheron's Call world point (`landblockId` + local `coords`).
+///
+/// Used by API surfaces where orientation has no meaning (e.g. ground ring centers and polyline
+/// vertices). Indoors, `landblockId` is an EnvCell GUID (`0xXXXX0100..=0xXXXXFFFE`); outdoors, it
+/// is an outdoor landblock/cell GUID.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorldPoint {
+    pub landblock_id: Guid,
+    pub coords: Vector3,
+}
+
+impl WorldPoint {
+    /// Promotes this point to a `WorldPosition` with an identity rotation quaternion.
+    pub fn to_world_position(self) -> WorldPosition {
+        WorldPosition {
+            landblock_id: self.landblock_id,
+            coords: self.coords,
+            rotation: Quaternion::identity(),
+        }
+    }
+}
+
+impl From<WorldPosition> for WorldPoint {
+    fn from(position: WorldPosition) -> Self {
+        Self {
+            landblock_id: position.landblock_id,
+            coords: position.coords,
+        }
+    }
+}
+
 /// World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "shape", rename_all = "kebab-case")]
+#[serde(tag = "shape", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum HudMarkerGeometry {
-    /// Ground ring anchored at an AC `WorldPosition`.
+    /// Ground ring anchored at a rotation-free AC `WorldPoint`.
     #[serde(rename_all = "camelCase")]
     Ring {
-        position: WorldPosition,
+        position: WorldPoint,
+        /// Outer radius in meters (`(0.0, 25.0]`, default `1.25`).
         #[serde(default = "default_ring_radius")]
         radius: f32,
         #[serde(default)]
         spin: bool,
+        /// Optional radial band width in meters (`(0.0, radius]`; defaults to `28%` of `radius`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line_width: Option<f32>,
+        /// Whether scene geometry occludes this ring (`true` by default; `false` draws over walls/floors within the active portal domain).
+        #[serde(default = "default_true")]
+        depth_test: bool,
     },
-    /// 3D polyline connecting ordered AC `WorldPosition` waypoints.
+    /// 3D polyline connecting ordered rotation-free AC `WorldPoint` vertices.
     #[serde(rename_all = "camelCase")]
-    Polyline { points: Vec<WorldPosition> },
+    Polyline {
+        points: Vec<WorldPoint>,
+        /// Ribbon stroke width in drawing pixels (`1.0..=24.0`, default `3.0`).
+        #[serde(default = "default_polyline_line_width")]
+        line_width: f32,
+        /// Whether scene geometry occludes this polyline (`true` by default; `false` draws over walls/floors within the active portal domain).
+        #[serde(default = "default_true")]
+        depth_test: bool,
+    },
     /// Entity-anchored callout tracking a dynamic world object by GUID.
     #[serde(rename_all = "camelCase")]
     Entity {
@@ -240,12 +303,16 @@ fn default_ring_radius() -> f32 {
     1.25
 }
 
+fn default_polyline_line_width() -> f32 {
+    DEFAULT_POLYLINE_LINE_WIDTH
+}
+
 fn default_marker_color() -> [f32; 4] {
     [0.2, 0.85, 1.0, 0.9]
 }
 
-fn default_marker_ttl_ms() -> u32 {
-    60_000
+fn default_marker_ttl_ms() -> Option<u32> {
+    Some(DEFAULT_MARKER_TTL_MS)
 }
 
 /// Active outdoor navigation waypoint mirrored from h3d's navigation waypoint owner.
@@ -417,21 +484,23 @@ pub fn resolve_waypoint_input(input: &HudWaypointInput) -> ApiResult<HudWaypoint
     })
 }
 
-/// Validates an optional marker namespace (when present, must not be empty or whitespace-only).
-pub fn validate_marker_namespace(namespace: Option<&str>) -> ApiResult<()> {
-    if let Some(ns) = namespace
-        && ns.trim().is_empty()
-    {
+/// Validates and trims an optional marker namespace (when present, must not be empty or whitespace-only).
+pub fn normalize_marker_namespace(namespace: Option<String>) -> ApiResult<Option<String>> {
+    let Some(ns) = namespace else {
+        return Ok(None);
+    };
+    let trimmed = ns.trim();
+    if trimmed.is_empty() {
         return Err(ApiError::invalid(
             "marker `namespace` must not be empty when provided",
         ));
     }
-    Ok(())
+    Ok(Some(trimmed.to_string()))
 }
 
-/// One keyed 3D HUD marker with an automatic expiration TTL.
+/// One keyed 3D HUD marker with an optional automatic expiration TTL.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HudMarkerSpec {
     /// Stable identifier within `namespace`; upserting the same ID replaces the marker in place.
     pub id: String,
@@ -441,57 +510,135 @@ pub struct HudMarkerSpec {
     /// Linear RGBA color components in `[0.0, 1.0]`.
     #[serde(default = "default_marker_color")]
     pub color: [f32; 4],
-    /// Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`).
+    /// Auto-expiration duration in milliseconds (`250..=3_600_000`, default `60_000` when omitted),
+    /// or `null` to persist until explicitly cleared, evicted by the 128-marker cap, or disconnected.
     #[serde(default = "default_marker_ttl_ms")]
-    pub ttl_ms: u32,
+    pub ttl_ms: Option<u32>,
     pub geometry: HudMarkerGeometry,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HudMarkersUpsertRequest {
     pub markers: Vec<HudMarkerSpec>,
 }
 
-/// Validates a single marker spec (non-empty ID, optional non-empty namespace, finite `[0, 1]` RGBA
-/// color, and geometry-specific invariants).
-pub fn validate_marker_spec(marker: &HudMarkerSpec) -> ApiResult<()> {
+/// One active 3D HUD marker returned by `GET /v1/hud/markers` and `ApiQuery::HudMarkers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudMarkerView {
+    pub id: String,
+    pub namespace: Option<String>,
+    pub color: [f32; 4],
+    /// Configured TTL in milliseconds, or `null` when persistent.
+    pub ttl_ms: Option<u32>,
+    /// Remaining duration before expiration in milliseconds, or `null` when persistent.
+    pub remaining_ttl_ms: Option<u32>,
+    /// Unique renderer portal scope key(s) projected for spatial markers in first-seen order
+    /// (`"outdoor"` or `"0xXXXXXXXX"`), empty for entity-anchored markers.
+    pub render_scopes: Vec<String>,
+    /// Whether the referenced entity GUID (for `entity`) or indoor EnvCell(s) (for indoor
+    /// `ring`/`polyline`) are currently tracked/resident in authoritative world state (`true` for
+    /// outdoor spatial markers).
+    pub resident: bool,
+    pub geometry: HudMarkerGeometry,
+}
+
+/// Read-only snapshot of active 3D HUD markers (`GET /v1/hud/markers`, h3d only).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudMarkersView {
+    /// Maximum concurrently retained markers before oldest entries are evicted.
+    pub capacity: usize,
+    /// Active non-expired markers in ascending revision order (oldest first).
+    pub markers: Vec<HudMarkerView>,
+}
+
+/// Validates that a `WorldPoint` has finite coordinates.
+fn validate_world_point(point: &WorldPoint, context: &str) -> ApiResult<()> {
+    if !point.coords.x.is_finite() || !point.coords.y.is_finite() || !point.coords.z.is_finite() {
+        return Err(ApiError::invalid(format!(
+            "{context} coordinates must be finite"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates and normalizes a single marker spec (non-empty trimmed ID, optional trimmed
+/// namespace, finite `[0, 1]` RGBA color, valid TTL, sanitized entity label, and geometry bounds).
+pub fn normalize_marker_spec(mut marker: HudMarkerSpec) -> ApiResult<HudMarkerSpec> {
     if marker.id.trim().is_empty() {
         return Err(ApiError::invalid("marker `id` must not be empty"));
     }
-    validate_marker_namespace(marker.namespace.as_deref())?;
+    marker.namespace = normalize_marker_namespace(marker.namespace)?;
     validate_marker_color(marker.color)?;
-    match &marker.geometry {
-        HudMarkerGeometry::Ring { radius, .. } => {
-            if !radius.is_finite() || *radius <= 0.0 {
+    if let Some(ttl_ms) = marker.ttl_ms
+        && !(MIN_MARKER_TTL_MS..=MAX_MARKER_TTL_MS).contains(&ttl_ms)
+    {
+        return Err(ApiError::invalid(format!(
+            "marker `ttlMs` must be within [{MIN_MARKER_TTL_MS}, {MAX_MARKER_TTL_MS}] or null for persistent"
+        )));
+    }
+    match &mut marker.geometry {
+        HudMarkerGeometry::Ring {
+            position,
+            radius,
+            line_width,
+            ..
+        } => {
+            validate_world_point(position, "ring marker `position`")?;
+            if !radius.is_finite() || *radius <= 0.0 || *radius > MAX_RING_RADIUS_M {
+                return Err(ApiError::invalid(format!(
+                    "ring marker `radius` must be finite and within (0.0, {MAX_RING_RADIUS_M}] meters"
+                )));
+            }
+            if let Some(width) = *line_width
+                && (!width.is_finite() || width <= 0.0 || width > *radius)
+            {
                 return Err(ApiError::invalid(
-                    "marker radius must be finite and positive",
+                    "ring marker `lineWidth` must be finite and within (0.0, radius] meters",
                 ));
             }
         }
-        HudMarkerGeometry::Polyline { points } => {
+        HudMarkerGeometry::Polyline {
+            points, line_width, ..
+        } => {
             if points.len() < 2 {
                 return Err(ApiError::invalid(
                     "polyline marker requires at least 2 points",
                 ));
+            }
+            for point in points.iter() {
+                validate_world_point(point, "polyline marker point")?;
+            }
+            if !line_width.is_finite()
+                || !(MIN_POLYLINE_LINE_WIDTH..=MAX_POLYLINE_LINE_WIDTH).contains(line_width)
+            {
+                return Err(ApiError::invalid(format!(
+                    "polyline marker `lineWidth` must be finite and within [{MIN_POLYLINE_LINE_WIDTH}, {MAX_POLYLINE_LINE_WIDTH}] pixels"
+                )));
             }
         }
         HudMarkerGeometry::Entity { guid, label, .. } => {
             if guid.is_null() {
                 return Err(ApiError::invalid("entity marker `guid` must be non-zero"));
             }
-            sanitize_single_line_label(label.as_deref(), MAX_MARKER_LABEL_CHARS, "label")?;
+            *label = sanitize_single_line_label(label.as_deref(), MAX_MARKER_LABEL_CHARS, "label")?;
         }
     }
-    Ok(())
+    Ok(marker)
 }
 
-/// Validates all markers in an upsert batch.
-pub fn validate_markers_request(req: &HudMarkersUpsertRequest) -> ApiResult<()> {
-    for marker in &req.markers {
-        validate_marker_spec(marker)?;
-    }
-    Ok(())
+/// Validates and normalizes all markers in an upsert batch.
+pub fn normalize_markers_request(
+    req: HudMarkersUpsertRequest,
+) -> ApiResult<HudMarkersUpsertRequest> {
+    let markers = req
+        .markers
+        .into_iter()
+        .map(normalize_marker_spec)
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(HudMarkersUpsertRequest { markers })
 }
 
 /// Request to capture a HUD-free 3D viewport screenshot from h3d's WebGL2 canvas.
@@ -634,6 +781,7 @@ pub trait ClientUiHook: Send + Sync {
 #[async_trait::async_trait]
 pub trait ClientHudHook: Send + Sync {
     async fn toast(&self, req: HudToastRequest) -> ApiResult<()>;
+    async fn get_markers(&self) -> ApiResult<HudMarkersView>;
     async fn upsert_markers(&self, req: HudMarkersUpsertRequest) -> ApiResult<()>;
     async fn clear_markers(&self, namespace: Option<String>) -> ApiResult<()>;
     async fn get_waypoint(&self) -> ApiResult<Option<HudWaypointView>>;

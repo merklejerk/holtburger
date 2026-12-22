@@ -532,6 +532,10 @@ pub async fn dispatch_client(
             runtime.report_hud_bars(bars);
             Ok(HostResponse::Unit)
         }
+        ReportClientHudMarkersCleared => {
+            runtime.report_hud_markers_cleared();
+            Ok(HostResponse::Unit)
+        }
         SetClientApiEnabled { enabled, port } => {
             let state = runtime
                 .set_api_enabled(enabled, port)

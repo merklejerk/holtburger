@@ -296,10 +296,31 @@ async fn forward_client_events(
                         {
                             mirror.clear();
                         }
+                        ClientViewEvent::LifecycleChanged(lifecycle)
+                            if !matches!(
+                                lifecycle,
+                                holtburger_core::ClientLifecycleState::InWorld
+                            ) =>
+                        {
+                            // Match frontend `GameplayPresentation`: world markers clear on
+                            // portal/non-in-world transitions while character session state stays.
+                            mirror.clear_markers(None);
+                        }
                         ClientViewEvent::ApplicationSnapshot(snapshot)
                             if lifecycle_clears_frontend_mirror(&snapshot.lifecycle) =>
                         {
                             mirror.clear();
+                        }
+                        ClientViewEvent::ApplicationSnapshot(snapshot)
+                            if !matches!(
+                                snapshot.lifecycle,
+                                holtburger_core::ClientLifecycleState::InWorld
+                            ) =>
+                        {
+                            mirror.clear_markers(None);
+                        }
+                        ClientViewEvent::PresentationDiscontinuity { .. } => {
+                            mirror.clear_markers(None);
                         }
                         _ => {}
                     }
@@ -328,6 +349,9 @@ async fn forward_client_events(
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
                 awaiting_snapshot = true;
+                if let Some(mirror) = frontend_mirror {
+                    mirror.clear_markers(None);
+                }
                 if !snapshot_request_pending {
                     snapshot_request_pending = true;
                     sink.publish_client_event(ClientHostEvent::StateResyncing)?;
@@ -1442,7 +1466,26 @@ mod tests {
         let (event_tx, events) = broadcast::channel(8);
         let mirror = crate::client_api::H3dFrontendMirror::default();
         mirror.set_selection(Some(Guid(7)));
+        mirror.upsert_markers(
+            vec![(
+                holtburger_live_api::HudMarkerSpec {
+                    id: "portal-cleared".into(),
+                    namespace: Some("puzzle".into()),
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    ttl_ms: None,
+                    geometry: holtburger_live_api::HudMarkerGeometry::Entity {
+                        guid: Guid(7),
+                        label: None,
+                        beacon: true,
+                        through_wall: true,
+                    },
+                },
+                Vec::new(),
+            )],
+            Instant::now(),
+        );
         assert_eq!(mirror.get_selection(), Some(Guid(7)));
+        assert_eq!(mirror.get_markers(Instant::now()).markers.len(), 1);
 
         let sink = Arc::new(TestSink(|_| Ok(())));
         let mirror_for_task = mirror.clone();
@@ -1458,7 +1501,7 @@ mod tests {
         });
 
         event_tx.send(snapshot_event()).unwrap();
-        // Portal transition preserves character session mirror state.
+        // Portal transition preserves character session mirror state while clearing world markers.
         event_tx
             .send(ClientViewEvent::LifecycleChanged(
                 ClientLifecycleState::PortalSpace {
@@ -1470,6 +1513,7 @@ mod tests {
         // Wait for portal transition to be processed before asserting preservation.
         tokio::task::yield_now().await;
         assert_eq!(mirror.get_selection(), Some(Guid(7)));
+        assert!(mirror.get_markers(Instant::now()).markers.is_empty());
 
         // Returning to character selection clears mirror state regardless of caller origin.
         event_tx

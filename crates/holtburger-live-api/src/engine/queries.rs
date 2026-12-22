@@ -32,8 +32,8 @@ use crate::event_log::{
     project_trade, project_vendor,
 };
 use crate::hooks::{
-    ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudScreenshotRequest,
-    HudScreenshotResponse,
+    ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudMarkerGeometry,
+    HudMarkersView, HudScreenshotRequest, HudScreenshotResponse,
 };
 use crate::housing_views::HousingView;
 use crate::sheet_views::{CharacterSheetView, EnchantmentsView, project_character_sheet};
@@ -75,6 +75,7 @@ impl LiveApiEngine {
             ApiQuery::Social => to_json(self.social().await?),
             ApiQuery::Selection => to_json(self.selection().await?),
             ApiQuery::Waypoint => to_json(self.waypoint().await?),
+            ApiQuery::HudMarkers => to_json(self.hud_markers().await?),
             ApiQuery::HudStatus => to_json(self.hud_status().await?),
             ApiQuery::HudBars => to_json(self.hud_bars().await?),
             ApiQuery::WorldCells { landblock } => to_json(self.world_cells(landblock).await?),
@@ -545,6 +546,38 @@ impl LiveApiEngine {
         Ok(WaypointView {
             waypoint: hud.get_waypoint().await?,
         })
+    }
+
+    /// Returns active 3D HUD markers mirrored by h3d, annotating whether referenced entity GUIDs
+    /// or indoor EnvCells are currently tracked/resident in authoritative world state.
+    pub async fn hud_markers(&self) -> ApiResult<HudMarkersView> {
+        let hud = self.require_hud()?;
+        let mut view = hud.get_markers().await?;
+        self.read_runtime(move |ctx| {
+            let world = ctx.world();
+            let scene = ctx.collision_scene();
+            let is_point_resident = |cell_id: Guid| -> bool {
+                if !WorldPosition::is_indoor_cell_id(cell_id) {
+                    return true;
+                }
+                scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.has_resident_indoor_cell(cell_id))
+            };
+            for marker in &mut view.markers {
+                marker.resident = match &marker.geometry {
+                    HudMarkerGeometry::Ring { position, .. } => {
+                        is_point_resident(position.landblock_id)
+                    }
+                    HudMarkerGeometry::Polyline { points, .. } => {
+                        points.iter().all(|pt| is_point_resident(pt.landblock_id))
+                    }
+                    HudMarkerGeometry::Entity { guid, .. } => world.entities.contains(*guid),
+                };
+            }
+            view
+        })
+        .await
     }
 
     pub async fn hud_status(&self) -> ApiResult<HudStatusView> {

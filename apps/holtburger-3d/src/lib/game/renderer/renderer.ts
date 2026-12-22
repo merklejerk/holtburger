@@ -257,7 +257,7 @@ export interface WorldIndicatorInput {
 	readonly landingMarker?: WorldMarkerInput;
 }
 
-/** Minimal renderer input for one depth-tested, surface-aligned world ring. */
+/** Minimal renderer input for one surface-aligned world ring. */
 export interface WorldMarkerInput {
 	/** Authored endpoint glyph; a miss is distinct from the desired surface ring. */
 	readonly shape: "target" | "miss";
@@ -267,6 +267,10 @@ export interface WorldMarkerInput {
 	readonly normal: SceneVector3;
 	readonly position: SceneVec3;
 	readonly radius: number;
+	/** Optional inner-to-outer ring radius ratio in `[0, 0.96]`; defaults to `0.72`. */
+	readonly innerRadiusRatio?: number;
+	/** Whether scene geometry occludes this marker (`true` when omitted). */
+	readonly depthTest?: boolean;
 	/** Physical portal render domain, or `outdoor` for terrain/static exterior geometry. */
 	readonly renderScopeKey: string;
 }
@@ -286,6 +290,10 @@ interface WorldTrajectoryCommon {
 	readonly revision: number;
 	readonly color: readonly [number, number, number, number];
 	readonly style: "solid" | "dashed";
+	/** Optional ribbon stroke width in drawing pixels; defaults to renderer baseline (`3`). */
+	readonly lineWidth?: number;
+	/** Whether scene geometry occludes this trajectory (`true` when omitted). */
+	readonly depthTest?: boolean;
 }
 /** The ideal curve uses renderer-owned tessellation and its own placement scopes. */
 export interface WorldCurveTrajectoryInput extends WorldTrajectoryCommon {

@@ -14,8 +14,11 @@ use aide::axum::routing::{get_with, post_with};
 use aide::openapi::{Info, OpenApi};
 use anyhow::{Context, Result};
 use axum::Json;
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{FromRequest, Path as AxumPath, Query, Request, State, WebSocketUpgrade};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{
+    FromRequest, FromRequestParts, Path as AxumPath, Query, Request, State, WebSocketUpgrade,
+};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -28,8 +31,8 @@ use serde_json::Value;
 
 use crate::engine::{LiveApiEngine, LiveApiEngineConfig, snapshot_discovery_metadata};
 use crate::hooks::{
-    ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudScreenshotRequest,
-    StaticReferenceCatalogs,
+    ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudMarkersView,
+    HudScreenshotRequest, StaticReferenceCatalogs,
 };
 use crate::housing_views::HousingView;
 use crate::server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
@@ -545,6 +548,13 @@ fn build_api_router() -> ApiRouter<ServerState> {
             }),
         )
         .api_route(
+            "/v1/hud/markers",
+            get_with(get_hud_markers, |op| {
+                op.summary("Get active 3D HUD markers (h3d only)")
+                    .description("Returns all active non-expired 3D HUD markers mirrored by h3d (with ID, namespace, configured and remaining TTL, projected portal scope keys, and authoritative residency status) plus the maximum marker capacity.")
+            }),
+        )
+        .api_route(
             "/v1/hud/status",
             get_with(get_hud_status, |op| {
                 op.summary("Get active persistent API status HUD panel (h3d only)")
@@ -734,6 +744,40 @@ impl<T: JsonSchema> aide::OperationInput for ApiJson<T> {
     }
 }
 
+/// Query string extractor that formats deserialization rejections (including unknown parameters)
+/// as structured `ApiError` JSON.
+struct ApiQueryExtractor<T>(T);
+
+impl<S, T> FromRequestParts<S> for ApiQueryExtractor<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiJsonError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(value)) => Ok(Self(value)),
+            Err(rejection) => Err(ApiJsonError(ApiError::invalid(format_query_rejection(
+                &rejection,
+            )))),
+        }
+    }
+}
+
+fn format_query_rejection(rejection: &QueryRejection) -> String {
+    rejection.body_text()
+}
+
+impl<T: JsonSchema> aide::OperationInput for ApiQueryExtractor<T> {
+    fn operation_input(
+        ctx: &mut aide::generate::GenContext,
+        operation: &mut aide::openapi::Operation,
+    ) {
+        Query::<T>::operation_input(ctx, operation);
+    }
+}
+
 fn api_error_response(error: ApiError) -> Response {
     let status = match error.code {
         ApiErrorCode::ForbiddenOrigin | ApiErrorCode::ForbiddenHost => StatusCode::FORBIDDEN,
@@ -907,7 +951,7 @@ async fn get_info(State(state): State<ServerState>) -> HttpResult<ApiInfo> {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EventsQuery {
     /// Return events with `seq > since` (default `0`).
     #[serde(default)]
@@ -930,7 +974,7 @@ fn default_events_limit() -> usize {
 
 async fn get_events(
     State(state): State<ServerState>,
-    Query(query): Query<EventsQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<EventsQuery>,
 ) -> HttpResult<EventsPage> {
     let parsed_topics: Option<HashSet<ApiEventTopic>> = match query.topics {
         Some(csv) if !csv.trim().is_empty() => {
@@ -1014,7 +1058,7 @@ async fn get_self_death_locations(
 
 async fn get_entities(
     State(state): State<ServerState>,
-    Query(filter): Query<EntityFilter>,
+    ApiQueryExtractor(filter): ApiQueryExtractor<EntityFilter>,
 ) -> HttpResult<Vec<EntitySummary>> {
     Ok(Json(state.engine.entities(filter).await?))
 }
@@ -1026,6 +1070,7 @@ struct EntityGuidPath {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct EntityDetailQuery {
     /// When `true`, includes full named `WorldObject` property maps.
     #[serde(default)]
@@ -1035,7 +1080,7 @@ struct EntityDetailQuery {
 async fn get_entity_detail(
     State(state): State<ServerState>,
     AxumPath(path): AxumPath<EntityGuidPath>,
-    Query(query): Query<EntityDetailQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<EntityDetailQuery>,
 ) -> HttpResult<EntityDetail> {
     Ok(Json(
         state
@@ -1081,6 +1126,10 @@ async fn get_waypoint(State(state): State<ServerState>) -> HttpResult<WaypointVi
     Ok(Json(state.engine.waypoint().await?))
 }
 
+async fn get_hud_markers(State(state): State<ServerState>) -> HttpResult<HudMarkersView> {
+    Ok(Json(state.engine.hud_markers().await?))
+}
+
 async fn get_hud_status(State(state): State<ServerState>) -> HttpResult<HudStatusView> {
     Ok(Json(state.engine.hud_status().await?))
 }
@@ -1090,7 +1139,7 @@ async fn get_hud_bars(State(state): State<ServerState>) -> HttpResult<HudBarsVie
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorldCellsQuery {
     /// Optional decimal landblock or EnvCell GUID; defaults to the player's current landblock.
     #[serde(default)]
@@ -1099,7 +1148,7 @@ struct WorldCellsQuery {
 
 async fn get_world_cells(
     State(state): State<ServerState>,
-    Query(query): Query<WorldCellsQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<WorldCellsQuery>,
 ) -> HttpResult<WorldCellsView> {
     Ok(Json(
         state.engine.world_cells(query.landblock.map(Guid)).await?,
@@ -1107,7 +1156,7 @@ async fn get_world_cells(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ScreenshotQuery {
     /// Maximum image width in pixels (`64..=2560`, default `960`; aspect ratio preserved).
     #[serde(default = "default_screenshot_max_width")]
@@ -1147,7 +1196,7 @@ impl aide::OperationOutput for BinaryImageResponse {
 
 async fn get_screenshot(
     State(state): State<ServerState>,
-    Query(query): Query<ScreenshotQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<ScreenshotQuery>,
 ) -> Result<BinaryImageResponse, ApiJsonError> {
     let max_width = query.max_width.clamp(64, 2560);
     let quality = if query.quality.is_finite() {
@@ -1166,6 +1215,7 @@ async fn get_screenshot(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SpellsQuery {
     /// Case-insensitive substring match on spell name.
     #[serde(default)]
@@ -1187,7 +1237,7 @@ struct SpellsQuery {
 
 async fn get_content_spells(
     State(state): State<ServerState>,
-    Query(query): Query<SpellsQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<SpellsQuery>,
 ) -> HttpResult<Vec<SpellDefinitionView>> {
     let ids = query
         .ids
@@ -1226,6 +1276,7 @@ struct SpellIdPath {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SpellQuery {
     /// Include the active character's effective ingredients.
     include: Option<SpellInclude>,
@@ -1234,7 +1285,7 @@ struct SpellQuery {
 async fn get_content_spell(
     State(state): State<ServerState>,
     AxumPath(path): AxumPath<SpellIdPath>,
-    Query(query): Query<SpellQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<SpellQuery>,
 ) -> HttpResult<SpellDefinitionView> {
     Ok(Json(
         state.engine.content_spell(path.id, query.include).await?,
@@ -1242,6 +1293,7 @@ async fn get_content_spell(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SpellComponentsQuery {
     /// Case-insensitive substring match on component name.
     search: Option<String>,
@@ -1249,7 +1301,7 @@ struct SpellComponentsQuery {
 
 async fn get_content_spell_components(
     State(state): State<ServerState>,
-    Query(query): Query<SpellComponentsQuery>,
+    ApiQueryExtractor(query): ApiQueryExtractor<SpellComponentsQuery>,
 ) -> HttpResult<Vec<SpellComponentView>> {
     Ok(Json(
         state

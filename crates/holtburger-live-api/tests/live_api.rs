@@ -17,12 +17,13 @@ use holtburger_core::client::types::ChatSpeaker;
 use holtburger_core::{ClientRuntime, ClientViewEvent};
 use holtburger_live_api::event_log::{EVENT_LOG_CAPACITY, EventLog};
 use holtburger_live_api::hooks::{
-    ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudActionBar, HudActionBarCell,
-    HudActionBarCellContent, HudAudioCue, HudBarsView, HudItemActionMode, HudLoadoutBinding,
-    HudMarkersUpsertRequest, HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse,
-    HudSpellBar, HudSpellBarSlot, HudSpellBarTab, HudStatusPanel, HudToastRequest,
-    HudWaypointInput, HudWaypointView, MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS,
-    UiPrintRequest, resolve_waypoint_input,
+    ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, DEFAULT_MARKER_TTL_MS, HudActionBar,
+    HudActionBarCell, HudActionBarCellContent, HudAudioCue, HudBarsView, HudItemActionMode,
+    HudLoadoutBinding, HudMarkerGeometry, HudMarkerView, HudMarkersUpsertRequest, HudMarkersView,
+    HudPlayCueRequest, HudScreenshotRequest, HudScreenshotResponse, HudSpellBar, HudSpellBarSlot,
+    HudSpellBarTab, HudStatusPanel, HudToastRequest, HudWaypointInput, HudWaypointView,
+    MAX_API_MARKERS, MAX_MARKER_LABEL_CHARS, MAX_STATUS_CONTENT_CHARS, UiPrintRequest,
+    resolve_waypoint_input,
 };
 use holtburger_live_api::server::{LiveApiServerConfig, LiveApiServerHandle, start_server};
 use holtburger_live_api::types::{
@@ -78,6 +79,53 @@ impl ClientHudHook for TestHudHook {
     async fn toast(&self, req: HudToastRequest) -> ApiResult<()> {
         self.toasts.lock().unwrap().push(req);
         Ok(())
+    }
+
+    async fn get_markers(&self) -> ApiResult<HudMarkersView> {
+        let mut active: Vec<HudMarkerView> = Vec::new();
+        for batch in self.markers.lock().unwrap().iter() {
+            for marker in &batch.markers {
+                let render_scopes = match &marker.geometry {
+                    HudMarkerGeometry::Ring { position, .. } => {
+                        vec![if WorldPosition::is_indoor_cell_id(position.landblock_id) {
+                            format!("0x{:08x}", position.landblock_id.0)
+                        } else {
+                            "outdoor".to_string()
+                        }]
+                    }
+                    HudMarkerGeometry::Polyline { points, .. } => {
+                        let mut unique = Vec::new();
+                        for p in points {
+                            let scope = if WorldPosition::is_indoor_cell_id(p.landblock_id) {
+                                format!("0x{:08x}", p.landblock_id.0)
+                            } else {
+                                "outdoor".to_string()
+                            };
+                            if !unique.contains(&scope) {
+                                unique.push(scope);
+                            }
+                        }
+                        unique
+                    }
+                    HudMarkerGeometry::Entity { .. } => Vec::new(),
+                };
+                active.retain(|m| m.id != marker.id || m.namespace != marker.namespace);
+                active.push(HudMarkerView {
+                    id: marker.id.clone(),
+                    namespace: marker.namespace.clone(),
+                    color: marker.color,
+                    ttl_ms: marker.ttl_ms,
+                    remaining_ttl_ms: marker.ttl_ms,
+                    render_scopes,
+                    resident: false,
+                    geometry: marker.geometry.clone(),
+                });
+            }
+        }
+        Ok(HudMarkersView {
+            capacity: MAX_API_MARKERS,
+            markers: active,
+        })
     }
 
     async fn upsert_markers(&self, req: HudMarkersUpsertRequest) -> ApiResult<()> {
@@ -1807,7 +1855,92 @@ async fn hud_entity_markers_waypoints_and_cues_work_while_paused_and_validate_in
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(hud.markers.lock().unwrap().len(), 1);
 
-    // Invalid entity marker cases: null GUID, out-of-range RGBA, empty namespace, multiline/oversized label.
+    // Rotation-free WorldPoint markers with persistent `ttlMs: null`, default TTL, `lineWidth`, and `depthTest`.
+    let spatial = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "hud-upsert-markers",
+                "markers": [
+                    {
+                        "id": "puzzle-tile",
+                        "namespace": "puzzle",
+                        "ttlMs": null,
+                        "geometry": {
+                            "shape": "ring",
+                            "position": { "landblockId": 0x8802_02C0u32, "coords": { "x": 224.0, "y": -16.5, "z": 0.15 } },
+                            "radius": 1.2,
+                            "lineWidth": 0.4,
+                            "depthTest": false
+                        }
+                    },
+                    {
+                        "id": "puzzle-path",
+                        "namespace": "puzzle",
+                        "geometry": {
+                            "shape": "polyline",
+                            "points": [
+                                { "landblockId": 0x8802_02ACu32, "coords": { "x": 221.0, "y": -16.5, "z": 0.15 } },
+                                { "landblockId": 0x8802_02ACu32, "coords": { "x": 224.0, "y": -16.5, "z": 0.15 } },
+                                { "landblockId": 0x8802_02C0u32, "coords": { "x": 239.0, "y": -16.5, "z": 0.15 } }
+                            ],
+                            "lineWidth": 6.0,
+                            "depthTest": false
+                        }
+                    }
+                ]
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spatial.status(), StatusCode::OK);
+
+    // Readback via `GET /v1/hud/markers` exposes capacity, TTL/persistent state, scopes, and residency.
+    let markers_view: HudMarkersView = http
+        .get(format!("{base}/v1/hud/markers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(markers_view.capacity, MAX_API_MARKERS);
+    assert_eq!(markers_view.markers.len(), 3);
+    let tile_view = markers_view
+        .markers
+        .iter()
+        .find(|m| m.id == "puzzle-tile")
+        .unwrap();
+    assert_eq!(tile_view.ttl_ms, None);
+    assert_eq!(tile_view.remaining_ttl_ms, None);
+    assert_eq!(tile_view.render_scopes, vec!["0x880202c0"]);
+    assert!(!tile_view.resident);
+    let path_view = markers_view
+        .markers
+        .iter()
+        .find(|m| m.id == "puzzle-path")
+        .unwrap();
+    assert_eq!(path_view.ttl_ms, Some(DEFAULT_MARKER_TTL_MS));
+    assert_eq!(path_view.render_scopes, vec!["0x880202ac", "0x880202c0"]);
+
+    // WS/V8 `ApiQuery::HudMarkers` returns the exact same snapshot as `GET /v1/hud/markers`.
+    let ws_markers: HudMarkersView =
+        serde_json::from_value(server.engine().query(ApiQuery::HudMarkers).await.unwrap()).unwrap();
+    assert_eq!(ws_markers, markers_view);
+
+    // Unknown query parameters (e.g. `?after=` instead of `?since=`) fail loudly with 400 invalid_request.
+    let bad_events = http
+        .get(format!("{base}/v1/events?after=745&limit=50"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_events.status(), StatusCode::BAD_REQUEST);
+    let bad_events_body: Value = bad_events.json().await.unwrap();
+    assert_eq!(bad_events_body["code"], "invalid_request");
+
+    // Invalid marker cases: null GUID, out-of-range RGBA, empty namespace, multiline/oversized label,
+    // unknown `rotation` on WorldPoint, out-of-range TTL / lineWidth.
     for bad_marker in [
         serde_json::json!({
             "id": "null-guid",
@@ -1833,6 +1966,33 @@ async fn hud_entity_markers_waypoints_and_cues_work_while_paused_and_validate_in
                 "shape": "entity",
                 "guid": 0x8000_0042u32,
                 "label": "x".repeat(MAX_MARKER_LABEL_CHARS + 1)
+            }
+        }),
+        serde_json::json!({
+            "id": "zero-ttl",
+            "ttlMs": 0,
+            "geometry": { "shape": "entity", "guid": 0x8000_0042u32 }
+        }),
+        serde_json::json!({
+            "id": "extra-rotation",
+            "geometry": {
+                "shape": "ring",
+                "position": {
+                    "landblockId": 0x8802_02C0u32,
+                    "coords": { "x": 1.0, "y": 2.0, "z": 0.0 },
+                    "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
+                }
+            }
+        }),
+        serde_json::json!({
+            "id": "bad-line-width",
+            "geometry": {
+                "shape": "polyline",
+                "points": [
+                    { "landblockId": 0x8802_02ACu32, "coords": { "x": 0.0, "y": 0.0, "z": 0.0 } },
+                    { "landblockId": 0x8802_02ACu32, "coords": { "x": 1.0, "y": 0.0, "z": 0.0 } }
+                ],
+                "lineWidth": 0.0
             }
         }),
     ] {

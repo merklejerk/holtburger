@@ -403,6 +403,11 @@ impl ClientHostRuntime {
         self.frontend_mirror.set_bars(bars);
     }
 
+    /// Mirrors a user-initiated local overlay clear (`/api clear` or HUD pill) into `H3dFrontendMirror`.
+    pub fn report_hud_markers_cleared(&self) {
+        self.frontend_mirror.clear_markers(None);
+    }
+
     /// Completes a pending Live API `GET /v1/screenshot` request from the renderer.
     pub fn submit_api_screenshot(
         &self,
@@ -519,6 +524,7 @@ impl ClientHostRuntime {
                 )
             };
             self.frontend_mirror.set_status(None);
+            self.frontend_mirror.clear_markers(None);
             self.screenshots.cancel_all();
             drop(live_api);
             let _ = self

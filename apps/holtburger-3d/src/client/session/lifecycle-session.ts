@@ -1513,6 +1513,11 @@ export class ClientLifecycleSession {
 		await this.#transport.invoke("report_client_hud_bars", { bars });
 	}
 
+	/** Mirrors a user-initiated local overlay clear (`/api clear` or HUD pill) into the host mirror. */
+	async reportHudMarkersCleared(): Promise<void> {
+		await this.#transport.invoke("report_client_hud_markers_cleared");
+	}
+
 	/** Enables or disables the localhost Live API HTTP/WS server for the current session. */
 	async setApiEnabled(
 		enabled: boolean,

@@ -1446,6 +1446,21 @@ impl CollisionScene {
         self.landblocks.get(&owner).map(|product| &product.asset)
     }
 
+    /// Returns `true` when `cell_id` names a resident indoor EnvCell volume in this scene.
+    pub fn has_resident_indoor_cell(&self, cell_id: Guid) -> bool {
+        if !WorldPosition::is_indoor_cell_id(cell_id) {
+            return false;
+        }
+        let owner = landblock_key(cell_id);
+        self.landblock_asset(owner)
+            .and_then(|asset| {
+                asset
+                    .static_geometry
+                    .cell_volume((cell_id.0 & 0xffff) as u16)
+            })
+            .is_some()
+    }
+
     /// Projects resident indoor cell connectivity and landblock-space portal geometry for one landblock.
     pub fn resident_cell_topology(&self, landblock: Guid) -> Option<Vec<CellTopology>> {
         let owner = landblock_key(landblock);

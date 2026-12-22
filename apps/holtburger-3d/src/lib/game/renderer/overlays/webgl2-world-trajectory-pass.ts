@@ -55,7 +55,7 @@ export interface WorldTrajectoryDrawInput {
 
 export interface WorldTrajectoryPortalDraw {
 	readonly visibility: {
-		selectedScopeOrdinal(renderScopeKey: string): number | null;
+		selectedRenderDomainOrdinal(renderScopeKey: string): number | null;
 	};
 	readonly routing: {
 		routeDeferredSubmission(
@@ -148,14 +148,21 @@ export class WebGL2WorldTrajectoryPass {
 			input.viewportWidth,
 			input.viewportHeight,
 		);
-		gl.uniform1f(selectedProgram.uniforms.lineWidth, LINE_WIDTH_PIXELS);
+		gl.uniform1f(
+			selectedProgram.uniforms.lineWidth,
+			trajectory.lineWidth ?? LINE_WIDTH_PIXELS,
+		);
 		gl.uniform1f(selectedProgram.uniforms.dashPeriod, DASH_PERIOD_METERS);
 		gl.uniform1f(
 			selectedProgram.uniforms.dashDuty,
 			trajectory.style === "solid" ? 1 : DASH_DUTY,
 		);
 		gl.uniform4f(selectedProgram.uniforms.color, ...input.color);
-		gl.enable(gl.DEPTH_TEST);
+		if (trajectory.depthTest === false) {
+			gl.disable(gl.DEPTH_TEST);
+		} else {
+			gl.enable(gl.DEPTH_TEST);
+		}
 		gl.depthMask(false);
 		gl.disable(gl.CULL_FACE);
 		gl.enable(gl.BLEND);
@@ -163,7 +170,9 @@ export class WebGL2WorldTrajectoryPass {
 		for (const range of this.#ranges) {
 			if (portal) {
 				if (
-					portal.visibility.selectedScopeOrdinal(range.renderScopeKey) === null
+					portal.visibility.selectedRenderDomainOrdinal(
+						range.renderScopeKey,
+					) === null
 				)
 					continue;
 				if (!selectedProgram.portal)
@@ -180,6 +189,7 @@ export class WebGL2WorldTrajectoryPass {
 			gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, range.instanceCount);
 		}
 		gl.bindVertexArray(null);
+		gl.enable(gl.DEPTH_TEST);
 		gl.depthMask(true);
 		gl.disable(gl.BLEND);
 	}

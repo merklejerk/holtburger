@@ -51,7 +51,7 @@ use crate::sheet_views::{
 ///
 /// Whenever the wire contract or `agent_guide.md` changes, run `npm run generate:live-api-docs`
 /// to regenerate `openapi.json`, `API_REFERENCE.md`, `live-api.d.ts`, and the site reference.
-pub const LIVE_API_VERSION: &str = "1.1.0";
+pub const LIVE_API_VERSION: &str = "2.0.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
@@ -253,7 +253,7 @@ pub struct SelfView {
 
 /// Filter parameters for `GET /v1/entities` and `ApiQuery::Entities`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EntityFilter {
     /// Maximum distance in meters from the local player.
     #[serde(default)]
@@ -866,8 +866,13 @@ pub struct WorldCellsView {
 }
 
 /// One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`).
+///
+/// Rays automatically cross indoor EnvCell portals and indoor/outdoor building doorways along
+/// `from -> to`. Indoors, set `from.landblockId` to the EnvCell containing `from.coords` (when
+/// `from.coords` lies outside `from.landblockId`, placement recovers only if a single resident
+/// cell volume contains it).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RaycastSpec {
     /// Start position; defaults to the local player's position + 1.5m eye height when omitted.
     #[serde(default)]
@@ -1605,15 +1610,19 @@ pub struct VendorPreviewView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RaycastHitView {
+    /// `true` when the ray intersected static geometry or a blocking dynamic door before reaching `to`.
     pub hit: bool,
-    pub anchor: Guid,
+    /// Hit distance from `from` in meters, or `null` on miss.
     pub distance: Option<f32>,
-    pub point: Option<holtburger_common::math::Vector3>,
+    /// Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or
+    /// outdoor cell, ready to pass into markers/pathing), or `null` on miss.
+    pub position: Option<WorldPosition>,
+    /// Unit surface normal at the hit point in AC coordinates (`+Z` up), or `null` on miss.
     pub normal: Option<holtburger_common::math::Vector3>,
-    pub cell_id: Option<Guid>,
     /// Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity_guid: Option<Guid>,
+    /// `true` when part of the ray crossed an unloaded/uncovered landblock.
     pub uncovered: bool,
 }
 
@@ -2598,6 +2607,7 @@ pub enum ApiQuery {
     Social,
     Selection,
     Waypoint,
+    HudMarkers,
     HudStatus,
     HudBars,
     #[serde(rename_all = "camelCase")]

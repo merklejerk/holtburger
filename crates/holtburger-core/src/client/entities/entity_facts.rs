@@ -345,8 +345,7 @@ mod tests {
     use holtburger_protocol::messages::{
         GameEvent, GameEventMessage, GameMessage, InventoryPutObjInContainerEventData,
         InventoryRemoveObjectData, ObjectDescriptionData, PlayerDescriptionEventData,
-        PrivateUpdatePropertyIntData, PublicUpdatePropertyIntData, ViewContentsEventData,
-        WieldObjectEventData,
+        PrivateUpdatePropertyIntData, ViewContentsEventData, WieldObjectEventData,
     };
     use holtburger_world::entity_facts::EntityDescription;
     use holtburger_world::stats::Attribute;
@@ -1290,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn player_burden_republishes_when_inventory_strength_or_augmentations_change() {
+    fn player_burden_tracks_authoritative_encumbrance_strength_and_augmentations() {
         let mut world = WorldState::synthetic();
         let mut publisher = EntityFactsPublication::default();
         let mut mirror = BTreeMap::new();
@@ -1334,22 +1333,20 @@ mod tests {
         assert!(delta.upserts.is_empty());
         assert_eq!(burden(&world), Some(0.0));
 
-        for event in world.handle_message(&place(ITEM, PLAYER, InventoryEntryKind::Item)) {
-            publisher.observe(&event);
-        }
-        assert_reconstructed(&mut world, &mut publisher, &mut mirror);
-        assert_eq!(burden(&world), None);
-
-        let mut description = ObjectDescriptionData::with_guid(ITEM);
-        description.public_weenie_desc.name = Some("Heavy item".into());
-        description.public_weenie_desc.container_id = Some(PLAYER);
-        description.public_weenie_desc.burden = Some(15000);
         for (message, expected) in [
-            (GameMessage::ObjectCreate(Box::new(description)), 1.0),
             (
-                GameMessage::PublicUpdatePropertyInt(Box::new(PublicUpdatePropertyIntData {
+                GameMessage::PrivateUpdatePropertyInt(Box::new(PrivateUpdatePropertyIntData {
                     sequence: 1,
-                    guid: ITEM,
+                    guid: Guid::NULL,
+                    property: PropertyInt::EncumbranceVal as u32,
+                    value: 15000,
+                })),
+                1.0,
+            ),
+            (
+                GameMessage::PrivateUpdatePropertyInt(Box::new(PrivateUpdatePropertyIntData {
+                    sequence: 2,
+                    guid: Guid::NULL,
                     property: PropertyInt::EncumbranceVal as u32,
                     value: 30000,
                 })),
@@ -1357,7 +1354,7 @@ mod tests {
             ),
             (
                 GameMessage::PrivateUpdatePropertyInt(Box::new(PrivateUpdatePropertyIntData {
-                    sequence: 1,
+                    sequence: 3,
                     guid: Guid::NULL,
                     property: PropertyInt::AugmentationIncreasedCarryingCapacity as u32,
                     value: 5,
@@ -1371,6 +1368,38 @@ mod tests {
             assert_reconstructed(&mut world, &mut publisher, &mut mirror);
             assert_eq!(burden(&world), Some(expected), "after {message:?}");
         }
+
+        // Self-contained stack splits and sub-pack moves update item properties without
+        // sending player EncumbranceVal and must not drift player burden.
+        let pack = Guid(0x8000_0050);
+        let split_stack = Guid(0x8000_0051);
+        for message in [
+            place(pack, PLAYER, InventoryEntryKind::Container),
+            place(ITEM, PLAYER, InventoryEntryKind::Item),
+            {
+                let mut desc = ObjectDescriptionData::with_guid(ITEM);
+                desc.public_weenie_desc.name = Some("Lead".into());
+                desc.public_weenie_desc.container_id = Some(PLAYER);
+                desc.public_weenie_desc.burden = Some(5000);
+                GameMessage::ObjectCreate(Box::new(desc))
+            },
+            place(split_stack, PLAYER, InventoryEntryKind::Item),
+            {
+                let mut desc = ObjectDescriptionData::with_guid(split_stack);
+                desc.public_weenie_desc.name = Some("Lead".into());
+                desc.public_weenie_desc.container_id = Some(PLAYER);
+                desc.public_weenie_desc.burden = Some(3750);
+                GameMessage::ObjectCreate(Box::new(desc))
+            },
+            place(ITEM, pack, InventoryEntryKind::Item),
+        ] {
+            for event in world.handle_message(&message) {
+                publisher.observe(&event);
+            }
+            assert_reconstructed(&mut world, &mut publisher, &mut mirror);
+            assert_eq!(burden(&world), Some(1.0));
+        }
+
         strength.current = 200;
         world
             .player
@@ -1381,13 +1410,6 @@ mod tests {
         assert_eq!(delta.player.unwrap().burden, Some(0.5));
         assert!(delta.upserts.is_empty());
         assert_eq!(burden(&world), Some(0.5));
-
-        for event in world.handle_message(&place(ITEM, Guid(99), InventoryEntryKind::Item)) {
-            publisher.observe(&event);
-        }
-        let delta = publisher.collect(&mut world).unwrap();
-        assert_eq!(delta.player.unwrap().burden, Some(0.0));
-        assert_eq!(burden(&world), Some(0.0));
         assert_eq!(
             publisher.collect(&mut world).unwrap(),
             ClientEntityDelta::default()

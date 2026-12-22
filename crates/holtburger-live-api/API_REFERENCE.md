@@ -2,7 +2,7 @@
 
 # Holtburger Live API Reference
 
-Generated from the authoritative OpenAPI 3.1 contract (**API v1.1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
+Generated from the authoritative OpenAPI 3.1 contract (**API v2.0.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
 
 ## Mental model and interaction rhythm
 
@@ -49,14 +49,14 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.1.0**). For setu
 - **Chat, emotes, fellowship & `h3d.hud`**:
   - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`. Live fellowship member vitals are subscribed automatically whenever the Live API is active.
   - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
-  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), TTL 3D `hud-upsert-markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
+  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), 3D `hud-upsert-markers` (rotation-free `WorldPoint`, optional `lineWidth`/`depthTest`, and `ttlMs: null` for persistent markers) / `GET /v1/hud/markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` are available even while paused.
 
 ### Navigation, Jumps & Combat
 
 - **Targeted jumps & walkable ledges**: Preview with `preview` `jump-to` (accepts optional `from` for hypothetical multi-hop chain verification before leaping; `landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`. For vertical jumping puzzles or elevated wall tops, call `preview` `walkable-surfaces` (scoped by `cellIds` or `center` + `radius`/`minZOffset`/`maxZOffset`, with optional `checkJumpReachable: true` + `from`) to extract exact clearance-verified landing pads (`position`, `normal`, `area`, `boundsMin`, `boundsMax`) straight from the 3D collision mesh without blind raycast grids.
 - **Indoor pathing**: Call `preview` `indoor-path` and pass `waypoints` to `steer` `follow-path` (prefer `CellTopologyView.floorPoint` over `origin` when targeting cells from `GET /v1/world/cells`, since `origin` can sit in solid rock on curved cave elbows or mid-air over pits; pass `arrivalRadius` e.g. `2.0–3.0` when targeting solid indoor chests, pedestals, or NPCs). Automatically routes around PVS-visible solid props and stationary NPCs/vendors; with `includeDynamicDoors: true` (default), it also routes around solid closed doors (or returns `reachable: false`, `blockedByDoor`, and an approach prefix stopping ~1.5 m short). When `maxDropHeight > 1.5` uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down. Subscribe to `audio` on `/v1/events` for server `sound-cue` events (e.g. pressure-plate `TriggerActivated` triggers when doors are out of PVS).
 - **Outdoor pathing**: Call `preview` `outdoor-path` (works up to 8.2 km via `content.macro-terrain`) and pass `waypoints` to `steer` `follow-path`; it routes around static scenery, PVS-visible solid props (signposts, lifestones, standing stones, chests), stationary NPCs/vendors, and non-target outdoor portals (`avoidPortals: true` default, exempting `to`). When `reachedGoal: false` with `reachable: true`, follow the frontier carrot and re-query with the same `to` as landblocks stream in. When `reachable: false`, branch on `failureReason` (`start-unwalkable`, `goal-unwalkable`, `blocked-by-door`, `node-budget-exceeded`, `goal-unreachable`); on resident `goal-unreachable` / `node-budget-exceeded`, non-empty `waypoints` carry the closest reachable frontier prefix (e.g. walk to a cliff lip before `jump-to`). Pass `arrivalRadius` (e.g. `2.5–3.0`) when targeting solid outdoor props/POIs so A* stops on the nearest reachable approach side, `avoidPositions` to skirt hostiles/hazards, and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`).
-- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS; restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
+- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS (rays cross indoor cell portals and building doorways automatically when `from.coords` starts inside `from.landblockId`, and hits return normalized `position`); restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
 
 ## Endpoints
 
@@ -75,6 +75,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v1.1.0**). For setu
 | `GET` | `/v1/events` | Poll or long-poll semantic events |
 | `GET` | `/v1/housing` | Get player housing state, crystal profile, guest access, and search results |
 | `GET` | `/v1/hud/bars` | Get configured action bars and spell bar (h3d only) |
+| `GET` | `/v1/hud/markers` | Get active 3D HUD markers (h3d only) |
 | `GET` | `/v1/hud/status` | Get active persistent API status HUD panel (h3d only) |
 | `GET` | `/v1/hud/waypoint` | Get active outdoor navigation waypoint (h3d only) |
 | `GET` | `/v1/info` | Get client capabilities and session metadata |
@@ -218,6 +219,12 @@ Get player housing state, crystal profile, guest access, and search results
 **Get configured action bars and spell bar (h3d only).** Returns a read-only snapshot of the active character's configured h3d action bars (item shortcuts, named equipment loadouts, chat macros) and spell bar tabs.
 
 **Responses:** `200` → [`HudBarsView`](#hudbarsview)
+
+### `GET /v1/hud/markers`
+
+**Get active 3D HUD markers (h3d only).** Returns all active non-expired 3D HUD markers mirrored by h3d (with ID, namespace, configured and remaining TTL, projected portal scope keys, and authoritative residency status) plus the maximum marker capacity.
+
+**Responses:** `200` → [`HudMarkersView`](#hudmarkersview)
 
 ### `GET /v1/hud/status`
 
@@ -1561,6 +1568,10 @@ No additional fields beyond `kind: "selection"`.
 ### `waypoint`
 
 No additional fields beyond `kind: "waypoint"`.
+
+### `hud-markers`
+
+No additional fields beyond `kind: "hud-markers"`.
 
 ### `hud-status`
 
@@ -3145,7 +3156,7 @@ World-space 3D overlay primitive rendered via existing h3d WebGL2 overlay passes
 
 ### HudMarkerSpec
 
-One keyed 3D HUD marker with an automatic expiration TTL.
+One keyed 3D HUD marker with an optional automatic expiration TTL.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
@@ -3153,7 +3164,31 @@ One keyed 3D HUD marker with an automatic expiration TTL.
 | `geometry` | [`HudMarkerGeometry`](#hudmarkergeometry) | Yes | — |
 | `id` | `string` | Yes | Stable identifier within `namespace`; upserting the same ID replaces the marker in place. |
 | `namespace` | `string` \| `null` | No | Optional logical group (e.g. `"nav"`, `"combat"`) used for targeted clearing. (default `null`) |
-| `ttlMs` | `integer` (uint32) | No | Auto-expiration duration in milliseconds (clamped to `[1_000, 300_000]`). (default `60000`) |
+| `ttlMs` | `integer` (uint32) \| `null` | No | Auto-expiration duration in milliseconds (`250..=3_600_000`, default `60_000` when omitted), or `null` to persist until explicitly cleared, evicted by the 128-marker cap, or disconnected. (default `60000`) |
+
+### HudMarkerView
+
+One active 3D HUD marker returned by `GET /v1/hud/markers` and `ApiQuery::HudMarkers`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `color` | `number` (float)[] | Yes | — |
+| `geometry` | [`HudMarkerGeometry`](#hudmarkergeometry) | Yes | — |
+| `id` | `string` | Yes | — |
+| `namespace` | `string` \| `null` | No | — |
+| `remainingTtlMs` | `integer` (uint32) \| `null` | No | Remaining duration before expiration in milliseconds, or `null` when persistent. |
+| `renderScopes` | `string`[] | Yes | Unique renderer portal scope key(s) projected for spatial markers in first-seen order (`"outdoor"` or `"0xXXXXXXXX"`), empty for entity-anchored markers. |
+| `resident` | `boolean` | Yes | Whether the referenced entity GUID (for `entity`) or indoor EnvCell(s) (for indoor `ring`/`polyline`) are currently tracked/resident in authoritative world state (`true` for outdoor spatial markers). |
+| `ttlMs` | `integer` (uint32) \| `null` | No | Configured TTL in milliseconds, or `null` when persistent. |
+
+### HudMarkersView
+
+Read-only snapshot of active 3D HUD markers (`GET /v1/hud/markers`, h3d only).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `capacity` | `integer` (uint) | Yes | Maximum concurrently retained markers before oldest entries are evicted. |
+| `markers` | [`HudMarkerView`](#hudmarkerview)[] | Yes | Active non-expired markers in ascending revision order (oldest first). |
 
 ### HudSpellBar
 
@@ -3801,14 +3836,12 @@ One ray result within `RaycastPreview`.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
-| `anchor` | [`Guid`](#guid) | Yes | — |
-| `cellId` | [`Guid`](#guid) \| `null` | No | — |
-| `distance` | `number` (float) \| `null` | No | — |
+| `distance` | `number` (float) \| `null` | No | Hit distance from `from` in meters, or `null` on miss. |
 | `entityGuid` | [`Guid`](#guid) \| `null` | No | Populated with the occluding door's GUID when `includeDynamicDoors: true` hit a closed door. |
-| `hit` | `boolean` | Yes | — |
-| `normal` | [`Vector3`](#vector3) \| `null` | No | — |
-| `point` | [`Vector3`](#vector3) \| `null` | No | — |
-| `uncovered` | `boolean` | Yes | — |
+| `hit` | `boolean` | Yes | `true` when the ray intersected static geometry or a blocking dynamic door before reaching `to`. |
+| `normal` | [`Vector3`](#vector3) \| `null` | No | Unit surface normal at the hit point in AC coordinates (`+Z` up), or `null` on miss. |
+| `position` | [`WorldPosition`](#worldposition) \| `null` | No | Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or outdoor cell, ready to pass into markers/pathing), or `null` on miss. |
+| `uncovered` | `boolean` | Yes | `true` when part of the ray crossed an unloaded/uncovered landblock. |
 
 ### RaycastPreview
 
@@ -3821,6 +3854,11 @@ Result of `ApiPreviewRequest::Raycast`.
 ### RaycastSpec
 
 One ray segment for batch static collision raycasting (`POST /v1/preview` `raycast`).
+
+ Rays automatically cross indoor EnvCell portals and indoor/outdoor building doorways along
+ `from -> to`. Indoors, set `from.landblockId` to the EnvCell containing `from.coords` (when
+ `from.coords` lies outside `from.landblockId`, placement recovers only if a single resident
+ cell volume contains it).
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
@@ -4696,6 +4734,19 @@ Resident indoor cell-portal graph for a landblock (`GET /v1/world/cells`).
 | `currentCellId` | [`Guid`](#guid) \| `null` | No | Local player's current indoor EnvCell GUID, or `null` when outdoors or in another landblock. |
 | `isOutdoor` | `boolean` | Yes | True when the local player is currently outdoors. |
 | `landblockId` | [`Guid`](#guid) | Yes | Normalized landblock owner GUID (`(id & 0xFFFF_0000) \| 0xFFFF`). |
+
+### WorldPoint
+
+Rotation-free Asheron's Call world point (`landblockId` + local `coords`).
+
+ Used by API surfaces where orientation has no meaning (e.g. ground ring centers and polyline
+ vertices). Indoors, `landblockId` is an EnvCell GUID (`0xXXXX0100..=0xXXXXFFFE`); outdoors, it
+ is an outdoor landblock/cell GUID.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `coords` | [`Vector3`](#vector3) | Yes | — |
+| `landblockId` | [`Guid`](#guid) | Yes | — |
 
 ### WorldPosition
 

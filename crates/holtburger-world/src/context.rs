@@ -8,7 +8,6 @@ use holtburger_common::properties::{
 };
 use holtburger_protocol::messages::combat::CombatMode;
 use holtburger_protocol::messages::movement::InterpretedMotionCommand;
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CombatTargetStatus {
@@ -193,28 +192,20 @@ pub trait WorldContextExt: WorldContext {
         self.get_entity(player_guid)?.monarch_id()
     }
 
+    /// Returns the player's server-authoritative carried encumbrance units.
+    ///
+    /// Retail behavior is that total player load reads the player's own private
+    /// `PropertyInt::EncumbranceVal` quality (defaulting to `0` when omitted on an
+    /// established character) rather than re-summing carried item descriptions, because
+    /// self-contained stack splits and sub-pack moves do not broadcast container or stack
+    /// `EncumbranceVal` deltas.
     fn player_encumbrance(&self) -> Option<f32> {
-        let player_guid = self.get_player_guid()?;
-        let inventory = self.iter_inventory().collect::<Vec<_>>();
-        // Container burden already includes its contents (ACE Container.cs, inventory load).
-        // Resolve membership once instead of traversing the entire inventory for each child.
-        // Keep the original iteration order for identical floating-point accumulation.
-        let inventory_membership = inventory.iter().copied().collect::<HashSet<_>>();
-        let mut encumbrance = 0.0;
-        for guid in inventory {
-            let item = self.get_entity(guid)?;
-
-            if let Some(container_id) = self.container_parent(guid)
-                && inventory_membership.contains(&container_id)
-                && container_id != player_guid
-            {
-                continue;
-            }
-
-            encumbrance += item.get_int_prop(PropertyInt::EncumbranceVal).unwrap_or(0) as f32;
-        }
-
-        Some(encumbrance)
+        self.get_player_guid()?;
+        let encumbrance = self
+            .get_player_int_property(PropertyInt::EncumbranceVal)
+            .unwrap_or(0)
+            .max(0);
+        Some(encumbrance as f32)
     }
 
     fn player_capacity(&self) -> Option<f32> {
@@ -795,42 +786,29 @@ mod tests {
     }
 
     #[test]
-    fn player_run_rate_uses_nested_container_burden_and_ace_formula() {
+    fn player_run_rate_uses_authoritative_player_encumbrance_and_ace_formula() {
         let player_guid = Guid(0x5000_0001);
-        let side_pack_guid = Guid(0x8000_0001);
-        let nested_item_guid = Guid(0x8000_0002);
-        let equipped_item_guid = Guid(0x8000_0003);
+        let item_guid = Guid(0x8000_0001);
 
         let mut world = TestWorld {
             player_guid: Some(player_guid),
-            inventory: HashSet::from([side_pack_guid, nested_item_guid, equipped_item_guid]),
-            equipment: vec![equipped_item_guid],
+            inventory: HashSet::from([item_guid]),
             player_attributes: HashMap::from([(AttributeType::StrengthAttr, 100)]),
             player_skills: HashMap::from([(SkillType::Run, 300)]),
-            player_int_properties: vec![(PropertyInt::AugmentationIncreasedCarryingCapacity, 1)],
+            player_int_properties: vec![
+                (PropertyInt::EncumbranceVal, 300),
+                (PropertyInt::AugmentationIncreasedCarryingCapacity, 1),
+            ],
             ..Default::default()
         };
 
-        let mut side_pack = item_in_container(side_pack_guid, player_guid, "Side Pack");
-        side_pack
-            .properties
-            .ints
-            .insert(PropertyInt::EncumbranceVal, 120);
-        world.entities.insert(side_pack_guid, side_pack);
-
-        let mut nested_item = item_in_container(nested_item_guid, side_pack_guid, "Nested Item");
-        nested_item
+        // Stale or inflated item EncumbranceVal must not override the player's authoritative total.
+        let mut stale_item = item_in_container(item_guid, player_guid, "Stale Stack");
+        stale_item
             .properties
             .ints
             .insert(PropertyInt::EncumbranceVal, 9999);
-        world.entities.insert(nested_item_guid, nested_item);
-
-        let mut equipped_item = entity(equipped_item_guid, "Wand");
-        equipped_item
-            .properties
-            .ints
-            .insert(PropertyInt::EncumbranceVal, 180);
-        world.entities.insert(equipped_item_guid, equipped_item);
+        world.entities.insert(item_guid, stale_item);
 
         let expected_burden = 300.0 / 18000.0;
         assert_eq!(world.player_encumbrance(), Some(300.0));
@@ -843,49 +821,20 @@ mod tests {
     }
 
     #[test]
-    fn inventory_burden_remains_unknown_until_nested_descriptions_arrive() {
+    fn player_encumbrance_defaults_to_zero_when_omitted_and_clamps_negative_values() {
         let player = Guid(1);
-        let pack = Guid(2);
-        let child = Guid(3);
-        let mut world = TestWorld {
+        let empty = TestWorld {
             player_guid: Some(player),
-            inventory: HashSet::from([pack, child]),
             ..Default::default()
         };
-        let mut container = item_in_container(pack, player, "Pack");
-        container
-            .properties
-            .ints
-            .insert(PropertyInt::EncumbranceVal, 120);
-        world.entities.insert(pack, container);
-        assert_eq!(world.player_encumbrance(), None);
+        assert_eq!(empty.player_encumbrance(), Some(0.0));
 
-        let mut item = item_in_container(child, pack, "Nested item");
-        item.properties
-            .ints
-            .insert(PropertyInt::EncumbranceVal, 100);
-        world.entities.insert(child, item);
-        assert_eq!(world.player_encumbrance(), Some(120.0));
-    }
-
-    #[test]
-    fn inventory_burden_counts_an_item_when_its_parent_is_outside_the_inventory_view() {
-        let player = Guid(1);
-        let foreign_parent = Guid(2);
-        let item = Guid(3);
-        let mut world = TestWorld {
+        let negative = TestWorld {
             player_guid: Some(player),
-            inventory: HashSet::from([item]),
+            player_int_properties: vec![(PropertyInt::EncumbranceVal, -50)],
             ..Default::default()
         };
-        // WorldContext also supports frontend read models whose inventory view is partial.
-        let mut entity = item_in_container(item, foreign_parent, "Item");
-        entity
-            .properties
-            .ints
-            .insert(PropertyInt::EncumbranceVal, 100);
-        world.entities.insert(item, entity);
-        assert_eq!(world.player_encumbrance(), Some(100.0));
+        assert_eq!(negative.player_encumbrance(), Some(0.0));
     }
 
     #[test]

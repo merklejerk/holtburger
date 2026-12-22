@@ -29,7 +29,7 @@ interface StoredMarker {
 	readonly key: string;
 	readonly namespace: string | null;
 	readonly marker: ClientApiWorldMarker;
-	readonly expiresAtMs: number;
+	readonly expiresAtMs: number | null;
 	readonly revision: number;
 }
 
@@ -94,7 +94,7 @@ export class ApiWorldMarkersStore {
 				key,
 				namespace: marker.namespace,
 				marker,
-				expiresAtMs: nowMs + marker.ttlMs,
+				expiresAtMs: marker.ttlMs === null ? null : nowMs + marker.ttlMs,
 				revision: this.#revision,
 			});
 			if (this.#entries.size > MAX_API_MARKERS) {
@@ -129,7 +129,7 @@ export class ApiWorldMarkersStore {
 		if (this.#entries.size === 0) return false;
 		let removed = false;
 		for (const [key, entry] of this.#entries) {
-			if (entry.expiresAtMs <= nowMs) {
+			if (entry.expiresAtMs !== null && entry.expiresAtMs <= nowMs) {
 				this.#entries.delete(key);
 				removed = true;
 			}
@@ -154,6 +154,10 @@ export class ApiWorldMarkersStore {
 		for (const entry of this.#entries.values()) {
 			const spec = entry.marker;
 			if (spec.kind === "ring") {
+				const innerRadiusRatio =
+					spec.lineWidth === null
+						? undefined
+						: Math.max(0, Math.min(0.96, 1 - spec.lineWidth / spec.radius));
 				markers.push({
 					shape: "target",
 					pending: spec.spin,
@@ -163,6 +167,8 @@ export class ApiWorldMarkersStore {
 						new Vec3(spec.position[0], spec.position[1], spec.position[2]),
 					),
 					radius: spec.radius,
+					...(innerRadiusRatio === undefined ? {} : { innerRadiusRatio }),
+					depthTest: spec.depthTest,
 					renderScopeKey: spec.renderScopeKey,
 				});
 			} else if (spec.kind === "polyline") {
@@ -187,6 +193,8 @@ export class ApiWorldMarkersStore {
 						revision: entry.revision,
 						color: spec.color,
 						style: "solid",
+						lineWidth: spec.lineWidth,
+						depthTest: spec.depthTest,
 						segments,
 					});
 				}

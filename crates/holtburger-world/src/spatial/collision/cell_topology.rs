@@ -453,20 +453,32 @@ where
     let mut fallback_elevated: Option<Vector3> = None;
 
     let mut try_candidate = |x: f32, y: f32, ref_z: f32| -> Option<Vector3> {
-        let start_z = (ref_z + 2.0).min(cell_max_z - 0.1).max(ref_z + 0.5);
-        let sample = probe_floor(cell_id, x, y, start_z)?;
-        if sample.normal_z < RETAIL_WALKABLE_NORMAL_Z {
-            return None;
+        let primary_start_z = (ref_z + 2.0).min(cell_max_z - 0.1).max(ref_z + 0.5);
+        let under_ceiling_z = (ref_z + 0.75).min(primary_start_z);
+        let starts = [primary_start_z, under_ceiling_z];
+        let count = if primary_start_z - under_ceiling_z > 0.25 {
+            2
+        } else {
+            1
+        };
+        for &start_z in &starts[..count] {
+            let Some(sample) = probe_floor(cell_id, x, y, start_z) else {
+                continue;
+            };
+            if sample.normal_z < RETAIL_WALKABLE_NORMAL_Z {
+                continue;
+            }
+            if !valid_floor_point(cell_id, x, y, sample.z, sample.cell_id) {
+                continue;
+            }
+            let pt = Vector3::new(x, y, sample.z);
+            if portal_floor_ceiling_z.is_some_and(|ceil| sample.z > ceil) {
+                fallback_elevated.get_or_insert(pt);
+                continue;
+            }
+            return Some(pt);
         }
-        if !valid_floor_point(cell_id, x, y, sample.z, sample.cell_id) {
-            return None;
-        }
-        let pt = Vector3::new(x, y, sample.z);
-        if portal_floor_ceiling_z.is_some_and(|ceil| sample.z > ceil) {
-            fallback_elevated.get_or_insert(pt);
-            return None;
-        }
-        Some(pt)
+        None
     };
 
     // 1. Fast path: `origin` is already on a clear walkable floor inside `cell_id` (~75% of cells).
@@ -931,27 +943,35 @@ where
 
     let low_start_z = (ctx.min_z + 1.0).min(ctx.max_z - 0.1).max(ctx.min_z + 0.25);
     let mut probe_heights = Vec::with_capacity(3);
+    let mut push_unique_height = |z: f32| {
+        if probe_heights
+            .iter()
+            .all(|&existing: &f32| (existing - z).abs() > 0.25)
+        {
+            probe_heights.push(z);
+        }
+    };
     if ctx.max_z - ctx.min_z > TALL_PORTAL_SPLIT_THRESHOLD {
-        // Tall split-level portals (e.g. a bridge deck spanning a deep pit) must be probed
-        // from near the top of the aperture first so downward probes hit the elevated deck
-        // instead of starting underneath it in the pit.
+        // Tall split-level portals can be either an elevated bridge deck spanning a deeper pit
+        // (where at least one cell's origin sits above `min_z`) or a tall room shell containing a
+        // static false-ceiling slab (where both cell origins sit near `min_z` and the upper cavity
+        // is an unreachable sealed attic). Probe the origin-anchored floor level first, and only
+        // fall back to `high_start` when no sill-level crossing exists.
         let ref_floor_z = ctx
             .other_origin
             .map_or(ctx.from_origin.z, |o| ctx.from_origin.z.max(o.z));
+        let high_start = (ctx.max_z - 0.15).max(low_start_z);
         if ref_floor_z > ctx.min_z + 1.0 {
             let ref_start = (ref_floor_z + 1.0).min(ctx.max_z + 1.5);
-            probe_heights.push(ref_start);
+            push_unique_height(ref_start);
+            push_unique_height(low_start_z);
+            push_unique_height(high_start);
+        } else {
+            push_unique_height(low_start_z);
+            push_unique_height(high_start);
         }
-        let high_start = (ctx.max_z - 0.15).max(low_start_z);
-        if probe_heights.iter().all(|&z| (z - high_start).abs() > 0.25) {
-            probe_heights.push(high_start);
-        }
-    }
-    if probe_heights
-        .iter()
-        .all(|&z| (z - low_start_z).abs() > 0.25)
-    {
-        probe_heights.push(low_start_z);
+    } else {
+        push_unique_height(low_start_z);
     }
 
     // Center-first symmetric strip along the portal's horizontal span so ties naturally favor
@@ -2253,6 +2273,89 @@ mod tests {
             fp.z.abs() < 0.01 && (fp.y + 20.0).abs() > 1.0,
             "floor_point must land on surrounding z=0 floor instead of 1.02m center dais: {fp:?}"
         );
+    }
+
+    #[test]
+    fn classify_cell_topology_ignores_false_ceiling_attic_in_tall_rooms() {
+        // Mirrors Assassin's Roost 0x880202C0 <-> 0x880202B3: 6.0m-tall EnvCell shells anchored
+        // at z=0.0 containing a solid 10m x 10m static false-ceiling slab at z=3.25 (sealed attic
+        // from z=3.25..6.0) and an origin blocked by a pillar/corner. Both portal `floor_center`
+        // and cell `floor_point` must resolve onto the z=0.0 walkable floor, never z=3.25.
+        let cell_a = Guid(0x8802_02C0);
+        let cell_b = Guid(0x8802_02B3);
+        let tall_portal_a_to_b = vec![
+            Vector3::new(235.0, -25.0, 0.0),
+            Vector3::new(235.0, -15.0, 0.0),
+            Vector3::new(235.0, -15.0, 6.0),
+            Vector3::new(235.0, -25.0, 6.0),
+        ];
+
+        let raw = vec![
+            CellTopology {
+                cell_id: cell_a,
+                origin: Vector3::new(240.0, -20.0, 0.0),
+                seen_outside: false,
+                visible_cells: vec![cell_b],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(cell_b),
+                    is_outdoor: false,
+                    center: Vector3::new(235.0, -20.0, 3.0),
+                    outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                    vertices: tall_portal_a_to_b.clone(),
+                }],
+            },
+            CellTopology {
+                cell_id: cell_b,
+                origin: Vector3::new(230.0, -20.0, 0.0),
+                seen_outside: false,
+                visible_cells: vec![cell_a],
+                portals: vec![CellPortalTopology {
+                    other_cell_id: Some(cell_a),
+                    is_outdoor: false,
+                    center: Vector3::new(235.0, -20.0, 3.0),
+                    outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                    vertices: tall_portal_a_to_b,
+                }],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probes(
+            raw,
+            |cell_id, _x, _y, start_z| {
+                // Probes starting above the 3.25m false-ceiling slab land on the attic top face;
+                // probes starting below it hit the real z=0.0 puzzle floor.
+                Some(FloorProbeSample {
+                    z: if start_z >= 3.25 { 3.25 } else { 0.0 },
+                    normal_z: 1.0,
+                    cell_id: Some(cell_id),
+                })
+            },
+            |cell_id, x, y, _z, sample_cell_id| {
+                // Cell origins sit inside a corner/pillar so `resolve_cell_floor_point` must use
+                // the portal fallback rather than Step 1 (`origin`).
+                let blocked_origin = (x - 240.0).abs() < 0.5 && (y + 20.0).abs() < 0.5
+                    || (x - 230.0).abs() < 0.5 && (y + 20.0).abs() < 0.5;
+                sample_cell_id == Some(cell_id) && !blocked_origin
+            },
+            |_from_cell, _start, _end| true,
+        );
+
+        for cell in &projected {
+            let portal = &cell.portals[0];
+            assert!(portal.walkable);
+            assert!(
+                (portal.floor_center.z - PORTAL_FLOOR_CENTER_LIFT).abs() < 0.01,
+                "tall false-ceiling portal must resolve floor_center near z=0, got {:?}",
+                portal.floor_center
+            );
+            let fp = cell
+                .floor_point
+                .expect("false-ceiling room must resolve walkable floor_point");
+            assert!(
+                fp.z.abs() < 0.01,
+                "false-ceiling room floor_point must be z=0.0 (not 3.25 attic), got {fp:?}"
+            );
+        }
     }
 
     #[test]

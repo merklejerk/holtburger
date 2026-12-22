@@ -13,6 +13,7 @@ import {
 
 const SEGMENT_COUNT = 48;
 const VERTEX_COUNT = (SEGMENT_COUNT + 1) * 2;
+const DEFAULT_INNER_RADIUS_RATIO = 0.72;
 const MARKER_VERTEX_ATTRIBUTE = 0;
 
 interface MarkerProgram {
@@ -22,6 +23,7 @@ interface MarkerProgram {
 		readonly center: WebGLUniformLocation;
 		readonly clipFromAnchor: WebGLUniformLocation;
 		readonly color: WebGLUniformLocation;
+		readonly innerRadiusRatio: WebGLUniformLocation;
 		readonly normal: WebGLUniformLocation;
 		readonly radius: WebGLUniformLocation;
 		readonly spin: WebGLUniformLocation;
@@ -35,6 +37,10 @@ export interface WorldMarkerDrawInput {
 	readonly color: readonly [number, number, number, number];
 	readonly normal: readonly [number, number, number];
 	readonly radius: number;
+	/** Optional inner-to-outer radius ratio in `[0, 0.96]`; defaults to `0.72`. */
+	readonly innerRadiusRatio?: number;
+	/** Whether scene geometry occludes this marker (`true` when omitted). */
+	readonly depthTest?: boolean;
 	/** Rotation phase for pending feedback; null draws a settled, uniformly colored ring. */
 	readonly spinAngle: number | null;
 }
@@ -71,7 +77,7 @@ export class WebGL2WorldMarkerPass {
 		gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
 		gl.bufferData(gl.ARRAY_BUFFER, createMarkerVertices(), gl.STATIC_DRAW);
 		gl.enableVertexAttribArray(MARKER_VERTEX_ATTRIBUTE);
-		gl.vertexAttribPointer(MARKER_VERTEX_ATTRIBUTE, 2, gl.FLOAT, false, 0, 0);
+		gl.vertexAttribPointer(MARKER_VERTEX_ATTRIBUTE, 3, gl.FLOAT, false, 0, 0);
 		gl.bindVertexArray(null);
 		gl.bindBuffer(gl.ARRAY_BUFFER, null);
 		let flatProgram: MarkerProgram | null = null;
@@ -118,6 +124,10 @@ export class WebGL2WorldMarkerPass {
 			input.normal[2],
 		);
 		gl.uniform1f(program.uniforms.radius, input.radius);
+		gl.uniform1f(
+			program.uniforms.innerRadiusRatio,
+			input.innerRadiusRatio ?? DEFAULT_INNER_RADIUS_RATIO,
+		);
 		gl.uniform4f(program.uniforms.color, ...input.color);
 		gl.uniform2f(
 			program.uniforms.spin,
@@ -131,7 +141,11 @@ export class WebGL2WorldMarkerPass {
 				);
 			portal.routing.routeDeferredSubmission(portal.key, program.portal);
 		}
-		gl.enable(gl.DEPTH_TEST);
+		if (input.depthTest === false) {
+			gl.disable(gl.DEPTH_TEST);
+		} else {
+			gl.enable(gl.DEPTH_TEST);
+		}
 		gl.depthMask(false);
 		gl.disable(gl.CULL_FACE);
 		gl.enable(gl.BLEND);
@@ -143,6 +157,7 @@ export class WebGL2WorldMarkerPass {
 			input.shape === "miss" ? 12 : VERTEX_COUNT,
 		);
 		gl.bindVertexArray(null);
+		gl.enable(gl.DEPTH_TEST);
 		gl.depthMask(true);
 		gl.disable(gl.BLEND);
 	}
@@ -177,17 +192,25 @@ function createMarkerVertices(): Float32Array {
 			);
 		return coordinates;
 	});
-	const vertices = new Float32Array(VERTEX_COUNT * 2 + miss.length);
-	vertices.set(miss, VERTEX_COUNT * 2);
+	const missVertexCount = miss.length / 2;
+	const vertices = new Float32Array((VERTEX_COUNT + missVertexCount) * 3);
+	for (let i = 0; i < missVertexCount; i += 1) {
+		const dst = (VERTEX_COUNT + i) * 3;
+		vertices[dst] = miss[i * 2]!;
+		vertices[dst + 1] = miss[i * 2 + 1]!;
+		vertices[dst + 2] = 0;
+	}
 	for (let segment = 0; segment <= SEGMENT_COUNT; segment += 1) {
 		const angle = (segment * Math.PI * 2) / SEGMENT_COUNT;
 		const x = Math.cos(angle);
 		const y = Math.sin(angle);
-		const offset = segment * 4;
-		vertices[offset] = x * 0.72;
-		vertices[offset + 1] = y * 0.72;
-		vertices[offset + 2] = x;
-		vertices[offset + 3] = y;
+		const offset = segment * 6;
+		vertices[offset] = x;
+		vertices[offset + 1] = y;
+		vertices[offset + 2] = 1;
+		vertices[offset + 3] = x;
+		vertices[offset + 4] = y;
+		vertices[offset + 5] = 0;
 	}
 	return vertices;
 }
@@ -198,19 +221,21 @@ function createMarkerProgram(
 ): MarkerProgram {
 	const vertex = `#version 300 es
 precision highp float;
-layout(location = ${MARKER_VERTEX_ATTRIBUTE}) in vec2 aMarkerPosition;
+layout(location = ${MARKER_VERTEX_ATTRIBUTE}) in vec3 aMarkerPosition;
 uniform mat4 uMarkerClipFromAnchor;
 uniform vec3 uCenter;
 uniform vec3 uNormal;
 uniform float uRadius;
+uniform float uInnerRadiusRatio;
 out vec2 vMarkerPosition;
 void main() {
-	vMarkerPosition = aMarkerPosition;
+	vec2 local = aMarkerPosition.xy * mix(1.0, uInnerRadiusRatio, aMarkerPosition.z);
+	vMarkerPosition = local;
 	vec3 normal = normalize(uNormal);
 	vec3 reference = abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
 	vec3 tangent = normalize(cross(reference, normal));
 	vec3 bitangent = cross(normal, tangent);
-	vec3 point = uCenter + normal * 0.025 + uRadius * (aMarkerPosition.x * tangent + aMarkerPosition.y * bitangent);
+	vec3 point = uCenter + normal * 0.025 + uRadius * (local.x * tangent + local.y * bitangent);
 	gl_Position = uMarkerClipFromAnchor * vec4(point, 1.0);
 }`;
 	const fragment = `#version 300 es
@@ -244,6 +269,7 @@ void main() {
 				"uMarkerClipFromAnchor",
 			),
 			color: requireWebGL2Uniform(gl, program, "uColor"),
+			innerRadiusRatio: requireWebGL2Uniform(gl, program, "uInnerRadiusRatio"),
 			normal: requireWebGL2Uniform(gl, program, "uNormal"),
 			radius: requireWebGL2Uniform(gl, program, "uRadius"),
 			spin: requireWebGL2Uniform(gl, program, "uSpin"),

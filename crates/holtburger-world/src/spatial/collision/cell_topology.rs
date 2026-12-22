@@ -628,13 +628,20 @@ where
             floor_center = point;
         }
         (kind, drop)
-    } else if wide_enough {
-        // Horizontal or angled stairwell portals (including shared-origin outdoor bunkers,
+    } else if !portal.is_outdoor && wide_enough {
+        // Horizontal or angled indoor stairwell portals (including shared-origin bunkers,
         // mid-staircase diagonal cuts, ramp-plus-hole openings, and pit ceilings with
         // wall-hugging staircases) are walkable in both directions whenever a continuous
-        // walkable ramp/stair surface passes through the aperture.
+        // walkable ramp/stair surface belonging to one of the two portal cells passes through
+        // the aperture. Outdoor portals shorter than `WALKABLE_PORTAL_MIN_HEIGHT` (e.g.
+        // horizontal ceiling/skylight planes or 1.0m upper-floor windows) are never walkable.
         let ramp_in_aperture = |sample: FloorProbeSample| {
-            is_walkable_sloped_ramp(sample)
+            let belongs_to_portal_cells = sample.cell_id == Some(from_cell_id)
+                || portal
+                    .other_cell_id
+                    .is_some_and(|other| sample.cell_id == Some(other));
+            belongs_to_portal_cells
+                && is_walkable_sloped_ramp(sample)
                 && sample.z >= min_z - STAIR_PORTAL_HEADROOM_DEPTH
                 && sample.z <= max_z + RETAIL_GROUNDED_STEP_UP_M
         };
@@ -2608,6 +2615,114 @@ mod tests {
                     .is_some_and(|d| (d - 3.6).abs() < 1e-3),
             "elevated doorway with lower outdoor terrain must classify as Drop: {:?}",
             portals[2]
+        );
+    }
+
+    #[test]
+    fn classify_cell_topology_rejects_outdoor_roof_portals_short_windows_and_exterior_ramp_hits() {
+        // Mirrors Mayoi shop roof/window geometry (`0xE6320118` horizontal skylight above floor
+        // z=28.0 and `0xE6320116` 1.0m x 1.0m upper-floor window), where probing above the
+        // aperture hits the building's sloped exterior roof (`cell_id: None`). Neither short
+        // outdoor portals nor indoor horizontal portals backed only by exterior roof geometry
+        // may classify as walkable stair ramps.
+        let shop_floor = Guid(0xE632_0118);
+        let upper_room = Guid(0xE632_0116);
+        let attic_cell = Guid(0xE632_0119);
+        let origin = Vector3::new(38.0, 35.0, 28.0);
+
+        let raw = vec![
+            CellTopology {
+                cell_id: shop_floor,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![attic_cell],
+                portals: vec![
+                    // 1. Horizontal outdoor ceiling/skylight portal 5m above the floor (height=0).
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(36.1, 31.7, 33.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: vec![
+                            Vector3::new(30.0, 25.0, 33.0),
+                            Vector3::new(43.5, 25.0, 33.0),
+                            Vector3::new(43.5, 38.0, 33.0),
+                            Vector3::new(30.0, 38.0, 33.0),
+                        ],
+                    },
+                    // 2. Indoor horizontal ceiling portal whose probe hits only an exterior roof.
+                    CellPortalTopology {
+                        other_cell_id: Some(attic_cell),
+                        is_outdoor: false,
+                        center: Vector3::new(36.1, 31.7, 33.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: vec![
+                            Vector3::new(34.0, 30.0, 33.0),
+                            Vector3::new(38.0, 30.0, 33.0),
+                            Vector3::new(38.0, 34.0, 33.0),
+                            Vector3::new(34.0, 34.0, 33.0),
+                        ],
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: upper_room,
+                origin: Vector3::new(38.0, 35.0, 33.5),
+                seen_outside: true,
+                visible_cells: vec![],
+                portals: vec![
+                    // 3. 1.0m x 1.0m outdoor window shorter than `WALKABLE_PORTAL_MIN_HEIGHT`.
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(43.5, 35.0, 34.5),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: vec![
+                            Vector3::new(43.5, 34.5, 34.0),
+                            Vector3::new(43.5, 35.5, 34.0),
+                            Vector3::new(43.5, 35.5, 35.0),
+                            Vector3::new(43.5, 34.5, 35.0),
+                        ],
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: attic_cell,
+                origin: Vector3::new(38.0, 35.0, 33.0),
+                seen_outside: false,
+                visible_cells: vec![shop_floor],
+                portals: vec![],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |probe_cell, _x, _y, _start_z| {
+            // Return an indoor slope hit for `upper_room` (proving `!portal.is_outdoor` rejects
+            // short outdoor windows independently of `cell_id`) and an exterior roof hit
+            // (`cell_id: None`) for `shop_floor`/`attic_cell` (proving indoor horizontal portals
+            // ignore exterior roof geometry).
+            Some(FloorProbeSample {
+                z: 33.39,
+                normal_z: 0.82,
+                cell_id: (probe_cell == upper_room).then_some(upper_room),
+            })
+        });
+
+        let roof_portal = &projected[0].portals[0];
+        assert!(
+            !roof_portal.walkable && roof_portal.traversal == PortalTraversalKind::None,
+            "horizontal outdoor roof portal must not be walkable: {roof_portal:?}"
+        );
+
+        let indoor_ceiling = &projected[0].portals[1];
+        assert!(
+            !indoor_ceiling.walkable && indoor_ceiling.traversal == PortalTraversalKind::None,
+            "indoor horizontal portal must ignore exterior roof hits (cell_id: None): {indoor_ceiling:?}"
+        );
+
+        let small_window = &projected[1].portals[0];
+        assert!(
+            !small_window.walkable && small_window.traversal == PortalTraversalKind::None,
+            "1.0m x 1.0m outdoor window must not be walkable: {small_window:?}"
         );
     }
 }

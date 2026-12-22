@@ -834,6 +834,22 @@ async fn engine_reads_previews_wait_settled_pause_and_ring_wraparound() {
     };
     assert_eq!(back.outdoor_coords.label, "42.3N, 15.8E");
 
+    // Multi-decimal outdoor coords parse as exact unbiased degrees without adding +0.05 bias.
+    let precise = engine
+        .preview(ApiPreviewRequest::OutdoorCoords {
+            coords: Some("61.8919S, 82.1655E".into()),
+            position: None,
+        })
+        .await
+        .unwrap();
+    let ApiPreviewResponse::OutdoorCoords(precise) = precise else {
+        panic!("expected OutdoorCoords preview response, got {precise:?}");
+    };
+    assert!((precise.outdoor_coords.lat - -61.8919).abs() < 1e-4);
+    assert!((precise.outdoor_coords.lon - 82.1655).abs() < 1e-4);
+    assert_eq!(precise.outdoor_coords.label, "61.8S, 82.1E");
+    assert_eq!(precise.position.landblock_id, Guid(0xE632_000A));
+
     // Selection hook round-trip emits selection-changed; unmounted hud hook returns UnsupportedCapability.
     let seq_before_sel = engine.event_log().latest_seq();
     engine

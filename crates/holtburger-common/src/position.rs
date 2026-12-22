@@ -386,9 +386,13 @@ impl WorldPosition {
     }
 }
 
-/// Parses printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"` or `"12.5s 8.2w"`) into
-/// signed unbiased `(lat, lon)` degrees (`lat` N+/S-, `lon` E+/W-), applying
-/// `MAP_DEGREE_DISPLAY_BIAS` before applying hemisphere sign so results match AC and h3d map math.
+/// Parses printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"`, `"12.5s 8.2w"`, or
+/// `"61.8919S, 82.1655E"`) into signed unbiased `(lat, lon)` degrees (`lat` N+/S-, `lon` E+/W-).
+///
+/// Matching `format_outdoor_lat_lon`, `MAP_DEGREE_DISPLAY_BIAS` (`0.05`) is applied per axis only
+/// when the numeric token has at most one fractional digit (standard 1-decimal AC radar labels).
+/// Multi-decimal inputs (`>= 2` fractional digits) are parsed as exact unbiased degrees so precise
+/// coordinates round-trip without shifting.
 pub fn parse_printed_outdoor_coords(input: &str) -> Option<(f32, f32)> {
     let trimmed = input.trim();
     let (lat_part, lon_part) = if let Some((a, b)) = trimmed.split_once(',') {
@@ -402,14 +406,12 @@ pub fn parse_printed_outdoor_coords(input: &str) -> Option<(f32, f32)> {
         }
         (a, b)
     };
-    let (lat_mag, lat_sign) = parse_hemisphere_degree(lat_part, ('N', 1.0), ('S', -1.0))?;
-    let (lon_mag, lon_sign) = parse_hemisphere_degree(lon_part, ('E', 1.0), ('W', -1.0))?;
-    let lat = (lat_mag + MAP_DEGREE_DISPLAY_BIAS) * lat_sign;
-    let lon = (lon_mag + MAP_DEGREE_DISPLAY_BIAS) * lon_sign;
+    let lat = parse_hemisphere_degree(lat_part, ('N', 1.0), ('S', -1.0))?;
+    let lon = parse_hemisphere_degree(lon_part, ('E', 1.0), ('W', -1.0))?;
     Some((lat, lon))
 }
 
-fn parse_hemisphere_degree(token: &str, pos: (char, f32), neg: (char, f32)) -> Option<(f32, f32)> {
+fn parse_hemisphere_degree(token: &str, pos: (char, f32), neg: (char, f32)) -> Option<f32> {
     let trimmed = token.trim();
     let last = trimmed.chars().next_back()?;
     let upper = last.to_ascii_uppercase();
@@ -421,14 +423,22 @@ fn parse_hemisphere_degree(token: &str, pos: (char, f32), neg: (char, f32)) -> O
         return None;
     };
     let num_str = trimmed[..trimmed.len() - last.len_utf8()].trim();
-    if num_str.is_empty() || num_str.starts_with(['+', '-']) {
+    if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
     let mag: f32 = num_str.parse().ok()?;
-    if !mag.is_finite() || mag < 0.0 {
+    if !mag.is_finite() {
         return None;
     }
-    Some((mag, sign))
+    let apply_bias = num_str
+        .split_once('.')
+        .is_none_or(|(_, frac)| frac.len() <= 1);
+    let bias = if apply_bias {
+        MAP_DEGREE_DISPLAY_BIAS
+    } else {
+        0.0
+    };
+    Some((mag + bias) * sign)
 }
 
 #[cfg(test)]
@@ -863,6 +873,7 @@ mod tests {
             ("12.5s 8.2w", "12.5S, 8.2W"),
             ("33.5N, 56.2E", "33.5N, 56.2E"),
             ("0.0N, 0.0W", "0.0N, 0.0W"),
+            ("61S, 82E", "61.0S, 82.0E"),
         ] {
             let (lat, lon) = parse_printed_outdoor_coords(input).expect(input);
             let pos = WorldPosition::from_outdoor_degrees(lat, lon, 12.5).expect(input);
@@ -872,7 +883,30 @@ mod tests {
                 Some(expected)
             );
         }
+
+        // Multi-decimal tokens (`>= 2` fractional digits) parse as exact unbiased degrees without
+        // applying `MAP_DEGREE_DISPLAY_BIAS`, matching `format_outdoor_lat_lon(..., precision >= 2)`.
+        let (lat_4, lon_4) =
+            parse_printed_outdoor_coords("61.8919S, 82.1655E").expect("61.8919S, 82.1655E");
+        assert!((lat_4 - -61.8919).abs() < 1e-4, "got lat {lat_4}");
+        assert!((lon_4 - 82.1655).abs() < 1e-4, "got lon {lon_4}");
+        let exact_pos =
+            WorldPosition::from_outdoor_degrees(lat_4, lon_4, 28.005).expect("Mayoi point");
+        assert_eq!(exact_pos.landblock_id, Guid(0xE632_000A));
+        assert!((exact_pos.coords.x - 39.71).abs() < 0.02);
+        assert!((exact_pos.coords.y - 25.94).abs() < 0.02);
+        assert_eq!(
+            exact_pos.to_world_coords().outdoor_label().as_deref(),
+            Some("61.8S, 82.1E")
+        );
+
+        let (lat_2, lon_2) =
+            parse_printed_outdoor_coords("61.90S, 82.15E").expect("61.90S, 82.15E");
+        assert!((lat_2 - -61.90).abs() < 1e-5, "got lat {lat_2}");
+        assert!((lon_2 - 82.15).abs() < 1e-5, "got lon {lon_2}");
+
         assert!(parse_printed_outdoor_coords("-10.0N, 5.0E").is_none());
+        assert!(parse_printed_outdoor_coords("1e2N, 5.0E").is_none());
         assert!(parse_printed_outdoor_coords("42.3E, 15.8N").is_none());
         assert!(WorldPosition::from_outdoor_degrees(200.0, 0.0, 0.0).is_none());
 
@@ -880,7 +914,9 @@ mod tests {
         let seam = WorldPosition::from_outdoor_degrees(-0.4, -0.4, 0.0).expect("seam point");
         assert!(seam.coords.x >= 0.0 && seam.coords.x < METERS_PER_LANDBLOCK);
         assert!(seam.coords.y >= 0.0 && seam.coords.y < METERS_PER_LANDBLOCK);
-        let (slat, slon) = parse_printed_outdoor_coords("0.35S, 0.35W").expect("0.35S, 0.35W");
+        let (slat, slon) = parse_printed_outdoor_coords("0.40S, 0.40W").expect("0.40S, 0.40W");
+        assert!((slat - -0.4).abs() < 1e-6);
+        assert!((slon - -0.4).abs() < 1e-6);
         let parsed_seam =
             WorldPosition::from_outdoor_degrees(slat, slon, 0.0).expect("parsed seam");
         assert!(parsed_seam.coords.x >= 0.0 && parsed_seam.coords.x < METERS_PER_LANDBLOCK);

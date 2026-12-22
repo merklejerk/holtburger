@@ -107,6 +107,9 @@ export interface ClientGameplayShellSurface {
 	readonly interactionRoot: HTMLElement;
 	/** App-owned layout mode also gates gameplay shortcuts. */
 	readonly hudMode: "runtime" | "layout";
+	/** Hide the 2D HUD and viewport indicators without changing saved layout settings. */
+	readonly hudHidden: boolean;
+	readonly onHudHiddenChange: (hidden: boolean) => void;
 	/** Reveal conditional HUD previews without editing chrome. */
 	readonly uiShowcase?: boolean;
 	readonly onHudModeChange: (mode: "runtime" | "layout") => void;

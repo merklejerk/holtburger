@@ -77,6 +77,30 @@ export const clientKeyboardSettingsSchema = z
 				Reflect.deleteProperty(current, "previousHostile");
 				Reflect.deleteProperty(current, "preciseJumpPowerUp");
 				Reflect.deleteProperty(current, "preciseJumpPowerDown");
+				// Narrow the legacy unscoped default Give binding (`g` without `shift: false`) so
+				// adding `drop` on `Shift+G` does not conflict with existing saved profiles.
+				const savedGive: unknown = Reflect.get(current, "give");
+				if (Array.isArray(savedGive)) {
+					Reflect.set(
+						current,
+						"give",
+						savedGive.map((entry: unknown) => {
+							if (
+								typeof entry === "object" &&
+								entry !== null &&
+								!Array.isArray(entry) &&
+								Reflect.get(entry, "key") === "g" &&
+								Reflect.get(entry, "shift") === undefined &&
+								Reflect.get(entry, "ctrl") === false &&
+								Reflect.get(entry, "alt") === false &&
+								Reflect.get(entry, "meta") === false
+							) {
+								return { ...entry, shift: false };
+							}
+							return entry;
+						}),
+					);
+				}
 				return current;
 			},
 			z.record(z.enum(CLIENT_SHORTCUT_ACTIONS), bindingListSchema).readonly(),

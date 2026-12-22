@@ -538,6 +538,87 @@ describe("shared frontend item interaction flow", () => {
 		f.destroy();
 	});
 
+	it("confirms selected drops, reports non-owned refusals, and suppresses drops independently of gives", async () => {
+		const now = vi.spyOn(Date, "now").mockReturnValue(5_000);
+		const f = await giveFixture();
+		try {
+			expect(f.interactions.canDrop(2)).toBe(true);
+			expect(f.interactions.canDrop(4)).toBe(false);
+
+			// Unselected or non-owned entity emits a notice without opening confirmation.
+			f.interactions.dropSelected();
+			expect(f.interactions.question()).toBeNull();
+			expect(f.failure).toHaveBeenLastCalledWith(
+				"Select an item you are carrying or wearing to drop.",
+			);
+			f.select(4);
+			f.interactions.dropSelected();
+			expect(f.interactions.question()).toBeNull();
+
+			// Cancelling leaves selection unchanged and does not activate suppression.
+			f.select(2);
+			f.interactions.dropSelected();
+			expect(f.give).not.toHaveBeenCalled();
+			const firstQuestion = f.question();
+			expect(firstQuestion).toMatchObject({
+				acceptLabel: "Drop",
+				cancelLabel: "Cancel",
+				suppressionLabel: "Suppress confirmation for the next hour",
+			});
+			f.interactions.respond(firstQuestion.requestId, false, true);
+			expect(f.give).not.toHaveBeenCalled();
+			expect(f.selection.selectedGuid()).toBe(2);
+
+			// Accepting with suppression submits ground drop and suppresses subsequent drops for 1 hour.
+			f.interactions.dropSelected();
+			f.interactions.respond(f.question().requestId, true, true);
+			expect(f.give).toHaveBeenCalledExactlyOnceWith({
+				item: 2,
+				target: { kind: "ground" },
+			});
+
+			// Suppressing drops does not suppress gives.
+			f.interactions.give(2, 4);
+			expect(f.interactions.question()).toMatchObject({ acceptLabel: "Give" });
+			f.interactions.cancel();
+
+			// Subsequent drops within the suppression window submit immediately.
+			now.mockReturnValue(5_000 + LOCAL_CONFIRMATION_SUPPRESSION_MS - 1);
+			f.select(3);
+			f.interactions.dropSelected();
+			expect(f.interactions.question()).toBeNull();
+			expect(f.give).toHaveBeenLastCalledWith({
+				item: 3,
+				target: { kind: "ground" },
+			});
+
+			// Suppression survives portal transitions and resets on character logout.
+			f.emit("client-lifecycle-changed", {
+				kind: "portal-space",
+				worldGeneration: 2,
+				cause: "teleport",
+			});
+			f.emit("client-lifecycle-changed", { kind: "in-world" });
+			f.interactions.drop(2);
+			expect(f.interactions.question()).toBeNull();
+			expect(f.give).toHaveBeenCalledTimes(3);
+
+			f.emit("client-lifecycle-changed", {
+				kind: "character-selection",
+				rejection: null,
+				maxSlots: 11,
+				characters: [],
+			});
+			f.emit("client-lifecycle-changed", { kind: "in-world" });
+			f.interactions.drop(2);
+			expect(f.interactions.question()).toMatchObject({ acceptLabel: "Drop" });
+			expect(f.give).toHaveBeenCalledTimes(3);
+		} finally {
+			now.mockRestore();
+			f.destroy();
+		}
+	});
+
 	it("picks up loose items before use while preserving active target acquisition", async () => {
 		const f = await fixture();
 		const inventory = vi

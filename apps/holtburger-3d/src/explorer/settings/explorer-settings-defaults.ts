@@ -4,17 +4,9 @@ import type {
 	InputBindings,
 	KeyBinding,
 } from "../../lib/input/input-contract.js";
+import { DEFAULT_TOGGLE_HUD_BINDING } from "../../lib/input/input-defaults.js";
 import { EXPLORER_TUNING } from "../explorer-tuning.js";
 import type { ExplorerHudLayout } from "./explorer-settings-contract.js";
-
-/** Default HUD-hide / screenshot toggle shortcut (GNOME-safe, remappable). */
-const DEFAULT_TOGGLE_HUD_BINDING = {
-	key: "h",
-	ctrl: true,
-	shift: true,
-	alt: false,
-	meta: false,
-} as const satisfies KeyBinding;
 
 /** Default shortcut to despawn the currently selected Explorer entity. */
 const DEFAULT_DESPAWN_SELECTED_BINDING = {

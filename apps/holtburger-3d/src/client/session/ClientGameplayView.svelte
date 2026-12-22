@@ -349,13 +349,21 @@
 	});
 	let spellDrag: ClientSpellDrag | null = null;
 	onMount(() =>
-		keyboard.bindEscapeCancellation(
-			() =>
+		keyboard.bindEscapeCancellation(() => {
+			if (
 				spellDrag?.cancel() ||
 				itemDrag?.cancel() ||
-				inventory.itemInteractions?.cancel() ||
-				false,
-		),
+				inventory.itemInteractions?.cancel()
+			)
+				return true;
+			// Restore hidden HUD ahead of any hidden window's Escape context, without stealing
+			// Escape from an open visible modal dialog.
+			if (keyboard.activeModal === null && shell.hudHidden) {
+				shell.onHudHiddenChange(false);
+				return true;
+			}
+			return false;
+		}),
 	);
 	$effect(() => {
 		const root = shell.interactionRoot;
@@ -479,8 +487,21 @@
 		if (!event.repeat) toggleSystemPanel(PANEL_SHORTCUTS[action]);
 		return true;
 	}
+	$effect(() => {
+		if (!shell.hudHidden) return;
+		itemDrag?.cancel();
+		spellDrag?.cancel();
+		closeEmotes();
+	});
+
 	onMount(() =>
 		keyboard.bindShortcuts((event) => {
+			if (!event.isComposing && clientInput.shortcut("toggleHud", event)) {
+				event.preventDefault();
+				if (!event.repeat) shell.onHudHiddenChange(!shell.hudHidden);
+				return;
+			}
+			if (shell.hudHidden) return;
 			if (
 				shell.hudMode === "runtime" &&
 				!event.isComposing &&
@@ -766,7 +787,11 @@
 		if (uiElement === null) return;
 		settings.ui.uiScale;
 		const observer = new ResizeObserver(([entry]) => {
-			if (entry === undefined) return;
+			if (
+				entry === undefined ||
+				(entry.contentRect.width === 0 && entry.contentRect.height === 0)
+			)
+				return;
 			viewport = {
 				width: entry.contentRect.width,
 				height: entry.contentRect.height,
@@ -905,36 +930,57 @@
 	}}
 	aria-label="Holtburger client world"
 >
-	{#if consoleOpen && shell.hudMode === "runtime"}
-		<ClientRuntimeConsole
-			onClose={() => (consoleOpen = false)}
-			onToggle={() => (consoleOpen = !consoleOpen)}
+	{#if !shell.hudHidden}
+		{#if consoleOpen && shell.hudMode === "runtime"}
+			<ClientRuntimeConsole
+				onClose={() => (consoleOpen = false)}
+				onToggle={() => (consoleOpen = !consoleOpen)}
+			/>
+		{/if}
+		{#key character.characterGuid}
+			<ClientVitalWarningOverlay
+				vitals={character.vitals}
+				enabled={character.vitalWarningsEnabled}
+				thresholds={settings.ui.vitalWarningThresholds}
+			/>
+		{/key}
+		<ClientCombatTargetIndicator
+			readFrame={combatMagic.readCombatTargetFrame}
+			active={combatMagic.combatStatus.desired !== null ||
+				combatMagic.spellCastTarget !== null}
+		/>
+		<ClientLockFeedback
+			readFrames={combatMagic.readLockFeedbackFrames}
+			isActive={combatMagic.hasActiveLockFeedback}
+			wakeRevision={combatMagic.lockFeedbackWakeRevision}
+		/>
+		<ClientTargetIndicator
+			readFrame={world.readTargetIndicatorFrame}
+			selectedGuid={world.selectedEntityGuid}
 		/>
 	{/if}
-	{#key character.characterGuid}
-		<ClientVitalWarningOverlay
-			vitals={character.vitals}
-			enabled={character.vitalWarningsEnabled}
-			thresholds={settings.ui.vitalWarningThresholds}
-		/>
-	{/key}
-	<ClientCombatTargetIndicator
-		readFrame={combatMagic.readCombatTargetFrame}
-		active={combatMagic.combatStatus.desired !== null ||
-			combatMagic.spellCastTarget !== null}
-	/>
-	<ClientLockFeedback
-		readFrames={combatMagic.readLockFeedbackFrames}
-		isActive={combatMagic.hasActiveLockFeedback}
-		wakeRevision={combatMagic.lockFeedbackWakeRevision}
-	/>
-	<ClientTargetIndicator
-		readFrame={world.readTargetIndicatorFrame}
-		selectedGuid={world.selectedEntityGuid}
-	/>
+	{#if shell.hudHidden && shell.toast !== null}
+		<div class="hidden-hud-toast" use:applyUiScale={settings.ui.uiScale}>
+			<ClientHudPanel
+				label="Notifications"
+				placement={settings.hudLayout.toast}
+				editable={false}
+				minWidth={CLIENT_UI_DEFAULTS.toast.minSize.width}
+				minHeight={CLIENT_UI_DEFAULTS.toast.minSize.height}
+				resizable={false}
+				contentHitTesting="descendants"
+				{viewport}
+				onPlacementChange={() => {}}
+			>
+				<HudToastOverlay toast={shell.toast} persistentMessage={null} />
+			</ClientHudPanel>
+		</div>
+	{/if}
 	<div
 		class="gameplay-controls"
 		bind:this={uiElement}
+		hidden={shell.hudHidden}
+		inert={shell.hudHidden}
 		use:applyUiScale={settings.ui.uiScale}
 	>
 		<HudCornerControls
@@ -1171,7 +1217,7 @@
 				/>
 			</ClientHudPanel>
 		{/if}
-		{#if shell.toast !== null || combining || previewHud}
+		{#if !shell.hudHidden && (shell.toast !== null || combining || previewHud)}
 			<ClientHudPanel
 				label="Notifications"
 				placement={settings.hudLayout.toast}
@@ -1318,6 +1364,14 @@
 							inventory.salvage?.add(world.selectedEntityGuid);
 					}}
 					readCanSplit={canSplitSelectedEntity}
+					readCanDrop={() =>
+						world.selectedEntityGuid !== null &&
+						inventory.itemInteractions?.canDrop(world.selectedEntityGuid) ===
+							true}
+					onDrop={() => {
+						if (world.selectedEntityGuid !== null)
+							inventory.itemInteractions?.drop(world.selectedEntityGuid);
+					}}
 					readCanAutoMerge={canAutoMergeSelectedContainer}
 					onAutoMerge={autoMergeSelectedContainer}
 					readCanAddFriend={() => friendTarget() !== null}
@@ -1857,10 +1911,14 @@
 			overflow: hidden;
 			pointer-events: none;
 		}
-		.gameplay-controls {
+		.gameplay-controls,
+		.hidden-hud-toast {
 			position: absolute;
 			inset: 0;
 			pointer-events: none;
+		}
+		.gameplay-controls[hidden] {
+			display: none;
 		}
 		/* The scaling boundary has a real box; only its surfaces may intercept the world.
 		 * Low specificity preserves each surface's explicit pass-through policy. */

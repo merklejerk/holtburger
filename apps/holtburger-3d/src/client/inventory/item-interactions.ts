@@ -32,6 +32,12 @@ export type ItemInteractionState =
 			readonly question: LocalConfirmationRequest;
 	  }
 	| {
+			/** Dropping retains identity only; core validates current ownership on submission. */
+			readonly kind: "confirming-drop";
+			readonly source: number;
+			readonly question: LocalConfirmationRequest;
+	  }
+	| {
 			readonly kind: "acquiring";
 			readonly source: number;
 			/** Source ownership captured for lifecycle invalidation. */
@@ -111,6 +117,8 @@ export class ClientItemInteractions implements LocalDialogSource {
 	#destroyed = false;
 	/** A deadline needs no timer; each give checks expiry when it starts. */
 	readonly #giveConfirmation = new ClientConfirmationSuppression();
+	/** Independent drop confirmation suppression so suppressing gives never suppresses drops. */
+	readonly #dropConfirmation = new ClientConfirmationSuppression();
 
 	constructor(options: {
 		readonly session: Session;
@@ -146,7 +154,9 @@ export class ClientItemInteractions implements LocalDialogSource {
 	/** Item confirmation policy is owned here, independently of the modal presenter. */
 	question(): LocalConfirmationRequest | null {
 		const local = this.snapshot();
-		return local.kind === "confirming" || local.kind === "confirming-give"
+		return local.kind === "confirming" ||
+			local.kind === "confirming-give" ||
+			local.kind === "confirming-drop"
 			? local.question
 			: null;
 	}
@@ -261,6 +271,72 @@ export class ClientItemInteractions implements LocalDialogSource {
 			.catch((error: unknown) => this.#failure(String(error)));
 		// Retail restores the recipient after attempting Give.
 		this.#selection.select(recipient);
+	}
+
+	/** True when the entity is a known carried or equipped item owned by the player. */
+	canDrop(source: number): boolean {
+		if (this.#destroyed || this.#session.state().lifecycle?.kind !== "in-world")
+			return false;
+		const read = this.#session.entities.read();
+		if (read.kind !== "current") return false;
+		const item = read.level.entities.get(source);
+		return item?.ownedByPlayer === true && item.description.kind === "known";
+	}
+
+	/** Drop the currently selected owned item onto the ground after confirmation. */
+	dropSelected(): void {
+		if (this.#destroyed) return;
+		const source = this.#selection.selectedGuid();
+		if (source === null) {
+			this.cancel();
+			this.#notice("Select an item you are carrying or wearing to drop.");
+			return;
+		}
+		this.drop(source);
+	}
+
+	/** Keyboard and selected-HUD drops share the same confirmation and suppression policy. */
+	drop(source: number): void {
+		if (this.#destroyed) return;
+		this.cancel();
+		const read = this.#session.entities.read();
+		if (
+			read.kind === "pending" ||
+			this.#session.state().lifecycle?.kind !== "in-world"
+		) {
+			this.#notice("Dropping requires current world information.");
+			return;
+		}
+		const item = read.level.entities.get(source);
+		if (!item?.ownedByPlayer || item.description.kind !== "known") {
+			this.#notice("Select an item you are carrying or wearing to drop.");
+			return;
+		}
+		if (this.#dropConfirmation.active) {
+			this.#sendDrop(source);
+			return;
+		}
+		this.#set({
+			kind: "confirming-drop",
+			source,
+			question: {
+				requestId: `drop-${allocateItemUseOperation()}`,
+				text: `Drop ${item.description.name}?${item.description.stackCount === null ? "" : " This drops the entire stack."}`,
+				acceptLabel: "Drop",
+				cancelLabel: "Cancel",
+				suppressionLabel: "Suppress confirmation for the next hour",
+			},
+		});
+	}
+
+	#sendDrop(source: number): void {
+		this.#set({ kind: "idle" });
+		void this.#session
+			.submitInventory({
+				item: source,
+				target: { kind: "ground" },
+			})
+			.catch((error: unknown) => this.#failure(String(error)));
 	}
 
 	/** Inventory supplies its clicked identity, independent of selection toggles. */
@@ -485,6 +561,13 @@ export class ClientItemInteractions implements LocalDialogSource {
 			} else this.cancel();
 			return;
 		}
+		if (state.kind === "confirming-drop" && state.question.requestId === id) {
+			if (accepted) {
+				if (suppress === true) this.#dropConfirmation.suppressForHour();
+				this.#sendDrop(state.source);
+			} else this.cancel();
+			return;
+		}
 		if (state.kind !== "confirming" || state.question.requestId !== id) return;
 		if (!accepted) {
 			this.cancel();
@@ -608,6 +691,7 @@ export class ClientItemInteractions implements LocalDialogSource {
 	}
 	#receive(event: ClientLifecycleSessionEvent): void {
 		this.#giveConfirmation.receive(event);
+		this.#dropConfirmation.receive(event);
 		if (event.type === "item-use-target-result") {
 			for (const observation of this.#targetObservations) {
 				if (observation.sequence === event.result.sequence)
@@ -653,8 +737,12 @@ export class ClientItemInteractions implements LocalDialogSource {
 			return;
 		}
 		if (event.type === "entities" && this.#state.kind !== "idle") {
-			// Give has no acquisition lifecycle; authoritative submission validates its identities.
-			if (this.#state.kind === "confirming-give") return;
+			// Give and drop have no acquisition lifecycle; authoritative submission validates their identities.
+			if (
+				this.#state.kind === "confirming-give" ||
+				this.#state.kind === "confirming-drop"
+			)
+				return;
 			const source =
 				this.#state.kind === "acquiring" || this.#state.kind === "resolving"
 					? this.#state.source

@@ -10,6 +10,15 @@ export const DEFAULT_CONSOLE_BINDING = {
 	meta: false,
 } as const satisfies KeyBinding;
 
+/** Default HUD-hide / screenshot toggle shortcut shared by client and Explorer (GNOME-safe, remappable). */
+export const DEFAULT_TOGGLE_HUD_BINDING = {
+	key: "h",
+	ctrl: true,
+	shift: true,
+	alt: false,
+	meta: false,
+} as const satisfies KeyBinding;
+
 /** Default input policy. Edit bindings here; controllers consume semantic actions. */
 export function createInputDefaults(platform: InputPlatform) {
 	return {
@@ -88,6 +97,8 @@ export function createInputDefaults(platform: InputPlatform) {
 			],
 			/** Toggle the runtime diagnostics overlay. */
 			toggleConsole: [DEFAULT_CONSOLE_BINDING],
+			/** Hide or reveal the 2D HUD for clean screenshots or immersive viewing. */
+			toggleHud: [DEFAULT_TOGGLE_HUD_BINDING],
 			/** Toggle the independent nearby entity list and alerts window. */
 			toggleNearby: [
 				{ key: "f", shift: false, ctrl: true, alt: false, meta: false },
@@ -131,7 +142,9 @@ export function createInputDefaults(platform: InputPlatform) {
 				{ key: "~", ctrl: false, alt: false, meta: false },
 			],
 			/** Give the selected inventory item to the last selected eligible recipient. */
-			give: [{ key: "g", ctrl: false, alt: false, meta: false }],
+			give: [{ key: "g", shift: false, ctrl: false, alt: false, meta: false }],
+			/** Drop the selected owned item onto the ground after confirmation. */
+			drop: [{ key: "g", shift: true, ctrl: false, alt: false, meta: false }],
 			/** Open the quantity dialog for the selected owned stack. */
 			splitStack: [
 				{ key: "y", shift: false, ctrl: false, alt: false, meta: false },

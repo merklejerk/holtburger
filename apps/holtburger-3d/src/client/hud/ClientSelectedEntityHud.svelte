@@ -32,6 +32,10 @@
 		readonly onSalvage: () => void;
 		/** Bounded inventory-owned eligibility read sampled with the selected display. */
 		readonly readCanSplit: () => boolean;
+		/** Bounded ownership eligibility read for dropping the selected item. */
+		readonly readCanDrop: () => boolean;
+		/** Drop the currently selected owned item through the interaction confirmation owner. */
+		readonly onDrop: () => void;
 		/** Sample the same carried-container eligibility used by inventory context actions. */
 		readonly readCanAutoMerge: () => boolean;
 		/** Submit the selected container through the inventory-owned command and feedback path. */
@@ -86,6 +90,8 @@
 		readCanSalvage,
 		onSalvage,
 		readCanSplit,
+		readCanDrop,
+		onDrop,
 		readCanAutoMerge,
 		onAutoMerge,
 		readCanInvite,
@@ -114,6 +120,7 @@
 	);
 	let canSalvage = $state(false);
 	let canSplit = $state(false);
+	let canDrop = $state(false);
 	/** Cold action availability sampled at the selected HUD display cadence. */
 	let canAutoMerge = $state(false);
 	let canInvite = $state(false);
@@ -137,7 +144,10 @@
 	} &
 		/** Bound actions carry a prepared description for icon tooltips and visible menu labels. */
 		(
-			| { readonly action: "interact" | "split"; readonly description: string }
+			| {
+					readonly action: "interact" | "split" | "drop";
+					readonly description: string;
+			  }
 			| {
 					readonly action:
 						| "tell"
@@ -248,6 +258,15 @@
 				disabled: false,
 				activate: onSplit,
 			});
+		if (canDrop)
+			available.push({
+				action: "drop",
+				label: "Drop",
+				description: `Drop (${presentClientBinding(input, { kind: "client", action: "drop" }, displayPlatform).description})`,
+				icon: "drop",
+				disabled: false,
+				activate: onDrop,
+			});
 		if (canTag && isTagged && onUntag !== undefined)
 			available.push({
 				action: "untag",
@@ -297,6 +316,7 @@
 				guid === null ? EMPTY_CLIENT_SELECTED_DISPLAY : readSelectedDisplay();
 			canSalvage = guid !== null && readCanSalvage();
 			canSplit = guid !== null && readCanSplit();
+			canDrop = guid !== null && readCanDrop();
 			canAutoMerge = guid !== null && readCanAutoMerge();
 			canInvite = guid !== null && readCanInvite();
 			canAddFriend = guid !== null && readCanAddFriend();
@@ -317,6 +337,7 @@
 					: readSelectedDisplay();
 			canSalvage = selectedGuid !== null && readCanSalvage();
 			canSplit = selectedGuid !== null && readCanSplit();
+			canDrop = selectedGuid !== null && readCanDrop();
 			canAutoMerge = selectedGuid !== null && readCanAutoMerge();
 			canInvite = selectedGuid !== null && readCanInvite();
 			canAddFriend = selectedGuid !== null && readCanAddFriend();

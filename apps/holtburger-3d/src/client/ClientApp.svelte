@@ -264,6 +264,7 @@
 		type ChatTemplateContext,
 	} from "./social/chat-templates";
 	import type { ChatMacroActionContent } from "./hud/chat-macro";
+	import { presentClientBinding } from "./settings/binding-catalog";
 	import type { FrameSettings } from "../lib/game/renderer/renderer";
 	import {
 		resolveTextureFilteringPolicy,
@@ -472,8 +473,24 @@
 		void activeSession.reportHudBars(report).catch(() => undefined);
 	});
 	let hudMode = $state<"runtime" | "layout">("runtime");
+	/** Session-local 2D HUD hide toggle (`/hideui` or `toggleHud` shortcut). */
+	let hudHidden = $state(false);
 	/** Temporary HUD visibility; never persisted to layout settings. */
 	let uiShowcase = $state(false);
+	function setHudHidden(hidden: boolean): void {
+		if (hudHidden === hidden) return;
+		hudHidden = hidden;
+		if (hidden) {
+			hudMode = "runtime";
+			uiShowcase = false;
+			itemInteractions?.cancel();
+			const restoreHint =
+				userSettings.input.client.toggleHud.length > 0
+					? `Press ${presentClientBinding(userSettings.input, { kind: "client", action: "toggleHud" }, startupPlatform).description} (or Esc) to reveal the UI.`
+					: "Press Esc to reveal the UI.";
+			toastCenter.publish({ message: restoreHint, tone: "status" });
+		}
+	}
 	/** One acquisition composition shared by Tab input and the passive Smart Nameplates preview. */
 	function sampleTargetCandidates(
 		owner: ClientLifecycleSession,
@@ -2008,6 +2025,7 @@
 		if (lifecycle.kind !== "in-world") {
 			logopolisLaunchRevision = 0;
 			uiShowcase = false;
+			hudHidden = false;
 		}
 	});
 
@@ -2095,7 +2113,14 @@
 		}
 		if (/^[/@]ui-showcase$/i.test(message.trim())) {
 			uiShowcase = !uiShowcase;
-			if (uiShowcase) hudMode = "runtime";
+			if (uiShowcase) {
+				hudMode = "runtime";
+				hudHidden = false;
+			}
+			return;
+		}
+		if (/^[/@]hideui$/i.test(message.trim())) {
+			setHudHidden(!hudHidden);
 			return;
 		}
 		if (/^[/@]fps$/i.test(message.trim())) {
@@ -2388,6 +2413,11 @@
 		if (clientInput.shortcut("give", event) && !event.isComposing) {
 			event.preventDefault();
 			if (!event.repeat) itemInteractions?.giveSelected();
+			return;
+		}
+		if (clientInput.shortcut("drop", event) && !event.isComposing) {
+			event.preventDefault();
+			if (!event.repeat) itemInteractions?.dropSelected();
 			return;
 		}
 		if (clientInput.shortcut("examine", event) && !event.isComposing) {
@@ -3393,6 +3423,10 @@
 		get hudMode() {
 			return hudMode;
 		},
+		get hudHidden() {
+			return hudHidden;
+		},
+		onHudHiddenChange: setHudHidden,
 		get uiShowcase() {
 			return uiShowcase;
 		},

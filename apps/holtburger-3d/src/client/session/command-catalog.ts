@@ -199,6 +199,13 @@ export const LOCAL_COMMANDS = {
 			"Temporary preview for screenshots; does not change saved HUD settings.",
 		],
 	},
+	hideui: {
+		...invocation(["hideui"], ""),
+		description: "Hide or restore the 2D HUD.",
+		details: [
+			"Hides 2D HUD panels and viewport indicators for clean screenshots without changing saved layout settings. Press the Hide / show UI shortcut or Escape to restore.",
+		],
+	},
 	version: {
 		...invocation(["version"], ""),
 		description: "Show the client version and build revision.",

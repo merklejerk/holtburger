@@ -1852,6 +1852,8 @@
 		get hudMode() {
 			return hudMode;
 		},
+		hudHidden: false,
+		onHudHiddenChange() {},
 		uiShowcase: hudShowcaseEnabled,
 		onHudModeChange(mode) {
 			hudMode = mode;

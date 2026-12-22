@@ -19,6 +19,7 @@
 	import PreciseJumpIcon from "../../assets/icons/hud-precise-jump.svg?component";
 	import InteractIcon from "../../assets/icons/hud-interact.svg?component";
 	import SplitIcon from "../../assets/icons/hud-split.svg?component";
+	import DropIcon from "../../assets/icons/hud-drop.svg?component";
 	import ExamineIcon from "../../assets/icons/hud-examine.svg?component";
 	import HelmetIcon from "../../assets/icons/helmet.svg?component";
 	import CloakIcon from "../../assets/icons/hud-cloak.svg?component";
@@ -72,6 +73,8 @@
 		/** Ust salvage interaction and work window. */
 		| "salvage"
 		| "split"
+		/** Downward arrow to ground line for dropping an owned item. */
+		| "drop"
 		| "examine"
 		| "helmet"
 		| "cloak"
@@ -135,6 +138,7 @@
 		online: OnlineIcon,
 		offline: OfflineIcon,
 		split: SplitIcon,
+		drop: DropIcon,
 		examine: ExamineIcon,
 		helmet: HelmetIcon,
 		cloak: CloakIcon,

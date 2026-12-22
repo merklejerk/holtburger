@@ -421,6 +421,48 @@ describe("client binding catalog", () => {
 			[],
 		);
 	});
+
+	it("keeps default give, drop, and toggleHud non-overlapping and migrates legacy unscoped give", () => {
+		const give = row("client.give");
+		const drop = row("client.drop");
+		const toggleHud = row("client.toggleHud");
+		expect(drop.group).toBe("Targeting & interaction");
+		expect(toggleHud.group).toBe("System panels");
+		expect(
+			conflictingClientBindings(
+				defaults,
+				drop,
+				readClientBinding(defaults, drop.reference)[0],
+				null,
+			),
+		).toEqual([]);
+		expect(
+			conflictingClientBindings(
+				defaults,
+				toggleHud,
+				readClientBinding(defaults, toggleHud.reference)[0],
+				null,
+			),
+		).toEqual([]);
+		const restored = clientKeyboardSettingsSchema.parse({
+			...defaults,
+			client: {
+				...defaults.client,
+				give: [{ key: "g", ctrl: false, alt: false, meta: false }],
+			},
+		});
+		expect(restored.client.give).toEqual([
+			{ key: "g", shift: false, ctrl: false, alt: false, meta: false },
+		]);
+		expect(
+			conflictingClientBindings(
+				restored,
+				give,
+				readClientBinding(restored, give.reference)[0],
+				null,
+			),
+		).toEqual([]);
+	});
 });
 
 it("keeps spell tab cycling separate from chat paging while detecting game conflicts", () => {

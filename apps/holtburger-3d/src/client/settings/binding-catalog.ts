@@ -79,6 +79,7 @@ const CLIENT_LABELS: Readonly<Record<ClientShortcut, string>> = {
 	toggleSettings: "Toggle settings",
 	toggleNearby: "Toggle entity list",
 	toggleConsole: "Toggle console",
+	toggleHud: "Hide / show UI",
 
 	selectSelf: "Select self",
 	nextSmartCombat: "Next smart combat target",
@@ -90,6 +91,7 @@ const CLIENT_LABELS: Readonly<Record<ClientShortcut, string>> = {
 	interact: "Interact",
 	examine: "Examine",
 	give: "Give selected item",
+	drop: "Drop selected item",
 	splitStack: "Split stack",
 	toggleCombat: "Toggle combat",
 	toggleAutoRun: "Toggle auto-run",
@@ -135,6 +137,7 @@ function clientRow(action: ClientShortcut): BindingDefinition {
 	const group: ClientBindingGroup =
 		action === "toggleNearby" ||
 		action === "toggleConsole" ||
+		action === "toggleHud" ||
 		CLIENT_PANEL_SHORTCUT_ACTIONS.some((panelAction) => panelAction === action)
 			? "System panels"
 			: action === "toggleAutoRun" ||

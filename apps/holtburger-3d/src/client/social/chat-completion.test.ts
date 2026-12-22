@@ -89,6 +89,13 @@ describe("chat command completion", () => {
 				);
 			}
 		}
+		expect(complete("/hide")?.choices).toEqual([
+			expect.objectContaining({
+				id: "command:hideui",
+				label: "/hideui",
+				replacement: "/hideui ",
+			}),
+		]);
 	});
 });
 

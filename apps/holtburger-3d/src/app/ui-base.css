@@ -777,9 +777,11 @@
 		outline-offset: 3px;
 	}
 	/* Compact icon controls center independently of font metrics and text-button padding. */
-	.ui-theme .ui-button.ui-icon-button {
+	.ui-theme :is(.ui-button, .ui-hud-button).ui-icon-button {
 		display: grid;
 		place-items: center;
+	}
+	.ui-theme .ui-button.ui-icon-button {
 		min-height: 0;
 		padding: 0;
 	}

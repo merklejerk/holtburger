@@ -197,6 +197,27 @@ impl ServerDirectedMotionState {
             ServerDirectedMotionKind::MoveTo(_) | ServerDirectedMotionKind::TurnTo(_) => None,
         }
     }
+
+    /// Latched desired heading (radians) while executing an in-place `InitialTurn`, `FinalTurn`,
+    /// or `TurnTo` phase. Consumers that drive yaw externally (such as `FollowPath` mouselook)
+    /// read this target directly instead of re-deriving a live heading that can drift apart from
+    /// `progressing_turn_order`.
+    pub const fn active_turn_heading(self) -> Option<f32> {
+        match self.kind {
+            ServerDirectedMotionKind::MoveTo(MoveToState {
+                phase: MoveToPhase::InitialTurn { progress } | MoveToPhase::FinalTurn { progress },
+                ..
+            })
+            | ServerDirectedMotionKind::TurnTo(TurnToState { progress, .. }) => match progress {
+                Some(progress) => Some(progress.desired_heading),
+                None => None,
+            },
+            ServerDirectedMotionKind::MoveTo(MoveToState {
+                phase: MoveToPhase::Moving { .. },
+                ..
+            }) => None,
+        }
+    }
 }
 
 /// Why a retained directive could no longer execute.

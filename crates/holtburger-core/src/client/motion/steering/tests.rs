@@ -1365,3 +1365,178 @@ fn indoor_winding_corridor_carves_moderate_bends_at_run_with_mouselook_and_pretu
         other => panic!("expected aligned Run tick on outgoing leg, got {other:?}"),
     }
 }
+
+#[test]
+fn follow_path_mouselook_completes_initial_and_final_turn_inside_small_residual_deadband() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let cell = Guid(0x8A02_01CD);
+    let wp_cell = Guid(0x8A02_01C2);
+    let start_coords = Vector3::new(73.35, -60.81, 0.005);
+    let wp0 = WorldPosition {
+        landblock_id: wp_cell,
+        coords: Vector3::new(63.75, -60.75, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    let wp1 = WorldPosition {
+        landblock_id: wp_cell,
+        coords: Vector3::new(59.25, -66.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    let start_pos = |heading: f32| WorldPosition {
+        landblock_id: cell,
+        coords: start_coords,
+        rotation: Quaternion::from_heading(heading),
+    };
+    let target_heading = start_pos(0.0).heading_to(&wp0);
+    let now = Instant::now();
+    let support =
+        DirectedMotionSupport::Physical(MotionContact::RequiresSupport(ContactState::Grounded));
+
+    // Both sides of the `(3.49e-6, 1e-4]` sub-milliradian band must actively turn past
+    // `progress.desired_heading` and enter `Moving` on the next tick instead of deadlocking.
+    for offset in [-5.5e-5_f32, 5.0e-5_f32] {
+        let mut pose = start_pos(target_heading + offset);
+        let _ = world.set_local_player_runtime_pose(pose);
+        let req = LocalSteeringRequest {
+            goal: LocalSteeringGoal::FollowPath {
+                waypoints: vec![wp0, wp1],
+                waypoint_radius: 1.5,
+                arrival_distance: 0.8,
+                gait: Gait::Run,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 2_000,
+            max_duration_ms: None,
+        };
+        let mut runtime =
+            LocalSteeringRuntime::start(71, ControlSource::Automation, req, now, &world).unwrap();
+
+        let step1 = runtime.advance(now, &world, MotionOrder::default(), support);
+        let facing_delta = match step1 {
+            LocalSteeringTick::Active {
+                travel: None,
+                facing_delta,
+                ..
+            } => {
+                assert!(
+                    facing_delta.abs() > offset.abs(),
+                    "in-place turn inside small residual band must overshoot target (offset={offset}, facing_delta={facing_delta})"
+                );
+                facing_delta
+            }
+            other => panic!("expected InitialTurn Active tick for offset={offset}, got {other:?}"),
+        };
+
+        // Apply the emitted relative facing yaw through the same quaternion path as simulation.
+        let yaw = Quaternion::from_axis_angle(Vector3::new(0.0, 0.0, 1.0), -facing_delta).unwrap();
+        pose.rotation = pose.rotation.multiply(&yaw);
+        let _ = world.set_local_player_runtime_pose(pose);
+
+        let step2 = runtime.advance(
+            now + Duration::from_millis(30),
+            &world,
+            MotionOrder::default(),
+            support,
+        );
+        assert!(
+            matches!(
+                step2,
+                LocalSteeringTick::Active {
+                    travel: Some(_),
+                    ..
+                }
+            ),
+            "after applying mouselook yaw step, FollowPath must enter Moving for offset={offset}, got {step2:?}"
+        );
+    }
+
+    // Mid-turn lateral pose drift must still finish against the latched `progress.desired_heading`
+    // rather than stalling at a shifted live `heading_to(&waypoint)`.
+    let mut drift_pose = start_pos(target_heading + 0.5);
+    let _ = world.set_local_player_runtime_pose(drift_pose);
+    let drift_req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![wp0, wp1],
+            waypoint_radius: 1.5,
+            arrival_distance: 0.8,
+            gait: Gait::Run,
+            final_heading: Some(1.2),
+        },
+        stuck_timeout_ms: 2_000,
+        max_duration_ms: None,
+    };
+    let mut runtime =
+        LocalSteeringRuntime::start(72, ControlSource::Automation, drift_req, now, &world).unwrap();
+    let mut entered_moving = false;
+    for tick in 0..20 {
+        let t = now + Duration::from_millis(30 * tick);
+        if tick == 1 {
+            // Shift laterally so live `heading_to(&wp0)` moves short of the latched heading.
+            drift_pose.coords.y -= 0.08;
+            let _ = world.set_local_player_runtime_pose(drift_pose);
+        }
+        match runtime.advance(t, &world, MotionOrder::default(), support) {
+            LocalSteeringTick::Active {
+                travel: Some(_), ..
+            } => {
+                entered_moving = true;
+                break;
+            }
+            LocalSteeringTick::Active {
+                travel: None,
+                facing_delta,
+                ..
+            } => {
+                let yaw = Quaternion::from_axis_angle(Vector3::new(0.0, 0.0, 1.0), -facing_delta)
+                    .unwrap();
+                drift_pose.rotation = drift_pose.rotation.multiply(&yaw);
+                let _ = world.set_local_player_runtime_pose(drift_pose);
+            }
+            other => panic!("unexpected tick during drifted InitialTurn: {other:?}"),
+        }
+    }
+    assert!(
+        entered_moving,
+        "FollowPath must exit InitialTurn cleanly even after lateral drift"
+    );
+
+    // Advance through wp0 onto the final leg, then test FinalTurn from inside `(3.49e-6, 1e-4]`.
+    let _ = world.set_local_player_runtime_pose(wp0);
+    let _ = runtime.advance(
+        now + Duration::from_millis(600),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert_eq!(runtime.status().waypoint_index, Some(1));
+    let mut final_pose = WorldPosition {
+        landblock_id: wp_cell,
+        coords: wp1.coords,
+        rotation: Quaternion::from_heading(1.2 - 5e-5),
+    };
+    let _ = world.set_local_player_runtime_pose(final_pose);
+    let mut arrived = false;
+    for tick in 21..26 {
+        let t = now + Duration::from_millis(30 * tick);
+        match runtime.advance(t, &world, MotionOrder::default(), support) {
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Arrived,
+                ..
+            } => {
+                arrived = true;
+                break;
+            }
+            LocalSteeringTick::Active { facing_delta, .. } => {
+                let yaw = Quaternion::from_axis_angle(Vector3::new(0.0, 0.0, 1.0), -facing_delta)
+                    .unwrap();
+                final_pose.rotation = final_pose.rotation.multiply(&yaw);
+                let _ = world.set_local_player_runtime_pose(final_pose);
+            }
+            other => panic!("unexpected tick during FinalTurn: {other:?}"),
+        }
+    }
+    assert!(
+        arrived,
+        "FollowPath FinalTurn must settle cleanly from inside the sub-milliradian band"
+    );
+}

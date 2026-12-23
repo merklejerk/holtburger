@@ -33,7 +33,7 @@ use super::{
     CollisionQueryPolicy, CollisionScene, OutdoorTerrainSample, PhysicalCollisionFilter,
     SpatialMembership, StaticSurfaceRayRequest, landblock_key,
 };
-use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_WALKABLE_NORMAL_Z};
+use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
 const CELLS_PER_LANDBLOCK: i32 = TERRAIN_GRID_CELLS as i32;
 const MAX_MACRO_CELL_COORD: i32 = 256 * CELLS_PER_LANDBLOCK;
@@ -1437,7 +1437,8 @@ impl<'a> NearSolver<'a> {
             return false;
         }
         let horiz = (b.x - a.x).hypot(b.y - a.y);
-        if !self.step_dz_allowed(horiz, b.z - a.z) {
+        let dz = b.z - a.z;
+        if !self.step_dz_allowed(horiz, dz) || !self.deck_transition_is_continuous(a, b, horiz) {
             return false;
         }
         // Check midpoint terrain continuity so an edge cannot jump across a narrow cliff seam or
@@ -1486,6 +1487,54 @@ impl<'a> NearSolver<'a> {
         let chest_a = Vector3::new(a.x, a.y, a.z + self.chest_lift);
         let chest_b = Vector3::new(b.x, b.y, b.z + self.chest_lift);
         self.sweep_clear(chest_a, chest_b, self.chest_clearance_radius)
+    }
+
+    /// Verifies that any transition involving a raised static deck/dais whose vertical delta
+    /// exceeds grounded single-step limits (`> 0.6m` up or `> 1.5m` down) follows a continuous
+    /// walkable staircase/ramp rather than jumping across a sheer vertical dais wall or drop-off
+    /// that the elevated waist sweep would clear.
+    fn deck_transition_is_continuous(&self, a: OutdoorNode, b: OutdoorNode, horiz: f32) -> bool {
+        let dz = b.z - a.z;
+        if !(a.on_deck || b.on_deck)
+            || horiz <= 0.30
+            || (dz <= RETAIL_GROUNDED_STEP_UP_M && -dz <= RETAIL_GROUNDED_STEP_DOWN_M)
+        {
+            return true;
+        }
+        let substeps = ((horiz / 0.5).ceil() as usize).clamp(4, 8);
+        let ray_ceiling = a.z.max(b.z) + 0.5;
+        let mut prev_z = a.z;
+        for step in 1..substeps {
+            let t = (step as f32) / (substeps as f32);
+            let sx = a.x + (b.x - a.x) * t;
+            let sy = a.y + (b.y - a.y) * t;
+            let ray = StaticSurfaceRayRequest {
+                anchor: self.anchor,
+                start: Vector3::new(sx, sy, ray_ceiling),
+                direction: Vector3::new(0.0, 0.0, -1.0),
+                maximum_distance: (ray_ceiling - a.z.min(b.z)) + RETAIL_GROUNDED_STEP_DOWN_M + 1.0,
+                previous_cell: None,
+                filter: PhysicalCollisionFilter::ALL,
+            };
+            let hit = self
+                .scene
+                .cast_static_surface_ray_with_policy(ray, CollisionQueryPolicy::AllowUncoveredQuery)
+                .ok()
+                .and_then(|q| q.value);
+            let Some(surface_z) = hit
+                .filter(|h| h.normal.z >= self.min_slope_normal_z)
+                .map(|h| h.point.z)
+            else {
+                return false;
+            };
+            let sub_dz = surface_z - prev_z;
+            if sub_dz > RETAIL_GROUNDED_STEP_UP_M || -sub_dz > RETAIL_GROUNDED_STEP_DOWN_M {
+                return false;
+            }
+            prev_z = surface_z;
+        }
+        let final_dz = b.z - prev_z;
+        final_dz <= RETAIL_GROUNDED_STEP_UP_M && -final_dz <= RETAIL_GROUNDED_STEP_DOWN_M
     }
 
     fn blocking_door_on_segment(&self, a: Vector3, b: Vector3) -> Option<Guid> {
@@ -1749,8 +1798,7 @@ impl<'a> NearSolver<'a> {
 
         let mut samples: Vec<Vector3> = Vec::with_capacity(steps + 1);
         samples.push(a.pos());
-        let mut prev_z = a.z;
-        let mut prev_layer = a.key.layer;
+        let mut prev_node = a;
         let mut left_cliff = !a.near_cliff;
         let mut left_physical_cliff = !a.near_physical_cliff;
 
@@ -1761,7 +1809,9 @@ impl<'a> NearSolver<'a> {
             let next_node = if i == steps {
                 b
             } else {
-                let Some(node) = self.sample_continuous_point(sx, sy, prev_z, prev_layer) else {
+                let Some(node) =
+                    self.sample_continuous_point(sx, sy, prev_node.z, prev_node.key.layer)
+                else {
                     return false;
                 };
                 if preserve_clearance && node.near_obstacle {
@@ -1789,12 +1839,14 @@ impl<'a> NearSolver<'a> {
                 }
                 node
             };
-            if !self.step_dz_allowed(sub_horiz, next_node.z - prev_z) {
+            let sub_dz = next_node.z - prev_node.z;
+            if !self.step_dz_allowed(sub_horiz, sub_dz)
+                || !self.deck_transition_is_continuous(prev_node, next_node, sub_horiz)
+            {
                 return false;
             }
             samples.push(next_node.pos());
-            prev_z = next_node.z;
-            prev_layer = next_node.key.layer;
+            prev_node = next_node;
         }
 
         // Batch collinear vertical runs along `samples` into real 3D sphere sweeps so flat open
@@ -4040,5 +4092,201 @@ mod tests {
                     .is_some_and(|wp| (wp.coords.z - 4.0).abs() < 0.25),
             "path across elevated terrace must snap both endpoints to z=4.0 deck: {on_roof:?}"
         );
+    }
+
+    #[test]
+    fn outdoor_path_routes_around_raised_dais_side_walls_to_staircase_approach() {
+        // Mirrors the Hunter's Leap exterior portal dais (`0xA8AC` cell `0x09`): a 2.0m-tall
+        // flat stone dais (`x in [32, 40], y in [8, 19], z = 2.0`) with sheer vertical walls on
+        // the North/East/West sides and a single South staircase/ramp rising from `y = 5` (`z = 0`)
+        // to `y = 8` (`z = 2.0`). Approaches from East, West, and North must route around to the
+        // South staircase entrance instead of stepping sideways onto the ramp across a > 0.6m
+        // vertical dais side wall.
+        let owner = 0x5450_ffff_u32;
+        let poly = |verts: Vec<Vector3>, normal: Vector3, idx: usize| -> PlacedCollider {
+            let mut center = Vector3::zero();
+            for v in &verts {
+                center = center + *v;
+            }
+            center = center * (1.0 / verts.len() as f32);
+            let radius = verts
+                .iter()
+                .map(|v| (*v - center).length())
+                .fold(0.5_f32, f32::max);
+            let sphere = holtburger_common::Sphere { center, radius };
+            PlacedCollider::new(
+                Arc::new(CollisionShape::Bsp(holtburger_content::BspSolid {
+                    bsp: holtburger_dat::physics::BspNode::Leaf(holtburger_dat::physics::BspLeaf {
+                        index: 0,
+                        solid: 0,
+                        sphere: Some(sphere),
+                        poly_ids: vec![1],
+                    }),
+                    bounds: sphere,
+                    box_bounds: holtburger_content::CollisionBox::from_points(
+                        verts.iter().copied(),
+                    )
+                    .unwrap(),
+                    polygons: HashMap::from([(
+                        1,
+                        holtburger_content::CollisionPolygon {
+                            d: -normal.dot(&verts[0]),
+                            vertices: verts,
+                            normal,
+                        },
+                    )]),
+                })),
+                LandblockPlacement {
+                    origin: Vector3::zero(),
+                    orientation: Quaternion::identity(),
+                },
+                ColliderScale::uniform(1.0).unwrap(),
+                StaticColliderPlacement::OutdoorExplicit { source_index: idx },
+            )
+            .unwrap()
+        };
+
+        let ramp_normal = Vector3::new(0.0, -2.0, 3.0).normalize();
+        let colliders = vec![
+            // Flat dais top deck (z = 2.0).
+            poly(
+                vec![
+                    Vector3::new(32.0, 8.0, 2.0),
+                    Vector3::new(40.0, 8.0, 2.0),
+                    Vector3::new(40.0, 19.0, 2.0),
+                    Vector3::new(32.0, 19.0, 2.0),
+                ],
+                Vector3::new(0.0, 0.0, 1.0),
+                0,
+            ),
+            // South staircase/ramp rising from (y=5, z=0) to (y=8, z=2.0).
+            poly(
+                vec![
+                    Vector3::new(32.0, 5.0, 0.0),
+                    Vector3::new(40.0, 5.0, 0.0),
+                    Vector3::new(40.0, 8.0, 2.0),
+                    Vector3::new(32.0, 8.0, 2.0),
+                ],
+                ramp_normal,
+                1,
+            ),
+            // Sheer vertical side walls on East, West, and North of the dais + staircase skirts.
+            poly(
+                vec![
+                    Vector3::new(40.0, 8.0, 0.0),
+                    Vector3::new(40.0, 19.0, 0.0),
+                    Vector3::new(40.0, 19.0, 2.0),
+                    Vector3::new(40.0, 8.0, 2.0),
+                ],
+                Vector3::new(1.0, 0.0, 0.0),
+                2,
+            ),
+            poly(
+                vec![
+                    Vector3::new(32.0, 19.0, 0.0),
+                    Vector3::new(32.0, 8.0, 0.0),
+                    Vector3::new(32.0, 8.0, 2.0),
+                    Vector3::new(32.0, 19.0, 2.0),
+                ],
+                Vector3::new(-1.0, 0.0, 0.0),
+                3,
+            ),
+            poly(
+                vec![
+                    Vector3::new(40.0, 19.0, 0.0),
+                    Vector3::new(32.0, 19.0, 0.0),
+                    Vector3::new(32.0, 19.0, 2.0),
+                    Vector3::new(40.0, 19.0, 2.0),
+                ],
+                Vector3::new(0.0, 1.0, 0.0),
+                4,
+            ),
+            // Vertical triangular side skirts flanking the staircase (`y in [5, 8]`, `x = 40` and `x = 32`).
+            poly(
+                vec![
+                    Vector3::new(40.0, 5.0, 0.0),
+                    Vector3::new(40.0, 8.0, 0.0),
+                    Vector3::new(40.0, 8.0, 2.0),
+                ],
+                Vector3::new(1.0, 0.0, 0.0),
+                5,
+            ),
+            poly(
+                vec![
+                    Vector3::new(32.0, 8.0, 0.0),
+                    Vector3::new(32.0, 5.0, 0.0),
+                    Vector3::new(32.0, 8.0, 2.0),
+                ],
+                Vector3::new(-1.0, 0.0, 0.0),
+                6,
+            ),
+        ];
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain: flat_terrain_surface(owner, 0.0),
+                static_geometry: LandblockColliders::new(colliders, vec![]),
+            })
+            .unwrap();
+
+        let dais_top = outdoor_pos(0x54, 0x50, 36.0, 13.0, 2.0);
+        for (label, from) in [
+            ("east", outdoor_pos(0x54, 0x50, 46.0, 12.0, 0.0)),
+            ("west", outdoor_pos(0x54, 0x50, 26.0, 12.0, 0.0)),
+            ("north", outdoor_pos(0x54, 0x50, 36.0, 24.0, 0.0)),
+        ] {
+            let res = scene
+                .find_outdoor_path(&OutdoorPathRequest {
+                    from,
+                    to: dais_top,
+                    min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
+                    spacing: OutdoorPathRequest::DEFAULT_SPACING_M,
+                    clearance_radius: OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+                    arrival_radius: 0.0,
+                    avoid_zones: &[],
+                    blocking_doors: &[],
+                    solid_obstacles: &[],
+                    macro_terrain: None,
+                })
+                .unwrap();
+            assert!(
+                res.reachable && res.reached_goal,
+                "{label} approach to raised dais must be reachable via South staircase: {res:?}"
+            );
+            assert!(
+                res.waypoints
+                    .last()
+                    .is_some_and(|wp| (wp.coords.z - 2.0).abs() < 0.25),
+                "{label} approach must reach the z=2.0 dais top: {res:?}"
+            );
+            let entered_from_south = res.waypoints.iter().any(|wp| {
+                wp.coords.y <= 5.5
+                    && wp.coords.x >= 31.0
+                    && wp.coords.x <= 41.0
+                    && wp.coords.z <= 0.4
+            });
+            assert!(
+                entered_from_south,
+                "{label} approach must route in front of the South staircase (y <= 5.5) before climbing: {:?}",
+                res.waypoints
+            );
+            let mut prev = from.coords;
+            for wp in &res.waypoints {
+                let next = wp.coords;
+                let crosses_east_side = (prev.x > 40.0 && next.x <= 40.0)
+                    || (prev.x >= 39.5 && next.x <= 39.5 && next.y > 5.5);
+                let crosses_west_side = (prev.x < 32.0 && next.x >= 32.0)
+                    || (prev.x <= 32.5 && next.x >= 32.5 && next.y > 5.5);
+                assert!(
+                    !((crosses_east_side || crosses_west_side)
+                        && (next.z - prev.z) > RETAIL_GROUNDED_STEP_UP_M),
+                    "{label} approach climbed a > 0.6m vertical side wall ({prev:?} -> {next:?}): {:?}",
+                    res.waypoints
+                );
+                prev = next;
+            }
+        }
     }
 }

@@ -37,6 +37,14 @@ const FOLLOW_PATH_GENTLE_BEND_MAX_RAD: f32 = 30.0_f32.to_radians();
 /// retail's capped ~100 deg/s keyboard turn. Matches brisk human mouselook (~0.17s for 90 deg,
 /// ~1.4m turning radius at maxed run speed) so 90 deg corners carve smoothly in stride.
 const FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S: f32 = 540.0_f32.to_radians();
+/// Micro-jitter suppression deadband (radians) applied only while actively translating (`Moving`).
+/// Never applied during in-place `InitialTurn` / `FinalTurn` phases, where `directed` uses a
+/// tighter `0.0002 deg` completion threshold.
+const FOLLOW_PATH_MOVING_YAW_DEADBAND_RAD: f32 = 1e-4;
+/// Tiny completion overshoot (radians, ~0.011 deg) added on the final tick of an in-place
+/// `FollowPath` mouselook turn so `progressing_turn_order` reliably observes the heading crossing
+/// even under f32 quaternion/heading round-trip error.
+const FOLLOW_PATH_TURN_FINISH_OVERSHOOT_RAD: f32 = 2e-4;
 /// Fallback tick delta (seconds) on the initial `FollowPath` tick when `now == started_at`.
 const FOLLOW_PATH_DEFAULT_TICK_DT_S: f32 = 1.0 / 60.0;
 /// Maximum angular bend / heading error (radians, 115 deg) across which `FollowPath` carves
@@ -1147,7 +1155,6 @@ impl LocalSteeringRuntime {
                         step.order,
                         step.travel,
                         current_pose,
-                        distance,
                         tick_dt,
                         world,
                     );
@@ -1203,25 +1210,23 @@ impl LocalSteeringRuntime {
         mut order: MotionOrder,
         travel: Option<DirectedMotionTravel>,
         current_pose: WorldPosition,
-        distance: Option<f32>,
         tick_dt: f32,
         world: &WorldState,
     ) -> (MotionOrder, f32) {
         let LocalSteeringGoal::FollowPath {
             waypoints,
             waypoint_radius,
-            arrival_distance,
-            final_heading,
             ..
         } = &self.goal
         else {
             return (order, 0.0);
         };
-        let Some(&waypoint) = waypoints.get(self.waypoint_index) else {
+        if self.waypoint_index >= waypoints.len() {
             return (order, 0.0);
-        };
-        let aim_heading = if let Some(travel) = travel.filter(|t| !t.moving_away) {
-            follow_path_aim_heading(
+        }
+        let max_step = FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S * tick_dt;
+        let facing_delta = if let Some(travel) = travel.filter(|t| !t.moving_away) {
+            let aim_heading = follow_path_aim_heading(
                 current_pose,
                 self.leg_start_pose,
                 waypoints,
@@ -1229,21 +1234,30 @@ impl LocalSteeringRuntime {
                 *waypoint_radius,
                 travel.target,
                 world,
-            )
-        } else if self.waypoint_index + 1 >= waypoints.len()
-            && let Some(target_heading) = *final_heading
-            && distance.is_some_and(|d| d <= *arrival_distance + 0.05)
+            );
+            let delta = signed_heading_delta(current_pose.rotation.to_heading(), aim_heading);
+            if delta.abs() <= FOLLOW_PATH_MOVING_YAW_DEADBAND_RAD {
+                0.0
+            } else {
+                delta.clamp(-max_step, max_step)
+            }
+        } else if let Some(latched) = self
+            .directed
+            .and_then(ServerDirectedMotionState::active_turn_heading)
         {
-            target_heading
+            // In-place `InitialTurn` / `FinalTurn`: `directed` only exits once `|delta|` drops
+            // below retail's `0.0002 deg` epsilon or crosses the latched target heading. Never
+            // zero small residuals here; on the final step, step past the latched target by a
+            // tiny ~0.011 deg overshoot so f32 quaternion round-trips cannot strand the turn.
+            let delta = signed_heading_delta(current_pose.rotation.to_heading(), latched);
+            if delta.abs() >= max_step {
+                delta.clamp(-max_step, max_step)
+            } else {
+                let sign = if delta < 0.0 { -1.0 } else { 1.0 };
+                (delta + sign * FOLLOW_PATH_TURN_FINISH_OVERSHOOT_RAD).clamp(-max_step, max_step)
+            }
         } else {
-            current_pose.heading_to(&waypoint)
-        };
-        let delta = signed_heading_delta(current_pose.rotation.to_heading(), aim_heading);
-        let max_step = FOLLOW_PATH_MOUSELOOK_YAW_RATE_RAD_S * tick_dt;
-        let facing_delta = if delta.abs() <= 1e-4 {
-            0.0
-        } else {
-            delta.clamp(-max_step, max_step)
+            return (order, 0.0);
         };
         // Suppress keyboard turn commands so physics does not double-turn alongside `facing_delta`.
         order.turn = None;

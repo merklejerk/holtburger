@@ -21,9 +21,9 @@ use super::path_common::{
     expand_8_connected, polyline_distance_from, string_pull_indices,
 };
 use super::{
-    CollisionScene, PhysicalCollisionFilter, PortalTraversalPolicy, SpatialMembership,
-    StaticSurfaceRayRequest, anchor_to_landblock, landblock_key, portal_centroid,
-    portal_target_direction, volume_reaches,
+    CollisionQueryPolicy, CollisionScene, PhysicalCollisionFilter, PortalTraversalPolicy,
+    SpatialMembership, StaticSurfaceRayRequest, anchor_to_landblock, landblock_key,
+    portal_centroid, portal_target_direction, volume_reaches,
 };
 use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
@@ -49,6 +49,25 @@ const MAX_SOFT_WALL_CLEARANCE_RADIUS_M: f32 = 0.80;
 /// Mild A* cost penalty (meters) for stepping onto a `near_wall` node so paths naturally ride
 /// corridor and spiral-stair centerlines without blocking genuinely narrow catwalks or flights.
 const NEAR_WALL_STEP_PENALTY_M: f32 = 0.35;
+/// Cardinal probe offset (meters) used to detect unguarded indoor drop-offs (open ramp sides,
+/// balconies, and catwalk edges) around a walkable floor node.
+const DROP_EDGE_PROBE_OFFSET_M: f32 = 0.75;
+/// Downward drop height (meters) treated as an unguarded physical edge-drop hazard. Grounded
+/// edge protection trips around `>= 1.2m` (and sloped ramp lips lose margin before 1.5m), while
+/// even the steepest retail walkable ramp (`normal.z = 0.664`) only drops `~0.85m` across
+/// `DROP_EDGE_PROBE_OFFSET_M`.
+const DROP_EDGE_THRESHOLD_M: f32 = 1.15;
+/// Soft A* step penalty (meters) for walking alongside an unguarded drop lip (`near_drop_edge`).
+/// Exceeds `NEAR_WALL_STEP_PENALTY_M` so unguarded ramps/walkways hug their safe centerline (or
+/// walled side) rather than riding the cliff lip, while narrow catwalks remain traversable.
+const NEAR_DROP_EDGE_STEP_PENALTY_M: f32 = 3.0;
+/// Soft A* step penalty (meters) for borderline walkable step-downs in `(DROP_EDGE_THRESHOLD_M,
+/// RETAIL_GROUNDED_STEP_DOWN_M]` so paths finish descending a ramp rather than stepping sideways
+/// off a 1.5m ramp lip where physical edge protection can snag.
+const BORDERLINE_STEP_DOWN_PENALTY_M: f32 = 4.0;
+/// Sphere radius (meters) used to test whether a static wall or balustrade guards a cardinal
+/// drop-edge probe direction at waist height.
+const DROP_EDGE_GUARD_SWEEP_RADIUS_M: f32 = 0.25;
 /// Soft A* edge penalty (meters) for taking a > 1.5m drop edge so nearby walkable ramps/stairs
 /// always win over balcony jump-drops when `maxDropHeight > 1.5`, while genuine one-way pits still
 /// route cleanly.
@@ -290,6 +309,7 @@ struct Solver<'a> {
     solid_obstacles: Vec<AnchoredObstacleVolume>,
     cell_meta: HashMap<Guid, Option<CellMeta<'a>>>,
     floor_cache: HashMap<(Guid, i32, i32), Vec<FloorNode>>,
+    drop_edge_cache: HashMap<NodeKey, bool>,
 }
 
 impl<'a> Solver<'a> {
@@ -377,6 +397,7 @@ impl<'a> Solver<'a> {
             solid_obstacles,
             cell_meta: HashMap::new(),
             floor_cache: HashMap::new(),
+            drop_edge_cache: HashMap::new(),
         };
 
         if let Some(corridor) = req.corridor_cell_ids {
@@ -1073,6 +1094,79 @@ impl<'a> Solver<'a> {
             .is_static_sphere_sweep_clear(self.owner, start_cell, start, end, radius)
     }
 
+    /// Returns `true` when any unguarded cardinal direction (`DROP_EDGE_PROBE_OFFSET_M`) from
+    /// `node` drops off by `>= DROP_EDGE_THRESHOLD_M` (or into void / steep drop slope) without a
+    /// solid wall or balustrade guarding that edge. Cached per lattice `NodeKey`.
+    fn is_near_drop_edge(&mut self, node: FloorNode) -> bool {
+        if let Some(&cached) = self.drop_edge_cache.get(&node.key) {
+            return cached;
+        }
+        let near =
+            self.point_near_drop_edge(node, Some((node.key.cell_id, node.key.gx, node.key.gy)));
+        self.drop_edge_cache.insert(node.key, near);
+        near
+    }
+
+    fn point_near_drop_edge(&self, node: FloorNode, grid_key: Option<(Guid, i32, i32)>) -> bool {
+        const CARDINALS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let waist_z = node.z + self.waist_lift(node.normal_z);
+        let waist_start = Vector3::new(node.x, node.y, waist_z);
+        let waist_cell = self.sweep_start_cell(node.key.cell_id, node.z, waist_start);
+        let cache_origin = grid_key.filter(|_| self.spacing <= DROP_EDGE_PROBE_OFFSET_M + 0.1);
+
+        for (dx, dy) in CARDINALS {
+            if let Some((cell_id, gx, gy)) = cache_origin
+                && let Some(cached) = self.floor_cache.get(&(cell_id, gx + dx, gy + dy))
+                && cached.iter().any(|s| {
+                    node.z - s.z < DROP_EDGE_THRESHOLD_M
+                        && s.z - node.z
+                            <= max_indoor_step_up(node.normal_z, s.normal_z, self.spacing)
+                })
+            {
+                continue;
+            }
+            let px = node.x + (dx as f32) * DROP_EDGE_PROBE_OFFSET_M;
+            let py = node.y + (dy as f32) * DROP_EDGE_PROBE_OFFSET_M;
+            let waist_end = Vector3::new(px, py, waist_z);
+            // A solid wall, railing, or balustrade along this direction guards the edge.
+            if !self.sweep_clear(
+                waist_cell,
+                waist_start,
+                waist_end,
+                DROP_EDGE_GUARD_SWEEP_RADIUS_M,
+            ) {
+                continue;
+            }
+            let ray = StaticSurfaceRayRequest {
+                anchor: self.owner,
+                start: Vector3::new(px, py, node.z + 1.0),
+                direction: Vector3::new(0.0, 0.0, -1.0),
+                maximum_distance: 1.0 + DROP_EDGE_THRESHOLD_M + 0.25,
+                previous_cell: Some(node.key.cell_id),
+                filter: PhysicalCollisionFilter::ALL,
+            };
+            let Ok(query) = self.scene.cast_static_surface_ray_with_policy(
+                ray,
+                CollisionQueryPolicy::AllowUncoveredQuery,
+            ) else {
+                continue;
+            };
+            match query.value {
+                None if query.unavailable_owner.is_none() => return true,
+                Some(hit) => {
+                    let drop = node.z - hit.point.z;
+                    if drop >= DROP_EDGE_THRESHOLD_M
+                        || (hit.normal.z < RETAIL_WALKABLE_NORMAL_Z && drop > 0.25)
+                    {
+                        return true;
+                    }
+                }
+                None => {}
+            }
+        }
+        false
+    }
+
     fn blocking_door_on_segment(&self, a: Vector3, b: Vector3) -> Option<Guid> {
         blocking_door_on_segment(
             &self.doors,
@@ -1749,9 +1843,22 @@ impl<'a> Solver<'a> {
                     continue;
                 }
                 // Soft penalty against > 1.5m drops so nearby walkable ramps/stairs always win
-                // over balcony jump-drops even when `max_drop_height > 1.5`.
-                let drop_cost = if is_drop { DROP_EDGE_PENALTY_M } else { 0.0 };
-                let tentative_g = cur_g + step_len + door_cost + wall_cost + drop_cost;
+                // over balcony jump-drops even when `max_drop_height > 1.5`, plus soft penalties
+                // keeping unguarded ramp/walkway routes centered away from open drop lips and
+                // avoiding borderline 1.15m..1.5m side step-downs.
+                let drop_cost = if is_drop {
+                    DROP_EDGE_PENALTY_M
+                } else if (step_from.z - step_to.z) > DROP_EDGE_THRESHOLD_M {
+                    BORDERLINE_STEP_DOWN_PENALTY_M
+                } else {
+                    0.0
+                };
+                let edge_cost = if self.is_near_drop_edge(next) {
+                    NEAR_DROP_EDGE_STEP_PENALTY_M
+                } else {
+                    0.0
+                };
+                let tentative_g = cur_g + step_len + door_cost + wall_cost + drop_cost + edge_cost;
                 if state
                     .g_scores
                     .get(&next.key)
@@ -1791,6 +1898,7 @@ impl<'a> Solver<'a> {
             return false;
         }
         let preserve_centerline = !a.near_wall && !b.near_wall && total_xy > 1.5;
+        let preserve_drop_margin = !self.is_near_drop_edge(a) && !self.is_near_drop_edge(b);
         let steps = ((total_xy / STRING_PULL_STEP_M).ceil() as usize).max(1);
         let mut prev = a;
         for i in 1..=steps {
@@ -1806,12 +1914,15 @@ impl<'a> Solver<'a> {
                 if preserve_centerline && sampled.near_wall {
                     return false;
                 }
+                if preserve_drop_margin && self.point_near_drop_edge(sampled, None) {
+                    return false;
+                }
                 sampled
             };
             let Some(is_drop) = self.check_step_traversable(prev, next) else {
                 return false;
             };
-            if is_drop {
+            if is_drop || (prev.z - next.z) > DROP_EDGE_THRESHOLD_M {
                 return false;
             }
             if self
@@ -5168,5 +5279,122 @@ mod tests {
                 && blocked.failure_reason == Some(IndoorPathFailureReason::GoalOffMesh),
             "solid 0.4m capped roof without an outdoor portal must reject standing headroom: {blocked:?}"
         );
+    }
+
+    #[test]
+    fn indoor_path_centers_unguarded_ramp_away_from_open_drop_lip() {
+        // Mirrors Hunter's Leap (`0x01C60104`): a 4.0m-wide unguarded ramp (`y in [-42, -38]`)
+        // descending from an upper landing (`x in [15, 20], z = 0`) down to a lower floor
+        // (`z = -6.0` across `y in [-52, -32]`), with the goal South of the ramp at `(8, -48)`.
+        // Even with `max_drop_height = 6.0`, the route must descend smoothly along the ramp's
+        // safe centerline away from the `-Y` open drop lip instead of hugging the sheer edge or
+        // stepping sideways off a > 1.15m drop.
+        let owner = Guid(0x01C6_FFFF);
+        let cell = Guid(0x01C6_0104);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        // Slope -6m over 8m in X -> normal = (-0.6, 0.0, 0.8), matching Hunter's Leap.
+        let ramp_normal = Vector3::new(-0.6, 0.0, 0.8);
+
+        let lower_floor = poly_collider(
+            cell,
+            vec![
+                Vector3::new(0.0, -52.0, -6.0),
+                Vector3::new(20.0, -52.0, -6.0),
+                Vector3::new(20.0, -32.0, -6.0),
+                Vector3::new(0.0, -32.0, -6.0),
+            ],
+            up,
+        );
+        let upper_landing = poly_collider(
+            cell,
+            vec![
+                Vector3::new(15.0, -42.0, 0.0),
+                Vector3::new(20.0, -42.0, 0.0),
+                Vector3::new(20.0, -38.0, 0.0),
+                Vector3::new(15.0, -38.0, 0.0),
+            ],
+            up,
+        );
+        let ramp = poly_collider(
+            cell,
+            vec![
+                Vector3::new(7.0, -42.0, -6.0),
+                Vector3::new(15.0, -42.0, 0.0),
+                Vector3::new(15.0, -38.0, 0.0),
+                Vector3::new(7.0, -38.0, -6.0),
+            ],
+            ramp_normal,
+        );
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: TerrainCollisionSurface::empty(),
+                static_geometry: LandblockColliders::new(
+                    vec![lower_floor, upper_landing, ramp],
+                    vec![box_volume(
+                        0x0104,
+                        (0.0, 20.0),
+                        (-52.0, -32.0),
+                        (-6.0, 4.0),
+                        vec![],
+                    )],
+                ),
+            })
+            .unwrap();
+
+        let res = scene
+            .find_indoor_path(&IndoorPathRequest {
+                from: indoor_pos(cell, 17.0, -40.0, 0.0),
+                to: indoor_pos(cell, 8.0, -48.0, -6.0),
+                corridor_cell_ids: None,
+                avoid_cell_ids: &[],
+                avoid_positions: &[],
+                max_drop_height: 6.0,
+                spacing: 0.75,
+                clearance_radius: 0.25,
+                arrival_radius: 0.0,
+                blocking_doors: &[],
+                solid_obstacles: &[],
+            })
+            .unwrap();
+
+        assert!(
+            res.reachable,
+            "unguarded ramp route must be reachable: {res:?}"
+        );
+        assert!(
+            res.drop_waypoint_indices.is_empty(),
+            "route must descend the walkable ramp rather than jumping off the ledge: {res:?}"
+        );
+
+        let elevated_wps: Vec<Vector3> = res
+            .waypoints
+            .iter()
+            .map(|wp| wp.coords)
+            .filter(|p| p.z > -5.0)
+            .collect();
+        assert!(
+            !elevated_wps.is_empty(),
+            "expected ramp waypoints while descending from z=0 to z=-6: {res:?}"
+        );
+        for p in &elevated_wps {
+            assert!(
+                p.y >= -41.25 && p.y <= -38.75,
+                "elevated ramp waypoint {p:?} hugged unguarded drop lip (ramp y in [-42, -38]): {:?}",
+                res.waypoints
+            );
+        }
+        for pair in res.waypoints.windows(2) {
+            let dz = pair[0].coords.z - pair[1].coords.z;
+            let exited_ramp_south = pair[0].coords.y >= -42.0 && pair[1].coords.y < -42.0;
+            assert!(
+                !(exited_ramp_south && dz > DROP_EDGE_THRESHOLD_M),
+                "path stepped sideways off the ramp over a {dz:.2}m drop ({:?} -> {:?})",
+                pair[0].coords,
+                pair[1].coords
+            );
+        }
     }
 }

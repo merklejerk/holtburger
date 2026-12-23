@@ -4033,3 +4033,134 @@ fn remote_non_contact_recovery_parks_tracks_and_unparks_cleanly_in_tick_batch() 
     );
     assert!(unparked.pose.distance_to(&clear_ground) < 0.01);
 }
+
+#[tokio::test]
+async fn follow_path_physical_simulation_completes_inside_small_heading_deadband_and_multi_leg_bend()
+ {
+    use crate::client::control::ControlSource;
+    use crate::client::motion::steering::{
+        LocalNavigationOutcome, LocalSteeringGoal, LocalSteeringRequest,
+    };
+
+    let cases: &[(&str, f32, Vec<WorldPosition>, Option<f32>)] = &[
+        (
+            "straight_negative_sub_deadband_residual",
+            -5e-5,
+            vec![outdoor_pose(17.0, 12.0, 0.0), outdoor_pose(22.0, 12.0, 0.0)],
+            None,
+        ),
+        (
+            "straight_positive_sub_deadband_residual",
+            5e-5,
+            vec![outdoor_pose(17.0, 12.0, 0.0), outdoor_pose(22.0, 12.0, 0.0)],
+            None,
+        ),
+        (
+            "ninety_degree_bend_with_small_residual_final_heading",
+            -std::f32::consts::FRAC_PI_2,
+            vec![outdoor_pose(17.0, 12.0, 0.0), outdoor_pose(17.0, 17.0, 0.0)],
+            Some(5e-5),
+        ),
+    ];
+
+    for (label, heading_offset, waypoints, final_heading) in cases {
+        let (mut client, collision, _) = floor_contact_publication();
+        let guid = client.world.player.guid;
+        const MOTION_TABLE_ID: u32 = 0x0900_0091;
+        client
+            .world
+            .set_motion_sequences(local_authored_motion_catalog(MOTION_TABLE_ID));
+        client
+            .world
+            .player_entity_mut()
+            .unwrap()
+            .set_did_prop(PropertyDataId::MotionTable, Guid(MOTION_TABLE_ID));
+        seed_test_self_movement_capabilities(&mut client);
+        let body_id = SpatialBodyId::LocalPlayer(guid);
+        client
+            .world
+            .scene
+            .set_dynamic_physical_body(
+                body_id,
+                Some(stable_dynamic_body_definition()),
+                PhysicalCollisionFilter::ALL,
+                None,
+            )
+            .unwrap();
+        let mut body = client.world.scene.body(body_id).unwrap().clone();
+        body.retained = Default::default();
+        client.world.scene.update_body(body).unwrap();
+
+        let dt = physics_dt();
+        let mut now = Instant::now();
+        let settle_ticks = Duration::from_secs(1).as_nanos().div_ceil(dt.as_nanos()) as usize;
+        step_ticks(&mut client, &mut now, dt, &collision, settle_ticks);
+        assert_eq!(
+            client.world.scene.body(body_id).unwrap().contact,
+            holtburger_world::ContactState::Grounded
+        );
+
+        // Set exact starting yaw relative to the settled physical pose -> first waypoint heading.
+        let settled_pose = client.world.local_player_runtime_pose().unwrap();
+        let start_heading = settled_pose.heading_to(&waypoints[0]) + *heading_offset;
+        let start_rot = Quaternion::from_heading(start_heading);
+        let mut body = client.world.scene.body(body_id).unwrap().clone();
+        body.pose.rotation = start_rot;
+        client.world.scene.update_body(body).unwrap();
+        client.world.player_entity_mut().unwrap().position.rotation = start_rot;
+
+        let target = *waypoints.last().unwrap();
+        client.movement.enqueue_start_local_steering(
+            1,
+            ControlSource::Automation,
+            LocalSteeringRequest {
+                goal: LocalSteeringGoal::FollowPath {
+                    waypoints: waypoints.clone(),
+                    waypoint_radius: 1.5,
+                    arrival_distance: 0.8,
+                    gait: movement_types::Gait::Run,
+                    final_heading: *final_heading,
+                },
+                stuck_timeout_ms: 2_000,
+                max_duration_ms: Some(20_000),
+            },
+        );
+
+        let mut outcome: Option<LocalNavigationOutcome> = None;
+        for _ in 0..800 {
+            let prepared = client.movement.prepare_tick(now, &mut client.world);
+            client
+                .movement
+                .advance_tick(prepared, now, &mut client.world, &mut client.session)
+                .await
+                .unwrap();
+            simulation::tick(
+                now,
+                dt,
+                &mut client.world,
+                &mut client.movement,
+                Some(&collision),
+            )
+            .unwrap();
+            let completions = client.movement.take_navigation_completions();
+            if let Some(done) = completions.into_iter().last() {
+                outcome = Some(done.event.outcome);
+                break;
+            }
+            now += dt;
+        }
+
+        assert_eq!(
+            outcome,
+            Some(LocalNavigationOutcome::Arrived),
+            "physical FollowPath case `{label}` must arrive cleanly rather than stalling in mouselook deadband"
+        );
+        let end_pose = client.world.local_player_runtime_pose().unwrap();
+        let horiz_err =
+            (end_pose.coords.x - target.coords.x).hypot(end_pose.coords.y - target.coords.y);
+        assert!(
+            horiz_err <= 0.85,
+            "case `{label}` finished too far from final waypoint: err={horiz_err:.3}m pose={end_pose:?}"
+        );
+    }
+}

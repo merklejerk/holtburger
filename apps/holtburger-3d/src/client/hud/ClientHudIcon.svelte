@@ -14,6 +14,7 @@
 	import JournalIcon from "../../assets/icons/hud-journal.svg?component";
 	import SettingsIcon from "../../assets/icons/hud-settings.svg?component";
 	import DebugIcon from "../../assets/icons/hud-debug.svg?component";
+	import PluginsIcon from "../../assets/icons/hud-plugins.svg?component";
 	import SpeechIcon from "../../assets/icons/hud-speech.svg?component";
 	import TellIcon from "../../assets/icons/hud-tell.svg?component";
 	import PreciseJumpIcon from "../../assets/icons/hud-precise-jump.svg?component";
@@ -43,6 +44,8 @@
 	import InviteIcon from "../../assets/icons/hud-invite.svg?component";
 	import OnlineIcon from "../../assets/icons/hud-online.svg?component";
 	import OfflineIcon from "../../assets/icons/hud-offline.svg?component";
+	import PauseIcon from "../../assets/icons/combat-pause.svg?component";
+	import PlayIcon from "../../assets/icons/combat-play.svg?component";
 	import TagIcon from "../../assets/icons/hud-tag.svg?component";
 	export type ClientHudIconName =
 		| "emotes"
@@ -58,6 +61,7 @@
 		| "world"
 		| "journal"
 		| "settings"
+		| "plugins"
 		| "debug"
 		| "speech"
 		/** Envelope identifies a private tell destination. */
@@ -106,7 +110,9 @@
 		/** Cross for removing a member. */
 		| "remove"
 		/** Label tag for highlighting a world entity locally or for the party. */
-		| "tag";
+		| "tag"
+		| "play"
+		| "pause";
 
 	interface Props {
 		readonly name: ClientHudIconName;
@@ -128,6 +134,7 @@
 		world: WorldIcon,
 		journal: JournalIcon,
 		settings: SettingsIcon,
+		plugins: PluginsIcon,
 		debug: DebugIcon,
 		speech: SpeechIcon,
 		tell: TellIcon,
@@ -159,6 +166,8 @@
 		leader: LeaderIcon,
 		remove: RemoveIcon,
 		tag: TagIcon,
+		play: PlayIcon,
+		pause: PauseIcon,
 	} satisfies Record<ClientHudIconName, typeof HelmetIcon>;
 	const Icon = $derived(icons[name]);
 </script>

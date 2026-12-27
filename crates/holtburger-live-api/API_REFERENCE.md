@@ -2,7 +2,7 @@
 
 # Holtburger Live API Reference
 
-Generated from the authoritative OpenAPI 3.1 contract (**API v2.0.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
+Generated from the authoritative OpenAPI 3.1 contract (**API v2.1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
 
 ## Mental model and interaction rhythm
 
@@ -49,7 +49,8 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v2.0.0**). For setu
 - **Chat, emotes, fellowship & `h3d.hud`**:
   - `ui-print` is client-local; `chat` transmits to the server (Unicode punctuation is normalized to ASCII; use `server-command` for `/` or `@` server commands, since `say` is literal local speech). `soul-emote` requires `peace` mode and fails during sheathing — wait ~1–1.5 s after `set-combat-mode: "peace"` settles. Set `ShareFellowshipLoot` via `set-character-option` on the leader *before* `fellowship create`. Live fellowship member vitals are subscribed automatically whenever the Live API is active.
   - Users can message bots locally via `/api say` or `/bot` (`user-message` on `automation`, works while paused). In `h3d` chat, `42.3N, 15.8E` renders as a waypoint link and `[Label](0xHEX)` renders as an entity link.
-  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), 3D `hud-upsert-markers` (rotation-free `WorldPoint`, optional `lineWidth`/`depthTest`, and `ttlMs: null` for persistent markers) / `GET /v1/hud/markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), `hud-play-cue`, and `GET /v1/screenshot` (returns JSON `{ contentType, dataBase64, camera }` with frame-atomic AC-space pinhole `camera` projection — unproject pixel `(u, v)` via `dir = normalize(forward + right * (ndcX * tan(fovYDeg/2) * aspect) + up * (ndcY * tan(fovYDeg/2)))` and pass `camera.position` directly as `from` in `preview` `raycast`) are available even while paused.
+  - When `h3d.hud` is advertised, `hud-toast` (with optional `cue`), 3D `hud-upsert-markers` (rotation-free `WorldPoint`, optional `lineWidth`/`depthTest`, and `ttlMs: null` for persistent markers) / `GET /v1/hud/markers`, `hud-set-waypoint` / `GET /v1/hud/waypoint`, markdown `hud-set-status` / `GET /v1/hud/status`, read-only `GET /v1/hud/bars` (loadout `bindings` pass straight into `apply-equipment-set`), declarative `hud-upsert-chat-rules` / `hud-clear-chat-rules` / `GET /v1/hud/chat-rules` (presentation-only `eat` or `style` `prefix` rules), `hud-play-cue`, and `GET /v1/screenshot` (returns JSON `{ contentType, dataBase64, camera }` with frame-atomic AC-space pinhole `camera` projection — unproject pixel `(u, v)` via `dir = normalize(forward + right * (ndcX * tan(fovYDeg/2) * aspect) + up * (ndcY * tan(fovYDeg/2)))` and pass `camera.position` directly as `from` in `preview` `raycast`) are available even while paused.
+  - Custom servers & extended telemetry: `EntityPropertiesView.unknown` retains non-retail numeric property IDs losslessly; `ApiEvent::Chat` carries raw `chatTypeId`; `ApiEvent::CombatFeedback` emits parsed `spell-damage` / `spell-resisted` events; and `send-custom-opcode` / `custom_opcodes` topic bridge non-retail opcodes outside `holtburger-protocol`'s known tables.
 
 ### Navigation, Jumps & Combat
 
@@ -75,6 +76,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v2.0.0**). For setu
 | `GET` | `/v1/events` | Poll or long-poll semantic events |
 | `GET` | `/v1/housing` | Get player housing state, crystal profile, guest access, and search results |
 | `GET` | `/v1/hud/bars` | Get configured action bars and spell bar (h3d only) |
+| `GET` | `/v1/hud/chat-rules` | Get active declarative chat-filter rules (h3d only) |
 | `GET` | `/v1/hud/markers` | Get active 3D HUD markers (h3d only) |
 | `GET` | `/v1/hud/status` | Get active persistent API status HUD panel (h3d only) |
 | `GET` | `/v1/hud/waypoint` | Get active outdoor navigation waypoint (h3d only) |
@@ -219,6 +221,12 @@ Get player housing state, crystal profile, guest access, and search results
 **Get configured action bars and spell bar (h3d only).** Returns a read-only snapshot of the active character's configured h3d action bars (item shortcuts, named equipment loadouts, chat macros) and spell bar tabs.
 
 **Responses:** `200` → [`HudBarsView`](#hudbarsview)
+
+### `GET /v1/hud/chat-rules`
+
+**Get active declarative chat-filter rules (h3d only).** Returns all active non-expired declarative chat-filter rules mirrored by h3d (with ID, namespace, channels, matcher, action, and remaining TTL) plus the maximum rule capacity.
+
+**Responses:** `200` → [`HudChatRulesView`](#hudchatrulesview)
 
 ### `GET /v1/hud/markers`
 
@@ -823,6 +831,33 @@ Plays a non-diegetic synthesized UI attention chime in h3d (respects mute and ra
 | ----- | ---- | -------- | ----------- |
 | `cue` | [`HudAudioCue`](#hudaudiocue) | Yes | — |
 
+### `hud-upsert-chat-rules`
+
+Upserts keyed declarative chat-filter rules evaluated locally in h3d (UI display only).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `rules` | [`HudChatRuleSpec`](#hudchatrulespec)[] | Yes | — |
+
+### `hud-clear-chat-rules`
+
+Clears active declarative chat-filter rules (all rules when `namespace` is omitted/null) (h3d only).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `namespace` | `string` \| `null` | No | Default `null` |
+
+### `send-custom-opcode`
+
+Sends a custom-server opcode payload strictly outside `holtburger-protocol`'s known opcode
+ tables (`GameOpcode` / `GameActionOpcode`). Known retail opcodes are rejected.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `dataBase64` | `string` | Yes | — |
+| `envelope` | [`OutgoingCustomOpcodeKind`](#outgoingcustomopcodekind) | Yes | — |
+| `opcode` | `integer` (uint32) | Yes | — |
+
 ## Previews
 
 Dry-run checks submitted to `POST /v1/preview` without mutating world state or sending packets.
@@ -1080,7 +1115,7 @@ Fields from [`WalkableSurfacesPreview`](#walkablesurfacespreview) alongside `kin
 
 Delivered in order via `GET /v1/events?since=<seq>&waitMs=<ms>` or subscribed over `WS /v1/ws`.
 
-**Event topics (`ApiEventTopic`):** `lifecycle`, `busy`, `confirmations`, `errors`, `vitals`, `enchantments`, `spellbook`, `character_sheet`, `entities_lifecycle`, `entities_facts`, `entities_health`, `appraisal`, `books`, `combat`, `magic`, `crafting`, `inventory`, `trade`, `vendor`, `housing`, `chat`, `social`, `movement`, `selection`, `hud`, `audio`, `automation`
+**Event topics (`ApiEventTopic`):** `lifecycle`, `busy`, `confirmations`, `errors`, `vitals`, `enchantments`, `spellbook`, `character_sheet`, `entities_lifecycle`, `entities_facts`, `entities_health`, `appraisal`, `books`, `combat`, `magic`, `crafting`, `inventory`, `trade`, `vendor`, `housing`, `chat`, `social`, `movement`, `selection`, `hud`, `audio`, `automation`, `custom_opcodes`
 
 ### `lifecycle-changed`
 
@@ -1288,6 +1323,7 @@ Terminal receipt for a `housing` `manage` submission.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `channel` | `string` | Yes | — |
+| `chatTypeId` | `integer` (uint32) \| `null` | No | Raw retail/custom `ChatMessageType` numeric ID when originating from a typed server text message. |
 | `message` | `string` | Yes | — |
 | `speaker` | [`EventSpeaker`](#eventspeaker) \| `null` | No | — |
 
@@ -1412,6 +1448,17 @@ Server-triggered sound cue bound to an emitting object (keyed by retail `SoundTy
 | `guid` | [`Guid`](#guid) | Yes | — |
 | `soundId` | `integer` (uint32) | Yes | — |
 | `volume` | `number` (float) | Yes | — |
+
+### `custom-opcode`
+
+Incoming non-retail / unmodeled server opcode payload (`GameMessage::Unknown` or
+ `GameEvent::Unknown`) emitted on `custom_opcodes`. Known retail opcodes are never emitted.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `dataBase64` | `string` | Yes | — |
+| `envelope` | [`IncomingCustomOpcodeKind`](#incomingcustomopcodekind) | Yes | — |
+| `opcode` | `integer` (uint32) | Yes | — |
 
 ## WebSocket protocol
 
@@ -1583,6 +1630,10 @@ No additional fields beyond `kind: "hud-status"`.
 
 No additional fields beyond `kind: "hud-bars"`.
 
+### `hud-chat-rules`
+
+No additional fields beyond `kind: "hud-chat-rules"`.
+
 ### `world-cells`
 
 | Field | Type | Required | Description |
@@ -1719,7 +1770,7 @@ Ordered event envelope returned by `GET /v1/events` and pushed on `WS /v1/ws`.
 
 Subscription topics for `GET /v1/events` and `WS /v1/ws`.
 
-**Values:** `"lifecycle"`, `"busy"`, `"confirmations"`, `"errors"`, `"vitals"`, `"enchantments"`, `"spellbook"`, `"character_sheet"`, `"entities_lifecycle"`, `"entities_facts"`, `"entities_health"`, `"appraisal"`, `"books"`, `"combat"`, `"magic"`, `"crafting"`, `"inventory"`, `"trade"`, `"vendor"`, `"housing"`, `"chat"`, `"social"`, `"movement"`, `"selection"`, `"hud"`, `"audio"`, `"automation"`
+**Values:** `"lifecycle"`, `"busy"`, `"confirmations"`, `"errors"`, `"vitals"`, `"enchantments"`, `"spellbook"`, `"character_sheet"`, `"entities_lifecycle"`, `"entities_facts"`, `"entities_health"`, `"appraisal"`, `"books"`, `"combat"`, `"magic"`, `"crafting"`, `"inventory"`, `"trade"`, `"vendor"`, `"housing"`, `"chat"`, `"social"`, `"movement"`, `"selection"`, `"hud"`, `"audio"`, `"automation"`, `"custom_opcodes"`
 
 ### ApiInfo
 
@@ -2169,6 +2220,10 @@ Typed combat feedback payload emitted by `ApiEvent::CombatFeedback`.
   Fields: `deathMessage`: `string`
 - `player-killed`
   Fields: `deathMessage`: `string`, `killerId`: [`Guid`](#guid), `victimId`: [`Guid`](#guid)
+- `spell-damage`: Confirmed outgoing spell/periodic damage reported via server combat text.
+  Fields: `amount`: `integer` (uint32), `criticalHit`: `boolean`, `message`: `string`
+- `spell-resisted`: Confirmed outgoing or incoming spell resistance reported via server combat text.
+  Fields: `message`: `string`, `selfResisted`: `boolean`
 
 ### CombatModeOutcome
 
@@ -2556,6 +2611,7 @@ Full raw `WorldObject` property maps keyed by canonical property name.
 | `int64s` | map of `integer` (int64) | Yes | — |
 | `ints` | map of `integer` (int32) | Yes | — |
 | `strings` | map of `string` | Yes | — |
+| `unknown` | [`UnknownEntityPropertiesView`](#unknownentitypropertiesview) \| `null` | No | Custom-server / non-retail properties keyed by decimal numeric property ID; omitted when empty. |
 
 ### EntitySummary
 
@@ -3126,6 +3182,63 @@ Combined read-only snapshot of h3d's configured action bars and spell bar (`GET 
 | `actionBars` | [`HudActionBar`](#hudactionbar)[] | Yes | — |
 | `spellBar` | [`HudSpellBar`](#hudspellbar) | Yes | — |
 
+### HudChatRuleAction
+
+UI presentation action applied by a declarative chat-filter rule (never hides the underlying
+ chat event from `LiveApiEngine` or other subscribers).
+
+- `eat`: Suppress matching line(s) from h3d's chat window only.
+- `style`: Prepend a display prefix to matching line(s) in h3d's chat window.
+  Fields: `prefix`: `string`
+
+### HudChatRuleMatch
+
+Matching mode of a declarative chat-filter rule evaluated locally in h3d.
+
+ Patterns are validated with linear-time regular expression syntax (no lookaround or
+ backreferences).
+
+- `line`: Match individual incoming chat lines against a regular expression.
+  Fields: `pattern`: `string`
+- `block`: Match a multi-line burst beginning with `startPattern` and ending on `endPattern`, `idleTimeoutMs` of silence on matching channels, or `maxLines`.
+  Fields: `endPattern`: `string` \| `null`, `idleTimeoutMs`: `integer` (uint32), `maxLines`: `integer` (uint32) \| `null`, `startPattern`: `string`
+
+### HudChatRuleSpec
+
+One keyed declarative chat-filter rule (`hud-upsert-chat-rules`, `GET /v1/hud/chat-rules`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `action` | [`HudChatRuleAction`](#hudchatruleaction) | Yes | UI presentation action applied when the rule matches. |
+| `channels` | `string`[] | No | Optional lowercase channel names to match (empty matches all inbound chat channels). |
+| `id` | `string` | Yes | Stable identifier within `namespace`; upserting the same ID replaces the rule in place. |
+| `match` | [`HudChatRuleMatch`](#hudchatrulematch) | Yes | Line or multi-line block matcher evaluated locally in h3d. |
+| `namespace` | `string` \| `null` | No | Optional logical group (e.g. `"oracle"`, `"spam"`) used for targeted clearing. |
+| `ttlMs` | `integer` (uint32) \| `null` | No | Optional auto-expiration TTL in milliseconds (`250..=3_600_000`), or `null` / omitted for persistent rules. |
+
+### HudChatRuleView
+
+One active declarative chat-filter rule returned by `GET /v1/hud/chat-rules`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `action` | [`HudChatRuleAction`](#hudchatruleaction) | Yes | — |
+| `channels` | `string`[] | No | — |
+| `id` | `string` | Yes | — |
+| `match` | [`HudChatRuleMatch`](#hudchatrulematch) | Yes | — |
+| `namespace` | `string` \| `null` | No | — |
+| `remainingTtlMs` | `integer` (uint32) \| `null` | No | — |
+| `ttlMs` | `integer` (uint32) \| `null` | No | — |
+
+### HudChatRulesView
+
+Read-only snapshot of active declarative chat-filter rules (`GET /v1/hud/chat-rules`).
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `capacity` | `integer` (uint) | Yes | Maximum concurrently retained chat-filter rules before oldest entries are evicted. |
+| `rules` | [`HudChatRuleView`](#hudchatruleview)[] | Yes | Active non-expired rules in ascending revision order (oldest first). |
+
 ### HudItemActionMode
 
 Activation mode of an inventory-backed action-bar item shortcut.
@@ -3265,6 +3378,13 @@ Active outdoor navigation waypoint mirrored from h3d's navigation waypoint owner
 | `lat` | `number` (float) | Yes | Signed unbiased AC latitude in degrees (matches `OutdoorCoordsView.lat`). |
 | `lon` | `number` (float) | Yes | Signed unbiased AC longitude in degrees (matches `OutdoorCoordsView.lon`). |
 | `position` | [`WorldPosition`](#worldposition) | Yes | Normalized outdoor `WorldPosition` (`coords.z` is `0.0` when created from map coordinates). |
+
+### IncomingCustomOpcodeKind
+
+Wire envelope carrying an incoming unknown / custom-server opcode.
+
+- `"message"` — Top-level `GameMessage::Unknown(opcode, payload)`.
+- `"game-event"` — Ordered `0xF7B0` `GameEvent::Unknown(opcode, payload)`.
 
 ### IndoorPathFailureReason
 
@@ -3709,6 +3829,13 @@ Result of `ApiPreviewRequest::OutdoorPath`.
 | `reachedGoal` | `boolean` | Yes | `true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`); `false` when `to` lies outside the resident collision window (or requires an out-of-window detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier, or when `reachable` is `false`. |
 | `totalDistance` | `number` (float) | Yes | Total 3D polyline length of `waypoints` from `from` in meters. |
 | `waypoints` | [`WorldPosition`](#worldposition)[] | Yes | Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false` due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the closest reachable frontier prefix if near-field search progressed toward `to`. |
+
+### OutgoingCustomOpcodeKind
+
+Wire envelope carrying an outgoing unknown / custom-server opcode.
+
+- `"message"` — Top-level `GameMessage::Unknown(opcode, payload)`.
+- `"game-action"` — Ordered `0xF7B1` `GameAction::Unknown(opcode, payload)`.
 
 ### PortalTraversalKind
 
@@ -4514,6 +4641,20 @@ Player-to-player trade snapshot (`GET /v1/trade` and `TradeUpdated` events).
 Local UI chat/log print styling (never transmitted to the game server).
 
 **Values:** `"info"`, `"warn"`, `"error"`, `"system"`, `"combat"`, `"magic"`, `"trade"`
+
+### UnknownEntityPropertiesView
+
+Non-retail / custom-server raw property maps keyed by decimal numeric property ID.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `bools` | map of `boolean` | No | — |
+| `dids` | map of [`Guid`](#guid) | No | — |
+| `floats` | map of `number` (double) | No | — |
+| `iids` | map of [`Guid`](#guid) | No | — |
+| `int64s` | map of `integer` (int64) | No | — |
+| `ints` | map of `integer` (int32) | No | — |
+| `strings` | map of `string` | No | — |
 
 ### Vector3
 

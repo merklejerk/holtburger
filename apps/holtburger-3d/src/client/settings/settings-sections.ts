@@ -33,6 +33,8 @@ export const clientUserSectionSchemas = {
 	environmentOverrides: userShape.environmentOverrides,
 	input: userShape.input,
 	inspection: userShape.inspection,
+	pluginSurfaces: userShape.pluginSurfaces,
+	hudOrder: userShape.hudOrder,
 } as const;
 export type ClientUserSectionKey = keyof typeof clientUserSectionSchemas;
 export type ClientUserSectionValues = Omit<ClientUserSettings, "hudLayout">;

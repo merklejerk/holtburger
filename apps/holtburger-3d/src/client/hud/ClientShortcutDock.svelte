@@ -10,6 +10,7 @@
 		| "inventory"
 		| "debug"
 		| "settings"
+		| "plugins"
 		| "characterSheet"
 		| "world"
 		| "social"
@@ -32,6 +33,7 @@
 			: icon === "inventory" ||
 				  icon === "debug" ||
 				  icon === "settings" ||
+				  icon === "plugins" ||
 				  icon === "world" ||
 				  icon === "journal"
 				? icon
@@ -53,6 +55,7 @@
 		{ icon: "party", label: "Social" },
 		{ icon: "world", label: "World" },
 		{ icon: "journal", label: "Journal" },
+		{ icon: "plugins", label: "Plugins" },
 		{ icon: "settings", label: "Settings" },
 	];
 	/** Choose the launch-capability-specific list once for layout and the dock. */
@@ -158,6 +161,7 @@
 
 <ClientHudTray
 	label="Game shortcuts"
+	layerId="shortcuts"
 	placement={trayPlacement}
 	gapCount={shortcuts.length - 1}
 	{editable}

@@ -1,0 +1,41 @@
+@layer components {
+	.plugin-field {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+	.plugin-field-label {
+		font-size: calc(var(--ui-font-size-micro) * var(--ui-text-scale));
+		color: var(--ui-color-muted);
+	}
+	.plugin-badge {
+		display: inline-flex;
+		align-items: center;
+		padding: 1px 7px;
+		border-radius: 999px;
+		font-size: calc(var(--ui-font-size-micro) * var(--ui-text-scale));
+		border: 1px solid
+			color-mix(in srgb, var(--ui-color-border) 70%, transparent);
+		white-space: nowrap;
+	}
+	.plugin-badge[data-tone="accent"] {
+		color: var(--ui-color-accent);
+		border-color: var(--ui-color-accent);
+	}
+	.plugin-badge[data-tone="info"] {
+		color: var(--ui-color-info);
+	}
+	.plugin-badge[data-tone="success"] {
+		color: var(--ui-color-success);
+	}
+	.plugin-badge[data-tone="warn"] {
+		color: var(--ui-color-warning);
+	}
+	.plugin-badge[data-tone="error"] {
+		color: var(--ui-color-danger);
+	}
+	.plugin-badge[data-tone="muted"] {
+		color: var(--ui-color-muted);
+	}
+}

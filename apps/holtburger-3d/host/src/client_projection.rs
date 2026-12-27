@@ -1208,6 +1208,8 @@ pub enum ClientHostEvent {
     ExitRequested(ClientExitRequested),
     ApiState(crate::client_api::ClientApiStateWire),
     ApiHud(crate::client_api::ClientApiHudEventWire),
+    ApiChatRules(crate::client_api::ClientApiChatRulesEventWire),
+    ApiEvent(Box<holtburger_live_api::ApiEventEnvelope>),
 }
 
 /// Wire-safe reason for a selection query that cannot mutate frontend selection.
@@ -3446,13 +3448,14 @@ mod salvage_wire_tests {
         .unwrap();
         let mut bytes = u32::try_from(payload.len()).unwrap().to_le_bytes().to_vec();
         bytes.extend(payload);
-        let Some(InboundFrame::Request {
-            command:
-                HostCommand::Client(crate::client_runtime::ClientHostCommand::SubmitClientSalvage {
-                    request,
-                }),
-            ..
-        }) = read_frame(&mut Cursor::new(bytes)).unwrap()
+        let Some(InboundFrame::Request { command, .. }) =
+            read_frame(&mut Cursor::new(bytes)).unwrap()
+        else {
+            panic!("salvage submission did not decode");
+        };
+        let HostCommand::Client(crate::client_runtime::ClientHostCommand::SubmitClientSalvage {
+            request,
+        }) = *command
         else {
             panic!("salvage submission did not decode");
         };

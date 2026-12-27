@@ -37,13 +37,14 @@
 			display: grid;
 			grid-template-columns: 15px minmax(0, 1fr) auto;
 			gap: var(--ui-checkbox-label-gap);
-			align-items: center;
+			align-items: start;
 			min-height: 25px;
 			padding: 3px 5px;
 		}
 		input {
 			width: 15px;
 			height: 15px;
+			margin-top: max(0px, calc((1lh - 15px) / 2));
 			padding: 0;
 			cursor: pointer;
 		}

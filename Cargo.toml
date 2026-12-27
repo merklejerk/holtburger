@@ -58,6 +58,7 @@ thiserror = "2.0"
 strum = { version = "0.28", features = ["derive"] }
 strum_macros = "0.28"
 async-trait = "0.1"
+base64 = "0.22"
 glam = "0.32"
 parry3d = "0.30.2"
 bitflags = { version = "2.11", features = ["serde"] }

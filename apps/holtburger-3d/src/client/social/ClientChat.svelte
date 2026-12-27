@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { chatCompletion } from "./chat-completion";
+	import type { ClientCommandDefinition } from "../session/command-catalog";
 	import { chatWordDeletionStart } from "./chat-edit";
 	import { copyTextSelection } from "../hud/text-selection";
 	import { ChatSubmissionError } from "./chat-composer.svelte";
@@ -67,6 +68,8 @@
 		readonly onEnabledTagsChange: (
 			value: readonly ClientChatFilterTag[],
 		) => void;
+		/** Optional dynamic slash commands registered by running plugins. */
+		readonly extraCommands?: readonly ClientCommandDefinition[];
 	}
 
 	const {
@@ -85,6 +88,7 @@
 		onChannelFiltersChange,
 		enabledTags,
 		onEnabledTagsChange,
+		extraCommands = [],
 	}: Props = $props();
 	const { keyboard } = useAppInputPolicy();
 	const clientInput = useClientInput();
@@ -109,6 +113,7 @@
 					caret,
 					composer.destination.kind === "speech",
 					composer.emotes,
+					extraCommands,
 				),
 	);
 	const completionChoice = $derived(

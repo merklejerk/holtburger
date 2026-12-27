@@ -77,6 +77,17 @@
 	import { ClientDeathCommands } from "./combat/death-commands";
 	import { runRecallCommand } from "./session/recall-command";
 	import { runClientHelpCommand } from "./session/command-help";
+	import {
+		pluginCommandDefinitions,
+		runClientPluginCommand,
+	} from "./plugins/plugin-commands";
+	import type { PluginsSnapshot } from "../app/plugins/plugin-manifest-contract";
+	import {
+		dispatchPluginAction,
+		dispatchPluginSlashCommand,
+		reloadPlugin,
+		subscribePluginsSnapshot,
+	} from "../app/plugins/plugins-transport";
 	import { compactInputHint } from "../lib/input/input-presentation";
 	import { presentPartyHud } from "./social/party-hud";
 	import { observeCombatEffectsAppearance } from "./combat/combat-effects-appearance";
@@ -775,7 +786,11 @@
 	let audioForeground = true;
 	let titleMusic = $state.raw<ClientTitleMusic | null>(null);
 	let apiCuePlayer = $state.raw<ClientApiCuePlayer | null>(null);
+	let pluginsSnapshot = $state.raw<PluginsSnapshot | null>(null);
 	onMount(() => {
+		const unsubPlugins = subscribePluginsSnapshot((snap) => {
+			pluginsSnapshot = snap;
+		});
 		const music = new ClientTitleMusic(titleMusicUrl, (error) =>
 			console.warn("Optional title music unavailable:", error),
 		);
@@ -793,6 +808,7 @@
 		titleMusic = music;
 		apiCuePlayer = cuePlayer;
 		return () => {
+			unsubPlugins();
 			unbindForeground();
 			music.destroy();
 			titleMusic = null;
@@ -998,8 +1014,16 @@
 	}
 	function resetHudLayout(layout: ClientHudLayout): void {
 		if (appState.operation === "quit") return;
-		userSettings = { ...userSettings, hudLayout: layout };
-		userSettingsPersistence.publish({ hudPlacements: layout });
+		userSettings = {
+			...userSettings,
+			hudLayout: layout,
+			pluginSurfaces: {},
+			hudOrder: [],
+		};
+		userSettingsPersistence.publish({
+			hudPlacements: layout,
+			sections: { pluginSurfaces: {}, hudOrder: [] },
+		});
 	}
 	// Cold appearance snapshot seeds replacement presentations; updates never recreate their owners.
 	let combatAppearance: CombatEffectsAppearance | null = null;
@@ -1724,9 +1748,6 @@
 					apiState = event.state;
 				} else {
 					apiState = null;
-					apiStatus = null;
-					rejectPendingScreenshots("Live API was stopped.");
-					gameplayPresentation?.clearApiWorldMarkers(null, performance.now());
 				}
 				return;
 			case "api-hud":
@@ -2131,7 +2152,14 @@
 			chatMessages = [];
 			return;
 		}
-		if (runClientHelpCommand(message, appendChatLine)) return;
+		if (
+			runClientHelpCommand(
+				message,
+				appendChatLine,
+				pluginCommandDefinitions(pluginsSnapshot),
+			)
+		)
+			return;
 		if (runClientVersionCommand(message, appendChatLine)) return;
 		if (
 			runClientAssetsCommand(
@@ -2260,7 +2288,14 @@
 					return gameplayPresentation.readLocationReport();
 				},
 				appendChatLine,
-			));
+			)) ||
+			(await runClientPluginCommand(message, {
+				readSnapshot: () => pluginsSnapshot,
+				reloadPlugin,
+				dispatchAction: dispatchPluginAction,
+				dispatchSlashCommand: dispatchPluginSlashCommand,
+				appendChat: appendChatLine,
+			}));
 		if (!handled) {
 			if (session !== currentSession || chatComposer.generation !== generation)
 				throw new Error("Chat session changed before command dispatch.");
@@ -3472,6 +3507,9 @@
 		get apiStatus() {
 			return apiStatus;
 		},
+		get pluginsSnapshot() {
+			return pluginsSnapshot;
+		},
 	};
 
 	const gameplaySettings: ClientGameplaySettingsSurface = {
@@ -3574,6 +3612,18 @@
 		},
 		onInspectionPreviewHeightChange(previewHeight) {
 			changeUserSection("inspection", { previewHeight });
+		},
+		get pluginSurfaces() {
+			return userSettings.pluginSurfaces;
+		},
+		onPluginSurfacesChange(surfaces) {
+			changeUserSection("pluginSurfaces", surfaces);
+		},
+		get hudOrder() {
+			return userSettings.hudOrder;
+		},
+		onHudOrderChange(order) {
+			changeUserSection("hudOrder", order);
 		},
 	};
 
@@ -4023,6 +4073,7 @@
 	style:--ui-text-scale={userSettings.ui.textScale}
 	style:--ui-scale={userSettings.ui.uiScale}
 	style:--ui-hud-window-opacity={userSettings.ui.hudWindowOpacity}
+	style:--ui-hud-overlay-opacity={userSettings.ui.hudOverlayOpacity}
 	style:--ui-font-body={fontCss(userSettings.ui.fonts.body)}
 	style:--ui-font-heading={fontCss(userSettings.ui.fonts.heading)}
 	style:--ui-font-mono={fontCss(userSettings.ui.fonts.mono)}

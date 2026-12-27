@@ -553,7 +553,7 @@ mod tests {
                 dispatch(
                     &runtime,
                     HostCommand::Client(ClientHostCommand::StartClient {
-                        startup: ClientLaunchConfiguration {
+                        startup: Box::new(ClientLaunchConfiguration {
                             host: "127.0.0.1".into(),
                             port,
                             account: "startup-stack-test".into(),
@@ -561,7 +561,7 @@ mod tests {
                             melee_max_chase_distance: None,
                             appraisal_tuning: None,
                             live_api: None,
-                        },
+                        }),
                     }),
                 )
                 .await

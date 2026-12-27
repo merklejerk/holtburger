@@ -16,8 +16,16 @@
 		readonly theme: UiThemeSettings;
 		readonly ui: UiSettings;
 		readonly onUiChange: (ui: UiSettings) => void;
+		/** Optional client-only opacity slider for API status & plugin HUD overlays. */
+		readonly hudOverlayOpacity?: {
+			readonly value: number;
+			readonly minimum: number;
+			readonly maximum: number;
+			readonly step: number;
+			readonly onChange: (value: number) => void;
+		};
 	}
-	let { theme, ui, onUiChange }: Props = $props();
+	let { theme, ui, onUiChange, hudOverlayOpacity }: Props = $props();
 	const fontRoles = [
 		{ id: "body", label: "Body text" },
 		{ id: "heading", label: "Headings" },
@@ -94,7 +102,11 @@
 		</div>
 	</details>
 	<details class="ui-disclosure ui-disclosure-section" open>
-		<summary>HUD windows</summary>
+		<summary
+			>{hudOverlayOpacity !== undefined
+				? "HUD windows & overlays"
+				: "HUD windows"}</summary
+		>
 		<div class="settings-section ui-disclosure-body">
 			<label
 				>Window background opacity: {Math.round(ui.hudWindowOpacity * 100)}%
@@ -111,6 +123,22 @@
 						})}
 				/>
 			</label>
+			{#if hudOverlayOpacity !== undefined}
+				<label
+					>Overlay background opacity: {Math.round(
+						hudOverlayOpacity.value * 100,
+					)}%
+					<UiRange
+						aria-label="Overlay background opacity"
+						min={hudOverlayOpacity.minimum}
+						max={hudOverlayOpacity.maximum}
+						step={hudOverlayOpacity.step}
+						value={hudOverlayOpacity.value}
+						oninput={(event) =>
+							hudOverlayOpacity.onChange(event.currentTarget.valueAsNumber)}
+					/>
+				</label>
+			{/if}
 		</div>
 	</details>
 </div>

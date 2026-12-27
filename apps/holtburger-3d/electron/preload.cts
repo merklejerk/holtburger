@@ -323,3 +323,40 @@ contextBridge.exposeInMainWorld("holtburgerSettings", {
 		});
 	},
 });
+
+contextBridge.exposeInMainWorld("holtburgerPlugins", {
+	snapshot: (): Promise<unknown> => invoke("plugins:snapshot"),
+	surfaces: (): Promise<unknown> => invoke("plugins:surfaces"),
+	installFromPicker: (): Promise<unknown> => invoke("plugins:install-picker"),
+	linkDevFolderFromPicker: (): Promise<unknown> =>
+		invoke("plugins:link-dev-folder-picker"),
+	uninstall: (request: unknown): Promise<void> =>
+		invoke("plugins:uninstall", request),
+	setEnabled: (request: unknown): Promise<void> =>
+		invoke("plugins:set-enabled", request),
+	approveDomains: (request: unknown): Promise<void> =>
+		invoke("plugins:approve-domains", request),
+	setForceLoadUnsafe: (request: unknown): Promise<void> =>
+		invoke("plugins:set-force-load", request),
+	reloadPlugin: (pluginId: string): Promise<void> =>
+		invoke("plugins:reload", pluginId),
+	openDevTools: (): Promise<void> => invoke("plugins:open-devtools"),
+	openExternalUrl: (url: string): Promise<void> =>
+		invoke("plugins:open-external", url),
+	dispatchUiEvent: (event: unknown): Promise<void> =>
+		invoke("plugins:ui-event", event),
+	dispatchSlashCommand: (request: unknown): Promise<void> =>
+		invoke("plugins:slash-command", request),
+	dispatchAction: (request: unknown): Promise<void> =>
+		invoke("plugins:action", request),
+	listenSnapshot(handler: (snapshot: unknown) => void): () => void {
+		const listener = (_event: unknown, snapshot: unknown) => handler(snapshot);
+		ipcRenderer.on("plugins:snapshot", listener);
+		return () => ipcRenderer.removeListener("plugins:snapshot", listener);
+	},
+	listenSurface(handler: (update: unknown) => void): () => void {
+		const listener = (_event: unknown, update: unknown) => handler(update);
+		ipcRenderer.on("plugins:surface", listener);
+		return () => ipcRenderer.removeListener("plugins:surface", listener);
+	},
+});

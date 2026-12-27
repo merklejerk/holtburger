@@ -180,7 +180,7 @@
 {/snippet}
 
 <section
-	class="api-status-panel"
+	class="api-status-panel ui-hud-overlay-scrim"
 	role="status"
 	aria-live="polite"
 	aria-label={status.title ?? "API status"}

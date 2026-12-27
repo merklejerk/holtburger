@@ -26,6 +26,31 @@ async fn unit_result(result: anyhow::Result<()>) -> Result<HostResponse, Protoco
         .map_err(application_error)
 }
 
+fn decode_live_api<T: serde::de::DeserializeOwned>(
+    raw: serde_json::Value,
+    label: &str,
+) -> holtburger_live_api::ApiResult<T> {
+    serde_json::from_value(raw).map_err(|err| {
+        holtburger_live_api::ApiError::invalid(format!("invalid Live API {label}: {err}"))
+    })
+}
+
+fn live_api_outcome<T: serde::Serialize>(
+    result: holtburger_live_api::ApiResult<T>,
+) -> Result<HostResponse, ProtocolError> {
+    let payload = match result {
+        Ok(value) => serde_json::Value::Object(serde_json::Map::from_iter([(
+            "ok".to_string(),
+            serde_json::to_value(value).map_err(application_error)?,
+        )])),
+        Err(error) => serde_json::Value::Object(serde_json::Map::from_iter([(
+            "error".to_string(),
+            serde_json::to_value(error).map_err(application_error)?,
+        )])),
+    };
+    Ok(HostResponse::Json(payload))
+}
+
 async fn dispatch_character_and_housing(
     runtime: &ClientHostRuntime,
     command: ClientHostCommand,
@@ -450,7 +475,7 @@ pub async fn dispatch_client(
                 .map(HostResponse::Json)
                 .map_err(application_error)
         }
-        StartClient { startup } => unit_result(runtime.start(startup).await).await,
+        StartClient { startup } => unit_result(runtime.start(*startup).await).await,
         RequestClientCurrentState => unit_result(runtime.request_current_state().await).await,
         ReadClientSpellFormulas { mut spell_ids } => {
             spell_ids.sort_unstable();
@@ -558,6 +583,56 @@ pub async fn dispatch_client(
         } => {
             runtime.submit_api_screenshot(&request_id, content_type, base64_data, camera, error);
             Ok(HostResponse::Unit)
+        }
+        QueryClientLiveApi { query } => live_api_outcome(
+            async {
+                let parsed = decode_live_api(query, "query")?;
+                runtime.live_api_engine()?.query(parsed).await
+            }
+            .await,
+        ),
+        PreviewClientLiveApi { request } => live_api_outcome(
+            async {
+                let parsed = decode_live_api(request, "preview")?;
+                runtime.live_api_engine()?.preview(parsed).await
+            }
+            .await,
+        ),
+        ExecuteClientLiveApiCommand { api_command, wait } => live_api_outcome(
+            async {
+                let parsed_command = decode_live_api(api_command, "command")?;
+                let parsed_wait = match wait {
+                    Some(raw) => decode_live_api(raw, "wait policy")?,
+                    None => holtburger_live_api::WaitPolicy::default(),
+                };
+                runtime
+                    .live_api_engine()?
+                    .execute(parsed_command, parsed_wait)
+                    .await
+            }
+            .await,
+        ),
+        PollClientLiveApiEvents {
+            since,
+            topics,
+            limit,
+        } => live_api_outcome(
+            async {
+                let parsed_since: u64 = decode_live_api(since, "poll 'since' cursor")?;
+                let parsed_topics = topics
+                    .map(|raw| decode_live_api(raw, "event topics"))
+                    .transpose()?;
+                let parsed_limit: Option<usize> = limit
+                    .map(|raw| decode_live_api(raw, "poll 'limit'"))
+                    .transpose()?;
+                runtime
+                    .poll_live_api_events(parsed_since, parsed_topics, parsed_limit)
+                    .await
+            }
+            .await,
+        ),
+        SetClientLiveApiEventStream { enabled } => {
+            live_api_outcome(runtime.set_live_api_event_stream(enabled))
         }
         LogoutClient => unit_result(runtime.logout().await).await,
         DisconnectClient => unit_result(runtime.disconnect().await).await,

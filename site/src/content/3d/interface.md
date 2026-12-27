@@ -12,9 +12,9 @@ import MediaCarousel from '#lib/components/MediaCarousel.svelte';
 
 ## Move and resize the HUD
 
-Choose **Unlock UI layout** to edit the layout. Move the HUD elements and use the available resize controls, then choose **Lock UI layout** when finished.
+Choose **Unlock UI layout** to edit the layout. Move the HUD elements and use the available resize controls, then choose **Lock UI layout** when finished. When HUD panels overlap in layout edit mode, click an exposed edge to bring that panel to the front—its stacking order is saved alongside your placements.
 
-Give frequently used controls comfortable positions before a fight. You can arrange windows and bars separately; leave room for chat, targeting and the world view.
+Give frequently used controls comfortable positions before a fight. You can arrange windows, bars, and [plugin overlays](/holtburger/3d/plugins/) separately; leave room for chat, targeting and the world view.
 
 The [spell bar](/holtburger/3d/spells/#fit-the-bar-to-your-hud) resizes in whole columns, with a minimum of ten spells. Widen it to show more shortcuts at the current icon size. When a [Live API](/holtburger/live-api/) client publishes a persistent status panel, it appears below the minimap by default and can also be moved or resized while the layout is unlocked.
 
@@ -26,7 +26,7 @@ If you want to start over, use **Settings → HUD layout → Reset HUD placement
 
 Use overall UI scale to change control sizes, and text scale to adjust readability. Start with the text size you can comfortably read, then fit the controls around it.
 
-Use **Settings → UI → HUD windows → Window background opacity** to make floating windows more solid while keeping text and icons clear.
+Use **Settings → UI → HUD windows → Window background opacity** to make floating windows more solid while keeping text and icons clear, and **Overlay background opacity** to add a translucent backdrop behind frameless [Live API](/holtburger/live-api/) and [plugin](/holtburger/3d/plugins/) overlays.
 
 <IllustratedProse name="qalabar">
 

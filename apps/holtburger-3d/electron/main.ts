@@ -1,4 +1,4 @@
-import { app, ipcMain, Menu, screen } from "electron";
+import { app, ipcMain, Menu, protocol, screen } from "electron";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +22,10 @@ import {
 	type EntryArguments,
 } from "./main-entry.js";
 import { createIpcHandle } from "./main-ipc-guard.js";
+import { installPlugins } from "./main-plugins.js";
 import { installClientSession, type NativeAttempt } from "./main-session.js";
+import { PLUGIN_HOST_PRIVILEGED_SCHEME } from "./plugins/host-window.js";
+import type { PluginManager } from "./plugins/manager.js";
 import {
 	installContentIpc,
 	installIpcBridge,
@@ -40,7 +43,7 @@ import { RuntimeLog } from "./runtime-log.js";
 import { UiThemeCatalog } from "./ui-theme-catalog.js";
 import {
 	installUiThemeProtocol,
-	registerUiThemeScheme,
+	UI_THEME_PRIVILEGED_SCHEME,
 } from "./ui-theme-protocol.js";
 
 const apiCliStatus = runApiCliIfRequested();
@@ -48,7 +51,11 @@ if (apiCliStatus !== null) {
 	process.exit(apiCliStatus);
 }
 
-registerUiThemeScheme();
+// Electron permits only a single registerSchemesAsPrivileged call before app.whenReady().
+protocol.registerSchemesAsPrivileged([
+	UI_THEME_PRIVILEGED_SCHEME,
+	PLUGIN_HOST_PRIVILEGED_SCHEME,
+]);
 
 if (!app.isPackaged) {
 	const developmentUserData = clientUserDataPath(
@@ -82,6 +89,7 @@ let fatalReported = false;
 let desktop: ClientApplication<NativeAttempt> | undefined;
 /** Update availability survives native document replacement and never owns the game lifecycle. */
 let appUpdates: AppUpdates | undefined;
+let pluginsManager: PluginManager | undefined;
 const geometrySlot: WindowGeometrySlot = {
 	windowDisplay: null,
 	stopGeometry: null,
@@ -268,6 +276,13 @@ void (async () => {
 	});
 	appUpdates = updates;
 
+	const plugins = await installPlugins({
+		window,
+		preloadPath: join(currentDirectory, "plugins", "host-preload.cjs"),
+		handle,
+	});
+	pluginsManager = plugins;
+
 	const session = await installClientSession({
 		window,
 		entry,
@@ -294,6 +309,7 @@ void (async () => {
 		setDocumentRetirement: (retirement) => {
 			documentRetirement = retirement;
 		},
+		plugins,
 	});
 	desktop = session.owner;
 
@@ -314,6 +330,7 @@ void (async () => {
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
 	appUpdates?.stop();
+	pluginsManager?.destroy();
 	if (desktop !== undefined) {
 		event.preventDefault();
 		quitting = true;

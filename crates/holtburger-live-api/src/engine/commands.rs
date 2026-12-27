@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use base64::Engine as _;
 use holtburger_common::position::WorldPosition;
 use holtburger_common::properties::EquipMask;
 use holtburger_common::{Guid, Vector3};
@@ -46,8 +47,9 @@ use super::{
     map_rejection, run_targeted_jump_solver, settled_response, validate_optional_jump_power,
 };
 use crate::hooks::{
-    ApiError, ApiErrorCode, ApiResult, HudPlayCueRequest, normalize_marker_namespace,
-    normalize_markers_request, normalize_status_panel,
+    ApiError, ApiErrorCode, ApiResult, HudPlayCueRequest, normalize_chat_rules_request,
+    normalize_hud_namespace, normalize_marker_namespace, normalize_markers_request,
+    normalize_status_panel,
 };
 use crate::housing_views::{HousingCommandSpec, HousingManagementActionSpec};
 use crate::sheet_views::{ProgressionCommandSpec, ProgressionUnavailableView};
@@ -59,7 +61,8 @@ use crate::types::{
 };
 
 impl LiveApiEngine {
-    /// Unified mutation executor shared by `POST /v1/command`, `WS /v1/ws`, and V8 scripting.
+    /// Unified mutation executor shared by `POST /v1/command`, `WS /v1/ws`, TUI V8 scripting, and
+    /// `holtburger-3d` plugins.
     pub async fn execute(
         &self,
         command: ApiCommand,
@@ -190,6 +193,35 @@ impl LiveApiEngine {
                 let hud = self.require_hud()?;
                 hud.play_cue(request).await?;
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
+            }
+            ApiCommand::HudUpsertChatRules { request } => {
+                let hud = self.require_hud()?;
+                let normalized = normalize_chat_rules_request(request)?;
+                hud.upsert_chat_rules(normalized).await?;
+                return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
+            }
+            ApiCommand::HudClearChatRules { namespace } => {
+                let hud = self.require_hud()?;
+                let normalized = normalize_hud_namespace(namespace, "chat rule")?;
+                hud.clear_chat_rules(normalized).await?;
+                return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
+            }
+            ApiCommand::SendCustomOpcode {
+                envelope,
+                opcode,
+                data_base64,
+            } => {
+                let payload = base64::engine::general_purpose::STANDARD
+                    .decode(data_base64.trim())
+                    .map_err(|err| ApiError::invalid(format!("invalid base64 payload: {err}")))?;
+                envelope
+                    .validate(opcode, payload.len())
+                    .map_err(ApiError::invalid)?;
+                ClientCommand::SendCustomOpcode {
+                    kind: envelope,
+                    opcode,
+                    payload,
+                }
             }
             ApiCommand::JumpTo {
                 target,

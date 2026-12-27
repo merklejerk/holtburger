@@ -1,6 +1,9 @@
 import type { ClientSoulEmotes } from "./soul-emotes";
 import { presentSoulEmote } from "./emote-wheel";
-import { CLIENT_COMMANDS } from "../session/command-catalog";
+import {
+	CLIENT_COMMANDS,
+	type ClientCommandDefinition,
+} from "../session/command-catalog";
 
 /** Prepared editor replacement; the editor never reconstructs syntax from presentation text. */
 interface ChatCompletionChoice {
@@ -28,17 +31,22 @@ export function chatCompletion(
 	caret: number,
 	local: boolean,
 	emotes: ClientSoulEmotes | null,
+	extraCommands: readonly ClientCommandDefinition[] = [],
 ): ChatCompletion | null {
 	// Escaped drafts and chat-emote bodies have no command or soul-emote suggestions.
 	if (text.trimStart() !== text || text.startsWith(":")) return null;
 	return (
-		completeCommand(text, caret) ??
+		completeCommand(text, caret, extraCommands) ??
 		(emotes === null ? null : completeSoulEmote(text, caret, local, emotes))
 	);
 }
 
 /** Complete only a command's opening name. Fixed command paths may be inserted before arguments exist. */
-function completeCommand(text: string, caret: number): ChatCompletion | null {
+function completeCommand(
+	text: string,
+	caret: number,
+	extraCommands: readonly ClientCommandDefinition[],
+): ChatCompletion | null {
 	const match = /^([/@])(\S*)/.exec(text);
 	if (match === null) return null;
 	const prefix = match[1];
@@ -48,27 +56,33 @@ function completeCommand(text: string, caret: number): ChatCompletion | null {
 	const query = text.slice(nameStart, caret).toLowerCase();
 	const tail = text.slice(tokenEnd);
 	const hasArguments = tail.trim().length > 0;
-	const choices = CLIENT_COMMANDS.flatMap((command) => {
-		// Never duplicate an existing argument body by inserting a fixed multiword invocation.
-		const matches = command.invocations.filter(
-			(name) =>
-				name.startsWith(query) && (!hasArguments || !name.includes(" ")),
-		);
-		const name = matches.find((name) => name === query) ?? matches[0];
-		if (name === undefined) return [];
-		const syntax = `${prefix}${command.syntax.slice(1)}`;
-		return [
-			{
-				id: `command:${command.invocations[0]}`,
-				label:
-					name === command.invocations[0]
-						? syntax
-						: `${syntax} · ${prefix}${name}`,
-				detail: command.description,
-				replacement: `${prefix}${name} `,
-			},
-		];
-	}).sort((a, b) => a.replacement.localeCompare(b.replacement, "en"));
+	const allCommands =
+		extraCommands.length === 0
+			? CLIENT_COMMANDS
+			: [...CLIENT_COMMANDS, ...extraCommands];
+	const choices = allCommands
+		.flatMap((command) => {
+			// Never duplicate an existing argument body by inserting a fixed multiword invocation.
+			const matches = command.invocations.filter(
+				(name) =>
+					name.startsWith(query) && (!hasArguments || !name.includes(" ")),
+			);
+			const name = matches.find((name) => name === query) ?? matches[0];
+			if (name === undefined) return [];
+			const syntax = `${prefix}${command.syntax.slice(1)}`;
+			return [
+				{
+					id: `command:${command.invocations[0]}`,
+					label:
+						name === command.invocations[0]
+							? syntax
+							: `${syntax} · ${prefix}${name}`,
+					detail: command.description,
+					replacement: `${prefix}${name} `,
+				},
+			];
+		})
+		.sort((a, b) => a.replacement.localeCompare(b.replacement, "en"));
 	// Replace one existing separator so acceptance leaves the caret ready for arguments without doubling it.
 	const end = tokenEnd + (/^\s/.test(tail) ? 1 : 0);
 	return choices.length === 0 ? null : { start: nameStart - 1, end, choices };

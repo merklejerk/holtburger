@@ -21,6 +21,8 @@
     "check:branding": "node scripts/branding/generate.ts --check",
     "generate:live-api-docs": "UPDATE_LIVE_API_OPENAPI=1 cargo test -p holtburger-live-api --test live_api openapi_snapshot_is_up_to_date -- --exact && node site/scripts/prepare-live-api.mjs --write-repo-doc --site",
     "check:live-api-docs": "node site/scripts/prepare-live-api.mjs --check-repo-doc",
+    "generate:plugin-docs": "npm --prefix apps/holtburger-3d run generate:plugin-types && node site/scripts/prepare-plugin-api.mjs --write-repo-doc --site",
+    "check:plugin-docs": "npm --prefix apps/holtburger-3d run check:plugin-types && node site/scripts/prepare-plugin-api.mjs --check-repo-doc",
     "check:tooling": "tsc --project tsconfig.tooling.json && eslint scripts",
     "format": "npm run format:tooling && npm run format:rust && npm run format:3d && npm run format:site && npm run format:mage",
     "format:check": "npm run format:tooling:check && npm run format:rust:check && npm run format:3d:check && npm run format:site:check && npm run format:mage:check",

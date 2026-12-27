@@ -574,6 +574,7 @@ impl ScriptHost {
         let worker = thread::Builder::new()
             .name(format!("hb-script-{}", source.name))
             .spawn(move || {
+                let _consumer_guard = engine.acquire_automation_consumer();
                 V8_PLATFORM_INIT.call_once(|| {
                     // Use V8's unprotected platform so isolates created on newly spawned OS threads
                     // do not fault on Intel PKU (pkey_mprotect) pages initialized on an earlier

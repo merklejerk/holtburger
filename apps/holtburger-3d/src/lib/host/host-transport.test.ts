@@ -4,6 +4,8 @@ import {
 	HOST_COMMAND_NAMES,
 	HOST_EVENT_NAMES,
 	HOST_MODES,
+	isMainOnlyHostEvent,
+	MAIN_ONLY_CLIENT_COMMAND_NAMES,
 	MODE_COMMAND_NAMES,
 	MODE_EVENT_NAMES,
 } from "./host-transport";
@@ -44,10 +46,23 @@ describe("host mode inventories", () => {
 		);
 	});
 
-	it("keeps the privileged client startup command out of every renderer inventory", () => {
-		for (const mode of HOST_MODES) {
-			expect(MODE_COMMAND_NAMES[mode]).not.toContain("start_client");
+	it("keeps privileged startup and Main-only Live API commands out of every renderer inventory", () => {
+		const privilegedCommands = [
+			"start_client",
+			...MAIN_ONLY_CLIENT_COMMAND_NAMES,
+		];
+		for (const command of privilegedCommands) {
+			expect(HOST_COMMAND_NAMES).not.toContain(command);
+			for (const mode of HOST_MODES) {
+				expect(MODE_COMMAND_NAMES[mode]).not.toContain(command);
+			}
 		}
+	});
+
+	it("classifies Main-only sidecar events accurately", () => {
+		expect(isMainOnlyHostEvent("client-api-chat-rules")).toBe(true);
+		expect(isMainOnlyHostEvent("client-api-event")).toBe(true);
+		expect(isMainOnlyHostEvent("client-chat-message")).toBe(false);
 	});
 
 	it("composes complete inventories from the mode-owned lists", () => {

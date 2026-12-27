@@ -416,12 +416,12 @@
 					<div class="vendor-footer">
 						{#if current.hasComponentOffers}
 							<div
-								class="fill-controls"
+								class="ui-split-button fill-controls"
 								role="group"
 								aria-label="Spell component restocking"
 							>
 								<button
-									class="ui-button fill-action"
+									class="ui-button ui-split-button-action fill-action"
 									type="button"
 									aria-label="Fill Components"
 									title="Fill Components"
@@ -431,7 +431,7 @@
 									<FillIcon />
 								</button>
 								<button
-									class="ui-button fill-menu-trigger"
+									class="ui-button ui-split-button-trigger fill-menu-trigger"
 									type="button"
 									aria-label="Fill Components options"
 									title="Fill Components options"
@@ -670,23 +670,14 @@
 			padding: 0 var(--ui-vendor-inset) var(--ui-vendor-inset);
 		}
 		.fill-controls {
-			display: inline-flex;
 			margin-inline-end: auto;
 		}
 		.fill-action {
 			inline-size: 2rem;
 			padding-inline: 0.35rem;
-			border-start-end-radius: 0;
-			border-end-end-radius: 0;
 		}
 		.fill-menu-trigger {
-			display: grid;
-			place-items: center;
 			inline-size: 1.2rem;
-			padding-inline: 0;
-			border-start-start-radius: 0;
-			border-end-start-radius: 0;
-			margin-inline-start: -1px;
 		}
 		.fill-feedback {
 			padding-inline: var(--ui-vendor-inset);

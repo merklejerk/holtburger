@@ -21,6 +21,7 @@ import {
 	CLIENT_FONT_FAMILY_OPTIONS,
 	CLIENT_GRAPHICS_DEFAULTS,
 	CLIENT_GRAPHICS_RANGES,
+	CLIENT_HUD_OVERLAY_OPACITY,
 	CLIENT_HUD_WINDOW_OPACITY,
 	CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS,
 	CLIENT_LOCK_INTERACTION_DEFAULTS,
@@ -100,6 +101,7 @@ const clientHudLayoutSchema = z
 		debug: hudPlacementSchema,
 		world: hudPlacementSchema,
 		settings: hudPlacementSchema,
+		plugins: hudPlacementSchema,
 		frameRate: hudPlacementSchema,
 		jumpPower: hudPlacementSchema,
 		minimap: hudPlacementSchema,
@@ -308,6 +310,11 @@ export const clientUiSettingsSchema = z
 			.min(CLIENT_HUD_WINDOW_OPACITY.minimum)
 			.max(CLIENT_HUD_WINDOW_OPACITY.maximum)
 			.default(CLIENT_UI_SETTINGS_DEFAULTS.hudWindowOpacity),
+		/** Frameless API/plugin HUD overlay background opacity; old profiles receive the default scrim. */
+		hudOverlayOpacity: finiteNumber
+			.min(CLIENT_HUD_OVERLAY_OPACITY.minimum)
+			.max(CLIENT_HUD_OVERLAY_OPACITY.maximum)
+			.default(CLIENT_UI_SETTINGS_DEFAULTS.hudOverlayOpacity),
 		/** Profiles without warnings get the same thresholds as first-run settings. */
 		vitalWarningThresholds: clientVitalWarningThresholdsSchema.default(
 			CLIENT_UI_SETTINGS_DEFAULTS.vitalWarningThresholds,
@@ -387,10 +394,33 @@ export const clientUserSettingsSchema = z
 			})
 			.strict()
 			.readonly(),
+		/** Persisted placement and visibility per dynamic plugin surface (`${pluginId}:${surfaceId}`). */
+		pluginSurfaces: z
+			.record(
+				z.string().min(1).max(128),
+				z
+					.object({
+						placement: hudPlacementSchema,
+						visible: z.boolean(),
+					})
+					.strict()
+					.readonly(),
+			)
+			.readonly()
+			.default({}),
+		/** Back-to-front stacking order for HUD panels and plugin overlays arranged in edit mode. */
+		hudOrder: z
+			.array(z.string().min(1).max(128))
+			.max(128)
+			.readonly()
+			.default([]),
 	})
 	.strict()
 	.readonly();
 export type ClientUserSettings = z.infer<typeof clientUserSettingsSchema>;
+export type ClientPluginSurfaceSettings =
+	ClientUserSettings["pluginSurfaces"][string];
+export type ClientPluginSurfacesSettings = ClientUserSettings["pluginSurfaces"];
 
 const consumableIdentitySchema = z
 	.object({

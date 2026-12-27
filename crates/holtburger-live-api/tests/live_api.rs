@@ -71,6 +71,7 @@ struct TestHudHook {
     waypoint: Mutex<Option<HudWaypointView>>,
     status: Mutex<Option<HudStatusPanel>>,
     bars: Mutex<HudBarsView>,
+    chat_rules: Mutex<Vec<holtburger_live_api::HudChatRuleSpec>>,
     cues: Mutex<Vec<HudAudioCue>>,
 }
 
@@ -165,6 +166,52 @@ impl ClientHudHook for TestHudHook {
 
     async fn get_bars(&self) -> ApiResult<HudBarsView> {
         Ok(self.bars.lock().unwrap().clone())
+    }
+
+    async fn get_chat_rules(&self) -> ApiResult<holtburger_live_api::HudChatRulesView> {
+        let rules = self
+            .chat_rules
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|rule| holtburger_live_api::HudChatRuleView {
+                id: rule.id.clone(),
+                namespace: rule.namespace.clone(),
+                channels: rule.channels.clone(),
+                matcher: rule.matcher.clone(),
+                action: rule.action.clone(),
+                ttl_ms: rule.ttl_ms,
+                remaining_ttl_ms: rule.ttl_ms,
+            })
+            .collect();
+        Ok(holtburger_live_api::HudChatRulesView {
+            capacity: holtburger_live_api::MAX_API_CHAT_RULES,
+            rules,
+        })
+    }
+
+    async fn upsert_chat_rules(
+        &self,
+        req: holtburger_live_api::HudChatRulesUpsertRequest,
+    ) -> ApiResult<()> {
+        let mut guard = self.chat_rules.lock().unwrap();
+        for rule in req.rules {
+            guard.retain(|existing| existing.id != rule.id || existing.namespace != rule.namespace);
+            guard.push(rule);
+            while guard.len() > holtburger_live_api::MAX_API_CHAT_RULES {
+                guard.remove(0);
+            }
+        }
+        Ok(())
+    }
+
+    async fn clear_chat_rules(&self, namespace: Option<String>) -> ApiResult<()> {
+        let mut guard = self.chat_rules.lock().unwrap();
+        match namespace {
+            None => guard.clear(),
+            Some(ns) => guard.retain(|rule| rule.namespace.as_deref() != Some(ns.as_str())),
+        }
+        Ok(())
     }
 
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()> {
@@ -928,6 +975,7 @@ async fn engine_reads_previews_wait_settled_pause_and_ring_wraparound() {
                 channel: "say".into(),
                 speaker: None,
                 message: format!("msg {i}"),
+                chat_type_id: None,
             },
         );
     }
@@ -7533,6 +7581,273 @@ async fn set_selection_accepts_open_vendor_offers_and_rejects_unknown_guids() {
     assert_eq!(missing_res.status(), StatusCode::NOT_FOUND);
     let missing_body: Value = missing_res.json().await.unwrap();
     assert_eq!(missing_body["code"], "not_found");
+
+    drop(server);
+}
+
+#[tokio::test]
+async fn unknown_properties_custom_opcodes_and_chat_rules_round_trip() {
+    let entity_guid = Guid(0x8000_7777);
+    let fixture = spawn_synthetic_client_with(move |client| {
+        let mut entity = Entity::new(
+            entity_guid,
+            "Paragon Relic".into(),
+            WorldPosition::default(),
+        );
+        entity
+            .properties
+            .apply_raw_string(1, "Paragon Relic".into());
+        entity.properties.apply_raw_int(99_101, 7);
+        entity
+            .properties
+            .apply_raw_string(99_102, "Tier VII".into());
+        client.world_mut().entities.insert(entity);
+    });
+
+    let hud = Arc::new(TestHudHook::default());
+    let server = start_server(
+        fixture.handle.clone(),
+        LiveApiServerConfig {
+            client_kind: "h3d",
+            port: 0,
+            catalogs: None,
+            ui: Some(Arc::new(TestUiHook::default())),
+            hud: Some(hud),
+            discovery_dir: None,
+            write_discovery: false,
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::new();
+    let base = server.base_url();
+
+    // 1. Unknown custom-server properties project under `properties.unknown`.
+    let detail: Value = http
+        .get(format!(
+            "{base}/v1/entities/{}?properties=true",
+            entity_guid.0
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail["properties"]["unknown"]["ints"]["99101"], 7);
+    assert_eq!(
+        detail["properties"]["unknown"]["strings"]["99102"],
+        "Tier VII"
+    );
+
+    // 2. Incoming unknown custom opcodes emit on `custom_opcodes` with base64 payload.
+    let before_seq = server.engine().event_log().latest_seq();
+    let _ = fixture.event_tx.send(ClientViewEvent::CustomOpcode {
+        kind: holtburger_core::IncomingCustomOpcodeKind::GameEvent,
+        opcode: 0x00DE_AD01,
+        payload: vec![0xDE, 0xAD, 0xBE, 0xEF],
+    });
+    let page = server
+        .engine()
+        .poll_events(
+            before_seq,
+            Some(&std::collections::HashSet::from([
+                ApiEventTopic::CustomOpcodes,
+            ])),
+            16,
+            250,
+        )
+        .await;
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(
+        page.events[0].event,
+        ApiEvent::CustomOpcode {
+            envelope: holtburger_live_api::IncomingCustomOpcodeEnvelope::GameEvent,
+            opcode: 0x00DE_AD01,
+            data_base64: "3q2+7w==".into(),
+        }
+    );
+
+    // 3. Outgoing `send-custom-opcode` rejects known retail opcodes, invalid base64, and accepts unknown opcodes.
+    let known_msg = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "send-custom-opcode",
+                "envelope": "message",
+                "opcode": holtburger_protocol::opcodes::GameOpcode::CharacterLogOff as u32,
+                "dataBase64": ""
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(known_msg.status(), StatusCode::BAD_REQUEST);
+
+    let known_action = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "send-custom-opcode",
+                "envelope": "game-action",
+                "opcode": holtburger_protocol::opcodes::GameActionOpcode::Talk as u32,
+                "dataBase64": ""
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(known_action.status(), StatusCode::BAD_REQUEST);
+
+    let bad_b64 = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "send-custom-opcode",
+                "envelope": "game-action",
+                "opcode": 0x00FA_CE01u32,
+                "dataBase64": "%%%not-base64%%%"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_b64.status(), StatusCode::BAD_REQUEST);
+
+    let custom_ok = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "send-custom-opcode",
+                "envelope": "game-action",
+                "opcode": 0x00FA_CE01u32,
+                "dataBase64": "AQID"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(custom_ok.status(), StatusCode::OK);
+    let custom_body: Value = custom_ok.json().await.unwrap();
+    assert_eq!(custom_body["accepted"], true);
+
+    // 4. Declarative chat rules upsert, readback via REST & ApiQuery, and namespace clear.
+    let upsert_res = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "hud-upsert-chat-rules",
+                "rules": [
+                    {
+                        "id": "myquests",
+                        "namespace": "oracle",
+                        "channels": ["Broadcast"],
+                        "match": { "kind": "line", "pattern": "^[a-z0-9_]+ - \\d+ solves" },
+                        "action": { "kind": "eat" },
+                        "ttlMs": 3000
+                    },
+                    {
+                        "id": "rare-style",
+                        "namespace": "alerts",
+                        "match": {
+                            "kind": "block",
+                            "startPattern": "^Your titles:",
+                            "idleTimeoutMs": 500,
+                            "maxLines": 100
+                        },
+                        "action": { "kind": "style", "prefix": "[Title]" }
+                    }
+                ]
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upsert_res.status(), StatusCode::OK);
+
+    let rules_view: Value = http
+        .get(format!("{base}/v1/hud/chat-rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        rules_view["capacity"],
+        holtburger_live_api::MAX_API_CHAT_RULES
+    );
+    assert_eq!(rules_view["rules"].as_array().unwrap().len(), 2);
+    assert_eq!(rules_view["rules"][0]["channels"][0], "broadcast");
+
+    let query_view = server.engine().query(ApiQuery::HudChatRules).await.unwrap();
+    assert_eq!(query_view, rules_view);
+
+    // Blank prefix on style action is rejected.
+    let bad_rule = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "hud-upsert-chat-rules",
+                "rules": [{
+                    "id": "empty-style",
+                    "match": { "kind": "line", "pattern": "foo" },
+                    "action": { "kind": "style", "prefix": "   " }
+                }]
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_rule.status(), StatusCode::BAD_REQUEST);
+
+    // Invalid regex syntax fails loud with 400 and does not enter the mirror.
+    let bad_regex = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": {
+                "kind": "hud-upsert-chat-rules",
+                "rules": [{
+                    "id": "broken-regex",
+                    "match": { "kind": "line", "pattern": "[unclosed" },
+                    "action": { "kind": "eat" }
+                }]
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_regex.status(), StatusCode::BAD_REQUEST);
+    let after_bad_regex: Value = http
+        .get(format!("{base}/v1/hud/chat-rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_bad_regex["rules"].as_array().unwrap().len(), 2);
+
+    // Clearing one namespace leaves other namespaces intact.
+    let clear_oracle = http
+        .post(format!("{base}/v1/command"))
+        .json(&serde_json::json!({
+            "command": { "kind": "hud-clear-chat-rules", "namespace": "oracle" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_oracle.status(), StatusCode::OK);
+    let after_clear: Value = http
+        .get(format!("{base}/v1/hud/chat-rules"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_clear["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(after_clear["rules"][0]["id"], "rare-style");
 
     drop(server);
 }

@@ -1,5 +1,8 @@
 dist
 dist-electron
+holtburger-plugin.d.ts
 node_modules
 out
 package-lock.json
+plugin-api-schema.json
+PLUGIN_API_REFERENCE.md

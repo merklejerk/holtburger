@@ -10,12 +10,14 @@
 		"src/svg.d.ts",
 		"electron/main.ts",
 		"electron/ui-theme-probe.ts",
+		"electron/plugins/sandbox-probe.ts",
 		"src/harness/user-theme-probe.ts",
 		"electron/preload.cts",
+		"electron/plugins/host-preload.cts",
 		"forge.config.cjs",
 		"scripts/entry-paths.mjs"
 	],
-	"ignore": ["scripts/entry-paths.d.mts"],
+	"ignore": ["scripts/entry-paths.d.mts", "examples/plugins/**"],
 	"ignoreBinaries": ["python"],
 	"ignoreDependencies": ["@types/rbush", "rbush"],
 	"ignoreIssues": {

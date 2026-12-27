@@ -1,0 +1,14 @@
+{
+	"id": "org.holtburger.vitals-overlay",
+	"name": "Session Vitals Overlay (Sample)",
+	"version": "0.1.0",
+	"author": "Holtburger Examples",
+	"description": "Minimal click-through HUD overlay showing vitals, active buff spell icons, quick-cast spell buttons, a local countdown demo, and devState persistence across hot reloads.",
+	"icon": "icon.svg",
+	"entry": "plugin.js",
+	"pluginApi": 1,
+	"liveApi": "^2.1.0",
+	"network": [],
+	"actions": [{ "id": "reset-timer", "label": "Reset Sample 5m Buff Timer" }],
+	"primary": { "kind": "surface", "surfaceId": "hud" }
+}

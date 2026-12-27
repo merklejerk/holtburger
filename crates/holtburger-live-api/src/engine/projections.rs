@@ -31,7 +31,8 @@ use crate::types::{
     EntitySummary, EquipmentBindingSpec, FellowshipMemberView, FellowshipView, FriendView,
     InventoryItemView, ItemUseCapabilityView, OutdoorCoordsView, SpellCastReadinessView,
     SpellDefinitionView, SpellFormulaPreview, SpellIngredientView, SpellInspectionPreview,
-    SquelchCharacterView, SquelchGlobalView, SquelchView, WeaponProfileView,
+    SquelchCharacterView, SquelchGlobalView, SquelchView, UnknownEntityPropertiesView,
+    WeaponProfileView,
 };
 
 pub(crate) fn format_combat_mode(mode: CombatMode) -> &'static str {
@@ -182,44 +183,38 @@ pub(super) fn build_entity_summary(
     }
 }
 
+fn map_display_keys<K: std::fmt::Display, V: Clone>(src: &BTreeMap<K, V>) -> BTreeMap<String, V> {
+    src.iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect()
+}
+
+fn map_debug_keys<'a, K: std::fmt::Debug + 'a, V: Clone + 'a>(
+    src: impl Iterator<Item = (&'a K, &'a V)>,
+) -> BTreeMap<String, V> {
+    src.map(|(k, v)| (format!("{k:?}"), v.clone())).collect()
+}
+
 pub(super) fn extract_entity_properties(entity: &Entity) -> EntityPropertiesView {
     let props = &entity.properties;
+    let unknown = (!props.unknown.is_empty()).then(|| UnknownEntityPropertiesView {
+        ints: map_display_keys(&props.unknown.ints),
+        int64s: map_display_keys(&props.unknown.int64s),
+        floats: map_display_keys(&props.unknown.floats),
+        bools: map_display_keys(&props.unknown.bools),
+        strings: map_display_keys(&props.unknown.strings),
+        dids: map_display_keys(&props.unknown.dids),
+        iids: map_display_keys(&props.unknown.iids),
+    });
     EntityPropertiesView {
-        ints: props
-            .ints
-            .iter()
-            .map(|(k, &v)| (format!("{k:?}"), v))
-            .collect(),
-        int64s: props
-            .int64s
-            .iter()
-            .map(|(k, &v)| (format!("{k:?}"), v))
-            .collect(),
-        floats: props
-            .floats
-            .iter()
-            .map(|(k, &v)| (format!("{k:?}"), v))
-            .collect(),
-        bools: props
-            .bools
-            .iter()
-            .map(|(k, &v)| (format!("{k:?}"), v))
-            .collect(),
-        strings: props
-            .strings
-            .iter()
-            .map(|(k, v)| (format!("{k:?}"), v.clone()))
-            .collect(),
-        dids: props
-            .dids
-            .iter()
-            .map(|(k, &v)| (format!("{k:?}"), v))
-            .collect(),
-        iids: props
-            .iids
-            .iter()
-            .map(|(k, &v)| (format!("{k:?}"), v))
-            .collect(),
+        ints: map_debug_keys(props.ints.iter()),
+        int64s: map_debug_keys(props.int64s.iter()),
+        floats: map_debug_keys(props.floats.iter()),
+        bools: map_debug_keys(props.bools.iter()),
+        strings: map_debug_keys(props.strings.iter()),
+        dids: map_debug_keys(props.dids.iter()),
+        iids: map_debug_keys(props.iids.iter()),
+        unknown,
     }
 }
 

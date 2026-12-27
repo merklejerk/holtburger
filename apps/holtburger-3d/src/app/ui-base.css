@@ -57,6 +57,7 @@
 		--ui-color-danger: #ffac9c;
 		--ui-color-warning: #efc46f;
 		--ui-color-success: #bfd398;
+		--ui-color-info: #89c4ff;
 		/* Available upgrades remain distinct from buffed stat values. */
 		--ui-character-upgrade-color: #7dffa3;
 		/* Connection quality stays saturated against the world; traffic dots share one tint. */
@@ -741,6 +742,33 @@
 		color: var(--ui-color-highlight);
 	}
 
+	/* Shared split-button pair (primary action + attached menu trigger). */
+	.ui-theme .ui-split-button {
+		display: inline-flex;
+	}
+	.ui-theme .ui-split-button > .ui-split-button-action {
+		border-start-end-radius: 0;
+		border-end-end-radius: 0;
+	}
+	.ui-theme .ui-split-button > .ui-split-button-trigger {
+		display: grid;
+		place-items: center;
+		padding-inline: 0;
+		border-start-start-radius: 0;
+		border-end-start-radius: 0;
+		margin-inline-start: -1px;
+	}
+
+	/* Shared translucent scrim for frameless Live API and plugin HUD overlays. */
+	.ui-theme .ui-hud-overlay-scrim {
+		border-radius: var(--ui-radius-control);
+		background: color-mix(
+			in srgb,
+			var(--ui-color-surface) calc(var(--ui-hud-overlay-opacity, 0) * 100%),
+			transparent
+		);
+	}
+
 	/* Entity and coordinate references stay recognizable in click-through chat and active surfaces. */
 	.ui-theme .ui-inline-tag {
 		user-select: text;
@@ -965,8 +993,12 @@
 	}
 	.ui-theme .ui-checkbox {
 		display: flex;
-		align-items: baseline;
+		align-items: flex-start;
 		gap: var(--ui-checkbox-label-gap);
+	}
+	/* Center the 15px box against the first line of text even when labels wrap. */
+	.ui-theme .ui-checkbox > input[type="checkbox"] {
+		margin-top: max(0px, calc((1lh - 15px) / 2));
 	}
 	.ui-theme
 		:is(input[type="range"], input[type="checkbox"], summary):focus-visible {

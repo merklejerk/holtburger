@@ -991,6 +991,14 @@ impl ClientRuntime {
                         });
                     Ok(())
                 }
+                GameEvent::Unknown(opcode, payload) => {
+                    self.emit_custom_opcode(
+                        crate::IncomingCustomOpcodeKind::GameEvent,
+                        *opcode,
+                        payload.clone(),
+                    );
+                    Ok(())
+                }
                 _ => Ok(()),
             },
             GameMessage::PlayerCreate(data) => {
@@ -1296,11 +1304,37 @@ impl ClientRuntime {
                 }
                 Ok(())
             }
+            GameMessage::Unknown(opcode, payload) => {
+                self.emit_custom_opcode(crate::IncomingCustomOpcodeKind::Message, opcode, payload);
+                Ok(())
+            }
             _ => Ok(()),
         }?;
 
         self.publish_entity_facts();
         Ok(world_events)
+    }
+
+    fn emit_custom_opcode(
+        &self,
+        kind: crate::IncomingCustomOpcodeKind,
+        opcode: u32,
+        payload: Vec<u8>,
+    ) {
+        if payload.len() <= crate::MAX_CUSTOM_OPCODE_INCOMING_BYTES {
+            let _ = self
+                .client_view_event_tx
+                .send(ClientViewEvent::CustomOpcode {
+                    kind,
+                    opcode,
+                    payload,
+                });
+        } else {
+            log::warn!(
+                "Dropping oversized incoming custom {kind:?} 0x{opcode:08X} ({} bytes)",
+                payload.len()
+            );
+        }
     }
 
     async fn handle_game_action(&mut self, _data: &GameAction) -> Result<()> {

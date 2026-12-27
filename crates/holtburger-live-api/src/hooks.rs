@@ -484,18 +484,27 @@ pub fn resolve_waypoint_input(input: &HudWaypointInput) -> ApiResult<HudWaypoint
     })
 }
 
-/// Validates and trims an optional marker namespace (when present, must not be empty or whitespace-only).
-pub fn normalize_marker_namespace(namespace: Option<String>) -> ApiResult<Option<String>> {
+/// Validates and trims an optional HUD resource namespace (when present, must not be empty or
+/// whitespace-only).
+pub fn normalize_hud_namespace(
+    namespace: Option<String>,
+    resource: &str,
+) -> ApiResult<Option<String>> {
     let Some(ns) = namespace else {
         return Ok(None);
     };
     let trimmed = ns.trim();
     if trimmed.is_empty() {
-        return Err(ApiError::invalid(
-            "marker `namespace` must not be empty when provided",
-        ));
+        return Err(ApiError::invalid(format!(
+            "{resource} `namespace` must not be empty when provided"
+        )));
     }
     Ok(Some(trimmed.to_string()))
+}
+
+/// Validates and trims an optional marker namespace (when present, must not be empty or whitespace-only).
+pub fn normalize_marker_namespace(namespace: Option<String>) -> ApiResult<Option<String>> {
+    normalize_hud_namespace(namespace, "marker")
 }
 
 /// One keyed 3D HUD marker with an optional automatic expiration TTL.
@@ -844,6 +853,221 @@ pub struct HudBarsView {
     pub spell_bar: HudSpellBar,
 }
 
+/// Maximum number of concurrently retained declarative chat-filter rules before oldest entries
+/// are evicted.
+pub const MAX_API_CHAT_RULES: usize = 64;
+const MAX_CHAT_RULE_PATTERN_CHARS: usize = 512;
+const MAX_CHAT_RULE_PREFIX_CHARS: usize = 32;
+const MIN_CHAT_RULE_TTL_MS: u32 = 250;
+const MAX_CHAT_RULE_TTL_MS: u32 = 3_600_000;
+const MIN_CHAT_BLOCK_IDLE_TIMEOUT_MS: u32 = 100;
+const MAX_CHAT_BLOCK_IDLE_TIMEOUT_MS: u32 = 30_000;
+const MAX_CHAT_BLOCK_LINES: u32 = 2_000;
+
+/// UI presentation action applied by a declarative chat-filter rule (never hides the underlying
+/// chat event from `LiveApiEngine` or other subscribers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum HudChatRuleAction {
+    /// Suppress matching line(s) from h3d's chat window only.
+    Eat,
+    /// Prepend a display prefix to matching line(s) in h3d's chat window.
+    #[serde(rename_all = "camelCase")]
+    Style { prefix: String },
+}
+
+/// Matching mode of a declarative chat-filter rule evaluated locally in h3d.
+///
+/// Patterns are validated with linear-time regular expression syntax (no lookaround or
+/// backreferences).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum HudChatRuleMatch {
+    /// Match individual incoming chat lines against a regular expression.
+    #[serde(rename_all = "camelCase")]
+    Line { pattern: String },
+    /// Match a multi-line burst beginning with `startPattern` and ending on `endPattern`,
+    /// `idleTimeoutMs` of silence on matching channels, or `maxLines`.
+    #[serde(rename_all = "camelCase")]
+    Block {
+        start_pattern: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_pattern: Option<String>,
+        /// Silence window in milliseconds (`100..=30_000`) after which the active block closes.
+        idle_timeout_ms: u32,
+        /// Optional maximum lines captured per block (`1..=2_000`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_lines: Option<u32>,
+    },
+}
+
+/// One keyed declarative chat-filter rule (`hud-upsert-chat-rules`, `GET /v1/hud/chat-rules`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HudChatRuleSpec {
+    /// Stable identifier within `namespace`; upserting the same ID replaces the rule in place.
+    pub id: String,
+    /// Optional logical group (e.g. `"oracle"`, `"spam"`) used for targeted clearing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// Optional lowercase channel names to match (empty matches all inbound chat channels).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
+    /// Line or multi-line block matcher evaluated locally in h3d.
+    #[serde(rename = "match")]
+    pub matcher: HudChatRuleMatch,
+    /// UI presentation action applied when the rule matches.
+    pub action: HudChatRuleAction,
+    /// Optional auto-expiration TTL in milliseconds (`250..=3_600_000`), or `null` / omitted for
+    /// persistent rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HudChatRulesUpsertRequest {
+    pub rules: Vec<HudChatRuleSpec>,
+}
+
+/// One active declarative chat-filter rule returned by `GET /v1/hud/chat-rules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudChatRuleView {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<String>,
+    #[serde(rename = "match")]
+    pub matcher: HudChatRuleMatch,
+    pub action: HudChatRuleAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_ttl_ms: Option<u32>,
+}
+
+/// Read-only snapshot of active declarative chat-filter rules (`GET /v1/hud/chat-rules`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HudChatRulesView {
+    /// Maximum concurrently retained chat-filter rules before oldest entries are evicted.
+    pub capacity: usize,
+    /// Active non-expired rules in ascending revision order (oldest first).
+    pub rules: Vec<HudChatRuleView>,
+}
+
+fn validate_chat_rule_pattern(raw: &str, field_name: &str) -> ApiResult<String> {
+    if raw.trim().is_empty() {
+        return Err(ApiError::invalid(format!(
+            "chat rule `{field_name}` must not be empty"
+        )));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::invalid(format!(
+            "chat rule `{field_name}` must not contain control characters"
+        )));
+    }
+    if raw.chars().count() > MAX_CHAT_RULE_PATTERN_CHARS {
+        return Err(ApiError::invalid(format!(
+            "chat rule `{field_name}` exceeds maximum length of {MAX_CHAT_RULE_PATTERN_CHARS} characters"
+        )));
+    }
+    if let Err(err) = regex::Regex::new(raw) {
+        return Err(ApiError::invalid(format!(
+            "chat rule `{field_name}` is not a valid regular expression: {err}"
+        )));
+    }
+    Ok(raw.to_string())
+}
+
+/// Validates and normalizes a single declarative chat-filter rule.
+fn normalize_chat_rule_spec(mut rule: HudChatRuleSpec) -> ApiResult<HudChatRuleSpec> {
+    let trimmed_id = rule.id.trim();
+    if trimmed_id.is_empty() {
+        return Err(ApiError::invalid("chat rule `id` must not be empty"));
+    }
+    rule.id = trimmed_id.to_string();
+    rule.namespace = normalize_hud_namespace(rule.namespace, "chat rule")?;
+    let mut normalized_channels = Vec::with_capacity(rule.channels.len());
+    for channel in rule.channels {
+        let trimmed = channel.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            return Err(ApiError::invalid(
+                "chat rule `channels` entries must not be empty",
+            ));
+        }
+        if !normalized_channels.contains(&trimmed) {
+            normalized_channels.push(trimmed);
+        }
+    }
+    rule.channels = normalized_channels;
+    if let Some(ttl_ms) = rule.ttl_ms
+        && !(MIN_CHAT_RULE_TTL_MS..=MAX_CHAT_RULE_TTL_MS).contains(&ttl_ms)
+    {
+        return Err(ApiError::invalid(format!(
+            "chat rule `ttlMs` must be within [{MIN_CHAT_RULE_TTL_MS}, {MAX_CHAT_RULE_TTL_MS}] or null for persistent"
+        )));
+    }
+    match &mut rule.matcher {
+        HudChatRuleMatch::Line { pattern } => {
+            *pattern = validate_chat_rule_pattern(pattern, "pattern")?;
+        }
+        HudChatRuleMatch::Block {
+            start_pattern,
+            end_pattern,
+            idle_timeout_ms,
+            max_lines,
+        } => {
+            *start_pattern = validate_chat_rule_pattern(start_pattern, "startPattern")?;
+            if let Some(end) = end_pattern.as_mut() {
+                *end = validate_chat_rule_pattern(end, "endPattern")?;
+            }
+            if !(MIN_CHAT_BLOCK_IDLE_TIMEOUT_MS..=MAX_CHAT_BLOCK_IDLE_TIMEOUT_MS)
+                .contains(idle_timeout_ms)
+            {
+                return Err(ApiError::invalid(format!(
+                    "chat rule `idleTimeoutMs` must be within [{MIN_CHAT_BLOCK_IDLE_TIMEOUT_MS}, {MAX_CHAT_BLOCK_IDLE_TIMEOUT_MS}]"
+                )));
+            }
+            if let Some(limit) = *max_lines
+                && !(1..=MAX_CHAT_BLOCK_LINES).contains(&limit)
+            {
+                return Err(ApiError::invalid(format!(
+                    "chat rule `maxLines` must be within [1, {MAX_CHAT_BLOCK_LINES}]"
+                )));
+            }
+        }
+    }
+    if let HudChatRuleAction::Style { prefix } = &mut rule.action {
+        let Some(clean) = sanitize_single_line_label(
+            Some(prefix.as_str()),
+            MAX_CHAT_RULE_PREFIX_CHARS,
+            "prefix",
+        )?
+        else {
+            return Err(ApiError::invalid(
+                "chat rule `style` action requires a non-empty `prefix`",
+            ));
+        };
+        *prefix = clean;
+    }
+    Ok(rule)
+}
+
+/// Validates and normalizes a batch of declarative chat-filter rules.
+pub fn normalize_chat_rules_request(
+    req: HudChatRulesUpsertRequest,
+) -> ApiResult<HudChatRulesUpsertRequest> {
+    let rules = req
+        .rules
+        .into_iter()
+        .map(normalize_chat_rule_spec)
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(HudChatRulesUpsertRequest { rules })
+}
+
 /// Shared frontend hook implemented by both h3d and TUI (`ui.selection`, `ui.print`).
 #[async_trait::async_trait]
 pub trait ClientUiHook: Send + Sync {
@@ -867,6 +1091,9 @@ pub trait ClientHudHook: Send + Sync {
     async fn get_status(&self) -> ApiResult<Option<HudStatusPanel>>;
     async fn set_status(&self, status: Option<HudStatusPanel>) -> ApiResult<()>;
     async fn get_bars(&self) -> ApiResult<HudBarsView>;
+    async fn get_chat_rules(&self) -> ApiResult<HudChatRulesView>;
+    async fn upsert_chat_rules(&self, req: HudChatRulesUpsertRequest) -> ApiResult<()>;
+    async fn clear_chat_rules(&self, namespace: Option<String>) -> ApiResult<()>;
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()>;
     async fn capture_screenshot(&self, req: HudScreenshotRequest) -> ApiResult<ScreenshotView>;
 }

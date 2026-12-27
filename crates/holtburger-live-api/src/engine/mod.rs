@@ -1,4 +1,4 @@
-//! Transport-free Live API engine shared by REST, WebSocket, and in-process V8 scripting.
+//! Transport-free Live API engine shared by REST, WebSocket, TUI V8 scripting, and `holtburger-3d` plugins.
 
 mod commands;
 mod previews;
@@ -7,8 +7,8 @@ mod queries;
 mod settlement;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use holtburger_common::Guid;
 use holtburger_common::position::WorldPosition;
@@ -55,10 +55,36 @@ pub struct LiveApiEngineConfig {
     pub hud: Option<Arc<dyn ClientHudHook>>,
 }
 
-/// Transport-neutral Live API core shared by REST, WebSocket, and TUI V8 scripting.
+/// Transport-neutral Live API core shared by REST, WebSocket, TUI V8 scripting, and `holtburger-3d` plugins.
 #[derive(Clone)]
 pub struct LiveApiEngine {
     inner: Arc<LiveApiEngineInner>,
+}
+
+/// RAII lease marking one active automation consumer (localhost HTTP/WS server, V8 script, or
+/// running plugin stream) on a `LiveApiEngine`.
+///
+/// Server fellowship vital updates are enabled only while at least one consumer lease is alive.
+pub struct LiveApiConsumerGuard {
+    engine: LiveApiEngine,
+}
+
+impl Drop for LiveApiConsumerGuard {
+    fn drop(&mut self) {
+        let mut count = self
+            .engine
+            .inner
+            .active_consumers
+            .lock()
+            .expect("live_api active_consumers mutex poisoned");
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.engine
+                .inner
+                .handle
+                .set_automation_fellowship_updates(false);
+        }
+    }
 }
 
 struct LiveApiEngineInner {
@@ -70,6 +96,7 @@ struct LiveApiEngineInner {
     ui: Option<Arc<dyn ClientUiHook>>,
     hud: Option<Arc<dyn ClientHudHook>>,
     next_request_seq: AtomicU32,
+    active_consumers: Mutex<u32>,
     pump_task: tokio::task::JoinHandle<()>,
 }
 
@@ -96,7 +123,6 @@ pub(crate) fn snapshot_discovery_metadata(
 impl LiveApiEngine {
     /// Creates a new `LiveApiEngine` and starts its background `ClientViewEvent` ingestion task.
     pub fn start(handle: ClientRuntimeHandle, config: LiveApiEngineConfig) -> Self {
-        handle.set_automation_fellowship_updates(true);
         let event_log = EventLog::new();
         let mut rx = handle.subscribe();
         let pump_log = event_log.clone();
@@ -121,8 +147,27 @@ impl LiveApiEngine {
                 ui: config.ui,
                 hud: config.hud,
                 next_request_seq: AtomicU32::new(1),
+                active_consumers: Mutex::new(0),
                 pump_task: task,
             }),
+        }
+    }
+
+    /// Acquires an active automation-consumer lease, enabling server fellowship vital streaming
+    /// while at least one consumer (HTTP/WS server, V8 script, or running plugin stream) is active.
+    pub fn acquire_automation_consumer(&self) -> LiveApiConsumerGuard {
+        let mut count = self
+            .inner
+            .active_consumers
+            .lock()
+            .expect("live_api active_consumers mutex poisoned");
+        if *count == 0 {
+            self.inner.handle.set_automation_fellowship_updates(true);
+        }
+        *count += 1;
+        drop(count);
+        LiveApiConsumerGuard {
+            engine: self.clone(),
         }
     }
 

@@ -996,6 +996,18 @@ export class ClientItemDrag {
 			return;
 		}
 
+		if (phase.target?.kind === "plugin-slot") {
+			const { source, target } = phase;
+			this.#finishToIdle();
+			target.element.dispatchEvent(
+				new CustomEvent("holtburger-plugin-item-drop", {
+					detail: { itemGuid: source.item },
+					bubbles: false,
+				}),
+			);
+			return;
+		}
+
 		if (phase.target?.kind === "loadout") {
 			const { source, target } = phase;
 			const accepted = canDropLoadout(source, target.target, target.slot);

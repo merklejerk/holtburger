@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hooks::{
-    ApiError, HudMarkersUpsertRequest, HudPlayCueRequest, HudStatusPanel, HudToastRequest,
-    HudWaypointInput, HudWaypointView, UiPrintRequest, WorldPoint,
+    ApiError, HudChatRulesUpsertRequest, HudMarkersUpsertRequest, HudPlayCueRequest,
+    HudStatusPanel, HudToastRequest, HudWaypointInput, HudWaypointView, UiPrintRequest, WorldPoint,
 };
 use crate::housing_views::{
     HousingCommandSpec, HousingCrystalInfoView, HousingManagementResultView,
@@ -50,7 +50,7 @@ use crate::sheet_views::{
 ///
 /// Whenever the wire contract or `agent_guide.md` changes, run `npm run generate:live-api-docs`
 /// to regenerate `openapi.json`, `API_REFERENCE.md`, `live-api.d.ts`, and the site reference.
-pub const LIVE_API_VERSION: &str = "2.0.0";
+pub const LIVE_API_VERSION: &str = "2.1.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
@@ -327,6 +327,26 @@ pub struct EntitySummary {
     pub facts: Option<EntityFactsView>,
 }
 
+/// Non-retail / custom-server raw property maps keyed by decimal numeric property ID.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownEntityPropertiesView {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ints: BTreeMap<String, i32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub int64s: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub floats: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bools: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub strings: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dids: BTreeMap<String, Guid>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub iids: BTreeMap<String, Guid>,
+}
+
 /// Full raw `WorldObject` property maps keyed by canonical property name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -338,6 +358,9 @@ pub struct EntityPropertiesView {
     pub strings: BTreeMap<String, String>,
     pub dids: BTreeMap<String, Guid>,
     pub iids: BTreeMap<String, Guid>,
+    /// Custom-server / non-retail properties keyed by decimal numeric property ID; omitted when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown: Option<UnknownEntityPropertiesView>,
 }
 
 pub use holtburger_world::entity_facts::LockToolFacts as LockToolView;
@@ -2029,7 +2052,13 @@ pub struct CastSpellCommand {
     pub aim: SpellCastAim,
 }
 
-/// Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, and TUI V8 scripting.
+pub use holtburger_core::{
+    IncomingCustomOpcodeKind as IncomingCustomOpcodeEnvelope,
+    OutgoingCustomOpcodeKind as OutgoingCustomOpcodeEnvelope,
+};
+
+/// Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, TUI V8 scripting, and
+/// `holtburger-3d` plugins.
 ///
 /// Flat commands carry their fields directly alongside `"kind"`. Sub-domain command unions
 /// (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`)
@@ -2305,6 +2334,26 @@ pub enum ApiCommand {
     HudPlayCue {
         #[serde(flatten)]
         request: HudPlayCueRequest,
+    },
+    /// Upserts keyed declarative chat-filter rules evaluated locally in h3d (UI display only).
+    #[serde(rename_all = "camelCase")]
+    HudUpsertChatRules {
+        #[serde(flatten)]
+        request: HudChatRulesUpsertRequest,
+    },
+    /// Clears active declarative chat-filter rules (all rules when `namespace` is omitted/null) (h3d only).
+    #[serde(rename_all = "camelCase")]
+    HudClearChatRules {
+        #[serde(default)]
+        namespace: Option<String>,
+    },
+    /// Sends a custom-server opcode payload strictly outside `holtburger-protocol`'s known opcode
+    /// tables (`GameOpcode` / `GameActionOpcode`). Known retail opcodes are rejected.
+    #[serde(rename_all = "camelCase")]
+    SendCustomOpcode {
+        envelope: OutgoingCustomOpcodeEnvelope,
+        opcode: u32,
+        data_base64: String,
     },
 }
 
@@ -2653,6 +2702,7 @@ pub enum ApiQuery {
     HudMarkers,
     HudStatus,
     HudBars,
+    HudChatRules,
     #[serde(rename_all = "camelCase")]
     WorldCells {
         #[serde(default)]
@@ -2707,6 +2757,7 @@ pub enum ApiEventTopic {
     Hud,
     Audio,
     Automation,
+    CustomOpcodes,
 }
 
 impl ApiEventTopic {
@@ -2772,6 +2823,17 @@ pub enum CombatFeedbackDetail {
         death_message: String,
         victim_id: Guid,
         killer_id: Guid,
+    },
+    /// Confirmed outgoing spell/periodic damage reported via server combat text.
+    SpellDamage {
+        amount: u32,
+        critical_hit: bool,
+        message: String,
+    },
+    /// Confirmed outgoing or incoming spell resistance reported via server combat text.
+    SpellResisted {
+        self_resisted: bool,
+        message: String,
     },
 }
 
@@ -2936,6 +2998,10 @@ pub enum ApiEvent {
         channel: String,
         speaker: Option<EventSpeaker>,
         message: String,
+        /// Raw retail/custom `ChatMessageType` numeric ID when originating from a typed server
+        /// text message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_type_id: Option<u32>,
     },
     #[serde(rename_all = "camelCase")]
     Tell {
@@ -3019,6 +3085,14 @@ pub enum ApiEvent {
         guid: Guid,
         sound_id: u32,
         volume: f32,
+    },
+    /// Incoming non-retail / unmodeled server opcode payload (`GameMessage::Unknown` or
+    /// `GameEvent::Unknown`) emitted on `custom_opcodes`. Known retail opcodes are never emitted.
+    #[serde(rename_all = "camelCase")]
+    CustomOpcode {
+        envelope: IncomingCustomOpcodeEnvelope,
+        opcode: u32,
+        data_base64: String,
     },
 }
 

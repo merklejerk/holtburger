@@ -155,7 +155,11 @@
 				paste the copied line into your AI agent—or discover running sessions
 				from the shell with <code>holtburger-3d api</code>.
 			</p>
-			<p><a href={guide('live-api')}>Explore the Live API →</a></p>
+			<p>
+				<a href={guide('live-api')}>Explore the Live API →</a>
+				·
+				<a href={guide('plugins')}>Build 3D plugins →</a>
+			</p>
 		</div>
 	</section>
 

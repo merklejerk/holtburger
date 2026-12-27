@@ -92,7 +92,7 @@
 		</label>
 	{/if}
 	{#if localRequest?.suppressionLabel !== undefined}
-		<label>
+		<label class="ui-checkbox">
 			<input
 				type="checkbox"
 				checked={suppress}

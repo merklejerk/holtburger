@@ -95,7 +95,9 @@ pub use client::types::{
     ClientCombatEngagement, ClientCombatRefillEstimate, ClientCombatStatus, ClientCommand,
     ClientDynamicScriptCue, ClientDynamicScriptInvocation, ClientDynamicSoundCue, ClientExitCause,
     ClientLifecycleState, ClientLocalMovementTargets, ClientPresentationDiscontinuityKind,
-    ClientState, ClientViewEvent, ClientWorldActivationCause, RetryState,
+    ClientState, ClientViewEvent, ClientWorldActivationCause, IncomingCustomOpcodeKind,
+    MAX_CUSTOM_OPCODE_INCOMING_BYTES, MAX_CUSTOM_OPCODE_OUTGOING_BYTES, OutgoingCustomOpcodeKind,
+    RetryState,
 };
 pub use client::{
     ClientCameraClearance, ClientCameraClearanceRequest, ClientCameraCollisionProof,

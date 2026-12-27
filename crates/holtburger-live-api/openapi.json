@@ -378,7 +378,7 @@
         "type": "object"
       },
       "ApiCommand": {
-        "description": "Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, and TUI V8 scripting.\n\n Flat commands carry their fields directly alongside `\"kind\"`. Sub-domain command unions\n (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`)\n nest their tagged sub-command under `\"action\"`.",
+        "description": "Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, TUI V8 scripting, and\n `holtburger-3d` plugins.\n\n Flat commands carry their fields directly alongside `\"kind\"`. Sub-domain command unions\n (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`)\n nest their tagged sub-command under `\"action\"`.",
         "oneOf": [
           {
             "description": "Enters the world with the character matching `guid` from character selection.",
@@ -1481,6 +1481,73 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "description": "Upserts keyed declarative chat-filter rules evaluated locally in h3d (UI display only).",
+            "properties": {
+              "kind": {
+                "const": "hud-upsert-chat-rules",
+                "type": "string"
+              },
+              "rules": {
+                "items": {
+                  "$ref": "#/components/schemas/HudChatRuleSpec"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "rules"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Clears active declarative chat-filter rules (all rules when `namespace` is omitted/null) (h3d only).",
+            "properties": {
+              "kind": {
+                "const": "hud-clear-chat-rules",
+                "type": "string"
+              },
+              "namespace": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Sends a custom-server opcode payload strictly outside `holtburger-protocol`'s known opcode\n tables (`GameOpcode` / `GameActionOpcode`). Known retail opcodes are rejected.",
+            "properties": {
+              "dataBase64": {
+                "type": "string"
+              },
+              "envelope": {
+                "$ref": "#/components/schemas/OutgoingCustomOpcodeKind"
+              },
+              "kind": {
+                "const": "send-custom-opcode",
+                "type": "string"
+              },
+              "opcode": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dataBase64",
+              "envelope",
+              "kind",
+              "opcode"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2130,6 +2197,15 @@
               "channel": {
                 "type": "string"
               },
+              "chatTypeId": {
+                "description": "Raw retail/custom `ChatMessageType` numeric ID when originating from a typed server\n text message.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "chat",
                 "type": "string"
@@ -2485,6 +2561,33 @@
               "volume"
             ],
             "type": "object"
+          },
+          {
+            "description": "Incoming non-retail / unmodeled server opcode payload (`GameMessage::Unknown` or\n `GameEvent::Unknown`) emitted on `custom_opcodes`. Known retail opcodes are never emitted.",
+            "properties": {
+              "dataBase64": {
+                "type": "string"
+              },
+              "envelope": {
+                "$ref": "#/components/schemas/IncomingCustomOpcodeKind"
+              },
+              "kind": {
+                "const": "custom-opcode",
+                "type": "string"
+              },
+              "opcode": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dataBase64",
+              "envelope",
+              "kind",
+              "opcode"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2545,7 +2648,8 @@
           "selection",
           "hud",
           "audio",
-          "automation"
+          "automation",
+          "custom_opcodes"
         ],
         "type": "string"
       },
@@ -3861,6 +3965,18 @@
             "properties": {
               "kind": {
                 "const": "hud-bars",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "hud-chat-rules",
                 "type": "string"
               }
             },
@@ -5719,6 +5835,54 @@
               "victimId"
             ],
             "type": "object"
+          },
+          {
+            "description": "Confirmed outgoing spell/periodic damage reported via server combat text.",
+            "properties": {
+              "amount": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "criticalHit": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "spell-damage",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "criticalHit",
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Confirmed outgoing or incoming spell resistance reported via server combat text.",
+            "properties": {
+              "kind": {
+                "const": "spell-resisted",
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "selfResisted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "message",
+              "selfResisted"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -7407,6 +7571,17 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "unknown": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnknownEntityPropertiesView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Custom-server / non-retail properties keyed by decimal numeric property ID; omitted when empty."
           }
         },
         "required": [
@@ -9704,6 +9879,232 @@
         ],
         "type": "object"
       },
+      "HudChatRuleAction": {
+        "description": "UI presentation action applied by a declarative chat-filter rule (never hides the underlying\n chat event from `LiveApiEngine` or other subscribers).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Suppress matching line(s) from h3d's chat window only.",
+            "properties": {
+              "kind": {
+                "const": "eat",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Prepend a display prefix to matching line(s) in h3d's chat window.",
+            "properties": {
+              "kind": {
+                "const": "style",
+                "type": "string"
+              },
+              "prefix": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "prefix"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HudChatRuleMatch": {
+        "description": "Matching mode of a declarative chat-filter rule evaluated locally in h3d.\n\n Patterns are validated with linear-time regular expression syntax (no lookaround or\n backreferences).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Match individual incoming chat lines against a regular expression.",
+            "properties": {
+              "kind": {
+                "const": "line",
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "pattern"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Match a multi-line burst beginning with `startPattern` and ending on `endPattern`,\n `idleTimeoutMs` of silence on matching channels, or `maxLines`.",
+            "properties": {
+              "endPattern": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "idleTimeoutMs": {
+                "description": "Silence window in milliseconds (`100..=30_000`) after which the active block closes.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "block",
+                "type": "string"
+              },
+              "maxLines": {
+                "description": "Optional maximum lines captured per block (`1..=2_000`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "startPattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "idleTimeoutMs",
+              "kind",
+              "startPattern"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "HudChatRuleSpec": {
+        "additionalProperties": false,
+        "description": "One keyed declarative chat-filter rule (`hud-upsert-chat-rules`, `GET /v1/hud/chat-rules`).",
+        "properties": {
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HudChatRuleAction"
+              }
+            ],
+            "description": "UI presentation action applied when the rule matches."
+          },
+          "channels": {
+            "description": "Optional lowercase channel names to match (empty matches all inbound chat channels).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable identifier within `namespace`; upserting the same ID replaces the rule in place.",
+            "type": "string"
+          },
+          "match": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HudChatRuleMatch"
+              }
+            ],
+            "description": "Line or multi-line block matcher evaluated locally in h3d."
+          },
+          "namespace": {
+            "description": "Optional logical group (e.g. `\"oracle\"`, `\"spam\"`) used for targeted clearing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ttlMs": {
+            "description": "Optional auto-expiration TTL in milliseconds (`250..=3_600_000`), or `null` / omitted for\n persistent rules.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "id",
+          "match"
+        ],
+        "type": "object"
+      },
+      "HudChatRuleView": {
+        "description": "One active declarative chat-filter rule returned by `GET /v1/hud/chat-rules`.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/HudChatRuleAction"
+          },
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/components/schemas/HudChatRuleMatch"
+          },
+          "namespace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remainingTtlMs": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ttlMs": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "id",
+          "match"
+        ],
+        "type": "object"
+      },
+      "HudChatRulesView": {
+        "description": "Read-only snapshot of active declarative chat-filter rules (`GET /v1/hud/chat-rules`).",
+        "properties": {
+          "capacity": {
+            "description": "Maximum concurrently retained chat-filter rules before oldest entries are evicted.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rules": {
+            "description": "Active non-expired rules in ascending revision order (oldest first).",
+            "items": {
+              "$ref": "#/components/schemas/HudChatRuleView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "capacity",
+          "rules"
+        ],
+        "type": "object"
+      },
       "HudItemActionMode": {
         "description": "Activation mode of an inventory-backed action-bar item shortcut.",
         "oneOf": [
@@ -10213,6 +10614,21 @@
           "position"
         ],
         "type": "object"
+      },
+      "IncomingCustomOpcodeKind": {
+        "description": "Wire envelope carrying an incoming unknown / custom-server opcode.",
+        "oneOf": [
+          {
+            "const": "message",
+            "description": "Top-level `GameMessage::Unknown(opcode, payload)`.",
+            "type": "string"
+          },
+          {
+            "const": "game-event",
+            "description": "Ordered `0xF7B0` `GameEvent::Unknown(opcode, payload)`.",
+            "type": "string"
+          }
+        ]
       },
       "IndoorPathFailureReason": {
         "description": "Structured diagnostic reason returned when [`IndoorPathResult::reachable`] is `false`.",
@@ -12161,6 +12577,21 @@
           "waypoints"
         ],
         "type": "object"
+      },
+      "OutgoingCustomOpcodeKind": {
+        "description": "Wire envelope carrying an outgoing unknown / custom-server opcode.",
+        "oneOf": [
+          {
+            "const": "message",
+            "description": "Top-level `GameMessage::Unknown(opcode, payload)`.",
+            "type": "string"
+          },
+          {
+            "const": "game-action",
+            "description": "Ordered `0xF7B1` `GameAction::Unknown(opcode, payload)`.",
+            "type": "string"
+          }
+        ]
       },
       "PortalTraversalKind": {
         "description": "How a grounded actor can traverse an indoor cell portal.",
@@ -15331,6 +15762,57 @@
         ],
         "type": "string"
       },
+      "UnknownEntityPropertiesView": {
+        "description": "Non-retail / custom-server raw property maps keyed by decimal numeric property ID.",
+        "properties": {
+          "bools": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object"
+          },
+          "dids": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Guid"
+            },
+            "type": "object"
+          },
+          "floats": {
+            "additionalProperties": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "object"
+          },
+          "iids": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Guid"
+            },
+            "type": "object"
+          },
+          "int64s": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "ints": {
+            "additionalProperties": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "strings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "Vector3": {
         "properties": {
           "x": {
@@ -16447,7 +16929,7 @@
   "info": {
     "description": "Localhost automation and inspection API for Holtburger clients (h3d and TUI). All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; WebSocket clients connect to `/v1/ws` using the same schemas.",
     "title": "Holtburger Live API",
-    "version": "2.0.0"
+    "version": "2.1.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -17033,6 +17515,24 @@
           }
         },
         "summary": "Get configured action bars and spell bar (h3d only)"
+      }
+    },
+    "/v1/hud/chat-rules": {
+      "get": {
+        "description": "Returns all active non-expired declarative chat-filter rules mirrored by h3d (with ID, namespace, channels, matcher, action, and remaining TTL) plus the maximum rule capacity.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HudChatRulesView"
+                }
+              }
+            },
+            "description": "Read-only snapshot of active declarative chat-filter rules (`GET /v1/hud/chat-rules`)."
+          }
+        },
+        "summary": "Get active declarative chat-filter rules (h3d only)"
       }
     },
     "/v1/hud/markers": {

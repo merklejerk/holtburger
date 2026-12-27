@@ -49,7 +49,7 @@ export function createElectronHostTransport(): HostTransport {
 		invoke(command, args) {
 			return bridge.invoke(command, args).then(unwrapHostCommandResult);
 		},
-		listen<K extends HostEventName>(
+		listen<K extends keyof HostEventPayloadMap>(
 			event: K,
 			handler: (payload: HostEventPayloadMap[K]) => void,
 		): Promise<() => void> {

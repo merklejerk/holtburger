@@ -25,5 +25,8 @@ pub use property_keys::{
     PropertyString,
 };
 pub use radar::{RadarBehavior, RadarColor};
-pub use storage::{PropertyMap, PropertyUpdate, PropertyValue, WorldObjectProperties};
+pub use storage::{
+    PropertyMap, PropertyUpdate, PropertyValue, UnknownWorldObjectProperties,
+    WorldObjectProperties, insert_bounded_unknown_if_absent,
+};
 pub use world_object::WorldObjectExt;

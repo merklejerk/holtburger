@@ -66,14 +66,18 @@
 	let cancelPointerGesture: (() => void) | null = null;
 	let escapeContext: EscapeContextHandle | null = null;
 	let element = $state<HTMLElement>();
+	// Memoize primitive lifecycle props so callers projecting fields off replaced objects
+	// (e.g. plugin surface commits) never re-bind escapeContext and promote the window.
+	const isVisible = $derived(visible);
+	const currentFocusRevision = $derived(focusRevision);
 	let mounted = $state(untrack(() => visible));
 	$effect(() => {
-		if (visible) mounted = true;
+		if (isVisible) mounted = true;
 	});
 	let depth = $state(0);
 	onDestroy(() => cancelPointerGesture?.());
 	$effect(() => {
-		if (!visible) {
+		if (!isVisible) {
 			cancelPointerGesture?.();
 			cancelPointerGesture = null;
 			const focused = document.activeElement;
@@ -91,7 +95,7 @@
 		};
 	});
 	$effect(() => {
-		if (visible && focusRevision > 0) escapeContext?.promote();
+		if (isVisible && currentFocusRevision > 0) escapeContext?.promote();
 	});
 	function focusWindow(): void {
 		escapeContext?.promote();

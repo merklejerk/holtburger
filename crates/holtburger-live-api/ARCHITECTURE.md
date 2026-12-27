@@ -1,6 +1,6 @@
 # Live Automation API Architecture (`holtburger-live-api`)
 
-`holtburger-live-api` provides a shared, transport-neutral Live Automation API engine (`LiveApiEngine`) plus an opt-in localhost-only HTTP/WebSocket/OpenAPI 3.1 server (`axum` + `aide` + `schemars`). It serves three equal consumers over one typed contract: external WebSocket bots, REST/agent clients, and in-process V8 scripts (`holtburger-scripting`).
+`holtburger-live-api` provides a shared, transport-neutral Live Automation API engine (`LiveApiEngine`) plus an opt-in localhost-only HTTP/WebSocket/OpenAPI 3.1 server (`axum` + `aide` + `schemars`). It serves four equal consumers over one typed contract: external WebSocket bots, REST/agent clients, in-process TUI V8 scripts (`holtburger-scripting`), and `holtburger-3d` OS-sandboxed JS/TS plugins (over the sidecar's internal stdio pipe, even when the localhost HTTP/WS server is disabled).
 
 See [`API_REFERENCE.md`](API_REFERENCE.md) (generated from [`openapi.json`](openapi.json) via `npm run generate:live-api-docs`) for the complete endpoint, command, preview, event, WebSocket, and schema reference.
 
@@ -21,7 +21,7 @@ See [`API_REFERENCE.md`](API_REFERENCE.md) (generated from [`openapi.json`](open
 | `src/types.rs` | Wire/schema contract (`ApiQuery`, `ApiCommand`, `ApiPreviewRequest`, `ApiEvent`, `ApiEventTopic`, `WaitPolicy`, `WsClientFrame`, `WsServerFrame`, and response projections). |
 | `src/sheet_views.rs` | Typed character-sheet, progression (`ProgressionCommandSpec`, `ProgressionPreview`, `ProgressionOutcome`), and enchantments wire views. |
 | `src/housing_views.rs` | Typed housing snapshot (`HousingView`), payment preview/quote, administrative command, and outcome wire views. |
-| `src/hooks.rs` | `ClientUiHook` (`selection`, `print`), `ClientHudHook` (`toast`, TTL `markers`, `waypoint`, `status`, `bars`, `cue`, HUD-free `screenshot`), `StaticReferenceCatalogs`, and structured `ApiError`. |
+| `src/hooks.rs` | `ClientUiHook` (`selection`, `print`), `ClientHudHook` (`toast`, TTL `markers`, `waypoint`, `status`, `bars`, `cue`, HUD-free `screenshot`, declarative `chat-rules`), `StaticReferenceCatalogs`, and structured `ApiError`. |
 | `src/event_log.rs` | `ClientViewEvent` $\rightarrow$ `ApiEvent` projection, 2,048-entry `seq`-indexed ring buffer with eviction markers (`droppedBefore`), long-poll wakeup (`tokio::sync::Notify`), and unbuffered live motion broadcast. |
 | `src/engine/` | `LiveApiEngine` split across `mod.rs` (lifecycle/capabilities/helpers), `queries.rs`, `previews.rs`, `commands.rs`, `settlement.rs` (`wait: { until: "settled" }` event matching and carried-item diffing), and `projections.rs`. |
 | `src/server/mod.rs` | Localhost `axum` router, `Origin` + loopback `Host` guard middleware, `GET /` token-efficient Markdown agent guide (`agent_guide.md` + live capabilities header), `GET /v1/openapi.json` (OpenAPI 3.1 via `aide`), REST read/preview/command/long-poll routes, and `LiveApiServerHandle`. |

@@ -284,6 +284,8 @@ pub enum HostEvent {
     ClientExitRequested(crate::client_projection::ClientExitRequested),
     ClientApiState(crate::client_api::ClientApiStateWire),
     ClientApiHud(crate::client_api::ClientApiHudEventWire),
+    ClientApiChatRules(crate::client_api::ClientApiChatRulesEventWire),
+    ClientApiEvent(Box<holtburger_live_api::ApiEventEnvelope>),
     ExplorerFixedTick(ExplorerFixedTickEnvelope),
     ExplorerPossessionEventOutcomes(Vec<PossessionEventOutcome>),
     ExplorerPhysicalFlyMotion(PhysicalFlyMotionPath),
@@ -350,7 +352,7 @@ pub enum ProtocolFrame {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InboundFrame {
     HandshakeAck { protocol_version: u16 },
-    Request { id: u64, command: HostCommand },
+    Request { id: u64, command: Box<HostCommand> },
     Shutdown { id: u64 },
 }
 
@@ -824,6 +826,12 @@ impl ClientEventSink for StdioEventSink {
                 HostEvent::ClientApiState(state)
             }
             crate::client_projection::ClientHostEvent::ApiHud(hud) => HostEvent::ClientApiHud(hud),
+            crate::client_projection::ClientHostEvent::ApiChatRules(rules) => {
+                HostEvent::ClientApiChatRules(rules)
+            }
+            crate::client_projection::ClientHostEvent::ApiEvent(event) => {
+                HostEvent::ClientApiEvent(event)
+            }
         };
         self.send(event)
     }
@@ -985,7 +993,7 @@ pub async fn run_stdio(launch: crate::host_mode::HostLaunch) -> anyhow::Result<(
                 let runtime = Arc::clone(&runtime);
                 let sender = sender.clone();
                 pending.spawn(async move {
-                    let result = dispatch(&runtime, command).await;
+                    let result = dispatch(&runtime, *command).await;
                     sender
                         .send(ProtocolFrame::Response { id, result })
                         .context("sidecar writer stopped while publishing response")
@@ -1573,7 +1581,7 @@ mod tests {
         );
         assert_eq!(
             HostCommand::Client(ClientHostCommand::StartClient {
-                startup: ClientLaunchConfiguration {
+                startup: Box::new(ClientLaunchConfiguration {
                     host: "127.0.0.1".to_string(),
                     port: 9000,
                     account: "test".to_string(),
@@ -1581,7 +1589,7 @@ mod tests {
                     melee_max_chase_distance: None,
                     appraisal_tuning: None,
                     live_api: None,
-                },
+                }),
             })
             .required_mode(),
             Some(HostMode::Client)
@@ -1615,10 +1623,10 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(request));
-        let Some(InboundFrame::Request {
-            command: HostCommand::Client(ClientHostCommand::SubmitClientItemUse { request }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("guarded item use did not decode");
+        };
+        let HostCommand::Client(ClientHostCommand::SubmitClientItemUse { request }) = *command
         else {
             panic!("guarded item use did not decode");
         };
@@ -1653,10 +1661,12 @@ mod tests {
             }))
             .unwrap();
             let mut reader = Cursor::new(framed_payload(request));
-            let Some(InboundFrame::Request {
-                command: HostCommand::Client(ClientHostCommand::CastClientSpell { spell_id, aim }),
-                ..
-            }) = read_frame(&mut reader).unwrap()
+            let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap()
+            else {
+                panic!("spell cast did not decode");
+            };
+            let HostCommand::Client(ClientHostCommand::CastClientSpell { spell_id, aim }) =
+                *command
             else {
                 panic!("spell cast did not decode");
             };
@@ -1672,10 +1682,10 @@ mod tests {
             "command": { "command": "query_client_spell_inspection", "query": { "sequence": 7, "spellId": 42 } }
         })).unwrap();
         let mut reader = Cursor::new(framed_payload(request));
-        let Some(InboundFrame::Request {
-            command: HostCommand::Client(ClientHostCommand::QueryClientSpellInspection { query }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("spell inspection query did not decode");
+        };
+        let HostCommand::Client(ClientHostCommand::QueryClientSpellInspection { query }) = *command
         else {
             panic!("spell inspection query did not decode");
         };
@@ -1690,14 +1700,14 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(request));
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("component dictionary did not decode");
+        };
         assert!(matches!(
-            read_frame(&mut reader).unwrap(),
-            Some(InboundFrame::Request {
-                command: HostCommand::Shared(
-                    crate::shared_host_content::SharedContentCommand::LoadSpellComponents
-                ),
-                ..
-            })
+            *command,
+            HostCommand::Shared(
+                crate::shared_host_content::SharedContentCommand::LoadSpellComponents
+            )
         ));
     }
 
@@ -1708,10 +1718,10 @@ mod tests {
             "command": { "command": "query_client_item_use_target", "query": { "sequence": 7, "source": 2, "target": 3 } }
         })).unwrap();
         let mut reader = Cursor::new(framed_payload(request));
-        let Some(InboundFrame::Request {
-            command: HostCommand::Client(ClientHostCommand::QueryClientItemUseTarget { query }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("target query did not decode");
+        };
+        let HostCommand::Client(ClientHostCommand::QueryClientItemUseTarget { query }) = *command
         else {
             panic!("target query did not decode");
         };
@@ -1731,11 +1741,11 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(request));
-        let Some(InboundFrame::Request {
-            command:
-                HostCommand::Client(ClientHostCommand::SubmitClientInventory { intent, storage }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("equipment request did not decode into the client command");
+        };
+        let HostCommand::Client(ClientHostCommand::SubmitClientInventory { intent, storage }) =
+            *command
         else {
             panic!("equipment request did not decode into the client command");
         };
@@ -1773,11 +1783,11 @@ mod tests {
             )
             .unwrap();
             let mut reader = Cursor::new(framed_payload(request));
-            let Some(InboundFrame::Request {
-                command: HostCommand::Client(command),
-                ..
-            }) = read_frame(&mut reader).unwrap()
+            let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap()
             else {
+                panic!("Expected client command")
+            };
+            let HostCommand::Client(command) = *command else {
                 panic!("Expected client command")
             };
             let storage = match command {
@@ -1820,11 +1830,11 @@ mod tests {
             "command": { "command": "apply_client_equipment_set", "storage": { "preferred": {}, "fallback": [1] }, "bindings": [{ "item": 91, "target": target }, { "item": null, "target": target }] },
         })).unwrap();
         let mut reader = Cursor::new(framed_payload(request));
-        let Some(InboundFrame::Request {
-            command:
-                HostCommand::Client(ClientHostCommand::ApplyClientEquipmentSet { bindings, .. }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("Equipment set did not decode");
+        };
+        let HostCommand::Client(ClientHostCommand::ApplyClientEquipmentSet { bindings, .. }) =
+            *command
         else {
             panic!("Equipment set did not decode");
         };
@@ -1845,11 +1855,10 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(request));
-        let Some(InboundFrame::Request {
-            command: HostCommand::Client(ClientHostCommand::RequestClientCurrentState),
-            ..
-        }) = read_frame(&mut reader).unwrap()
-        else {
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("client request did not decode into the client inventory");
+        };
+        let HostCommand::Client(ClientHostCommand::RequestClientCurrentState) = *command else {
             panic!("client request did not decode into the client inventory");
         };
 
@@ -1863,13 +1872,12 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(reveal));
-        let Some(InboundFrame::Request {
-            command:
-                HostCommand::Client(ClientHostCommand::AcknowledgeClientWorldReveal {
-                    world_generation: 7,
-                }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("client reveal acknowledgement did not preserve its world generation");
+        };
+        let HostCommand::Client(ClientHostCommand::AcknowledgeClientWorldReveal {
+            world_generation: 7,
+        }) = *command
         else {
             panic!("client reveal acknowledgement did not preserve its world generation");
         };
@@ -1884,13 +1892,12 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(chat));
-        let Some(InboundFrame::Request {
-            command:
-                HostCommand::Client(ClientHostCommand::SendClientChat {
-                    request: crate::client_runtime::ClientChatRequest::Speech { message },
-                }),
-            ..
-        }) = read_frame(&mut reader).unwrap()
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("client chat did not decode into the client inventory");
+        };
+        let HostCommand::Client(ClientHostCommand::SendClientChat {
+            request: crate::client_runtime::ClientChatRequest::Speech { message },
+        }) = *command
         else {
             panic!("client chat did not decode into the client inventory");
         };
@@ -1903,12 +1910,12 @@ mod tests {
         }))
         .unwrap();
         let mut reader = Cursor::new(framed_payload(abandon));
+        let Some(InboundFrame::Request { command, .. }) = read_frame(&mut reader).unwrap() else {
+            panic!("client abandon did not decode");
+        };
         assert!(matches!(
-            read_frame(&mut reader).unwrap(),
-            Some(InboundFrame::Request {
-                command: HostCommand::Client(ClientHostCommand::AbandonClientContract { id: 99 }),
-                ..
-            })
+            *command,
+            HostCommand::Client(ClientHostCommand::AbandonClientContract { id: 99 })
         ));
     }
 

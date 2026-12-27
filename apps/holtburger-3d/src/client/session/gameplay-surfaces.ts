@@ -1,6 +1,7 @@
 import type { FrameRates } from "../../app/performance/frame-rate-sampler";
 import type { MinimapFrame, MinimapState } from "../../app/minimap/frame";
 import type { PerformanceSession } from "../../app/performance/performance-session";
+import type { PluginsSnapshot } from "../../app/plugins/plugin-manifest-contract";
 import type { UiThemeSettings } from "../../app/theme/ui-theme-selection";
 import type { MapWaypointTarget } from "../../lib/game/map/map-waypoint";
 import type { TextureFilteringCapabilities } from "../../lib/game/renderer/webgl2/texture-filtering-policy";
@@ -80,6 +81,7 @@ import type {
 	ClientGraphicsSettings,
 	ClientLockInteractionSettings,
 	ClientNameplateSettings,
+	ClientPluginSurfacesSettings,
 	ClientUiSettings,
 } from "../settings/settings-contract";
 import type { ClientSpellBarState } from "../magic/spell-bar-state";
@@ -139,6 +141,8 @@ export interface ClientGameplayShellSurface {
 	readonly toast: ClientToast | null;
 	/** Persistent text-only Live API status panel; `null` when inactive/hidden. */
 	readonly apiStatus: ClientApiStatusPanel | null;
+	/** Single Electron-IPC-backed plugins snapshot owned by `ClientApp`. */
+	readonly pluginsSnapshot: PluginsSnapshot | null;
 }
 
 /** Persisted user preferences, HUD geometry, audio/graphics/UI, input bindings, chat filters, and environment overrides. */
@@ -208,6 +212,14 @@ export interface ClientGameplaySettingsSurface {
 	/** User-scoped divider height inside creature inspections. */
 	readonly inspectionPreviewHeight: number;
 	readonly onInspectionPreviewHeightChange: (height: number) => void;
+	/** Persisted placement & visibility for dynamic plugin windows and overlays. */
+	readonly pluginSurfaces: ClientPluginSurfacesSettings;
+	readonly onPluginSurfacesChange: (
+		surfaces: ClientPluginSurfacesSettings,
+	) => void;
+	/** Persisted back-to-front stacking order for HUD panels & plugin overlays. */
+	readonly hudOrder: readonly string[];
+	readonly onHudOrderChange: (order: readonly string[]) => void;
 }
 
 /** Optional localhost Live API indicator & quick controls surfaced in the character HUD header. */

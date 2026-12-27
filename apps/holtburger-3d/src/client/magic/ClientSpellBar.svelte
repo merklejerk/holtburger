@@ -357,6 +357,7 @@
 <!-- The shell must retain the resolved clipping height rather than refit the full content. -->
 <ClientHudPanel
 	label="Spell bar"
+	layerId="spellBar"
 	{editable}
 	placement={naturalPlacement}
 	{viewport}

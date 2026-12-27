@@ -515,6 +515,7 @@
 
 <ClientHudPanel
 	label="Combat gauge"
+	layerId="combatBar"
 	{editable}
 	placement={naturalPlacement}
 	{viewport}

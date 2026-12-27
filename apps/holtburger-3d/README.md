@@ -9,6 +9,7 @@ Player guides: [3D client tour](https://merklejerk.github.io/holtburger/3d/),
 Internal architecture and styling docs:
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — process boundaries, `electron/` + `host/` + `src/` module map, 3D runtime & WebGL2 pass structure, and frontend invariants.
+- [`PLUGINS.md`](PLUGINS.md), [`PLUGIN_API_REFERENCE.md`](PLUGIN_API_REFERENCE.md) & [`holtburger-plugin.d.ts`](holtburger-plugin.d.ts) — OS-sandboxed plugin architecture, manifest/UI contract, TSX authoring guide, generated API reference, and TypeScript declarations.
 - [`AGENTS.md`](AGENTS.md) — engineering rules, Svelte `$state` hygiene, coordinate-frame brands, GPU/CPU profiling discipline, and retail compatibility markers.
 - [`UI_STYLE_GUIDE.md`](UI_STYLE_GUIDE.md) & [`ITEM_UI_THEMING.md`](ITEM_UI_THEMING.md) — CSS cascade layers, local theme authoring, and item/HUD styling tokens.
 
@@ -96,6 +97,8 @@ In-game `/assets` (or `@assets`) prints the active content directory to chat.
   logical-unit placements, and per-character action bars, spell bars, and container affinities.
 - **`userData/character-visuals/`**: Endpoint-and-GUID-scoped `PlayerVisualCapture` cache powering
   character-select 3D previews.
+- **`userData/plugins/` & `userData/plugin-storage/`**: Installed plugin registry (`plugins.json`),
+  extracted plugin bundles, and per-plugin scoped KV storage (`global`, `server`, `character`).
 
 ### Environment Variables
 
@@ -129,11 +132,13 @@ npm run smoke:sidecar
   npm run harness:browser -- --brief --performance-surfaces --vite-port 1432
   npm run harness:browser -- --fixture summons --brief --vite-port 1432
   ```
-- **Content, Settings & Theme Lifecycle Probes**:
+- **Content, Settings, Theme & Plugin Sandbox Probes**:
   ```bash
   npm run probe:content
   npm run probe:client:settings
   npm run probe:user-themes
+  npm run probe:plugin-sandbox
+  npm run generate:plugin-types
   ```
 - **Headless Live-Server Sidecar Probe** (drives `holtburger-3d-host` directly without Electron/Vite
   or exposing credentials in process arguments; supports `HOLTBURGER_PROBE_MODE=passive|drive|inventory`,

@@ -1,20 +1,21 @@
-import { protocol, type Session } from "electron";
+import { protocol, type CustomScheme, type Session } from "electron";
 import { UI_THEME_SCHEME } from "../src/app/theme/ui-theme-contract.js";
 import type { UiThemeCatalog } from "./ui-theme-catalog.js";
 
+/** Privileged scheme descriptor registered once before app readiness. */
+export const UI_THEME_PRIVILEGED_SCHEME: CustomScheme = {
+	scheme: UI_THEME_SCHEME,
+	privileges: {
+		standard: true,
+		secure: true,
+		corsEnabled: true,
+		supportFetchAPI: true,
+	},
+};
+
 /** Run once before app readiness; standard URL handling preserves relative CSS resources. */
 export function registerUiThemeScheme(): void {
-	protocol.registerSchemesAsPrivileged([
-		{
-			scheme: UI_THEME_SCHEME,
-			privileges: {
-				standard: true,
-				secure: true,
-				corsEnabled: true,
-				supportFetchAPI: true,
-			},
-		},
-	]);
+	protocol.registerSchemesAsPrivileged([UI_THEME_PRIVILEGED_SCHEME]);
 }
 
 /** Install on the window's session before navigating either development or built entries. */

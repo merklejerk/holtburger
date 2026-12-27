@@ -9,5 +9,5 @@
 		"declaration": false,
 		"tsBuildInfoFile": "./node_modules/.tmp/tsconfig.electron-preload-build.tsbuildinfo"
 	},
-	"include": ["electron/preload.cts"]
+	"include": ["electron/preload.cts", "electron/plugins/host-preload.cts"]
 }

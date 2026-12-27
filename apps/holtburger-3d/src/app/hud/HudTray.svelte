@@ -9,6 +9,8 @@
 	interface Props {
 		/** Accessible name for the tray and its layout controls. */
 		readonly label: string;
+		/** Optional stable identity for HUD z-order stacking. */
+		readonly layerId?: string;
 		/** Fixed dimensions and saved viewport anchor. */
 		readonly placement: HudPlacement;
 		/** Additional long-axis gaps excluded from the placement's nominal dimensions. */
@@ -20,6 +22,7 @@
 	}
 	const {
 		label,
+		layerId,
 		placement,
 		gapCount,
 		editable,
@@ -76,6 +79,7 @@
 
 <HudPanel
 	{label}
+	{layerId}
 	placement={scaledPlacement}
 	{editable}
 	{viewport}

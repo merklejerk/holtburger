@@ -8,8 +8,8 @@ export function dismissDialogOnBackdrop(
 ): { update: (next: () => void) => void; destroy: () => void } {
 	let pressedBackdrop = false;
 	const isBackdrop = (event: MouseEvent): boolean => {
-		if (!(element instanceof HTMLDialogElement))
-			return event.target === element;
+		if (event.target !== element) return false;
+		if (!(element instanceof HTMLDialogElement)) return true;
 		const bounds = element.getBoundingClientRect();
 		return (
 			event.clientX < bounds.left ||

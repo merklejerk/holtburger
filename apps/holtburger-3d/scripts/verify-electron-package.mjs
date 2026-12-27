@@ -117,6 +117,7 @@ export async function verifyElectronPackage(packageRoot) {
 		"/dist-electron/electron/host-protocol.js",
 		"/dist-electron/electron/main.js",
 		"/dist-electron/electron/preload.cjs",
+		"/dist-electron/electron/plugins/host-preload.cjs",
 		"/dist-electron/scripts/entry-paths.mjs",
 	]) {
 		if (!archiveEntries.has(requiredEntry)) {

@@ -29,10 +29,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::engine::{LiveApiEngine, LiveApiEngineConfig, snapshot_discovery_metadata};
+use crate::engine::{
+    LiveApiConsumerGuard, LiveApiEngine, LiveApiEngineConfig, snapshot_discovery_metadata,
+};
 use crate::hooks::{
-    ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudMarkersView,
-    HudScreenshotRequest, ScreenshotView, StaticReferenceCatalogs,
+    ApiError, ApiErrorCode, ClientHudHook, ClientUiHook, HudBarsView, HudChatRulesView,
+    HudMarkersView, HudScreenshotRequest, ScreenshotView, StaticReferenceCatalogs,
 };
 use crate::housing_views::HousingView;
 use crate::server::discovery::{DiscoveryFile, DiscoveryRecord, default_instances_dir};
@@ -77,6 +79,7 @@ pub struct LiveApiServerConfig {
 pub struct LiveApiServerHandle {
     addr: SocketAddr,
     engine: LiveApiEngine,
+    _consumer_guard: LiveApiConsumerGuard,
     discovery: Option<DiscoveryFile>,
     shutdown_tx: watch::Sender<bool>,
     discovery_task: Option<tokio::task::JoinHandle<()>>,
@@ -246,9 +249,11 @@ pub async fn attach_server(
         }
     });
 
+    let consumer_guard = engine.acquire_automation_consumer();
     Ok(LiveApiServerHandle {
         addr,
         engine,
+        _consumer_guard: consumer_guard,
         discovery,
         shutdown_tx,
         discovery_task,
@@ -566,6 +571,13 @@ fn build_api_router() -> ApiRouter<ServerState> {
             get_with(get_hud_bars, |op| {
                 op.summary("Get configured action bars and spell bar (h3d only)")
                     .description("Returns a read-only snapshot of the active character's configured h3d action bars (item shortcuts, named equipment loadouts, chat macros) and spell bar tabs.")
+            }),
+        )
+        .api_route(
+            "/v1/hud/chat-rules",
+            get_with(get_hud_chat_rules, |op| {
+                op.summary("Get active declarative chat-filter rules (h3d only)")
+                    .description("Returns all active non-expired declarative chat-filter rules mirrored by h3d (with ID, namespace, channels, matcher, action, and remaining TTL) plus the maximum rule capacity.")
             }),
         )
         .api_route(
@@ -969,7 +981,7 @@ struct EventsQuery {
 }
 
 fn default_events_limit() -> usize {
-    100
+    crate::event_log::DEFAULT_EVENT_POLL_LIMIT
 }
 
 async fn get_events(
@@ -1136,6 +1148,10 @@ async fn get_hud_status(State(state): State<ServerState>) -> HttpResult<HudStatu
 
 async fn get_hud_bars(State(state): State<ServerState>) -> HttpResult<HudBarsView> {
     Ok(Json(state.engine.hud_bars().await?))
+}
+
+async fn get_hud_chat_rules(State(state): State<ServerState>) -> HttpResult<HudChatRulesView> {
+    Ok(Json(state.engine.hud_chat_rules().await?))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

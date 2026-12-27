@@ -115,6 +115,10 @@ export const navigation = [
 				label: 'Layout & theming'
 			},
 			{
+				slug: '3d/plugins',
+				label: 'Plugins'
+			},
+			{
 				slug: '3d/maps-travel',
 				label: 'Maps & travel'
 			},
@@ -161,15 +165,23 @@ export const navigation = [
 		]
 	},
 	{
-		title: 'Automation & API',
+		title: 'Plugins & API',
 		links: [
+			{
+				slug: 'plugins',
+				label: '3D plugin development'
+			},
+			{
+				slug: 'plugins/reference',
+				label: '3D plugin API reference'
+			},
 			{
 				slug: 'live-api',
 				label: 'Live API & AI agents'
 			},
 			{
 				slug: 'live-api/reference',
-				label: 'API reference'
+				label: 'Live API reference'
 			}
 		]
 	},

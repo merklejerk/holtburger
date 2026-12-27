@@ -274,6 +274,19 @@ export const LOCAL_COMMANDS = {
 			"Shorthand alias for /api say <message>. Delivered locally as an automation user-message event and never sent to the game server.",
 		],
 	},
+	plugin: {
+		...invocation(
+			["plugin"],
+			"[list|reload <id>|action <pluginId> <actionId>]",
+		),
+		description:
+			"List installed plugins, hot-reload a plugin, or trigger a plugin action.",
+		details: [
+			"/plugin or /plugin list prints installed plugins and their runtime status.",
+			"/plugin reload <id> restarts or reloads a plugin (preserving devState for linked dev folders).",
+			"/plugin action <pluginId> <actionId> triggers one manifest-declared plugin action.",
+		],
+	},
 	waypoint: {
 		...invocation(["waypoint", "wp"], "[coordinates|clear]"),
 		description: "Show, set, or clear your map waypoint.",

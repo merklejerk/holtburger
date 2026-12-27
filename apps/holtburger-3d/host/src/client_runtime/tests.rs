@@ -18,11 +18,11 @@ fn component_target_save_decodes_renderer_quantity_pairs() {
         },
     }))
     .unwrap();
-    let InboundFrame::Request {
-        command:
-            HostCommand::Client(ClientHostCommand::SetClientComponentTargets { character, changes }),
-        ..
-    } = rmp_serde::from_slice(&payload).unwrap()
+    let InboundFrame::Request { command, .. } = rmp_serde::from_slice(&payload).unwrap() else {
+        panic!("component target save did not decode");
+    };
+    let HostCommand::Client(ClientHostCommand::SetClientComponentTargets { character, changes }) =
+        *command
     else {
         panic!("component target save did not decode");
     };
@@ -582,5 +582,252 @@ mod auto_merge_tests {
             payload["policy"] = invalid;
             assert!(serde_json::from_value::<ClientHostCommand>(payload).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod internal_live_api_pipe_tests {
+    use super::super::*;
+    use crate::protocol::HostResponse;
+    use holtburger_core::{ClientRuntime, ClientViewEvent};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::oneshot;
+
+    #[derive(Default)]
+    struct CapturingSink {
+        events: Mutex<Vec<ClientHostEvent>>,
+        notify: tokio::sync::Notify,
+    }
+
+    impl ClientEventSink for CapturingSink {
+        fn publish_client_event(&self, event: ClientHostEvent) -> anyhow::Result<()> {
+            self.events.lock().unwrap().push(event);
+            self.notify.notify_waiters();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn internal_live_api_host_commands_deserialize_and_register_variants() {
+        for name in [
+            "query_client_live_api",
+            "preview_client_live_api",
+            "execute_client_live_api_command",
+            "poll_client_live_api_events",
+            "set_client_live_api_event_stream",
+        ] {
+            assert!(
+                <ClientHostCommand as strum::VariantNames>::VARIANTS.contains(&name),
+                "missing variant {name}"
+            );
+        }
+
+        let query: ClientHostCommand = serde_json::from_value(serde_json::json!({
+            "command": "query_client_live_api",
+            "query": { "kind": "info" }
+        }))
+        .unwrap();
+        assert!(matches!(
+            query,
+            ClientHostCommand::QueryClientLiveApi { ref query } if query["kind"] == "info"
+        ));
+
+        let cmd: ClientHostCommand = serde_json::from_value(serde_json::json!({
+            "command": "execute_client_live_api_command",
+            "apiCommand": { "kind": "hud-clear-chat-rules", "namespace": "oracle" },
+            "wait": { "until": "accepted" }
+        }))
+        .unwrap();
+        assert!(matches!(
+            cmd,
+            ClientHostCommand::ExecuteClientLiveApiCommand {
+                ref api_command,
+                ..
+            } if api_command["kind"] == "hud-clear-chat-rules"
+        ));
+
+        let poll: ClientHostCommand = serde_json::from_value(serde_json::json!({
+            "command": "poll_client_live_api_events",
+            "since": 0,
+            "topics": ["custom_opcodes"],
+            "limit": 10
+        }))
+        .unwrap();
+        assert!(matches!(
+            poll,
+            ClientHostCommand::PollClientLiveApiEvents {
+                ref since,
+                ref limit,
+                ..
+            } if *since == serde_json::json!(0) && *limit == Some(serde_json::json!(10))
+        ));
+
+        let stream: ClientHostCommand = serde_json::from_value(serde_json::json!({
+            "command": "set_client_live_api_event_stream",
+            "enabled": true
+        }))
+        .unwrap();
+        assert!(matches!(
+            stream,
+            ClientHostCommand::SetClientLiveApiEventStream { enabled: true }
+        ));
+    }
+
+    #[tokio::test]
+    async fn internal_pipe_dispatches_and_streams_without_http_listener() {
+        let sink = Arc::new(CapturingSink::default());
+        let content = SharedHostContent::from_repository(Arc::new(
+            holtburger_content::ContentRepository::from_mounts(Vec::new()),
+        ))
+        .unwrap();
+        let runtime = ClientHostRuntime::from_content(content, sink.clone());
+
+        // Before session start, queries return structured `runtime_unavailable` JSON envelope.
+        let unready = dispatch_client(
+            &runtime,
+            ClientHostCommand::QueryClientLiveApi {
+                query: serde_json::json!({ "kind": "info" }),
+            },
+        )
+        .await
+        .unwrap();
+        match unready {
+            HostResponse::Json(val) => {
+                assert_eq!(val["error"]["code"], "runtime_unavailable");
+            }
+            other => panic!("expected Json error envelope, got {other:?}"),
+        }
+
+        // Malformed/unknown plugin Live API payloads return `invalid_request` instead of
+        // terminating the sidecar protocol loop.
+        let invalid = dispatch_client(
+            &runtime,
+            ClientHostCommand::QueryClientLiveApi {
+                query: serde_json::json!({ "kind": "nonexistent-query" }),
+            },
+        )
+        .await
+        .unwrap();
+        match invalid {
+            HostResponse::Json(val) => {
+                assert_eq!(val["error"]["code"], "invalid_request");
+            }
+            other => panic!("expected invalid_request Json error envelope, got {other:?}"),
+        }
+
+        let bad_poll = dispatch_client(
+            &runtime,
+            ClientHostCommand::PollClientLiveApiEvents {
+                since: serde_json::json!(-1),
+                topics: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+        match bad_poll {
+            HostResponse::Json(val) => {
+                assert_eq!(val["error"]["code"], "invalid_request");
+            }
+            other => panic!("expected invalid_request Json error envelope, got {other:?}"),
+        }
+
+        // Mount a transport-free `LiveApiEngine` directly (no localhost HTTP/WS server!).
+        let mut client = ClientRuntime::synthetic_in_world("plugin_test", Some("Coldeve".into()));
+        let handle = client.create_handle();
+        let event_tx = client.view_event_sender();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let client_task = tokio::spawn(client.run_synthetic(shutdown_rx));
+        let engine = LiveApiEngine::start(
+            handle,
+            LiveApiEngineConfig {
+                client_kind: "h3d",
+                catalogs: None,
+                ui: None,
+                hud: Some(Arc::new(H3dHudHook::new(
+                    runtime.frontend_mirror.clone(),
+                    sink.clone(),
+                    runtime.screenshots.clone(),
+                ))),
+            },
+        );
+        *runtime.live_api_engine.lock().unwrap() = Some(engine);
+
+        // Query `/v1/info` over the internal pipe with zero HTTP listener.
+        let info = dispatch_client(
+            &runtime,
+            ClientHostCommand::QueryClientLiveApi {
+                query: serde_json::json!({ "kind": "info" }),
+            },
+        )
+        .await
+        .unwrap();
+        match info {
+            HostResponse::Json(val) => {
+                assert_eq!(val["ok"]["accountName"], "plugin_test");
+                assert_eq!(val["ok"]["worldName"], "Coldeve");
+                assert_eq!(
+                    val["ok"]["apiVersion"],
+                    holtburger_live_api::LIVE_API_VERSION
+                );
+            }
+            other => panic!("expected Json ok info, got {other:?}"),
+        }
+
+        // Enable live event stream over the internal sidecar pipe.
+        let stream_on = dispatch_client(
+            &runtime,
+            ClientHostCommand::SetClientLiveApiEventStream { enabled: true },
+        )
+        .await
+        .unwrap();
+        match stream_on {
+            HostResponse::Json(val) => assert_eq!(val["ok"]["enabled"], true),
+            other => panic!("expected Json ok, got {other:?}"),
+        }
+
+        // Emit a custom opcode event and verify it forwards to `ClientHostEvent::ApiEvent`.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let _ = event_tx.send(ClientViewEvent::CustomOpcode {
+            kind: holtburger_core::IncomingCustomOpcodeKind::Message,
+            opcode: 0x00C0_FFEE,
+            payload: vec![9, 8, 7],
+        });
+        loop {
+            let notified = sink.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let matched = sink.events.lock().unwrap().iter().any(|ev| {
+                matches!(
+                    ev,
+                    ClientHostEvent::ApiEvent(env)
+                        if matches!(
+                            &env.event,
+                            holtburger_live_api::ApiEvent::CustomOpcode { opcode: 0x00C0_FFEE, .. }
+                        )
+                )
+            });
+            if matched {
+                break;
+            }
+            tokio::time::timeout_at(deadline, notified)
+                .await
+                .expect("timed out waiting for forwarded ClientHostEvent::ApiEvent");
+        }
+
+        // Disable stream cleanly.
+        let stream_off = dispatch_client(
+            &runtime,
+            ClientHostCommand::SetClientLiveApiEventStream { enabled: false },
+        )
+        .await
+        .unwrap();
+        match stream_off {
+            HostResponse::Json(val) => assert_eq!(val["ok"]["enabled"], false),
+            other => panic!("expected Json ok, got {other:?}"),
+        }
+
+        let _ = shutdown_tx.send(());
+        client_task.abort();
     }
 }

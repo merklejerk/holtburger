@@ -1129,8 +1129,71 @@ pub struct ClientDynamicScriptCue {
     pub invocation: ClientDynamicScriptInvocation,
 }
 
+/// Maximum incoming unknown custom-opcode payload size forwarded to observers (64 KiB).
+pub const MAX_CUSTOM_OPCODE_INCOMING_BYTES: usize = 64 * 1024;
+/// Maximum outgoing unknown custom-opcode payload size accepted for transmission (16 KiB).
+pub const MAX_CUSTOM_OPCODE_OUTGOING_BYTES: usize = 16 * 1024;
+
+/// Wire envelope carrying an incoming unknown / custom-server opcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum IncomingCustomOpcodeKind {
+    /// Top-level `GameMessage::Unknown(opcode, payload)`.
+    Message,
+    /// Ordered `0xF7B0` `GameEvent::Unknown(opcode, payload)`.
+    GameEvent,
+}
+
+/// Wire envelope carrying an outgoing unknown / custom-server opcode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum OutgoingCustomOpcodeKind {
+    /// Top-level `GameMessage::Unknown(opcode, payload)`.
+    Message,
+    /// Ordered `0xF7B1` `GameAction::Unknown(opcode, payload)`.
+    GameAction,
+}
+
+impl OutgoingCustomOpcodeKind {
+    /// Validates that an outgoing custom opcode is outside retail protocol tables and within the
+    /// maximum payload size cap.
+    pub fn validate(self, opcode: u32, payload_len: usize) -> Result<(), String> {
+        match self {
+            Self::Message => {
+                if holtburger_protocol::opcodes::GameOpcode::from_repr(opcode).is_some() {
+                    return Err(format!(
+                        "opcode 0x{opcode:08X} is a known GameOpcode and cannot be sent via custom opcode passthrough"
+                    ));
+                }
+            }
+            Self::GameAction => {
+                if holtburger_protocol::opcodes::GameActionOpcode::from_repr(opcode).is_some() {
+                    return Err(format!(
+                        "opcode 0x{opcode:08X} is a known GameActionOpcode and cannot be sent via custom opcode passthrough"
+                    ));
+                }
+            }
+        }
+        if payload_len > MAX_CUSTOM_OPCODE_OUTGOING_BYTES {
+            return Err(format!(
+                "custom opcode payload exceeds maximum size of {MAX_CUSTOM_OPCODE_OUTGOING_BYTES} bytes"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ClientViewEvent {
+    /// Incoming non-retail / unmodeled server opcode payload (`GameMessage::Unknown` or
+    /// `GameEvent::Unknown`); known retail opcodes are never emitted on this variant.
+    CustomOpcode {
+        kind: IncomingCustomOpcodeKind,
+        opcode: u32,
+        payload: Vec<u8>,
+    },
     /// Confirmed container-consolidation progress and terminal outcome.
     AutoMergeFinished(crate::client::container_auto_merge::AutoMergeResult),
     /// Target-local server lock evidence, independent of request completion and scene admission.
@@ -1532,6 +1595,13 @@ pub struct ClientLocalMovementTargets {
 
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
+    /// Sends a custom-server opcode payload strictly outside `holtburger-protocol`'s known
+    /// opcode tables (`GameOpcode` / `GameActionOpcode`).
+    SendCustomOpcode {
+        kind: OutgoingCustomOpcodeKind,
+        opcode: u32,
+        payload: Vec<u8>,
+    },
     /// Character-bound barber candidate, submission, or local cancellation.
     Barber(crate::client::barber::BarberRequest),
     /// Apply exact equipment bindings after one confirmed-peace prerequisite when needed.

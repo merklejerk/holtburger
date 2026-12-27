@@ -316,7 +316,7 @@ export function renderLiveApiReference(spec, agentGuide, { mode }) {
 			'---',
 			"title: 'Live API reference'",
 			"description: 'Complete REST, WebSocket, command, preview, event, and schema reference generated from the OpenAPI 3.1 contract.'",
-			"section: 'Automation & API'",
+			"section: 'Plugins & API'",
 			'presentation: reference',
 			'---',
 			''

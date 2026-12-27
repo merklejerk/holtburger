@@ -1,0 +1,21 @@
+{
+	"id": "org.holtburger.quest-log-mini",
+	"name": "Quest Log Mini (Sample)",
+	"version": "0.1.0",
+	"author": "Holtburger Examples",
+	"description": "Mini Oracle-style tabbed quest tracker using /myquests parsing, Tier-1 chat suppression, searchable/sortable table, and character storage.",
+	"icon": "icon.svg",
+	"entry": "plugin.js",
+	"pluginApi": 1,
+	"liveApi": "^2.1.0",
+	"network": [],
+	"commands": [
+		{
+			"name": "qlog",
+			"syntax": "/qlog [refresh]",
+			"description": "Refresh or show the Quest Log Mini sample plugin."
+		}
+	],
+	"actions": [{ "id": "refresh", "label": "Refresh /myquests" }],
+	"primary": { "kind": "surface", "surfaceId": "main" }
+}

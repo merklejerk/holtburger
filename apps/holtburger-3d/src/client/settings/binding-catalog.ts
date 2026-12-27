@@ -78,6 +78,7 @@ const CLIENT_LABELS: Readonly<Record<ClientShortcut, string>> = {
 	toggleJournal: "Toggle journal",
 	toggleSettings: "Toggle settings",
 	toggleNearby: "Toggle entity list",
+	toggleCommandPalette: "Toggle command palette",
 	toggleConsole: "Toggle console",
 	toggleHud: "Hide / show UI",
 
@@ -136,6 +137,7 @@ function clientRow(action: ClientShortcut): BindingDefinition {
 		action === "chatDeletePreviousWord";
 	const group: ClientBindingGroup =
 		action === "toggleNearby" ||
+		action === "toggleCommandPalette" ||
 		action === "toggleConsole" ||
 		action === "toggleHud" ||
 		CLIENT_PANEL_SHORTCUT_ACTIONS.some((panelAction) => panelAction === action)

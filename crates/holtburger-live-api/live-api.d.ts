@@ -1,5 +1,5 @@
 /*
- * Generated from crates/holtburger-live-api/openapi.json (API v2.0.0).
+ * Generated from crates/holtburger-live-api/openapi.json (API v2.1.0).
  * Do not edit by hand; run `npm run generate:live-api-docs`.
  */
 
@@ -74,7 +74,7 @@ export interface AllegianceView {
 	refreshing: boolean;
 }
 
-/** Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, and TUI V8 scripting. Flat commands carry their fields directly alongside `"kind"`. Sub-domain command unions (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`) nest their tagged sub-command under `"action"`. */
+/** Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, TUI V8 scripting, and `holtburger-3d` plugins. Flat commands carry their fields directly alongside `"kind"`. Sub-domain command unions (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`) nest their tagged sub-command under `"action"`. */
 export type ApiCommand = {
 	guid: Guid;
 	kind: "select-character";
@@ -265,6 +265,17 @@ export type ApiCommand = {
 } | {
 	cue: HudAudioCue;
 	kind: "hud-play-cue";
+} | {
+	kind: "hud-upsert-chat-rules";
+	rules: HudChatRuleSpec[];
+} | {
+	kind: "hud-clear-chat-rules";
+	namespace?: string | null;
+} | {
+	dataBase64: string;
+	envelope: OutgoingCustomOpcodeKind;
+	kind: "send-custom-opcode";
+	opcode: number;
 };
 
 /** Structured API error returned by `LiveApiEngine`, REST routes, WebSocket responses, and V8 ops. */
@@ -382,6 +393,8 @@ export type ApiEvent = {
 	result: HousingManagementResult;
 } | {
 	channel: string;
+	/** Raw retail/custom `ChatMessageType` numeric ID when originating from a typed server text message. */
+	chatTypeId?: number | null;
 	kind: "chat";
 	message: string;
 	speaker?: EventSpeaker | null;
@@ -444,6 +457,11 @@ export type ApiEvent = {
 	kind: "sound-cue";
 	soundId: number;
 	volume: number;
+} | {
+	dataBase64: string;
+	envelope: IncomingCustomOpcodeKind;
+	kind: "custom-opcode";
+	opcode: number;
 };
 
 /** Ordered event envelope returned by `GET /v1/events` and pushed on `WS /v1/ws`. */
@@ -455,7 +473,7 @@ export interface ApiEventEnvelope {
 }
 
 /** Subscription topics for `GET /v1/events` and `WS /v1/ws`. */
-export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "books" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "housing" | "chat" | "social" | "movement" | "selection" | "hud" | "audio" | "automation";
+export type ApiEventTopic = "lifecycle" | "busy" | "confirmations" | "errors" | "vitals" | "enchantments" | "spellbook" | "character_sheet" | "entities_lifecycle" | "entities_facts" | "entities_health" | "appraisal" | "books" | "combat" | "magic" | "crafting" | "inventory" | "trade" | "vendor" | "housing" | "chat" | "social" | "movement" | "selection" | "hud" | "audio" | "automation" | "custom_opcodes";
 
 /** Top-level metadata returned by `GET /v1/info`. */
 export interface ApiInfo {
@@ -698,6 +716,8 @@ export type ApiQuery = {
 	kind: "hud-status";
 } | {
 	kind: "hud-bars";
+} | {
+	kind: "hud-chat-rules";
 } | {
 	kind: "world-cells";
 	landblock?: Guid | null;
@@ -1119,6 +1139,15 @@ export type CombatFeedbackDetail = {
 	killerId: Guid;
 	kind: "player-killed";
 	victimId: Guid;
+} | {
+	amount: number;
+	criticalHit: boolean;
+	kind: "spell-damage";
+	message: string;
+} | {
+	kind: "spell-resisted";
+	message: string;
+	selfResisted: boolean;
 };
 
 /** Settlement outcome of `set-combat-mode`. */
@@ -1495,6 +1524,8 @@ export interface EntityPropertiesView {
 	int64s: Record<string, number>;
 	ints: Record<string, number>;
 	strings: Record<string, string>;
+	/** Custom-server / non-retail properties keyed by decimal numeric property ID; omitted when empty. */
+	unknown?: UnknownEntityPropertiesView | null;
 }
 
 /** Compact summary row returned by `GET /v1/entities`. */
@@ -2081,6 +2112,63 @@ export interface HudBarsView {
 	spellBar: HudSpellBar;
 }
 
+/** UI presentation action applied by a declarative chat-filter rule (never hides the underlying chat event from `LiveApiEngine` or other subscribers). */
+export type HudChatRuleAction = {
+	kind: "eat";
+} | {
+	kind: "style";
+	prefix: string;
+};
+
+/** Matching mode of a declarative chat-filter rule evaluated locally in h3d. Patterns are validated with linear-time regular expression syntax (no lookaround or backreferences). */
+export type HudChatRuleMatch = {
+	kind: "line";
+	pattern: string;
+} | {
+	endPattern?: string | null;
+	/** Silence window in milliseconds (`100..=30_000`) after which the active block closes. */
+	idleTimeoutMs: number;
+	kind: "block";
+	/** Optional maximum lines captured per block (`1..=2_000`). */
+	maxLines?: number | null;
+	startPattern: string;
+};
+
+/** One keyed declarative chat-filter rule (`hud-upsert-chat-rules`, `GET /v1/hud/chat-rules`). */
+export interface HudChatRuleSpec {
+	/** UI presentation action applied when the rule matches. */
+	action: HudChatRuleAction;
+	/** Optional lowercase channel names to match (empty matches all inbound chat channels). */
+	channels?: string[];
+	/** Stable identifier within `namespace`; upserting the same ID replaces the rule in place. */
+	id: string;
+	/** Line or multi-line block matcher evaluated locally in h3d. */
+	match: HudChatRuleMatch;
+	/** Optional logical group (e.g. `"oracle"`, `"spam"`) used for targeted clearing. */
+	namespace?: string | null;
+	/** Optional auto-expiration TTL in milliseconds (`250..=3_600_000`), or `null` / omitted for persistent rules. */
+	ttlMs?: number | null;
+}
+
+/** One active declarative chat-filter rule returned by `GET /v1/hud/chat-rules`. */
+export interface HudChatRuleView {
+	action: HudChatRuleAction;
+	channels?: string[];
+	id: string;
+	match: HudChatRuleMatch;
+	namespace?: string | null;
+	remainingTtlMs?: number | null;
+	ttlMs?: number | null;
+}
+
+/** Read-only snapshot of active declarative chat-filter rules (`GET /v1/hud/chat-rules`). */
+export interface HudChatRulesView {
+	/** Maximum concurrently retained chat-filter rules before oldest entries are evicted. */
+	capacity: number;
+	/** Active non-expired rules in ascending revision order (oldest first). */
+	rules: HudChatRuleView[];
+}
+
 /** Activation mode of an inventory-backed action-bar item shortcut. */
 export type HudItemActionMode = "equipment" | "direct" | "targeted";
 
@@ -2226,6 +2314,9 @@ export interface HudWaypointView {
 	/** Normalized outdoor `WorldPosition` (`coords.z` is `0.0` when created from map coordinates). */
 	position: WorldPosition;
 }
+
+/** Wire envelope carrying an incoming unknown / custom-server opcode. */
+export type IncomingCustomOpcodeKind = "message" | "game-event";
 
 /** Structured diagnostic reason returned when [`IndoorPathResult::reachable`] is `false`. */
 export type IndoorPathFailureReason = "start-off-mesh" | "goal-off-mesh" | "blocked-by-door" | "node-budget-exceeded" | "goal-unreachable";
@@ -2663,6 +2754,9 @@ export interface OutdoorPathPreview {
 	/** Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false` due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the closest reachable frontier prefix if near-field search progressed toward `to`. */
 	waypoints: WorldPosition[];
 }
+
+/** Wire envelope carrying an outgoing unknown / custom-server opcode. */
+export type OutgoingCustomOpcodeKind = "message" | "game-action";
 
 /** How a grounded actor can traverse an indoor cell portal. */
 export type PortalTraversalKind = "walk" | "drop" | "ledge" | "none";
@@ -3393,6 +3487,17 @@ export type Turn = "left" | "right";
 
 /** Local UI chat/log print styling (never transmitted to the game server). */
 export type UiPrintStyle = "info" | "warn" | "error" | "system" | "combat" | "magic" | "trade";
+
+/** Non-retail / custom-server raw property maps keyed by decimal numeric property ID. */
+export interface UnknownEntityPropertiesView {
+	bools?: Record<string, boolean>;
+	dids?: Record<string, Guid>;
+	floats?: Record<string, number>;
+	iids?: Record<string, Guid>;
+	int64s?: Record<string, number>;
+	ints?: Record<string, number>;
+	strings?: Record<string, string>;
+}
 
 export interface Vector3 {
 	x: number;

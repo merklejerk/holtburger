@@ -13,6 +13,7 @@ import {
 	CHAT_COMMANDS,
 	CHANNEL_COMMANDS,
 	SOUL_EMOTE_HELP,
+	type ClientCommandDefinition,
 	type CommandHelp,
 } from "./command-catalog";
 
@@ -34,16 +35,18 @@ function commandRow(command: CommandHelp): ClientChatTextRow {
 export function runClientHelpCommand(
 	text: string,
 	append: (message: ClientChatFormattedSystemMessage) => void,
+	extraCommands: readonly ClientCommandDefinition[] = [],
 ): boolean {
 	const match = /^[/@](?:help|\?)(?:\s+(.*))?$/is.exec(text.trim());
 	if (match === null) return false;
-	append(clientCommandHelp(match[1] ?? ""));
+	append(clientCommandHelp(match[1] ?? "", extraCommands));
 	return true;
 }
 
 /** Render the frontend's complete index or targeted help without interpreting server text. */
 export function clientCommandHelp(
 	rawTopic: string,
+	extraCommands: readonly ClientCommandDefinition[] = [],
 ): ClientChatFormattedSystemMessage {
 	const normalized = rawTopic.trim().replace(/^[/@]/, "").toLowerCase();
 	const topic =
@@ -68,6 +71,9 @@ export function clientCommandHelp(
 				...Object.values(RECALL_COMMANDS).map(commandRow),
 				heading("Local utilities"),
 				...Object.values(LOCAL_COMMANDS).map(commandRow),
+				...(extraCommands.length > 0
+					? [heading("Plugins"), ...extraCommands.map(commandRow)]
+					: []),
 				{
 					indented: false,
 					spans: [
@@ -87,9 +93,9 @@ export function clientCommandHelp(
 				...Object.values(DEATH_COMMANDS).map(commandRow),
 			],
 		};
-	const direct = CLIENT_COMMANDS.find((command) =>
-		command.invocations.includes(topic),
-	);
+	const direct =
+		CLIENT_COMMANDS.find((command) => command.invocations.includes(topic)) ??
+		extraCommands.find((command) => command.invocations.includes(topic));
 	const recall = direct === undefined ? parseRecallCommand(`/${topic}`) : null;
 	const definition =
 		direct ??

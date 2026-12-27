@@ -8,8 +8,10 @@ import type { HostCommandResult } from "../src/lib/host/host-command-result.js";
 import {
 	hostCommandNamesForMode,
 	hostEventNamesForMode,
+	isMainOnlyHostEvent,
 	type HostCommandArguments,
 	type HostCommandName,
+	type HostEventName,
 	type HostMode,
 } from "../src/lib/host/host-transport.js";
 import {
@@ -46,6 +48,16 @@ export interface ContentStartupContext {
 		kind: AppFailureKind,
 		message: string,
 	) => Promise<void>;
+	readonly onHostAdmitted?: (client: SidecarHostClient) => Promise<void>;
+	readonly onHostEvent?: (
+		event: HostEventName,
+		payload: unknown,
+	) =>
+		| Promise<{ readonly forward: boolean; readonly payload?: unknown }>
+		| {
+				readonly forward: boolean;
+				readonly payload?: unknown;
+		  };
 }
 
 export function createContentStartup(
@@ -71,15 +83,22 @@ export function createContentStartup(
 		admit: async (client) => {
 			for (const event of hostEventNamesForMode(mode)) {
 				const unlisten = await client.listen(event, (payload) => {
-					if (isCurrent() && !window.native.isDestroyed()) {
-						window.webContents.send("host:event", { event, payload });
+					if (!isCurrent() || window.native.isDestroyed()) return;
+					const deliver = (forward: boolean, nextPayload: unknown) => {
+						if (!isCurrent() || window.native.isDestroyed()) return;
+						if (forward && !isMainOnlyHostEvent(event)) {
+							window.webContents.send("host:event", {
+								event,
+								payload: nextPayload,
+							});
+						}
 						const desktop = context.getDesktop();
 						if (
 							event === "client-exit-requested" &&
 							desktop !== undefined &&
 							!context.isQuitting()
 						) {
-							const exit = decodeClientExitRequested(payload);
+							const exit = decodeClientExitRequested(nextPayload);
 							if (
 								exit.cause !== "explicit-disconnect" &&
 								exit.cause !== "host-shutdown"
@@ -89,10 +108,36 @@ export function createContentStartup(
 								void desktop.back(exit.diagnostic).catch(console.error);
 							}
 						}
+					};
+					if (context.onHostEvent !== undefined) {
+						const decision = context.onHostEvent(event, payload);
+						if (decision instanceof Promise) {
+							void decision
+								.then((res) =>
+									deliver(
+										res.forward,
+										res.payload !== undefined ? res.payload : payload,
+									),
+								)
+								.catch((error: unknown) => {
+									console.error("Host event interceptor failed:", error);
+									deliver(true, payload);
+								});
+							return;
+						}
+						deliver(
+							decision.forward,
+							decision.payload !== undefined ? decision.payload : payload,
+						);
+						return;
 					}
+					deliver(true, payload);
 				});
 				if (isCurrent()) detach.push(unlisten);
 				else unlisten();
+			}
+			if (isCurrent() && context.onHostAdmitted !== undefined) {
+				await context.onHostAdmitted(client);
 			}
 		},
 		pickFolder: (previous) => chooseContentFolder(window, previous),

@@ -268,7 +268,7 @@ export async function chooseContentFolder(
 	const result = await dialog.showOpenDialog(window.native, {
 		title: "Choose Asheron's Call assets",
 		properties: ["openDirectory"],
-		...(previous === null ? {} : { defaultPath: previous }),
+		defaultPath: previous ?? process.cwd(),
 	});
 	if (result.canceled) return null;
 	const [path] = result.filePaths;
@@ -289,7 +289,7 @@ export async function chooseWeenieCatalogFile(
 			{ name: "Holtburger Weenie Catalog", extensions: ["hwc"] },
 			{ name: "All Files", extensions: ["*"] },
 		],
-		...(previous === null ? {} : { defaultPath: previous }),
+		defaultPath: previous ?? process.cwd(),
 	});
 	if (result.canceled) return null;
 	const [path] = result.filePaths;

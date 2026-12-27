@@ -83,6 +83,7 @@
 {#if geometry !== null}
 	<ClientHudPanel
 		label="Party HUD"
+		layerId="partyHud"
 		{placement}
 		{viewport}
 		{editable}

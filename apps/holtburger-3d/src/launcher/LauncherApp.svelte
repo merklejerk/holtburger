@@ -11,7 +11,9 @@
 	import SelectionMarker from "../assets/icons/pregame-selection.svg?component";
 	import EyeIcon from "../assets/icons/hud-eye.svg?component";
 	import SettingsIcon from "../assets/icons/hud-settings.svg?component";
+	import PluginsIcon from "../assets/icons/hud-plugins.svg?component";
 	import AppSettingsDialog from "./AppSettingsDialog.svelte";
+	import LauncherPluginsDialog from "./LauncherPluginsDialog.svelte";
 	import ExplorerLauncherView from "./ExplorerLauncherView.svelte";
 	import ServerDirectoryDialog from "./ServerDirectoryDialog.svelte";
 	import { provideAppInputPolicy } from "../lib/input/app-input-policy-context";
@@ -72,6 +74,7 @@
 	let browsingServers = $state(false);
 	/** App startup preferences remain independent of server/profile drafts. */
 	let editingAppSettings = $state(false);
+	let managingPlugins = $state(false);
 	let selectedServerId = $state("");
 	let selectedProfileId = $state("");
 	let account = $state("");
@@ -449,6 +452,7 @@
 			editor === null &&
 			!browsingServers &&
 			!editingAppSettings &&
+			!managingPlugins &&
 			errorDetails === null
 		)
 			submitPregameOnEnter(
@@ -723,6 +727,17 @@
 		<button
 			class="ui-button ui-icon-button pregame-quiet"
 			type="button"
+			aria-label="Plugins"
+			title="Plugins"
+			disabled={busy}
+			onclick={() => (managingPlugins = true)}
+			><span class="pregame-icon launcher-settings-icon" aria-hidden="true"
+				><PluginsIcon /></span
+			></button
+		>
+		<button
+			class="ui-button ui-icon-button pregame-quiet"
+			type="button"
 			aria-label="App settings"
 			title="App settings"
 			disabled={busy}
@@ -752,6 +767,9 @@
 	{/if}
 	{#if editingAppSettings}<AppSettingsDialog
 			onCancel={() => (editingAppSettings = false)}
+		/>{/if}
+	{#if managingPlugins}<LauncherPluginsDialog
+			onCancel={() => (managingPlugins = false)}
 		/>{/if}
 	{#if browsingServers}
 		<ServerDirectoryDialog

@@ -32,8 +32,8 @@ use crate::event_log::{
     project_trade, project_vendor,
 };
 use crate::hooks::{
-    ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudMarkerGeometry,
-    HudMarkersView, HudScreenshotRequest, ScreenshotView,
+    ApiError, ApiErrorCode, ApiResult, HudActionBarCellContent, HudBarsView, HudChatRulesView,
+    HudMarkerGeometry, HudMarkersView, HudScreenshotRequest, ScreenshotView,
 };
 use crate::housing_views::HousingView;
 use crate::sheet_views::{CharacterSheetView, EnchantmentsView, project_character_sheet};
@@ -78,6 +78,7 @@ impl LiveApiEngine {
             ApiQuery::HudMarkers => to_json(self.hud_markers().await?),
             ApiQuery::HudStatus => to_json(self.hud_status().await?),
             ApiQuery::HudBars => to_json(self.hud_bars().await?),
+            ApiQuery::HudChatRules => to_json(self.hud_chat_rules().await?),
             ApiQuery::WorldCells { landblock } => to_json(self.world_cells(landblock).await?),
             ApiQuery::ContentSpells { filter } => to_json(self.content_spells(filter).await?),
             ApiQuery::ContentSpell { id, include } => {
@@ -585,6 +586,12 @@ impl LiveApiEngine {
         Ok(HudStatusView {
             status: hud.get_status().await?,
         })
+    }
+
+    /// Returns active declarative chat-filter rules mirrored by h3d.
+    pub async fn hud_chat_rules(&self) -> ApiResult<HudChatRulesView> {
+        let hud = self.require_hud()?;
+        hud.get_chat_rules().await
     }
 
     /// Returns h3d's configured action bars and spell bar, enriching item/spell names and slot labels

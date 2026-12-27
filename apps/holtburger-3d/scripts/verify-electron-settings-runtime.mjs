@@ -134,3 +134,20 @@ await import(
 		import.meta.url,
 	).href
 );
+
+// Sandboxed plugin runtime modules and shared contracts must remain Node ESM-clean with no devDependency imports.
+for (const pluginModule of [
+	"../dist-electron/src/app/plugins/plugin-manifest-contract.js",
+	"../dist-electron/src/app/plugins/plugin-ui-contract.js",
+	"../dist-electron/src/app/plugins/plugin-ipc-contract.js",
+	"../dist-electron/electron/plugins/zip.js",
+	"../dist-electron/electron/plugins/storage-store.js",
+	"../dist-electron/electron/plugins/http-proxy.js",
+	"../dist-electron/electron/plugins/store.js",
+	"../dist-electron/electron/plugins/worker-bootstrap.js",
+	"../dist-electron/electron/plugins/rpc.js",
+	"../dist-electron/electron/plugins/manager.js",
+	"../dist-electron/electron/plugins/chat-filter-broker.js",
+]) {
+	await import(new URL(pluginModule, import.meta.url).href);
+}

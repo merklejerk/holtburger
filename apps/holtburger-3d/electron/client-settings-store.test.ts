@@ -7,6 +7,7 @@ import { ClientSettingsStore } from "./client-settings-store";
 import {
 	CLIENT_AUDIO_DEFAULTS,
 	CLIENT_DEFAULT_THEME_ID,
+	CLIENT_HUD_OVERLAY_OPACITY,
 	CLIENT_HUD_WINDOW_OPACITY,
 	CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS,
 	CLIENT_TEXT_SCALE,
@@ -510,6 +511,7 @@ describe("ClientSettingsStore", () => {
 				textScale: CLIENT_TEXT_SCALE.initial,
 				uiScale: CLIENT_UI_SCALE.initial,
 				hudWindowOpacity: CLIENT_HUD_WINDOW_OPACITY.initial,
+				hudOverlayOpacity: CLIENT_HUD_OVERLAY_OPACITY.initial,
 			});
 			const ui = {
 				themeId: "Midnight 雪",
@@ -522,6 +524,7 @@ describe("ClientSettingsStore", () => {
 				textScale: CLIENT_TEXT_SCALE.maximum,
 				uiScale: CLIENT_UI_SCALE.minimum,
 				hudWindowOpacity: CLIENT_HUD_WINDOW_OPACITY.maximum,
+				hudOverlayOpacity: CLIENT_HUD_OVERLAY_OPACITY.maximum,
 			};
 			await store.saveUserPatch({ sections: { ui } });
 			await store.saveCharacterPatch("example:9000/0x50000001", {

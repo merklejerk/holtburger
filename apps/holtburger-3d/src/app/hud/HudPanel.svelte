@@ -15,12 +15,16 @@
 		type HudViewport,
 	} from "./hud-geometry";
 	import { useHudGeometry } from "./hud-geometry-context";
+	import { UI_LAYERS } from "./hud-layers";
+	import { useHudPanelStack } from "./hud-panel-stack.svelte";
 	import { HUD_SNAP_TUNING, snapHudRectangle } from "./hud-snapping";
 
 	interface Props {
 		readonly children: Snippet;
 		readonly editable: boolean;
 		readonly label: string;
+		/** Stable identity for HUD z-order stacking (falls back to `snapId` or `label`). */
+		readonly layerId?: string;
 		/** Stable opt-in to peer snapping for this mounted surface. */
 		readonly snapId?: HudSurfaceId;
 		/** Reserved header space before the unlocked move handle. */
@@ -44,6 +48,7 @@
 		children,
 		editable,
 		label,
+		layerId,
 		snapId,
 		moveInset,
 		minHeight,
@@ -57,6 +62,14 @@
 		onPlacementChange,
 	}: Props = $props();
 	const geometry = useHudGeometry();
+	const panelStack = useHudPanelStack();
+	const effectiveLayerId = $derived(layerId ?? snapId ?? label);
+	const panelZIndex = $derived(
+		panelStack?.zIndexOf(effectiveLayerId) ?? UI_LAYERS.hudPanel,
+	);
+	function promoteIfEditable(): void {
+		if (editable) panelStack?.promote(effectiveLayerId);
+	}
 	onMount(() => {
 		if (snapId === undefined) return;
 		return geometry.register({ id: snapId, readBounds: () => resolved });
@@ -166,7 +179,9 @@
 	style:top={`${resolved.top}px`}
 	style:width={`${resolved.width}px`}
 	style:height={`${resolved.height}px`}
+	style:z-index={panelZIndex}
 	aria-label={label}
+	onpointerdowncapture={promoteIfEditable}
 >
 	<div
 		class="hud-panel-content"
@@ -193,9 +208,12 @@
 	@layer components {
 		.hud-panel {
 			position: absolute;
-			z-index: 3;
+			z-index: 10;
 			pointer-events: none;
 			user-select: none;
+		}
+		.hud-panel.ui-layout-editable {
+			pointer-events: auto;
 		}
 
 		.hud-panel-content {

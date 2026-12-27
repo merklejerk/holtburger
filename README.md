@@ -36,9 +36,12 @@ establishing the shared Rust systems that now power both clients.
 
 Both clients include an opt-in, localhost-only
 [Live API](https://merklejerk.github.io/holtburger/live-api/) (REST, WebSocket,
-and OpenAPI 3.1) for external bots, companion tools, and AI agents. In-client
-h3d plugins and embedded 3D scripting remain future direction. Existing Decal
-plugins and profiles cannot be imported.
+and OpenAPI 3.1) for external bots, companion tools, and AI agents. Holtburger
+3D also supports OS-sandboxed JavaScript/TypeScript
+[plugins](https://merklejerk.github.io/holtburger/3d/plugins/)
+([authoring guide](apps/holtburger-3d/PLUGINS.md)) backed by the same underlying
+Live API engine and declarative HUD host. Existing Decal plugins and profiles
+cannot be imported.
 
 ## Download and connect
 

@@ -1,0 +1,28 @@
+{
+	"id": "org.holtburger.loot-and-xp-tools",
+	"name": "Loot & XP Tools (Sample)",
+	"version": "0.1.0",
+	"author": "Holtburger Examples",
+	"description": "Dev sample exercising item-drop-slot inspection (including unknown custom-server properties), Tier-2 imperative chat filtering, XP/kill tracking, slash commands, and actions.",
+	"icon": "icon.svg",
+	"entry": "plugin.js",
+	"pluginApi": 1,
+	"liveApi": "^2.1.0",
+	"network": [],
+	"commands": [
+		{
+			"name": "loot",
+			"syntax": "/loot [reset|filter on|off]",
+			"description": "Control the Loot & XP Tools sample plugin."
+		}
+	],
+	"actions": [
+		{ "id": "reset-xp", "label": "Reset XP Session" },
+		{ "id": "toggle-filter", "label": "Toggle Chat Spam Filter" }
+	],
+	"primary": {
+		"kind": "surface",
+		"surfaceId": "inspector",
+		"label": "Inspector"
+	}
+}

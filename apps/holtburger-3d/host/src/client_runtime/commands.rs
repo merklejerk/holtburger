@@ -480,7 +480,7 @@ pub enum ClientHostCommand {
     },
     /// Private Electron-main launch command; renderers never receive this inventory entry.
     StartClient {
-        startup: ClientLaunchConfiguration,
+        startup: Box<ClientLaunchConfiguration>,
     },
     /// Toggle peace and the current equipment-derived stance in core.
     ToggleClientCombatMode,
@@ -715,6 +715,37 @@ pub enum ClientHostCommand {
         camera: Option<holtburger_live_api::ScreenshotCameraView>,
         #[serde(default)]
         error: Option<String>,
+    },
+    /// Executes a read-only `LiveApiEngine` query over the internal sidecar pipe (works even
+    /// when the localhost HTTP/WS Live API server is disabled). Untrusted plugin payloads decode
+    /// inside dispatch so invalid requests return `ApiErrorCode::InvalidRequest` rather than
+    /// faulting the sidecar MessagePack stream.
+    QueryClientLiveApi {
+        query: serde_json::Value,
+    },
+    /// Evaluates a read-only `LiveApiEngine` world preview over the internal sidecar pipe.
+    PreviewClientLiveApi {
+        request: serde_json::Value,
+    },
+    /// Executes a `LiveApiEngine` mutation command over the internal sidecar pipe.
+    ExecuteClientLiveApiCommand {
+        #[serde(rename = "apiCommand")]
+        api_command: serde_json::Value,
+        #[serde(default)]
+        wait: Option<serde_json::Value>,
+    },
+    /// Polls semantic `LiveApiEngine` events since a cursor over the internal sidecar pipe.
+    PollClientLiveApiEvents {
+        since: serde_json::Value,
+        #[serde(default)]
+        topics: Option<serde_json::Value>,
+        #[serde(default)]
+        limit: Option<serde_json::Value>,
+    },
+    /// Enables or disables live `ClientApiEvent` forwarding from `LiveApiEngine::event_log()`
+    /// to Electron Main over the sidecar pipe.
+    SetClientLiveApiEventStream {
+        enabled: bool,
     },
     /// Graceful character logout, preserving the login session.
     LogoutClient,

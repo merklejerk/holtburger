@@ -11,7 +11,7 @@ presentation: reference
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Graphics               | Collapsible **Display** (window mode and size), **View** (view distance, FOV, weather, winter season), **Quality** (render scale, texture filtering, shadows, ambient occlusion, dungeon ambient light) and **Performance** (background FPS limit) |
 | Audio                  | Volume mix and mute preferences                                                                                                                                                                                                                    |
-| UI                     | Themes, font choices, UI/text scaling, nameplate mode (Minimal, Smart or Always), helper presentation and HUD placement reset                                                                                                                      |
+| UI                     | Themes, font choices, UI/text scaling, window and overlay background opacity, nameplate mode (Minimal, Smart or Always), helper presentation and HUD placement reset                                                                               |
 | Input                  | Keybindings, mouse movement and axis inversion                                                                                                                                                                                                     |
 | Gameplay               | Gameplay preferences, including automatic key attempts                                                                                                                                                                                             |
 | Chat controls/settings | Destinations, message/channel filters, timestamps and message suppression                                                                                                                                                                          |
@@ -33,13 +33,14 @@ In **Settings → Graphics → Performance**, **Limit background FPS** caps fram
 
 ## General and character preferences
 
-| Saved for this local installation    | Saved per character                      |
-| ------------------------------------ | ---------------------------------------- |
-| HUD placement and overall appearance | Action-bar contents, loadouts and macros |
-| Keybindings and mouse preferences    | Spell bindings and component targets     |
-| Graphics and audio preferences       | Name-alert rules                         |
-| Chat presentation and theme          | Combat controls                          |
-| Spell-bar display shape              | —                                        |
+| Saved for this local installation                   | Saved per character                      |
+| --------------------------------------------------- | ---------------------------------------- |
+| HUD placement, panel stacking order, and appearance | Action-bar contents, loadouts and macros |
+| Plugin window and overlay placements and visibility | Spell bindings and component targets     |
+| Keybindings and mouse preferences                   | Name-alert rules                         |
+| Graphics and audio preferences                      | Combat controls                          |
+| Chat presentation and theme                         | —                                        |
+| Spell-bar display shape                             | —                                        |
 
 Changing an interface theme is different from changing a character's bars or alert rules. Preferences are local; there is no automatic cross-computer synchronization.
 

@@ -96,6 +96,7 @@
 	import { ClientHouseCrystalState } from "../../client/housing/house-crystal-state";
 	import { ClientHousingManagementState } from "../../client/housing/housing-management-state";
 	import { provideHudGeometry as provideClientHudGeometry } from "../../app/hud/hud-geometry-context";
+	import { provideHudPanelStack } from "../../app/hud/hud-panel-stack.svelte";
 	import { provideClientInput } from "../../client/session/input-context";
 	import {
 		clientInputConfiguration,
@@ -235,6 +236,7 @@
 	});
 	const { keyboard } = provideAppInputPolicy();
 	provideClientHudGeometry();
+	provideHudPanelStack();
 	const clientInput = provideClientInput(
 		new AppInput(
 			clientInputConfiguration(
@@ -1887,6 +1889,7 @@
 			return toast;
 		},
 		apiStatus: null,
+		pluginsSnapshot: null,
 	};
 
 	const gameplaySettings: ClientGameplaySettingsSurface = {
@@ -2003,6 +2006,18 @@
 				...userSettings,
 				inspection: { previewHeight },
 			};
+		},
+		get pluginSurfaces() {
+			return userSettings.pluginSurfaces;
+		},
+		onPluginSurfacesChange(pluginSurfaces) {
+			userSettings = { ...userSettings, pluginSurfaces };
+		},
+		get hudOrder() {
+			return userSettings.hudOrder;
+		},
+		onHudOrderChange(hudOrder) {
+			userSettings = { ...userSettings, hudOrder };
 		},
 	};
 

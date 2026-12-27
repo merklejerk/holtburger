@@ -123,6 +123,8 @@ export interface ClientUiDefaults {
 	readonly world: Omit<ClientUiPanel, "resizable">;
 	/** Floating client preferences window. */
 	readonly settings: Omit<ClientUiPanel, "resizable">;
+	/** Installed and developer plugins manager window. */
+	readonly plugins: Omit<ClientUiPanel, "resizable">;
 	/** Frame-rate readout. */
 	readonly frameRate: ClientUiPanel;
 	/** Conditional jump-charge control. */
@@ -185,6 +187,7 @@ export function createClientHudLayout(
 		debug: place(defaults.debug),
 		world: place(defaults.world),
 		settings: place(defaults.settings),
+		plugins: place(defaults.plugins),
 		frameRate: place(defaults.frameRate),
 		jumpPower: place(defaults.jumpPower),
 		minimap: place({

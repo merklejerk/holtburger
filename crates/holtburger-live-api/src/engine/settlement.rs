@@ -1149,6 +1149,7 @@ impl SettlementTrace {
                 channel,
                 speaker: None,
                 message,
+                ..
             } if matches!(channel.as_str(), "craft" | "salvaging" | "system") => {
                 self.messages.push(message.clone());
             }
@@ -1156,6 +1157,7 @@ impl SettlementTrace {
                 channel,
                 speaker: None,
                 message,
+                ..
             } if channel == "magic" => {
                 self.magic_messages.push(message.clone());
             }

@@ -19,9 +19,11 @@ holtburger-protocol.workspace = true
 holtburger-world = { workspace = true, features = ["schema"] }
 anyhow.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 directories.workspace = true
 futures.workspace = true
 log.workspace = true
+regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

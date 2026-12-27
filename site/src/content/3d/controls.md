@@ -73,6 +73,7 @@ Number-key actions depend on the current controls and focused bar. Use the displ
 | Temporarily interact with history | Hold Control; Command on macOS        |
 | Page chat history                 | PageUp / PageDown when chat has focus |
 | Hide or show UI                   | Ctrl+Shift+H                          |
+| Toggle command palette            | Ctrl+K                                |
 | Cancel current action or context  | Escape                                |
 
 [Resting](/holtburger/3d/controls/#chat-emotes-and-resting) speeds health and stamina recovery. The cycle moves through kneeling, sitting, lying down and standing.

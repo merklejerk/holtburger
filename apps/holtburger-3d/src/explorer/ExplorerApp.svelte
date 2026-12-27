@@ -29,6 +29,7 @@
 		type HudViewport,
 	} from "../app/hud/hud-geometry";
 	import { provideHudGeometry } from "../app/hud/hud-geometry-context";
+	import { provideHudPanelStack } from "../app/hud/hud-panel-stack.svelte";
 	import {
 		HUD_TOAST_DURATION_MS,
 		HudToastCenter,
@@ -176,6 +177,7 @@
 	}: Props = $props();
 
 	provideHudGeometry();
+	provideHudPanelStack();
 
 	let userSettings = $state<ExplorerUserSettings>(
 		untrack(() => initialUserSettings),

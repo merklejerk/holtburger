@@ -87,6 +87,20 @@ await runCli(
 					import.meta.url
 				)
 			);
+			files.set(
+				'plugins/holtburger-plugin.d.ts',
+				new URL(
+					'../../apps/holtburger-3d/holtburger-plugin.d.ts',
+					import.meta.url
+				)
+			);
+			files.set(
+				'plugins/plugin-api-schema.json',
+				new URL(
+					'../../apps/holtburger-3d/plugin-api-schema.json',
+					import.meta.url
+				)
+			);
 			const examples = new URL('../examples/', import.meta.url);
 			for (const file of (await readdir(examples)).filter((name) =>
 				name.endsWith('.js')

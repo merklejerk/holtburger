@@ -84,6 +84,9 @@ import {
 	requireCharacterGuid,
 	type IpcHandleFn,
 } from "./main-ipc-guard.js";
+import { createSidecarLiveApiBridge } from "./main-plugins.js";
+import { ChatFilterBroker } from "./plugins/chat-filter-broker.js";
+import type { PluginManager } from "./plugins/manager.js";
 import { createContentStartup } from "./main-sidecar-ipc.js";
 import {
 	changeWindowDisplay,
@@ -143,6 +146,56 @@ interface ExplorerNativeAttempt extends ApplicationAttempt {
 }
 
 export type NativeAttempt = ClientNativeAttempt | ExplorerNativeAttempt;
+
+const clientLifecycleWireSchema = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("connecting") }).passthrough(),
+	z.object({ kind: z.literal("authenticating") }).passthrough(),
+	z.object({ kind: z.literal("character-selection") }).passthrough(),
+	z.object({ kind: z.literal("entering-world") }).passthrough(),
+	z
+		.object({
+			kind: z.literal("portal-space"),
+			cause: z.enum(["initial-entry", "teleport"]),
+		})
+		.passthrough(),
+	z.object({ kind: z.literal("in-world") }).passthrough(),
+	z.object({ kind: z.literal("logging-out") }).passthrough(),
+	z.object({ kind: z.literal("exiting") }).passthrough(),
+]);
+type MainSessionLifecycleSignal = z.infer<typeof clientLifecycleWireSchema>;
+
+const clientCurrentStateSignalSchema = z
+	.object({
+		lifecycle: clientLifecycleWireSchema,
+		localPlayerGuid: z.number().int().nonnegative().nullable(),
+	})
+	.passthrough();
+
+const clientLocalPlayerEstablishedSignalSchema = z
+	.object({
+		playerGuid: z.number().int().positive(),
+	})
+	.passthrough();
+
+function lifecycleKeepsPluginsInWorld(
+	lifecycle: MainSessionLifecycleSignal,
+): boolean {
+	return (
+		lifecycle.kind === "in-world" ||
+		(lifecycle.kind === "portal-space" && lifecycle.cause === "teleport")
+	);
+}
+
+function lifecycleResetsCharacterContext(
+	lifecycle: MainSessionLifecycleSignal,
+): boolean {
+	return (
+		lifecycle.kind === "character-selection" ||
+		lifecycle.kind === "entering-world" ||
+		lifecycle.kind === "logging-out" ||
+		lifecycle.kind === "exiting"
+	);
+}
 
 interface SettingsIpcContext {
 	readonly window: ApplicationWindow;
@@ -297,6 +350,7 @@ export interface ClientSessionContext {
 	readonly setDocumentRetirement: (
 		retirement: ClientRetirement | undefined,
 	) => void;
+	readonly plugins: PluginManager;
 }
 
 export async function installClientSession(
@@ -445,6 +499,9 @@ export async function installClientSession(
 		for (const detach of attempt.detach.splice(0)) detach();
 		const results = await Promise.allSettled([
 			stopWindowGeometry(geometrySlot),
+			attempt.mode === "client"
+				? context.plugins.detachSession()
+				: Promise.resolve(),
 			attempt.content.close(),
 			attempt.resources.kind === "pending"
 				? Promise.resolve()
@@ -515,6 +572,31 @@ export async function installClientSession(
 				...rawStartup,
 				liveApi,
 			};
+			let pluginInWorld = false;
+			let pluginCharacterKey: string | null = null;
+			const chatFilterBroker = new ChatFilterBroker(context.plugins);
+			const applyPluginLifecycle = (
+				lifecycle: MainSessionLifecycleSignal,
+				explicitPlayerGuid?: number | null,
+			) => {
+				pluginInWorld = lifecycleKeepsPluginsInWorld(lifecycle);
+				if (lifecycleResetsCharacterContext(lifecycle)) {
+					pluginCharacterKey = null;
+					chatFilterBroker.clear();
+				}
+				if (explicitPlayerGuid !== undefined) {
+					pluginCharacterKey =
+						explicitPlayerGuid !== null && explicitPlayerGuid > 0
+							? clientCharacterProfileKey(startup, explicitPlayerGuid)
+							: null;
+				}
+				void context.plugins
+					.updateClientContext({
+						inWorld: pluginInWorld,
+						characterKey: pluginCharacterKey,
+					})
+					.catch(console.error);
+			};
 			const content = createContentStartup({
 				window,
 				mode: "client",
@@ -528,7 +610,57 @@ export async function installClientSession(
 				getDesktop: () => owner,
 				isQuitting: context.isQuitting,
 				saveAppFailure: context.saveAppFailure,
+				onHostAdmitted: async (client) => {
+					await context.plugins.attachSession({
+						serverScope: clientServerScope(startup),
+						liveApi: createSidecarLiveApiBridge(client),
+					});
+				},
+				onHostEvent: (event, payload) => {
+					if (event === "client-api-event") {
+						context.plugins.handleLiveApiEvent(payload);
+						return { forward: false };
+					}
+					if (event === "client-api-chat-rules") {
+						chatFilterBroker.handleRulesEvent(payload);
+						return { forward: false };
+					}
+					if (event === "client-chat-message") {
+						return chatFilterBroker.processChatMessage(payload);
+					}
+					if (event === "client-lifecycle-changed") {
+						const parsed = clientLifecycleWireSchema.safeParse(payload);
+						if (parsed.success) {
+							applyPluginLifecycle(parsed.data);
+						}
+					} else if (event === "client-current-state") {
+						const parsed = clientCurrentStateSignalSchema.safeParse(payload);
+						if (parsed.success) {
+							applyPluginLifecycle(
+								parsed.data.lifecycle,
+								parsed.data.localPlayerGuid,
+							);
+						}
+					} else if (event === "client-local-player-established") {
+						const parsed =
+							clientLocalPlayerEstablishedSignalSchema.safeParse(payload);
+						if (parsed.success) {
+							pluginCharacterKey = clientCharacterProfileKey(
+								startup,
+								parsed.data.playerGuid,
+							);
+							void context.plugins
+								.updateClientContext({
+									inWorld: pluginInWorld,
+									characterKey: pluginCharacterKey,
+								})
+								.catch(console.error);
+						}
+					}
+					return { forward: true };
+				},
 			});
+			detach.push(() => chatFilterBroker.clear());
 			return {
 				mode: "client",
 				startup,

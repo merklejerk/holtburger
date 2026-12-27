@@ -170,6 +170,12 @@ export const CLIENT_UI_DEFAULTS = {
 		size: { width: 430, height: 500 },
 		minSize: { width: 340, height: 300 },
 	},
+	plugins: {
+		anchor: "center",
+		offset: { x: 0, y: 0 },
+		size: { width: 540, height: 480 },
+		minSize: { width: 420, height: 280 },
+	},
 	frameRate: {
 		anchor: "top-center",
 		offset: { x: 0, y: 8 },

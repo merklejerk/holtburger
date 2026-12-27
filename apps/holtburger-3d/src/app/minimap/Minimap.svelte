@@ -58,6 +58,8 @@
 	import MapWaypointPinIcon from "../../assets/icons/map-waypoint-pin.svg?component";
 	import { formatWaypointDistance } from "../../lib/game/map/map-waypoint";
 	import { onDestroy, onMount, type Snippet } from "svelte";
+	import { UI_LAYERS } from "../hud/hud-layers";
+	import { useHudPanelStack } from "../hud/hud-panel-stack.svelte";
 	import type { ResizeEdges } from "../ui/resize-edges";
 	import LayoutControls from "../ui/LayoutControls.svelte";
 
@@ -210,6 +212,13 @@
 	}
 
 	const minimapId = $props.id();
+	const panelStack = useHudPanelStack();
+	const minimapZIndex = $derived(
+		panelStack?.zIndexOf("minimap") ?? UI_LAYERS.hudPanel,
+	);
+	function promoteIfEditable(): void {
+		if (editable) panelStack?.promote("minimap");
+	}
 	const {
 		readFrame,
 		onClearWaypoint,
@@ -1141,8 +1150,10 @@
 	style:top={`${viewState.top}px`}
 	style:width={`${viewState.size}px`}
 	style:height={`${viewState.size}px`}
+	style:z-index={minimapZIndex}
 	style:--map-rim={`${RIM_FRACTION * 100}%`}
 	aria-label="Minimap"
+	onpointerdowncapture={promoteIfEditable}
 >
 	<!--
 		The round frame owns wheel zoom. Outside it, layout controls and the coordinates take input;
@@ -1322,9 +1333,13 @@
 	@layer components {
 		.minimap {
 			position: absolute;
+			z-index: 10;
 			/* Interactive surfaces and controls take input; unused corners belong to the scene. */
 			pointer-events: none;
 			user-select: none;
+		}
+		.minimap.ui-layout-editable {
+			pointer-events: auto;
 		}
 
 		.minimap-frame {

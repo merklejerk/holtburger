@@ -440,8 +440,10 @@ impl ClientRuntime {
                     }
                 }
                 ClientCommand::SubmitProgressionIntent(_)
-                    if !matches!(self.conn.state, ClientState::InWorld) =>
-                {
+                | ClientCommand::SendCustomOpcode {
+                    kind: crate::OutgoingCustomOpcodeKind::GameAction,
+                    ..
+                } if !matches!(self.conn.state, ClientState::InWorld) => {
                     reply(
                         ack,
                         CommandAdmission::Rejected(CommandRejection::NotInWorld),
@@ -631,6 +633,7 @@ impl ClientRuntime {
             | ClientCommand::Unswear { .. }
             | ClientCommand::Suicide
             | ClientCommand::EnterPkLite
+            | ClientCommand::SendCustomOpcode { .. }
             | ClientCommand::AddPlayerPermission { .. }
             | ClientCommand::RemovePlayerPermission { .. }
             | ClientCommand::RespondToConfirmation { .. } => {
@@ -1331,6 +1334,25 @@ impl ClientRuntime {
                 log::info!(">>> Entering PK Lite");
                 self.send_game_action(GameAction::EnterPkLite(Box::new(EnterPkLiteActionData)))
                     .await
+            }
+            ClientCommand::SendCustomOpcode {
+                kind,
+                opcode,
+                payload,
+            } => {
+                kind.validate(opcode, payload.len())
+                    .map_err(anyhow::Error::msg)?;
+                match kind {
+                    crate::OutgoingCustomOpcodeKind::Message => {
+                        self.session
+                            .send_message(&GameMessage::Unknown(opcode, payload))
+                            .await
+                    }
+                    crate::OutgoingCustomOpcodeKind::GameAction => {
+                        self.send_game_action(GameAction::Unknown(opcode, payload))
+                            .await
+                    }
+                }
             }
             ClientCommand::RespondToConfirmation {
                 request_id,
@@ -3088,6 +3110,29 @@ mod tests {
             client.character_selection.management.pending_operation(),
             Some(CharacterManagementOperation::Restore)
         );
+    }
+
+    #[tokio::test]
+    async fn send_custom_game_action_opcode_rejected_when_not_in_world() {
+        let mut client = builder::build_test_client(ClientState::CharacterSelection);
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        client
+            .handle_command_envelope(ClientCommandEnvelope {
+                command: ClientCommand::SendCustomOpcode {
+                    kind: crate::OutgoingCustomOpcodeKind::GameAction,
+                    opcode: 0x00FA_CE01,
+                    payload: vec![1, 2, 3],
+                },
+                origin: crate::ControlSource::Automation,
+                ack: Some(ack_tx),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            ack_rx.await.unwrap(),
+            CommandAdmission::Rejected(CommandRejection::NotInWorld)
+        );
+        assert_eq!(client.session.bytes_out, 0);
     }
 
     #[tokio::test]

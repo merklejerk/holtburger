@@ -47,6 +47,49 @@ pub(super) struct ClientHostState {
     live_api_default_port: u16,
 }
 
+/// Reply returned by `SetClientLiveApiEventStream` describing the sidecar event stream state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveApiEventStreamState {
+    pub enabled: bool,
+    pub latest_event_seq: u64,
+}
+
+/// Active internal event-stream task paired with its `LiveApiEngine` consumer lease.
+struct ActiveLiveApiEventStream {
+    task: tokio::task::JoinHandle<()>,
+    _consumer_guard: holtburger_live_api::LiveApiConsumerGuard,
+}
+
+impl Drop for ActiveLiveApiEventStream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn retire_live_api_resources(
+    event_stream: &std::sync::Mutex<Option<ActiveLiveApiEventStream>>,
+    live_api: &std::sync::Mutex<Option<LiveApiServerHandle>>,
+    live_api_engine: &std::sync::Mutex<Option<LiveApiEngine>>,
+    frontend_mirror: &H3dFrontendMirror,
+    screenshots: &H3dScreenshotBroker,
+) {
+    let stream = event_stream
+        .lock()
+        .expect("live_api_event_stream mutex poisoned")
+        .take();
+    let server = live_api.lock().expect("live_api mutex poisoned").take();
+    let engine = live_api_engine
+        .lock()
+        .expect("live_api_engine mutex poisoned")
+        .take();
+    frontend_mirror.clear();
+    screenshots.cancel_all();
+    drop(stream);
+    drop(server);
+    drop(engine);
+}
+
 /// Client composition root. Its supervisor owns authority and forwarding for one launch.
 pub struct ClientHostRuntime {
     /// Diagnostic ownership follows this one client authority attempt.
@@ -59,8 +102,10 @@ pub struct ClientHostRuntime {
     /// Screenshot broker accessed without contending on `state`.
     screenshots: H3dScreenshotBroker,
     /// Always-mounted transport-free Live API engine shared across the localhost server and
-    /// future in-process extensions.
+    /// internal extensions (such as the Electron plugin host).
     live_api_engine: Arc<std::sync::Mutex<Option<LiveApiEngine>>>,
+    /// Optional background task forwarding live `ApiEventEnvelope` frames over the sidecar pipe.
+    live_api_event_stream: Arc<std::sync::Mutex<Option<ActiveLiveApiEventStream>>>,
     /// Serializes `set_api_enabled` across async listener bind/teardown and `ApiState` publication.
     api_lifecycle: tokio::sync::Mutex<()>,
     pub(super) state: tokio::sync::Mutex<ClientHostState>,
@@ -78,6 +123,7 @@ impl ClientHostRuntime {
             frontend_mirror: H3dFrontendMirror::default(),
             screenshots: H3dScreenshotBroker::default(),
             live_api_engine: Arc::new(std::sync::Mutex::new(None)),
+            live_api_event_stream: Arc::new(std::sync::Mutex::new(None)),
             api_lifecycle: tokio::sync::Mutex::new(()),
             stop_startup: tokio::sync::Notify::new(),
             state: tokio::sync::Mutex::new(ClientHostState {
@@ -282,27 +328,23 @@ impl ClientHostRuntime {
             }
             let cleanup_live_api = Arc::clone(&state.live_api);
             let cleanup_live_api_engine = Arc::clone(&self.live_api_engine);
+            let cleanup_live_api_stream = Arc::clone(&self.live_api_event_stream);
             let cleanup_frontend_mirror = self.frontend_mirror.clone();
             let cleanup_screenshots = self.screenshots.clone();
             state.task = Some(tokio::spawn(async move {
                 if let Err(error) = supervisor.await {
                     log::error!("client supervisor stopped: {error:#}");
                 }
-                // Retire the Live API listener, engine, discovery file, mirrored HUD state, and
-                // pending screenshots even when the game session ends naturally via server
-                // disconnect rather than explicit retire.
-                let live_api = cleanup_live_api
-                    .lock()
-                    .expect("live_api mutex poisoned")
-                    .take();
-                let live_api_engine = cleanup_live_api_engine
-                    .lock()
-                    .expect("live_api_engine mutex poisoned")
-                    .take();
-                cleanup_frontend_mirror.clear();
-                cleanup_screenshots.cancel_all();
-                drop(live_api);
-                drop(live_api_engine);
+                // Retire the Live API listener, engine, internal event stream, discovery file,
+                // mirrored HUD state, and pending screenshots even when the game session ends
+                // naturally via server disconnect rather than explicit retire.
+                retire_live_api_resources(
+                    &cleanup_live_api_stream,
+                    &cleanup_live_api,
+                    &cleanup_live_api_engine,
+                    &cleanup_frontend_mirror,
+                    &cleanup_screenshots,
+                );
             }));
             state.handle = Some(handle.clone());
             state.camera_input = Some(camera_input);
@@ -421,6 +463,97 @@ impl ClientHostRuntime {
             .resolve(request_id, content_type, base64_data, camera, error);
     }
 
+    fn require_live_api_engine(&self) -> holtburger_live_api::ApiResult<LiveApiEngine> {
+        self.live_api_engine
+            .lock()
+            .expect("live_api_engine mutex poisoned")
+            .clone()
+            .ok_or_else(|| {
+                holtburger_live_api::ApiError::runtime(
+                    "Live API engine is unavailable (client session is not active)",
+                )
+            })
+    }
+
+    /// Returns the always-mounted session `LiveApiEngine` (independent of the localhost HTTP/WS
+    /// listener).
+    pub(super) fn live_api_engine(
+        &self,
+    ) -> holtburger_live_api::ApiResult<holtburger_live_api::LiveApiEngine> {
+        self.require_live_api_engine()
+    }
+
+    /// Polls semantic `LiveApiEngine` events since a cursor over the internal sidecar pipe.
+    pub async fn poll_live_api_events(
+        &self,
+        since: u64,
+        topics: Option<Vec<holtburger_live_api::ApiEventTopic>>,
+        limit: Option<usize>,
+    ) -> holtburger_live_api::ApiResult<holtburger_live_api::EventsPage> {
+        let engine = self.require_live_api_engine()?;
+        let topic_set = topics.map(|list| list.into_iter().collect());
+        let capped_limit = limit
+            .unwrap_or(holtburger_live_api::DEFAULT_EVENT_POLL_LIMIT)
+            .clamp(1, holtburger_live_api::MAX_EVENT_POLL_LIMIT);
+        Ok(engine
+            .poll_events(since, topic_set.as_ref(), capped_limit, 0)
+            .await)
+    }
+
+    /// Starts or stops live `ClientHostEvent::ApiEvent` forwarding over the sidecar pipe.
+    pub fn set_live_api_event_stream(
+        &self,
+        enabled: bool,
+    ) -> holtburger_live_api::ApiResult<LiveApiEventStreamState> {
+        let engine = self.require_live_api_engine()?;
+        let mut guard = self
+            .live_api_event_stream
+            .lock()
+            .expect("live_api_event_stream mutex poisoned");
+        let latest_event_seq = engine.event_log().latest_seq();
+        if !enabled {
+            let _ = guard.take();
+            return Ok(LiveApiEventStreamState {
+                enabled: false,
+                latest_event_seq,
+            });
+        }
+        let already_running = guard
+            .as_ref()
+            .is_some_and(|stream| !stream.task.is_finished());
+        if !already_running {
+            let mut rx = engine.event_log().subscribe_live();
+            let sink = Arc::clone(&self.event_sink);
+            let consumer_guard = engine.acquire_automation_consumer();
+            let task = tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(envelope) => {
+                            if sink
+                                .publish_client_event(ClientHostEvent::ApiEvent(Box::new(envelope)))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            log::warn!("internal Live API event stream lagged by {skipped} events");
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            *guard = Some(ActiveLiveApiEventStream {
+                task,
+                _consumer_guard: consumer_guard,
+            });
+        }
+        Ok(LiveApiEventStreamState {
+            enabled: true,
+            latest_event_seq,
+        })
+    }
+
     /// Enables or disables the localhost Live API HTTP/WS server for the current session without
     /// altering persisted settings or stopping the always-mounted `LiveApiEngine`.
     pub async fn set_api_enabled(
@@ -524,9 +657,6 @@ impl ClientHostRuntime {
                     },
                 )
             };
-            self.frontend_mirror.set_status(None);
-            self.frontend_mirror.clear_markers(None);
-            self.screenshots.cancel_all();
             drop(live_api);
             let _ = self
                 .event_sink
@@ -569,21 +699,26 @@ impl ClientHostRuntime {
         Ok(())
     }
 
-    /// Emits a local user message into the Live API `automation` event stream.
+    /// Emits a local user message into the external Live API `automation` event stream.
     pub async fn send_api_message(&self, text: String) -> Result<()> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             bail!("message text must not be empty");
         }
-        let state = self.state.lock().await;
-        if !state.accepting {
-            bail!("client host is shutting down");
-        }
-        let live_api = state.live_api.lock().expect("live_api mutex poisoned");
-        let server = live_api
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Live API is not active"))?;
-        server.engine().emit_user_message(trimmed.to_string());
+        let engine = {
+            let state = self.state.lock().await;
+            if !state.accepting {
+                bail!("client host is shutting down");
+            }
+            state
+                .live_api
+                .lock()
+                .expect("live_api mutex poisoned")
+                .as_ref()
+                .map(|server| server.engine().clone())
+                .ok_or_else(|| anyhow::anyhow!("Live API is not active"))?
+        };
+        engine.emit_user_message(trimmed.to_string());
         Ok(())
     }
 
@@ -711,7 +846,7 @@ impl ClientHostRuntime {
     }
 
     async fn retire(&self, host_shutdown: bool) -> Result<()> {
-        let (handle, task, live_api, live_api_engine) = {
+        let (handle, task, live_api) = {
             let mut state = self.state.lock().await;
             state.accepting = false;
             state
@@ -721,21 +856,16 @@ impl ClientHostRuntime {
             (
                 state.handle.take(),
                 state.task.take(),
-                state
-                    .live_api
-                    .lock()
-                    .expect("live_api mutex poisoned")
-                    .take(),
-                self.live_api_engine
-                    .lock()
-                    .expect("live_api_engine mutex poisoned")
-                    .take(),
+                Arc::clone(&state.live_api),
             )
         };
-        self.frontend_mirror.clear();
-        self.screenshots.cancel_all();
-        drop(live_api);
-        drop(live_api_engine);
+        retire_live_api_resources(
+            &self.live_api_event_stream,
+            &live_api,
+            &self.live_api_engine,
+            &self.frontend_mirror,
+            &self.screenshots,
+        );
         self.stop_startup.notify_one();
         if let Some(handle) = handle {
             // A closed channel already means the authority finished; still join its forwarder.

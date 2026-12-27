@@ -8,5 +8,5 @@
 		"erasableSyntaxOnly": false,
 		"noEmit": true
 	},
-	"include": ["electron/preload.cts"]
+	"include": ["electron/preload.cts", "electron/plugins/host-preload.cts"]
 }

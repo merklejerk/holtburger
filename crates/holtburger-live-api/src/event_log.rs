@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine as _;
 use holtburger_common::Guid;
 use holtburger_common::properties::{DamageType, ItemType, WorldObjectExt as _};
 use holtburger_core::ClientViewEvent;
@@ -14,6 +15,7 @@ use holtburger_core::client::item_use::ItemUseCompletion;
 use holtburger_core::client::salvage::{SalvagePreviewEvaluation, SalvageSubmitOutcome};
 use holtburger_core::client::types::{
     BusyOperationResult, ChatSpeaker, ClientLifecycleState, CombatFeedback,
+    ServerTextCombatOutcome, ServerTextCombatOutcomeKind,
 };
 use holtburger_core::client::vendor_transaction::{
     VendorPreviewOutcome, VendorTradeOutcome, VendorTradePhase, VendorTradeResult,
@@ -38,6 +40,10 @@ use crate::types::{
 };
 
 pub const EVENT_LOG_CAPACITY: usize = 2_048;
+/// Default maximum number of events returned per poll page when `limit` is omitted.
+pub const DEFAULT_EVENT_POLL_LIMIT: usize = 100;
+/// Hard upper bound on events returned per poll page.
+pub const MAX_EVENT_POLL_LIMIT: usize = 500;
 const MOTION_CHANNEL_CAPACITY: usize = 256;
 
 struct RingState {
@@ -240,7 +246,7 @@ impl EventLog {
         limit: usize,
         wait_ms: u32,
     ) -> EventsPage {
-        let limit = limit.clamp(1, 500);
+        let limit = limit.clamp(1, MAX_EVENT_POLL_LIMIT);
         let wait_ms = wait_ms.min(MAX_WAIT_TIMEOUT_MS);
         let deadline = tokio::time::Instant::now() + Duration::from_millis(u64::from(wait_ms));
 
@@ -1108,6 +1114,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     channel: "say".into(),
                     speaker: Some(project_speaker(speaker)),
                     message: message.clone(),
+                    chat_type_id: None,
                 },
             );
         }
@@ -1143,6 +1150,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     channel: "emote".into(),
                     speaker: Some(project_speaker(speaker)),
                     message: text.clone(),
+                    chat_type_id: None,
                 },
             );
         }
@@ -1153,11 +1161,14 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     channel: "soul-emote".into(),
                     speaker: Some(project_speaker(speaker)),
                     message: text.clone(),
+                    chat_type_id: None,
                 },
             );
         }
         ClientViewEvent::ServerMessage {
-            message, chat_type, ..
+            message,
+            chat_type,
+            combat_outcome,
         } => {
             let channel = match chat_type.known() {
                 Some(ChatMessageType::Craft) => "craft",
@@ -1179,8 +1190,39 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     channel: channel.into(),
                     speaker: None,
                     message: message.clone(),
+                    chat_type_id: Some(chat_type.raw()),
                 },
             );
+            if let Some(outcome) = combat_outcome {
+                let detail = match outcome {
+                    ServerTextCombatOutcome::Outgoing {
+                        kind:
+                            ServerTextCombatOutcomeKind::Damage {
+                                amount,
+                                critical_hit,
+                            },
+                        ..
+                    } => CombatFeedbackDetail::SpellDamage {
+                        amount: *amount,
+                        critical_hit: *critical_hit,
+                        message: message.clone(),
+                    },
+                    ServerTextCombatOutcome::Outgoing {
+                        kind: ServerTextCombatOutcomeKind::Resisted,
+                        ..
+                    } => CombatFeedbackDetail::SpellResisted {
+                        self_resisted: false,
+                        message: message.clone(),
+                    },
+                    ServerTextCombatOutcome::SelfSpellResisted { .. } => {
+                        CombatFeedbackDetail::SpellResisted {
+                            self_resisted: true,
+                            message: message.clone(),
+                        }
+                    }
+                };
+                log.push(ApiEventTopic::Combat, ApiEvent::CombatFeedback { detail });
+            }
         }
         ClientViewEvent::TransientString { message } | ClientViewEvent::PopupString { message } => {
             log.push(
@@ -1189,6 +1231,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     channel: "system".into(),
                     speaker: None,
                     message: message.clone(),
+                    chat_type_id: None,
                 },
             );
         }
@@ -1309,6 +1352,20 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     guid: cue.guid,
                     sound_id: cue.sound_id,
                     volume: cue.volume,
+                },
+            );
+        }
+        ClientViewEvent::CustomOpcode {
+            kind,
+            opcode,
+            payload,
+        } => {
+            log.push(
+                ApiEventTopic::CustomOpcodes,
+                ApiEvent::CustomOpcode {
+                    envelope: *kind,
+                    opcode: *opcode,
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(payload),
                 },
             );
         }
@@ -1506,6 +1563,42 @@ mod tests {
                 guid: emitter,
                 sound_id: 0x9C,
                 volume: 1.0,
+            }
+        );
+    }
+
+    #[test]
+    fn server_message_projects_chat_type_id_and_spell_combat_outcomes() {
+        let log = EventLog::new();
+        let magic_type = ChatMessageType::Magic as u32;
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ServerMessage {
+                message: "You resist the spell cast by Hollow Minion.".into(),
+                chat_type: magic_type.into(),
+                combat_outcome: Some(ServerTextCombatOutcome::SelfSpellResisted {
+                    world_generation: 1,
+                }),
+            },
+        );
+        let page = log.read_since(0, None, 10);
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(
+            page.events[0].event,
+            ApiEvent::Chat {
+                channel: "magic".into(),
+                speaker: None,
+                message: "You resist the spell cast by Hollow Minion.".into(),
+                chat_type_id: Some(magic_type),
+            }
+        );
+        assert_eq!(
+            page.events[1].event,
+            ApiEvent::CombatFeedback {
+                detail: CombatFeedbackDetail::SpellResisted {
+                    self_resisted: true,
+                    message: "You resist the spell cast by Hollow Minion.".into(),
+                },
             }
         );
     }

@@ -252,7 +252,7 @@
 				placeholder="Search components"
 				bind:value={search}
 			/>
-			<label>
+			<label class="ui-checkbox">
 				<input type="checkbox" bind:checked={onlyUsed} /> Used by assigned spells
 			</label>
 		</div>

@@ -28,6 +28,7 @@ import type {
 	HostEventName,
 	HostEventPayloadMap,
 	HostMode,
+	MainOnlyHostCommandName,
 } from "../src/lib/host/host-transport.js";
 
 /** Must match the Rust sidecar's encoded payload ceiling. */
@@ -234,7 +235,7 @@ export function encodeSidecarFrame(frame: unknown): Uint8Array {
 }
 
 export function wireCommand(
-	command: HostCommandName,
+	command: HostCommandName | MainOnlyHostCommandName,
 	args: HostCommandArguments,
 ): Record<string, unknown> {
 	const base = { command };
@@ -374,11 +375,11 @@ export class SidecarHostClient {
 
 	/** Sends one typed command and resolves its matching response. */
 	async invoke(
-		command: HostCommandName,
+		command: HostCommandName | MainOnlyHostCommandName,
 		args?: HostCommandArguments,
 	): Promise<unknown> {
 		const operation = () => this.#invokeWire(wireCommand(command, args));
-		return isContentHostCommand(command)
+		return isContentHostCommand(command as HostCommandName)
 			? this.#contentRequests.schedule(operation)
 			: operation();
 	}
@@ -426,7 +427,11 @@ export class SidecarHostClient {
 	/** Registers one allowlisted event listener and returns its disposal function. */
 	async listen<K extends HostEventName>(
 		event: K,
-		handler: (payload: HostEventPayloadMap[K]) => void,
+		handler: (
+			payload: K extends keyof HostEventPayloadMap
+				? HostEventPayloadMap[K]
+				: unknown,
+		) => void,
 	): Promise<() => void> {
 		await this.#connected;
 		if (this.#failure) throw this.#failure;

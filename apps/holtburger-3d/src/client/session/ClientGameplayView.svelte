@@ -70,6 +70,8 @@
 	import ClientChat from "../social/ClientChat.svelte";
 	import ClientActionBars from "../hud/ClientActionBars.svelte";
 	import { provideHudGeometry as provideClientHudGeometry } from "../../app/hud/hud-geometry-context";
+	import { pruneHudPanelOrder } from "../../app/hud/hud-panel-order";
+	import { provideHudPanelStack } from "../../app/hud/hud-panel-stack.svelte";
 	import ClientSocialPanel from "../social/ClientSocialPanel.svelte";
 	import ClientPartyCreateDialog from "../social/ClientPartyCreateDialog.svelte";
 	import type {
@@ -90,6 +92,20 @@
 	import HudFpsCounter from "../../app/hud/HudFpsCounter.svelte";
 	import ClientHudIcon from "../hud/ClientHudIcon.svelte";
 	import ClientApiStatusPanel from "../hud/ClientApiStatusPanel.svelte";
+	import ClientPluginsWindow from "../plugins/ClientPluginsWindow.svelte";
+	import ClientCommandPalette from "../plugins/ClientCommandPalette.svelte";
+	import PluginWindowHost from "../plugins/PluginWindowHost.svelte";
+	import {
+		PluginUiStore,
+		type ActivePluginSurface,
+	} from "../plugins/plugin-ui-store";
+	import { pluginCommandDefinitions } from "../plugins/plugin-commands";
+	import type { PluginsSnapshot } from "../../app/plugins/plugin-manifest-contract";
+	import {
+		listenPluginSurfaceUpdates,
+		readPluginSurfaces,
+	} from "../../app/plugins/plugins-transport";
+	import type { CommandPalettePanelId } from "../plugins/command-palette";
 	import ClientHudPanel from "../../app/hud/HudPanel.svelte";
 	import ClientSelectedEntityHud from "../hud/ClientSelectedEntityHud.svelte";
 	import ClientShortcutDock, {
@@ -161,6 +177,13 @@
 		{ action: "quit", label: "Quit application", disabled: false },
 	] as const);
 	provideClientHudGeometry();
+	const hudPanelStack = provideHudPanelStack({
+		initialOrder: untrack(() => settings.hudOrder),
+		onOrderChange: (order) => settings.onHudOrderChange(order),
+	});
+	$effect(() => {
+		hudPanelStack.syncOrder(settings.hudOrder);
+	});
 	const { viewport: inputGate, keyboard } = useAppInputPolicy();
 	const clientInput = useClientInput();
 	/** Preview visibility is independent of layout editing controls. */
@@ -439,6 +462,68 @@
 	);
 	let chatEditor = $state<ClientChat>();
 	let activePanel = $state<ClientSystemPanel | null>(null);
+	let commandPaletteOpen = $state(false);
+	const pluginUiStore = new PluginUiStore({
+		initialStates: untrack(() => settings.pluginSurfaces),
+		onPersist: (next) => settings.onPluginSurfacesChange(next),
+	});
+	const pluginsSnapshot = $derived(shell.pluginsSnapshot);
+	let pluginSurfaces = $state.raw<readonly ActivePluginSurface[]>([]);
+	const pluginChatCommands = $derived(
+		pluginCommandDefinitions(pluginsSnapshot),
+	);
+	const pluginIconsByPluginId = $derived(
+		new Map(
+			(pluginsSnapshot?.plugins ?? []).map((plugin) => [
+				plugin.id,
+				plugin.iconDataUrl,
+			]),
+		),
+	);
+	const pluginCustomIconsByPluginId = $derived(
+		new Map(
+			(pluginsSnapshot?.plugins ?? []).map((plugin) => [
+				plugin.id,
+				plugin.customIconDataUrls,
+			]),
+		),
+	);
+	$effect(() => {
+		if (pluginsSnapshot === null) return;
+		const installedIds = new Set(pluginsSnapshot.plugins.map((p) => p.id));
+		pluginUiStore.pruneInstalledPlugins(installedIds);
+		const currentHudOrder = untrack(() => settings.hudOrder);
+		const pruned = pruneHudPanelOrder(currentHudOrder, installedIds);
+		if (pruned !== currentHudOrder) {
+			settings.onHudOrderChange(pruned);
+		}
+	});
+	$effect(() => {
+		pluginUiStore.syncPersistedStates(settings.pluginSurfaces);
+	});
+	$effect(() => {
+		let alive = true;
+		const sync = () => {
+			pluginSurfaces = pluginUiStore.listSurfaces();
+		};
+		const unsubStore = pluginUiStore.subscribe(sync);
+		const unsubSurf = listenPluginSurfaceUpdates((update) =>
+			pluginUiStore.applySurfaceUpdate(update),
+		);
+		void readPluginSurfaces()
+			.then((entries) => {
+				if (alive) pluginUiStore.hydrateSurfaces(entries);
+			})
+			.catch((error: unknown) => {
+				console.error("Failed to hydrate active plugin surfaces:", error);
+			});
+		sync();
+		return () => {
+			alive = false;
+			unsubStore();
+			unsubSurf();
+		};
+	});
 	/** Latest cold activation survives the World window's lazy first mount. */
 	let waypointReveal = $state.raw<ClientWaypointReveal | null>(null);
 	$effect(() => {
@@ -464,6 +549,17 @@
 	/** Dock and keyboard share the single-open-panel policy. */
 	function toggleSystemPanel(panel: ClientSystemPanel): void {
 		activePanel = activePanel === panel ? null : panel;
+	}
+	function togglePalettePanel(panelId: CommandPalettePanelId): void {
+		if (panelId === "nearby") {
+			if (world.nearby !== null) nearbyOpen = !nearbyOpen;
+			return;
+		}
+		if (panelId === "console") {
+			consoleOpen = !consoleOpen;
+			return;
+		}
+		toggleSystemPanel(panelId);
 	}
 	let consoleOpen = $state(false);
 	/** UI panel commands remain available while world controls are suspended. */
@@ -502,6 +598,15 @@
 				return;
 			}
 			if (shell.hudHidden) return;
+			if (
+				shell.hudMode === "runtime" &&
+				!event.isComposing &&
+				clientInput.shortcut("toggleCommandPalette", event)
+			) {
+				event.preventDefault();
+				if (!event.repeat) commandPaletteOpen = !commandPaletteOpen;
+				return;
+			}
 			if (
 				shell.hudMode === "runtime" &&
 				!event.isComposing &&
@@ -959,6 +1064,7 @@
 		<div class="hidden-hud-toast" use:applyUiScale={settings.ui.uiScale}>
 			<ClientHudPanel
 				label="Notifications"
+				layerId="toast"
 				placement={settings.hudLayout.toast}
 				editable={false}
 				minWidth={CLIENT_UI_DEFAULTS.toast.minSize.width}
@@ -1135,6 +1241,7 @@
 
 		<ClientHudPanel
 			label="Character HUD"
+			layerId="character"
 			placement={settings.hudLayout.character}
 			editable={shell.hudMode === "layout"}
 			minWidth={CLIENT_UI_DEFAULTS.character.minSize.width}
@@ -1187,6 +1294,7 @@
 		{#if character.jumpChargeActive || character.preciseJumpActive || previewHud}
 			<ClientHudPanel
 				label="Jump power"
+				layerId="jumpPower"
 				placement={settings.hudLayout.jumpPower}
 				editable={shell.hudMode === "layout"}
 				minWidth={CLIENT_UI_DEFAULTS.jumpPower.minSize.width}
@@ -1216,6 +1324,7 @@
 		{#if !shell.hudHidden && (shell.toast !== null || combining || previewHud)}
 			<ClientHudPanel
 				label="Notifications"
+				layerId="toast"
 				placement={settings.hudLayout.toast}
 				editable={shell.hudMode === "layout"}
 				minWidth={CLIENT_UI_DEFAULTS.toast.minSize.width}
@@ -1242,6 +1351,7 @@
 		{#if shell.apiStatus !== null}
 			<ClientHudPanel
 				label={shell.apiStatus.title ?? "API status"}
+				layerId="apiStatus"
 				placement={settings.hudLayout.apiStatus}
 				editable={shell.hudMode === "layout"}
 				minWidth={CLIENT_UI_DEFAULTS.apiStatus.minSize.width}
@@ -1255,8 +1365,52 @@
 				<ClientApiStatusPanel status={shell.apiStatus} />
 			</ClientHudPanel>
 		{/if}
+		<PluginWindowHost
+			surfaces={pluginSurfaces}
+			editable={shell.hudMode === "layout"}
+			{viewport}
+			icons={inventory.inventory?.icons ?? null}
+			spells={combatMagic.spells}
+			pluginIcons={pluginIconsByPluginId}
+			pluginCustomIcons={pluginCustomIconsByPluginId}
+			onPlacementChange={(key, placement) =>
+				pluginUiStore.setSurfacePlacement(key, placement)}
+			onCloseWindow={(key) => pluginUiStore.setSurfaceVisible(key, false)}
+			onSelectEntity={(guid) => {
+				world.onSelectKnownEntity(guid);
+			}}
+			onSetWaypoint={world.onSetWaypoint}
+		/>
+		<ClientPluginsWindow
+			visible={activePanel === "plugins"}
+			placement={settings.hudLayout.plugins}
+			{viewport}
+			snapshot={pluginsSnapshot}
+			surfaces={pluginSurfaces}
+			onClose={() => {
+				if (activePanel === "plugins") activePanel = null;
+			}}
+			onPlacementChange={(placement) =>
+				changeHudPlacement("plugins", placement)}
+			onToggleSurface={(key) => pluginUiStore.toggleSurfaceVisible(key)}
+		/>
+		<ClientCommandPalette
+			open={commandPaletteOpen}
+			snapshot={pluginsSnapshot}
+			surfaces={pluginSurfaces}
+			hasNearby={world.nearby !== null}
+			isToggleShortcut={(event) =>
+				clientInput.shortcut("toggleCommandPalette", event)}
+			onNotice={social.onSocialNotice}
+			onClose={() => {
+				commandPaletteOpen = false;
+			}}
+			onTogglePanel={togglePalettePanel}
+			onToggleSurface={(key) => pluginUiStore.toggleSurfaceVisible(key)}
+		/>
 		<ClientHudPanel
 			label="Chat"
+			layerId="chat"
 			placement={settings.hudLayout.chat}
 			editable={shell.hudMode === "layout"}
 			minWidth={CLIENT_UI_DEFAULTS.chat.minSize.width}
@@ -1284,12 +1438,14 @@
 					showTimestamps={settings.chatTimestamps}
 					onShowTimestampsChange={settings.onChatTimestampsChange}
 					onEnabledTagsChange={settings.onChatFiltersChange}
+					extraCommands={pluginChatCommands}
 				/>
 			{/key}
 		</ClientHudPanel>
 		{#if settings.ui.showFps}
 			<ClientHudPanel
 				label="Frame rate"
+				layerId="frameRate"
 				placement={settings.hudLayout.frameRate}
 				editable={shell.hudMode === "layout"}
 				minWidth={CLIENT_UI_DEFAULTS.frameRate.minSize.width}
@@ -1309,6 +1465,7 @@
 		{#if world.selectedEntityGuid !== null || previewHud}
 			<ClientHudPanel
 				label="Selected entity"
+				layerId="selectedEntity"
 				placement={settings.hudLayout.selectedEntity}
 				editable={shell.hudMode === "layout"}
 				minWidth={CLIENT_UI_DEFAULTS.selectedEntity.minSize.width}
@@ -1747,7 +1904,7 @@
 					</ClientHudWindow>
 				{/key}{/key}{/if}
 
-		{#if activePanel !== null && activePanel !== "world" && activePanel !== "social" && activePanel !== "journal" && activePanel !== "characterSheet"}
+		{#if activePanel !== null && activePanel !== "world" && activePanel !== "social" && activePanel !== "journal" && activePanel !== "characterSheet" && activePanel !== "plugins"}
 			{@const panel = activePanel}
 			{#key panel}
 				<ClientHudWindow

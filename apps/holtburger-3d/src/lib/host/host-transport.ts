@@ -256,6 +256,19 @@ const CLIENT_HOST_COMMAND_NAMES = [
 	"disconnect_client",
 ] as const;
 
+/** Client sidecar commands invoked exclusively by Electron Main (never allowlisted for renderer `host:invoke`). */
+export const MAIN_ONLY_CLIENT_COMMAND_NAMES = [
+	"query_client_live_api",
+	"preview_client_live_api",
+	"execute_client_live_api_command",
+	"poll_client_live_api_events",
+	"set_client_live_api_event_stream",
+] as const;
+
+/** One privileged client sidecar command invoked exclusively by Electron Main. */
+export type MainOnlyHostCommandName =
+	(typeof MAIN_ONLY_CLIENT_COMMAND_NAMES)[number];
+
 /** One client-authority command accepted by the app-local host boundary. */
 export type ClientHostCommandName = (typeof CLIENT_HOST_COMMAND_NAMES)[number];
 
@@ -384,19 +397,39 @@ const CLIENT_HOST_EVENT_NAMES = [
 	"client-local-locomotion-active-changed",
 ] as const;
 
-/** One client-authority event emitted by the app-local host boundary. */
+/** Client sidecar events intercepted exclusively in Electron Main (never forwarded to renderer). */
+const MAIN_ONLY_CLIENT_EVENT_NAMES = [
+	"client-api-chat-rules",
+	"client-api-event",
+] as const;
+
+const MAIN_ONLY_CLIENT_EVENT_SET: ReadonlySet<string> = new Set(
+	MAIN_ONLY_CLIENT_EVENT_NAMES,
+);
+
+/** Returns true when a sidecar event is owned exclusively by Electron Main and must never reach the renderer. */
+export function isMainOnlyHostEvent(event: HostEventName): boolean {
+	return MAIN_ONLY_CLIENT_EVENT_SET.has(event);
+}
+
+/** One renderer-visible client-authority event emitted by the app-local host boundary. */
 export type ClientHostEventName = (typeof CLIENT_HOST_EVENT_NAMES)[number];
 
-/** One event emitted by the app-local host boundary. */
+/** One event emitted by the app-local host boundary (including Main-intercepted events). */
 export type HostEventName =
 	| (typeof SHARED_HOST_EVENT_NAMES)[number]
 	| (typeof EXPLORER_HOST_EVENT_NAMES)[number]
-	| ClientHostEventName;
+	| ClientHostEventName
+	| (typeof MAIN_ONLY_CLIENT_EVENT_NAMES)[number];
 
 /** Composed event inventories used by the Electron listener installation and diagnostics. */
 export const MODE_EVENT_NAMES = {
 	explorer: [...SHARED_HOST_EVENT_NAMES, ...EXPLORER_HOST_EVENT_NAMES],
-	client: [...SHARED_HOST_EVENT_NAMES, ...CLIENT_HOST_EVENT_NAMES],
+	client: [
+		...SHARED_HOST_EVENT_NAMES,
+		...CLIENT_HOST_EVENT_NAMES,
+		...MAIN_ONLY_CLIENT_EVENT_NAMES,
+	],
 } as const satisfies Record<HostMode, readonly HostEventName[]>;
 
 /** Complete event inventory emitted by either mode. */
@@ -404,6 +437,7 @@ export const HOST_EVENT_NAMES = [
 	...SHARED_HOST_EVENT_NAMES,
 	...EXPLORER_HOST_EVENT_NAMES,
 	...CLIENT_HOST_EVENT_NAMES,
+	...MAIN_ONLY_CLIENT_EVENT_NAMES,
 ] as const;
 
 /** Host composition selected before the renderer starts issuing requests. */
@@ -539,7 +573,7 @@ export interface HostTransport {
 		command: HostCommandName,
 		args?: HostCommandArguments,
 	): Promise<unknown>;
-	listen<K extends HostEventName>(
+	listen<K extends keyof HostEventPayloadMap>(
 		event: K,
 		handler: (payload: HostEventPayloadMap[K]) => void,
 	): Promise<() => void>;

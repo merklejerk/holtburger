@@ -13,6 +13,7 @@ import {
 	CLIENT_AUDIO_DEFAULTS,
 	CLIENT_DEFAULT_THEME_ID,
 	CLIENT_GRAPHICS_RANGES,
+	CLIENT_HUD_OVERLAY_OPACITY,
 	CLIENT_HUD_WINDOW_OPACITY,
 	CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS,
 	CLIENT_TEXT_SCALE,
@@ -138,6 +139,7 @@ describe("current client settings values", () => {
 			textScale: CLIENT_TEXT_SCALE.initial,
 			uiScale: CLIENT_UI_SCALE.initial,
 			hudWindowOpacity: CLIENT_HUD_WINDOW_OPACITY.initial,
+			hudOverlayOpacity: CLIENT_HUD_OVERLAY_OPACITY.initial,
 			vitalWarningThresholds: CLIENT_VITAL_WARNING_THRESHOLDS,
 		});
 	});
@@ -156,6 +158,7 @@ describe("current client settings values", () => {
 			textScale: CLIENT_TEXT_SCALE.initial,
 			uiScale: CLIENT_UI_SCALE.initial,
 			hudWindowOpacity: CLIENT_HUD_WINDOW_OPACITY.initial,
+			hudOverlayOpacity: CLIENT_HUD_OVERLAY_OPACITY.initial,
 		});
 		for (const textScale of [
 			CLIENT_TEXT_SCALE.minimum,
@@ -172,6 +175,7 @@ describe("current client settings values", () => {
 				textScale,
 				uiScale: CLIENT_UI_SCALE.initial,
 				hudWindowOpacity: CLIENT_HUD_WINDOW_OPACITY.initial,
+				hudOverlayOpacity: CLIENT_HUD_OVERLAY_OPACITY.initial,
 			});
 		}
 		for (const textScale of [

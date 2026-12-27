@@ -113,7 +113,8 @@ export type DragTarget =
 			readonly element: HTMLElement;
 			readonly slot: EquipmentSlotMask;
 			readonly target: LoadoutDropTarget;
-	  };
+	  }
+	| { readonly kind: "plugin-slot"; readonly element: HTMLElement };
 
 /** Active loadout builder slot surface; drops update local draft state only. */
 export interface LoadoutDropTarget {
@@ -435,6 +436,15 @@ export function resolveHitTarget(options: {
 			dropState: canQueueVendor(adapters, source, target)
 				? "accepted"
 				: "rejected",
+		};
+	}
+
+	const pluginDrop = hit?.closest<HTMLElement>("[data-plugin-drop-slot]");
+	if (pluginDrop != null && root.contains(pluginDrop)) {
+		return {
+			kind: "immediate",
+			target: { kind: "plugin-slot", element: pluginDrop },
+			dropState: "accepted",
 		};
 	}
 

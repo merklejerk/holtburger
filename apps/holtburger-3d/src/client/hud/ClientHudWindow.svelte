@@ -15,6 +15,8 @@
 		readonly resizable?: boolean;
 		readonly fitContentHeight?: boolean;
 		readonly icon: ClientHudIconName;
+		/** Optional custom titlebar icon snippet (e.g. theme-tinted plugin SVG glyph). */
+		readonly customIcon?: Snippet;
 		readonly viewport: HudViewport;
 		readonly focusRevision?: number;
 		readonly visible?: boolean;
@@ -22,10 +24,16 @@
 		readonly onPlacementChange: (placement: HudPlacement) => void;
 	}
 
-	const { icon: iconName, children, ...rest }: Props = $props();
+	const { icon: iconName, customIcon, children, ...rest }: Props = $props();
 </script>
 
 <HudWindow {...rest}>
-	{#snippet icon()}<ClientHudIcon name={iconName} />{/snippet}
+	{#snippet icon()}
+		{#if customIcon !== undefined}
+			{@render customIcon()}
+		{:else}
+			<ClientHudIcon name={iconName} />
+		{/if}
+	{/snippet}
 	{@render children()}
 </HudWindow>

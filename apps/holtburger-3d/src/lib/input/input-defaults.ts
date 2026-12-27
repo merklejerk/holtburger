@@ -103,6 +103,10 @@ export function createInputDefaults(platform: InputPlatform) {
 			toggleNearby: [
 				{ key: "f", shift: false, ctrl: true, alt: false, meta: false },
 			],
+			/** Open or close the quick Command Palette for panels and plugin actions. */
+			toggleCommandPalette: [
+				{ key: "k", shift: false, ctrl: true, alt: false, meta: false },
+			],
 
 			/** Select the authoritative local player identity. */
 			selectSelf: [{ key: "x", ctrl: false, alt: false, meta: false }],

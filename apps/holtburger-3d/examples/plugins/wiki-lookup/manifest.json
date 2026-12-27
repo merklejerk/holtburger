@@ -1,0 +1,21 @@
+{
+	"id": "org.holtburger.wiki-lookup",
+	"name": "AC Wiki Lookup (Sample)",
+	"version": "0.1.0",
+	"author": "Holtburger Examples",
+	"description": "Dev sample exercising opt-in outbound HTTPS approval, h3d.http() against the Asheron's Call Wiki API, target selection lookup, and external https:// table links.",
+	"icon": "icon.svg",
+	"entry": "plugin.js",
+	"pluginApi": 1,
+	"liveApi": "^2.1.0",
+	"network": ["asheron.fandom.com"],
+	"commands": [
+		{
+			"name": "wiki",
+			"syntax": "/wiki <search>",
+			"description": "Search the Asheron's Call Wiki from chat."
+		}
+	],
+	"actions": [{ "id": "lookup-selected", "label": "Lookup Selected Target" }],
+	"primary": { "kind": "surface", "surfaceId": "main" }
+}

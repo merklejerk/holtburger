@@ -53,6 +53,7 @@
 		ClientUiSettings,
 	} from "./settings-contract";
 	import {
+		CLIENT_HUD_OVERLAY_OPACITY,
 		CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS,
 		CLIENT_VITAL_WARNING_PERCENT,
 		CLIENT_VITAL_WARNING_KINDS,
@@ -552,7 +553,19 @@
 						/>
 					</div>
 				</details>
-				<AppearanceSettingsControls {theme} {ui} {onUiChange} />
+				<AppearanceSettingsControls
+					{theme}
+					{ui}
+					{onUiChange}
+					hudOverlayOpacity={{
+						value: ui.hudOverlayOpacity,
+						minimum: CLIENT_HUD_OVERLAY_OPACITY.minimum,
+						maximum: CLIENT_HUD_OVERLAY_OPACITY.maximum,
+						step: CLIENT_HUD_OVERLAY_OPACITY.step,
+						onChange: (hudOverlayOpacity) =>
+							onUiChange({ ...ui, hudOverlayOpacity }),
+					}}
+				/>
 				<details class="ui-disclosure ui-disclosure-section" open>
 					<summary>Vital warnings</summary>
 					<div class="settings-section ui-disclosure-body">

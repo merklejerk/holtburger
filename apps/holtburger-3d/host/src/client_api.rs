@@ -11,11 +11,12 @@ use holtburger_common::Guid;
 use holtburger_common::position::{MAP_DEGREE_ORIGIN, METERS_PER_MAP_DEGREE, WorldPosition};
 use holtburger_live_api::hooks::{
     ApiError, ApiErrorCode, ApiResult, ClientHudHook, ClientUiHook, HudAudioCue, HudBarsView,
+    HudChatRuleSpec, HudChatRuleView, HudChatRulesUpsertRequest, HudChatRulesView,
     HudMarkerGeometry, HudMarkerSpec, HudMarkerView, HudMarkersUpsertRequest, HudMarkersView,
     HudPlayCueRequest, HudScreenshotRequest, HudStatusPanel, HudToastLevel, HudToastRequest,
-    HudWaypointInput, HudWaypointView, MAX_API_MARKERS, MAX_WAYPOINT_LABEL_CHARS,
-    ScreenshotCameraView, ScreenshotView, UiPrintRequest, UiPrintStyle, normalize_marker_spec,
-    resolve_waypoint_input, sanitize_single_line_label,
+    HudWaypointInput, HudWaypointView, MAX_API_CHAT_RULES, MAX_API_MARKERS,
+    MAX_WAYPOINT_LABEL_CHARS, ScreenshotCameraView, ScreenshotView, UiPrintRequest, UiPrintStyle,
+    normalize_marker_spec, resolve_waypoint_input, sanitize_single_line_label,
 };
 use serde::Serialize;
 use tokio::sync::oneshot;
@@ -127,6 +128,19 @@ pub enum ClientApiHudEventWire {
     },
 }
 
+/// Declarative chat-filter rule updates emitted by `H3dHudHook` toward Electron Main's
+/// chat-filter broker (distinct from renderer-only `ClientApiHudEventWire`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ClientApiChatRulesEventWire {
+    Upsert { rules: Vec<HudChatRuleSpec> },
+    Clear { namespace: Option<String> },
+}
+
 /// Correlates one-shot `GET /v1/screenshot` requests with renderer canvas capture replies.
 #[derive(Clone, Default)]
 pub struct H3dScreenshotBroker {
@@ -205,20 +219,109 @@ impl H3dScreenshotBroker {
 }
 
 #[derive(Clone)]
+struct TtlEntry<T> {
+    id: String,
+    namespace: Option<String>,
+    expires_at: Option<Instant>,
+    value: T,
+}
+
+/// Bounded FIFO list of `(id, namespace)`-keyed items with optional per-entry TTL expiration.
+struct TtlKeyedList<T> {
+    entries: Vec<TtlEntry<T>>,
+    capacity: usize,
+}
+
+impl<T> TtlKeyedList<T> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity,
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.entries
+            .retain(|entry| entry.expires_at.is_none_or(|exp| exp > now));
+    }
+
+    fn upsert(
+        &mut self,
+        id: String,
+        namespace: Option<String>,
+        ttl_ms: Option<u32>,
+        value: T,
+        now: Instant,
+    ) {
+        self.entries
+            .retain(|entry| entry.id != id || entry.namespace != namespace);
+        let expires_at = ttl_ms.map(|ms| now + Duration::from_millis(u64::from(ms)));
+        self.entries.push(TtlEntry {
+            id,
+            namespace,
+            expires_at,
+            value,
+        });
+        while self.entries.len() > self.capacity {
+            self.entries.remove(0);
+        }
+    }
+
+    fn clear_namespace(&mut self, namespace: Option<&str>) -> bool {
+        let before = self.entries.len();
+        match namespace {
+            None => self.entries.clear(),
+            Some(ns) => self
+                .entries
+                .retain(|entry| entry.namespace.as_deref() != Some(ns)),
+        }
+        self.entries.len() != before
+    }
+
+    fn iter_live(&self, now: Instant) -> impl Iterator<Item = (&T, Option<u32>)> {
+        self.entries
+            .iter()
+            .filter(move |entry| entry.expires_at.is_none_or(|exp| exp > now))
+            .map(move |entry| {
+                let remaining_ttl_ms = entry.expires_at.map(|exp| {
+                    exp.saturating_duration_since(now)
+                        .as_millis()
+                        .min(u128::from(u32::MAX)) as u32
+                });
+                (&entry.value, remaining_ttl_ms)
+            })
+    }
+}
+
+#[derive(Clone)]
 struct MirroredMarker {
     spec: HudMarkerSpec,
     render_scopes: Vec<String>,
-    expires_at: Option<Instant>,
 }
 
-#[derive(Default)]
 struct FrontendMirrorInner {
     selection: Option<Guid>,
     waypoint: Option<HudWaypointView>,
     status: Option<HudStatusPanel>,
     bars: HudBarsView,
     /// Active 3D HUD markers in ascending revision order (oldest first), capped at `MAX_API_MARKERS`.
-    markers: Vec<MirroredMarker>,
+    markers: TtlKeyedList<MirroredMarker>,
+    /// Active declarative chat-filter rules in ascending revision order (oldest first),
+    /// capped at `MAX_API_CHAT_RULES`.
+    chat_rules: TtlKeyedList<HudChatRuleSpec>,
+}
+
+impl Default for FrontendMirrorInner {
+    fn default() -> Self {
+        Self {
+            selection: None,
+            waypoint: None,
+            status: None,
+            bars: HudBarsView::default(),
+            markers: TtlKeyedList::new(MAX_API_MARKERS),
+            chat_rules: TtlKeyedList::new(MAX_API_CHAT_RULES),
+        }
+    }
 }
 
 /// Session-scoped mirror of renderer-owned UI state (`selection`, outdoor `waypoint`, persistent
@@ -298,62 +401,44 @@ impl H3dFrontendMirror {
             return;
         }
         let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
-        guard
-            .markers
-            .retain(|entry| entry.expires_at.is_none_or(|exp| exp > now));
+        guard.markers.prune(now);
         for (spec, render_scopes) in incoming {
-            guard
-                .markers
-                .retain(|entry| entry.spec.id != spec.id || entry.spec.namespace != spec.namespace);
-            let expires_at = spec
-                .ttl_ms
-                .map(|ttl_ms| now + Duration::from_millis(u64::from(ttl_ms)));
-            guard.markers.push(MirroredMarker {
-                spec,
-                render_scopes,
-                expires_at,
-            });
-            while guard.markers.len() > MAX_API_MARKERS {
-                guard.markers.remove(0);
-            }
+            guard.markers.upsert(
+                spec.id.clone(),
+                spec.namespace.clone(),
+                spec.ttl_ms,
+                MirroredMarker {
+                    spec,
+                    render_scopes,
+                },
+                now,
+            );
         }
     }
 
     pub fn clear_markers(&self, namespace: Option<&str>) {
-        let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
-        match namespace {
-            None => guard.markers.clear(),
-            Some(ns) => guard
-                .markers
-                .retain(|entry| entry.spec.namespace.as_deref() != Some(ns)),
-        }
+        self.inner
+            .lock()
+            .expect("frontend mirror mutex poisoned")
+            .markers
+            .clear_namespace(namespace);
     }
 
     pub fn get_markers(&self, now: Instant) -> HudMarkersView {
-        let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
-        guard
-            .markers
-            .retain(|entry| entry.expires_at.is_none_or(|exp| exp > now));
+        let guard = self.inner.lock().expect("frontend mirror mutex poisoned");
         let markers = guard
             .markers
-            .iter()
-            .map(|entry| {
-                let remaining_ttl_ms = entry.expires_at.map(|exp| {
-                    exp.saturating_duration_since(now)
-                        .as_millis()
-                        .min(u128::from(u32::MAX)) as u32
-                });
-                HudMarkerView {
-                    id: entry.spec.id.clone(),
-                    namespace: entry.spec.namespace.clone(),
-                    color: entry.spec.color,
-                    ttl_ms: entry.spec.ttl_ms,
-                    remaining_ttl_ms,
-                    render_scopes: entry.render_scopes.clone(),
-                    // Populated authoritatively by `LiveApiEngine::hud_markers` from WorldState/CollisionScene.
-                    resident: false,
-                    geometry: entry.spec.geometry.clone(),
-                }
+            .iter_live(now)
+            .map(|(entry, remaining_ttl_ms)| HudMarkerView {
+                id: entry.spec.id.clone(),
+                namespace: entry.spec.namespace.clone(),
+                color: entry.spec.color,
+                ttl_ms: entry.spec.ttl_ms,
+                remaining_ttl_ms,
+                render_scopes: entry.render_scopes.clone(),
+                // Populated authoritatively by `LiveApiEngine::hud_markers` from WorldState/CollisionScene.
+                resident: false,
+                geometry: entry.spec.geometry.clone(),
             })
             .collect();
         HudMarkersView {
@@ -362,14 +447,62 @@ impl H3dFrontendMirror {
         }
     }
 
+    pub fn upsert_chat_rules(&self, incoming: Vec<HudChatRuleSpec>, now: Instant) {
+        if incoming.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
+        guard.chat_rules.prune(now);
+        for spec in incoming {
+            guard.chat_rules.upsert(
+                spec.id.clone(),
+                spec.namespace.clone(),
+                spec.ttl_ms,
+                spec,
+                now,
+            );
+        }
+    }
+
+    pub fn clear_chat_rules(&self, namespace: Option<&str>) {
+        self.inner
+            .lock()
+            .expect("frontend mirror mutex poisoned")
+            .chat_rules
+            .clear_namespace(namespace);
+    }
+
+    pub fn get_chat_rules(&self, now: Instant) -> HudChatRulesView {
+        let guard = self.inner.lock().expect("frontend mirror mutex poisoned");
+        let rules = guard
+            .chat_rules
+            .iter_live(now)
+            .map(|(spec, remaining_ttl_ms)| HudChatRuleView {
+                id: spec.id.clone(),
+                namespace: spec.namespace.clone(),
+                channels: spec.channels.clone(),
+                matcher: spec.matcher.clone(),
+                action: spec.action.clone(),
+                ttl_ms: spec.ttl_ms,
+                remaining_ttl_ms,
+            })
+            .collect();
+        HudChatRulesView {
+            capacity: MAX_API_CHAT_RULES,
+            rules,
+        }
+    }
+
     /// Clears all mirrored session state symmetrically on disconnect or shutdown.
-    pub fn clear(&self) {
+    /// Returns `true` when non-empty chat rules were cleared so callers can notify Main's broker.
+    pub fn clear(&self) -> bool {
         let mut guard = self.inner.lock().expect("frontend mirror mutex poisoned");
         guard.selection = None;
         guard.waypoint = None;
         guard.status = None;
         guard.bars = HudBarsView::default();
-        guard.markers.clear();
+        guard.markers.clear_namespace(None);
+        guard.chat_rules.clear_namespace(None)
     }
 }
 
@@ -544,6 +677,37 @@ impl ClientHudHook for H3dHudHook {
 
     async fn get_bars(&self) -> ApiResult<HudBarsView> {
         Ok(self.mirror.get_bars())
+    }
+
+    async fn get_chat_rules(&self) -> ApiResult<HudChatRulesView> {
+        Ok(self.mirror.get_chat_rules(Instant::now()))
+    }
+
+    async fn upsert_chat_rules(&self, req: HudChatRulesUpsertRequest) -> ApiResult<()> {
+        if req.rules.is_empty() {
+            return Ok(());
+        }
+        self.event_sink
+            .publish_client_event(ClientHostEvent::ApiChatRules(
+                ClientApiChatRulesEventWire::Upsert {
+                    rules: req.rules.clone(),
+                },
+            ))
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+        self.mirror.upsert_chat_rules(req.rules, Instant::now());
+        Ok(())
+    }
+
+    async fn clear_chat_rules(&self, namespace: Option<String>) -> ApiResult<()> {
+        self.event_sink
+            .publish_client_event(ClientHostEvent::ApiChatRules(
+                ClientApiChatRulesEventWire::Clear {
+                    namespace: namespace.clone(),
+                },
+            ))
+            .map_err(|e| ApiError::runtime(e.to_string()))?;
+        self.mirror.clear_chat_rules(namespace.as_deref());
+        Ok(())
     }
 
     async fn play_cue(&self, req: HudPlayCueRequest) -> ApiResult<()> {
@@ -999,5 +1163,51 @@ mod tests {
             .unwrap()
             .expect_err("non-unit camera basis must be rejected");
         assert_eq!(unnorm_err.code, ApiErrorCode::RuntimeUnavailable);
+    }
+
+    #[tokio::test]
+    async fn h3d_hud_hook_mirrors_and_emits_declarative_chat_rules() {
+        let mirror = H3dFrontendMirror::default();
+        let sink = Arc::new(CaptureSink::default());
+        let screenshots = H3dScreenshotBroker::default();
+        let hud = H3dHudHook::new(mirror.clone(), sink.clone(), screenshots);
+
+        let normalized =
+            holtburger_live_api::normalize_chat_rules_request(HudChatRulesUpsertRequest {
+                rules: vec![HudChatRuleSpec {
+                    id: "myquests".into(),
+                    namespace: Some("oracle".into()),
+                    channels: vec!["Broadcast".into()],
+                    matcher: holtburger_live_api::HudChatRuleMatch::Line {
+                        pattern: "^[a-z0-9_]+ - \\d+ solves".into(),
+                    },
+                    action: holtburger_live_api::HudChatRuleAction::Eat,
+                    ttl_ms: Some(2_500),
+                }],
+            })
+            .unwrap();
+        hud.upsert_chat_rules(normalized).await.unwrap();
+
+        let snapshot = hud.get_chat_rules().await.unwrap();
+        assert_eq!(snapshot.capacity, MAX_API_CHAT_RULES);
+        assert_eq!(snapshot.rules.len(), 1);
+        assert_eq!(snapshot.rules[0].channels, vec!["broadcast"]);
+        assert!(snapshot.rules[0].remaining_ttl_ms.is_some());
+
+        hud.clear_chat_rules(Some("oracle".into())).await.unwrap();
+        assert!(hud.get_chat_rules().await.unwrap().rules.is_empty());
+
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            ClientHostEvent::ApiChatRules(ClientApiChatRulesEventWire::Upsert { rules })
+                if rules.len() == 1 && rules[0].id == "myquests"
+        ));
+        assert!(matches!(
+            &events[1],
+            ClientHostEvent::ApiChatRules(ClientApiChatRulesEventWire::Clear { namespace })
+                if namespace.as_deref() == Some("oracle")
+        ));
     }
 }

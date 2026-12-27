@@ -290,11 +290,11 @@ async fn forward_client_events(
                     snapshot_request_pending = false;
                 }
                 if let Some(mirror) = frontend_mirror {
-                    match &event {
+                    let cleared_chat_rules = match &event {
                         ClientViewEvent::LifecycleChanged(lifecycle)
                             if lifecycle_clears_frontend_mirror(lifecycle) =>
                         {
-                            mirror.clear();
+                            mirror.clear()
                         }
                         ClientViewEvent::LifecycleChanged(lifecycle)
                             if !matches!(
@@ -305,11 +305,12 @@ async fn forward_client_events(
                             // Match frontend `GameplayPresentation`: world markers clear on
                             // portal/non-in-world transitions while character session state stays.
                             mirror.clear_markers(None);
+                            false
                         }
                         ClientViewEvent::ApplicationSnapshot(snapshot)
                             if lifecycle_clears_frontend_mirror(&snapshot.lifecycle) =>
                         {
-                            mirror.clear();
+                            mirror.clear()
                         }
                         ClientViewEvent::ApplicationSnapshot(snapshot)
                             if !matches!(
@@ -318,11 +319,20 @@ async fn forward_client_events(
                             ) =>
                         {
                             mirror.clear_markers(None);
+                            false
                         }
                         ClientViewEvent::PresentationDiscontinuity { .. } => {
                             mirror.clear_markers(None);
+                            false
                         }
-                        _ => {}
+                        _ => false,
+                    };
+                    if cleared_chat_rules {
+                        sink.publish_client_event(ClientHostEvent::ApiChatRules(
+                            crate::client_api::ClientApiChatRulesEventWire::Clear {
+                                namespace: None,
+                            },
+                        ))?;
                     }
                 }
                 let generation = performance.and_then(|profile| profile.forwarding_generation());

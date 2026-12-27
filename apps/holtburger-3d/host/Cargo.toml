@@ -9,7 +9,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
-base64 = "0.22"
+base64.workspace = true
 holtburger-content.workspace = true
 holtburger-common.workspace = true
 holtburger-core.workspace = true

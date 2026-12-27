@@ -93,6 +93,7 @@
 {#if editable || preview || statuses.length > 0 || burdenPresentation.warning !== null}
 	<ClientHudTray
 		label="Status tray"
+		layerId="statusTray"
 		{placement}
 		gapCount={0}
 		{editable}

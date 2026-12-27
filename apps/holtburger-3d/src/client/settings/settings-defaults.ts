@@ -55,6 +55,14 @@ export const CLIENT_UI_SCALE = SHARED_UI_SCALE;
 /** Background opacity for floating gameplay windows; foreground content stays opaque. */
 export const CLIENT_HUD_WINDOW_OPACITY = SHARED_HUD_WINDOW_OPACITY;
 
+/** Background opacity for frameless API status and plugin HUD overlays; foreground content stays opaque. */
+export const CLIENT_HUD_OVERLAY_OPACITY = {
+	initial: 0.45,
+	minimum: 0,
+	maximum: 1,
+	step: 0.01,
+} as const;
+
 /** Closed font choices for each client UI role; Theme default inherits the active theme. */
 export const CLIENT_FONT_FAMILY_OPTIONS = SHARED_FONT_FAMILY_OPTIONS;
 export type ClientFontFamily = (typeof CLIENT_FONT_FAMILY_OPTIONS)[number];
@@ -120,6 +128,7 @@ export const CLIENT_UI_SETTINGS_DEFAULTS = {
 	textScale: CLIENT_TEXT_SCALE.initial,
 	uiScale: CLIENT_UI_SCALE.initial,
 	hudWindowOpacity: CLIENT_HUD_WINDOW_OPACITY.initial,
+	hudOverlayOpacity: CLIENT_HUD_OVERLAY_OPACITY.initial,
 	vitalWarningThresholds: CLIENT_VITAL_WARNING_THRESHOLDS,
 	themeId: CLIENT_DEFAULT_THEME_ID,
 	fonts: { body: "theme", heading: "theme", mono: "theme" },
@@ -181,6 +190,8 @@ export function createDefaultClientUserSections(
 		inspection: {
 			previewHeight: CLIENT_TUNING.objectPreview.height.initial,
 		},
+		pluginSurfaces: {},
+		hudOrder: [],
 	};
 }
 

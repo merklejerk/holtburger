@@ -381,18 +381,19 @@ impl LiveApiEngine {
                 if self.inner.handle.is_automation_paused() {
                     return Err(map_rejection(CommandRejection::AutomationPaused));
                 }
-                let (in_world, current) = self
+                let (in_world, current, stance_desynced_in_peace) = self
                     .read_runtime(|ctx| {
                         (
                             matches!(ctx.lifecycle(), ClientLifecycleState::InWorld),
                             ctx.world().player_combat_mode(),
+                            ctx.world().is_player_combat_stance_desynced_in_peace(),
                         )
                     })
                     .await?;
                 if !in_world {
                     return Err(map_rejection(CommandRejection::NotInWorld));
                 }
-                if current == requested {
+                if current == requested && !stance_desynced_in_peace {
                     let seq = self.inner.event_log.latest_seq();
                     return Ok(if wait.until == WaitUntil::Settled {
                         settled_response(

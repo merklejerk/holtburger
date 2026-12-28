@@ -168,6 +168,12 @@ impl WorldState {
         if entity.is_dead() {
             return false;
         }
+        let player_pos = self
+            .local_player_runtime_pose()
+            .or_else(|| self.player_position());
+        if !Self::entity_in_local_neighborhood(player_pos, entity) {
+            return false;
+        }
         self.motion_runtimes
             .get(guid)
             .and_then(|rt| rt.sticky_target())
@@ -218,11 +224,55 @@ impl WorldState {
         self.set_entity_sticky_target(guid, None);
     }
 
-    /// Iterates living, world-placed hostile entities currently visible to the local player.
+    /// Clears all recent player attackers and stale wire/runtime sticky targets referencing the
+    /// local player (e.g. when teleporting across dungeons or portal space).
+    pub(crate) fn clear_recent_player_attackers(&mut self) {
+        self.recent_player_attackers.clear();
+        let player_guid = self.player.guid;
+        if player_guid.is_null() {
+            return;
+        }
+        let stale_guids: Vec<Guid> = self
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                (entity
+                    .wire_sticky_target
+                    .is_some_and(|(target, _)| target == player_guid)
+                    || self
+                        .motion_runtimes
+                        .get(entity.guid)
+                        .and_then(|rt| rt.sticky_target())
+                        == Some(player_guid))
+                .then_some(entity.guid)
+            })
+            .collect();
+        for guid in stale_guids {
+            self.cancel_entity_sticky_target(guid);
+        }
+    }
+
+    /// Whether `entity` lies within the local Euclidean neighborhood of `player_pos`, rejecting
+    /// un-evicted entities left behind from a previous dungeon or portal.
+    fn entity_in_local_neighborhood(
+        player_pos: Option<holtburger_common::position::WorldPosition>,
+        entity: &Entity,
+    ) -> bool {
+        player_pos.is_none_or(|pos| pos.in_local_neighborhood(&entity.position))
+    }
+
+    /// Iterates living, world-placed hostile entities currently visible to the local player
+    /// within the local landblock neighborhood.
     fn iter_living_visible_hostiles(&self) -> impl Iterator<Item = &Entity> {
         let player_guid = self.player.guid;
+        let player_pos = self
+            .local_player_runtime_pose()
+            .or_else(|| self.player_position());
         self.iter_visible_entities().filter(move |entity| {
-            if entity.guid == player_guid || entity.is_dead() {
+            if entity.guid == player_guid
+                || entity.is_dead()
+                || !Self::entity_in_local_neighborhood(player_pos, entity)
+            {
                 return false;
             }
             let Ok(Some(facts)) = self.client_entity_facts(entity.guid) else {
@@ -435,6 +485,17 @@ impl WorldState {
         self.player.vitae()
     }
 
+    /// Read vital calculation modifiers (`GearMaxHealth`, `Enlightenment`, `vitae`) from the
+    /// authoritative player state without borrowing `secondary_attribute_table`.
+    pub(crate) fn player_vital_modifiers(&self) -> crate::player::stats_calc::VitalModifiers {
+        let value = |property| self.player_int_property(property).unwrap_or(0).max(0) as u32;
+        crate::player::stats_calc::VitalModifiers {
+            gear_max_health: value(PropertyInt::GearMaxHealth),
+            enlightenment: value(PropertyInt::Enlightenment),
+            vitae: self.player_vitae(),
+        }
+    }
+
     /// Read bonuses from the same authoritative player entity used for all other properties.
     pub(crate) fn player_skill_augmentations(
         &self,
@@ -513,17 +574,75 @@ impl WorldState {
         )
     }
 
+    /// Synchronizes the local player entity's cached `health` fraction with the authoritative
+    /// Health vital so `Entity::is_dead()`, `EntityFactsCache`, and entity projections reflect
+    /// live HP after respawn or healing instead of staying pinned to a stale death-epoch `0.0`.
+    pub(crate) fn sync_local_player_entity_health(
+        &mut self,
+        observed_at: std::time::Instant,
+        events: &mut Vec<WorldEvent>,
+    ) {
+        let guid = self.player.guid;
+        if guid.is_null() {
+            return;
+        }
+        let Some(health_vital) = self.player.vitals.get(&crate::stats::VitalType::Health) else {
+            return;
+        };
+        let fraction = if health_vital.buffed_max > 0 {
+            (health_vital.current as f32 / health_vital.buffed_max as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if self.player_is_dead() && fraction > 0.0 {
+            return;
+        }
+        // After a death teleport clears death motion, leave `entity.health` unset until the
+        // server's respawn vital update restores HP above 0 rather than writing `0.0` back.
+        if !self.player_is_dead() && fraction <= 0.0 {
+            if let Some(entity) = self.entities.get_mut(guid)
+                && entity.health.is_some_and(|h| h.fraction <= 0.0)
+            {
+                entity.health = None;
+                let physics_state = entity.physics.effective().semantic;
+                events.push(WorldEvent::EntityStateUpdated {
+                    guid,
+                    physics_state,
+                });
+            }
+            return;
+        }
+        if let Some(entity) = self.entities.get_mut(guid) {
+            let changed = entity
+                .health
+                .is_none_or(|prev| prev.fraction.to_bits() != fraction.to_bits());
+            entity.health = Some(crate::entity::HealthObservation {
+                fraction,
+                observed_at,
+            });
+            if changed {
+                events.push(WorldEvent::EntityHealthUpdated {
+                    guid,
+                    instance_sequence: entity.instance_sequence(),
+                    health_fraction: fraction,
+                    observed_at,
+                });
+            }
+        }
+    }
+
     pub(crate) fn emit_player_derived_stats(&mut self, events: &mut Vec<WorldEvent>) {
         let augmentations = self.player_skill_augmentations();
-        let vitae = self.player_vitae();
+        let vital_modifiers = self.player_vital_modifiers();
         self.player.refresh_cached_derived_stat_inputs(
             crate::player::stats_calc::SkillCalculationContext {
                 table: &self.skill_table,
                 augmentations,
-                vitae,
+                vitae: vital_modifiers.vitae,
             },
-            &self.secondary_attribute_table,
+            vital_modifiers.with_table(&self.secondary_attribute_table),
         );
+        self.sync_local_player_entity_health(std::time::Instant::now(), events);
 
         let current = crate::player::types::LastSentStats {
             attributes: self.player.attribute_snapshot(),
@@ -985,5 +1104,47 @@ mod targeting_ttl_tests {
         let expired = t0 + RECENT_PLAYER_ATTACKER_TTL + Duration::from_secs(1);
         assert!(!world.entity_is_targeting_player_at(mob, expired));
         assert!(world.recent_player_attackers(expired).is_empty());
+    }
+
+    #[test]
+    fn player_teleport_clears_recent_attackers_and_excludes_distant_dungeon_mobs() {
+        let mut world = WorldState::synthetic();
+        let player = Guid(0x5000_0013);
+        let mob = Guid(0x8000_415E);
+        let dungeon_pos = WorldPosition {
+            landblock_id: Guid(0x0284_021C),
+            ..WorldPosition::default()
+        };
+        let hub_pos = WorldPosition {
+            landblock_id: Guid(0x8A02_0212),
+            ..WorldPosition::default()
+        };
+        world.seed_local_player_entity(player, "Hero", dungeon_pos);
+
+        let t0 = Instant::now();
+        let mut entity = Entity::new(mob, "Olthoi Harvester".into(), dungeon_pos);
+        entity.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        entity.flags = ObjectDescriptionFlag::ATTACKABLE;
+        entity.wire_sticky_target = Some((player, t0));
+        world.add_entity(entity);
+        world.record_player_attacker(mob, t0);
+        assert_eq!(world.recent_player_attackers(t0), vec![mob]);
+
+        // Teleporting to another dungeon clears recent attackers and stale sticky targets.
+        world.handle_message(&holtburger_protocol::messages::GameMessage::PlayerTeleport(
+            Box::new(holtburger_protocol::messages::PlayerTeleportData {
+                teleport_sequence: 1,
+            }),
+        ));
+        assert!(world.recent_player_attackers(t0).is_empty());
+
+        // Even if a late packet re-tags an un-evicted mob in the prior dungeon after arrival,
+        // local neighborhood filtering keeps it out of both `entity_is_targeting_player_at` and
+        // `recent_player_attackers`.
+        world.sync_player_position(hub_pos);
+        world.entities.get_mut(mob).unwrap().wire_sticky_target = Some((player, t0));
+        world.record_player_attacker(mob, t0);
+        assert!(!world.entity_is_targeting_player_at(mob, t0));
+        assert!(world.recent_player_attackers(t0).is_empty());
     }
 }

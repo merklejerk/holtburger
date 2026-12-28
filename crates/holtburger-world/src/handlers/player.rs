@@ -69,6 +69,7 @@ pub(crate) fn handle_message(
                 return true;
             }
             state.close_world_container();
+            state.clear_recent_player_attackers();
             state.player.set_teleport_sequence(data.teleport_sequence);
             events
                 .extend(state.suspend_runtime_bodies(RuntimeBodyResetCause::TeleportOrWorldReset));
@@ -104,6 +105,9 @@ pub(crate) fn handle_message(
         GameMessage::PrivateUpdateVitalCurrent(data) => {
             let UpdateVitalCurrent { vital, current, .. } = &**data;
             state.player.update_vital_current(*vital, *current, events);
+            if crate::stats::VitalType::from_id(*vital) == Some(crate::stats::VitalType::Health) {
+                state.sync_local_player_entity_health(std::time::Instant::now(), events);
+            }
             true
         }
         GameMessage::GameEvent(_) => false,
@@ -273,6 +277,7 @@ fn apply_vital_update<const PUBLIC: bool>(
     data: &UpdateVital<PUBLIC>,
     events: &mut Vec<WorldEvent>,
 ) {
+    let modifiers = state.player_vital_modifiers();
     state.player.update_vital(VitalUpdateParams {
         vital_id: data.vital,
         ranks: data.ranks,
@@ -280,7 +285,7 @@ fn apply_vital_update<const PUBLIC: bool>(
         current: data.current,
         xp: data.xp,
         xp_table: &state.xp_table,
-        secondary_attribute_table: &state.secondary_attribute_table,
+        calculation: modifiers.with_table(&state.secondary_attribute_table),
     });
     state.emit_player_derived_stats(events);
 }

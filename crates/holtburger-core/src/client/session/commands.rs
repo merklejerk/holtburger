@@ -914,6 +914,7 @@ impl ClientRuntime {
             {
                 self.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
                     mode,
+                    phase: crate::client::PendingCombatModePhase::AwaitingTarget,
                     deadline: now + crate::client::COMBAT_MODE_TIMEOUT,
                 });
             }

@@ -418,10 +418,7 @@ impl ClientRuntime {
                 self.emit_combat_status_if_changed(previous);
                 let desired_mode = profile.combat_mode();
                 if self.world.player_combat_mode() != desired_mode {
-                    self.send_game_action(GameAction::ChangeCombatMode(Box::new(
-                        ChangeCombatModeActionData { mode: desired_mode },
-                    )))
-                    .await?;
+                    self.request_combat_mode(desired_mode).await?;
                 }
                 Ok(())
             }
@@ -462,15 +459,8 @@ impl ClientRuntime {
                     );
                     return Ok(());
                 }
-                // Server motion can remain in a combat stance after CombatMode drops to NonCombat
-                // (e.g., an in-flight missile animation overwriting peace). Requesting the combat
-                // mode again is a silent no-op when server stance already matches, so resync via
-                // NonCombat first.
-                let stance_desynced_in_peace = current == CombatMode::NonCombat
-                    && self.world.resolve_player_motion_style().is_ok_and(|style| {
-                        style != MotionStance::NonCombat as u32
-                            && style != MotionStance::Invalid as u32
-                    });
+                let stance_desynced_in_peace =
+                    self.world.is_player_combat_stance_desynced_in_peace();
                 let mode = if stance_desynced_in_peace {
                     CombatMode::NonCombat
                 } else {
@@ -501,13 +491,77 @@ impl ClientRuntime {
                     "Combat mode changed by another command; the last request may still complete",
                 );
                 log::info!(">>> Changing combat mode to: {:?}", mode);
-                self.send_game_action(GameAction::ChangeCombatMode(Box::new(
-                    ChangeCombatModeActionData { mode },
-                )))
-                .await
+                self.request_combat_mode(mode).await
             }
             _ => unreachable!(),
         }
+    }
+
+    /// Requests `mode` from the server, transparently resyncing through `NonCombat` first when
+    /// server motion stance is desynced in peace so server no-op guards do not drop the request.
+    pub(in crate::client) async fn request_combat_mode(&mut self, mode: CombatMode) -> Result<()> {
+        if mode != CombatMode::NonCombat && self.world.is_player_combat_stance_desynced_in_peace() {
+            let now = Instant::now();
+            self.expire_pending_combat_mode(now);
+            if let Some(pending) = self.pending_combat_mode() {
+                if mode != pending {
+                    self.emit_action_result(
+                        ActionResultSource::Client,
+                        ActionResultReason::General(
+                            "Wait for the pending combat-mode request.".into(),
+                        ),
+                    );
+                }
+                return Ok(());
+            }
+            self.session
+                .send_action(GameAction::ChangeCombatMode(Box::new(
+                    ChangeCombatModeActionData {
+                        mode: CombatMode::NonCombat,
+                    },
+                )))
+                .await?;
+            self.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
+                mode,
+                phase: crate::client::PendingCombatModePhase::AwaitingPeaceResync,
+                deadline: now + crate::client::COMBAT_MODE_TIMEOUT,
+            });
+            return Ok(());
+        }
+        self.send_game_action(GameAction::ChangeCombatMode(Box::new(
+            ChangeCombatModeActionData { mode },
+        )))
+        .await
+    }
+
+    /// Dispatches the follow-up `ChangeCombatMode(target)` once the server echoes `NonCombat`
+    /// for an in-flight peace resync.
+    pub(in crate::client) async fn advance_pending_combat_mode_resync(&mut self) -> Result<()> {
+        let now = Instant::now();
+        self.expire_pending_combat_mode(now);
+        let Some(pending) = self.portal.pending_combat_mode else {
+            return Ok(());
+        };
+        if pending.phase != crate::client::PendingCombatModePhase::ReadyToSendTarget {
+            return Ok(());
+        }
+        let target = pending.mode;
+        self.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
+            mode: target,
+            phase: crate::client::PendingCombatModePhase::AwaitingTarget,
+            deadline: now + crate::client::COMBAT_MODE_TIMEOUT,
+        });
+        if let Err(error) = self
+            .session
+            .send_action(GameAction::ChangeCombatMode(Box::new(
+                ChangeCombatModeActionData { mode: target },
+            )))
+            .await
+        {
+            self.portal.pending_combat_mode = None;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(in crate::client) fn validate_spell_cast(
@@ -592,9 +646,17 @@ impl ClientRuntime {
     }
 
     fn magic_stance_allows_cast(&self) -> bool {
-        match self.pending_combat_mode() {
-            Some(CombatMode::Magic) => true,
-            Some(_) => false,
+        let now = Instant::now();
+        match self
+            .portal
+            .pending_combat_mode
+            .filter(|pending| now < pending.deadline)
+        {
+            // Only allow casting once `ChangeCombatMode(Magic)` has actually been sent on the wire.
+            Some(pending) => {
+                pending.mode == CombatMode::Magic
+                    && pending.phase == crate::client::PendingCombatModePhase::AwaitingTarget
+            }
             None => self.world.player_combat_mode() == CombatMode::Magic,
         }
     }
@@ -2875,6 +2937,7 @@ mod tests {
         let deadline = now + crate::client::COMBAT_MODE_TIMEOUT;
         client.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
             mode: CombatMode::Magic,
+            phase: crate::client::PendingCombatModePhase::AwaitingTarget,
             deadline,
         });
         client.portal.queued_spell_cast = Some(QueuedSpellCast {
@@ -2933,6 +2996,7 @@ mod tests {
         // An in-flight transition into Magic combat mode permits casting without waiting.
         client.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
             mode: CombatMode::Magic,
+            phase: crate::client::PendingCombatModePhase::AwaitingTarget,
             deadline: Instant::now() + crate::client::COMBAT_MODE_TIMEOUT,
         });
         assert!(
@@ -2945,5 +3009,115 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(captured_actions(&capture).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn set_combat_mode_resyncs_through_peace_when_motion_stance_desynced() {
+        let mut client = client(0);
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        client
+            .session
+            .set_capture(capture.path().to_str().unwrap())
+            .unwrap();
+        client
+            .world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::CombatMode, CombatMode::NonCombat as i32);
+        client.world.player.last_server_motion_style = Some(MotionStance::SwordShieldCombat);
+        let mut events = client.subscribe_client_view_events();
+
+        // Requesting Melee while server motion stance is desynced in peace sends NonCombat first.
+        client
+            .handle_command(ClientCommand::SetCombatMode(CombatMode::Melee))
+            .await
+            .unwrap();
+        let actions = captured_actions(&capture);
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(
+            actions[0],
+            GameAction::ChangeCombatMode(ref data) if data.mode == CombatMode::NonCombat
+        ));
+        assert_eq!(client.pending_combat_mode(), Some(CombatMode::Melee));
+
+        // Server echoes NonCombat (including a duplicate in the same batch) -> client suppresses
+        // premature peace view events and sends Melee.
+        client
+            .handle_world_events(vec![
+                holtburger_world::WorldEvent::CombatModeUpdated(CombatMode::NonCombat),
+                holtburger_world::WorldEvent::CombatModeUpdated(CombatMode::NonCombat),
+            ])
+            .await
+            .unwrap();
+        let intermediate: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|e| matches!(e, ClientViewEvent::CombatModeUpdated { .. }))
+            .collect();
+        assert!(
+            intermediate.is_empty(),
+            "intermediate peace resync must not emit CombatModeUpdated: {intermediate:?}"
+        );
+        let actions = captured_actions(&capture);
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            actions[1],
+            GameAction::ChangeCombatMode(ref data) if data.mode == CombatMode::Melee
+        ));
+
+        // Server confirms Melee -> pending clears and CombatModeUpdated(Melee) is emitted.
+        client
+            .handle_world_events(vec![holtburger_world::WorldEvent::CombatModeUpdated(
+                CombatMode::Melee,
+            )])
+            .await
+            .unwrap();
+        assert_eq!(client.pending_combat_mode(), None);
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(
+                e,
+                ClientViewEvent::CombatModeUpdated {
+                    mode: CombatMode::Melee
+                }
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn spell_cast_is_blocked_during_magic_peace_resync_until_magic_action_is_sent() {
+        let mut client = client(0);
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        client
+            .session
+            .set_capture(capture.path().to_str().unwrap())
+            .unwrap();
+        client
+            .world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::CombatMode, CombatMode::NonCombat as i32);
+        client.world.player.last_server_motion_style = Some(MotionStance::SwordShieldCombat);
+
+        client
+            .handle_command(ClientCommand::SetCombatMode(CombatMode::Magic))
+            .await
+            .unwrap();
+        assert!(
+            client
+                .validate_spell_cast(42, SpellCastAim::Untargeted)
+                .is_err(),
+            "must not transmit spell casts before ChangeCombatMode(Magic) is sent"
+        );
+
+        client
+            .handle_world_events(vec![holtburger_world::WorldEvent::CombatModeUpdated(
+                CombatMode::NonCombat,
+            )])
+            .await
+            .unwrap();
+        assert!(
+            client
+                .validate_spell_cast(42, SpellCastAim::Untargeted)
+                .is_ok(),
+            "once ChangeCombatMode(Magic) is in flight on the wire, casts may follow in FIFO order"
+        );
     }
 }

@@ -39,6 +39,33 @@ pub struct SkillCalculationContext<'a> {
     pub vitae: f32,
 }
 
+/// Server-owned player modifiers applied when evaluating max vitals.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VitalModifiers {
+    /// Flat max-health bonus from equipped gear (`PropertyInt::GearMaxHealth`).
+    pub gear_max_health: u32,
+    /// Character enlightenment count (`PropertyInt::Enlightenment`, +2 max health each).
+    pub enlightenment: u32,
+    /// Current vitae multiplier.
+    pub vitae: f32,
+}
+
+impl VitalModifiers {
+    pub fn with_table(self, table: &SecondaryAttributeTable) -> VitalCalculationContext<'_> {
+        VitalCalculationContext {
+            table,
+            modifiers: self,
+        }
+    }
+}
+
+/// Immutable reference data and current player modifiers needed for a max vital value.
+#[derive(Clone, Copy)]
+pub struct VitalCalculationContext<'a> {
+    pub table: &'a SecondaryAttributeTable,
+    pub modifiers: VitalModifiers,
+}
+
 impl SkillAugmentations {
     fn base_bonuses(
         self,
@@ -310,7 +337,15 @@ impl PlayerState {
         vital_type: stats::VitalType,
         table: &SecondaryAttributeTable,
     ) -> u32 {
-        self.evaluate_vital(vital_type, table).0
+        self.evaluate_vital(
+            vital_type,
+            VitalModifiers {
+                vitae: self.vitae(),
+                ..VitalModifiers::default()
+            }
+            .with_table(table),
+        )
+        .0
     }
 
     pub fn calculate_vital_current(
@@ -318,24 +353,39 @@ impl PlayerState {
         vital_type: stats::VitalType,
         table: &SecondaryAttributeTable,
     ) -> u32 {
-        self.evaluate_vital(vital_type, table).1
+        self.evaluate_vital(
+            vital_type,
+            VitalModifiers {
+                vitae: self.vitae(),
+                ..VitalModifiers::default()
+            }
+            .with_table(table),
+        )
+        .1
     }
 
     pub(super) fn evaluate_vital(
         &self,
         vital_type: stats::VitalType,
-        table: &SecondaryAttributeTable,
+        context: VitalCalculationContext<'_>,
     ) -> (u32, u32, VitalBreakdown) {
         let base_data = self
             .vital_bases
             .get(&vital_type)
             .cloned()
             .unwrap_or_default();
-        let base_no_bonus = base_data.ranks + base_data.start;
+        // Retail and server behavior include GearMaxHealth and Enlightenment (+2 each) in
+        // MaxHealth before multiplicative enchantments and vitae.
+        let base_health_bonus = if vital_type == stats::VitalType::Health {
+            context.modifiers.gear_max_health + context.modifiers.enlightenment * 2
+        } else {
+            0
+        };
+        let base_no_bonus = base_data.ranks + base_data.start + base_health_bonus;
         let formula = match vital_type {
-            stats::VitalType::Health => &table.max_health,
-            stats::VitalType::Stamina => &table.max_stamina,
-            stats::VitalType::Mana => &table.max_mana,
+            stats::VitalType::Health => &context.table.max_health,
+            stats::VitalType::Stamina => &context.table.max_stamina,
+            stats::VitalType::Mana => &context.table.max_mana,
         };
         let formula = self.evaluate_attribute_formula(formula);
         let base = base_no_bonus + formula.as_ref().map_or(0, |value| value.base_result);
@@ -343,11 +393,12 @@ impl PlayerState {
             base_no_bonus + formula.as_ref().map_or(0, |value| value.effective_result);
         let modifiers = self.direct_modifiers(EnchantmentTypeFlags::SECOND_ATT, vital_type as u32);
 
-        // ACE: a creature cannot fall below 5 MaxVital from enchantments / vitae normally,
-        // or 1 MaxVital for creatures with very low starting vitals
+        // Retail and server behavior prevent max vitals from falling below 5 from enchantments
+        // or vitae normally, or 1 for creatures with very low starting vitals.
         let min_vital = if effective_input >= 5 { 5.0 } else { 1.0 };
         let finalization = finalize(
-            effective_input as f32 * modifiers.multiplier + modifiers.additive,
+            effective_input as f32 * modifiers.multiplier * context.modifiers.vitae
+                + modifiers.additive,
             min_vital,
         );
         let buffed_max = finalization.result;
@@ -356,6 +407,7 @@ impl PlayerState {
             buffed_max,
             VitalBreakdown {
                 formula,
+                vitae: context.modifiers.vitae,
                 modifiers,
                 finalization,
             },
@@ -460,7 +512,7 @@ impl PlayerState {
     pub(crate) fn refresh_cached_derived_stat_inputs(
         &mut self,
         skill_context: SkillCalculationContext<'_>,
-        secondary_attribute_table: &SecondaryAttributeTable,
+        vital_context: VitalCalculationContext<'_>,
     ) {
         // Recalculate Attributes
         let attr_types: Vec<_> = self.attributes.keys().cloned().collect();
@@ -479,8 +531,7 @@ impl PlayerState {
             stats::VitalType::Stamina,
             stats::VitalType::Mana,
         ] {
-            let (base, buffed_max, breakdown) =
-                self.evaluate_vital(vital_type, secondary_attribute_table);
+            let (base, buffed_max, breakdown) = self.evaluate_vital(vital_type, vital_context);
             if let Some(vital) = self.vitals.get_mut(&vital_type) {
                 vital.base = base;
                 vital.buffed_max = buffed_max;

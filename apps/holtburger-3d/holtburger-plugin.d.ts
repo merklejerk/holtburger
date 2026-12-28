@@ -5,7 +5,7 @@
  * Host contract stamps:
  *   pluginApi:           1
  *   liveApi:             3.0.0
- *   liveApiSchemaHash:   77b9bd6590280425
+ *   liveApiSchemaHash:   d822f118fcb6954a
  *   pluginUiSchemaHash:  94cdc7304d819f42
  *
  * Drop this single file into a TypeScript plugin folder with:
@@ -3634,11 +3634,12 @@ interface VendorView {
 	vendorGuid: Guid;
 }
 
-/** Detailed formula and modifier breakdown for a vital. */
+/** Detailed formula, vitae, and modifier breakdown for a vital. */
 interface VitalBreakdownView {
 	finalization: StatFinalizationView;
 	formula?: AttributeFormulaBreakdownView | null;
 	modifiers: ModifierBreakdownView;
+	vitae: number;
 }
 
 type VitalType = "Health" | "Stamina" | "Mana";

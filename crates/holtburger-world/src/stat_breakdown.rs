@@ -123,15 +123,32 @@ pub struct AttributeBreakdown {
     pub finalization: StatFinalization,
 }
 
-/// Vital's authored inherited contribution and direct effects on its maximum.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// Vital's authored inherited contribution, vitae penalty, and direct effects on its maximum.
+///
+/// Note: For `MaxHealth`, `GearMaxHealth` and `Enlightenment` (+2 each) are folded into `base`
+/// and `finalization.before_rounding` before multipliers and vitae, matching retail and server
+/// calculations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VitalBreakdown {
     /// Authored inherited contribution, absent when the formula is gated off.
     pub formula: Option<AttributeFormulaBreakdown>,
+    /// Current vitae multiplier.
+    pub vitae: f32,
     /// Direct maximum-vital enchantments.
     pub modifiers: ModifierBreakdown,
     /// Rounding and floor applied to the enchanted maximum.
     pub finalization: StatFinalization,
+}
+
+impl Default for VitalBreakdown {
+    fn default() -> Self {
+        Self {
+            formula: None,
+            vitae: 1.0,
+            modifiers: ModifierBreakdown::default(),
+            finalization: StatFinalization::default(),
+        }
+    }
 }
 
 /// Skill's authored input, augmentation bonuses, vitae, and direct/wide effects.

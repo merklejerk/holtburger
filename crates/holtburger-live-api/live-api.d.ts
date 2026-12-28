@@ -3620,11 +3620,12 @@ export interface VendorView {
 	vendorGuid: Guid;
 }
 
-/** Detailed formula and modifier breakdown for a vital. */
+/** Detailed formula, vitae, and modifier breakdown for a vital. */
 export interface VitalBreakdownView {
 	finalization: StatFinalizationView;
 	formula?: AttributeFormulaBreakdownView | null;
 	modifiers: ModifierBreakdownView;
+	vitae: number;
 }
 
 export type VitalType = "Health" | "Stamina" | "Mana";

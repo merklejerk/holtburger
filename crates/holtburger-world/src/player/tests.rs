@@ -450,7 +450,11 @@ fn stat_mutations_store_the_same_breakdowns_as_cached_values() {
         current: 150,
         xp: 0,
         xp_table: &xp_table,
-        secondary_attribute_table: &vital_table,
+        calculation: stats_calc::VitalModifiers {
+            vitae: 1.0,
+            ..stats_calc::VitalModifiers::default()
+        }
+        .with_table(&vital_table),
     });
     let health = &player.vitals[&stats::VitalType::Health];
     assert_eq!(health.base, 151);
@@ -1801,4 +1805,184 @@ fn test_heal_command_updates() {
             .current,
         100
     );
+}
+
+#[test]
+fn vitae_and_max_health_bonuses_scale_max_vitals_and_populate_breakdown() {
+    use crate::state::WorldState;
+    use holtburger_common::position::WorldPosition;
+    use holtburger_common::properties::{
+        EnchantmentTypeFlags, PropertyInt, WorldObjectPropertyAccessorsMut,
+    };
+    use holtburger_protocol::messages::magic::Enchantment;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, MagicUpdateEnchantmentEventData,
+        PrivateUpdateAttributeData, PrivateUpdateVitalData,
+    };
+
+    let mut state = WorldState::synthetic();
+    let player_guid = Guid(0x5000_0013);
+    state.seed_local_player_entity(player_guid, "Hero", WorldPosition::default());
+
+    // Endurance 110 (Health +55, Stamina +110), Self 140 (Mana +140).
+    for (attr, ranks, start) in [
+        (stats::AttributeType::EnduranceAttr as u32, 100, 10),
+        (stats::AttributeType::SelfAttr as u32, 130, 10),
+    ] {
+        state.handle_message(&GameMessage::PrivateUpdateAttribute(Box::new(
+            PrivateUpdateAttributeData {
+                sequence: 1,
+                object_guid: None,
+                attribute: attr,
+                ranks,
+                start,
+                xp: 0,
+            },
+        )));
+    }
+    for (vital, ranks, current) in [(1, 130, 139), (3, 110, 165), (5, 30, 127)] {
+        state.handle_message(&GameMessage::PrivateUpdateVital(Box::new(
+            PrivateUpdateVitalData {
+                sequence: 1,
+                object_guid: None,
+                vital,
+                ranks,
+                start: 0,
+                xp: 0,
+                current,
+            },
+        )));
+    }
+
+    // Apply -25% Vitae (0.75 multiplier).
+    let vitae_enchant = Enchantment {
+        spell_id: 666,
+        layer: 0,
+        spell_category: 0,
+        stat_mod_type: (EnchantmentTypeFlags::VITAE | EnchantmentTypeFlags::MULTIPLICATIVE).bits(),
+        stat_mod_key: 0,
+        stat_mod_value: 0.749_999_94,
+        duration: -1.0,
+        ..Default::default()
+    };
+    state.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+        target: player_guid,
+        sequence: 1,
+        event: GameEvent::MagicUpdateEnchantment(Box::new(MagicUpdateEnchantmentEventData {
+            target: player_guid,
+            sequence: 1,
+            enchantment: vitae_enchant,
+        })),
+    })));
+
+    let health = &state.player.vitals[&stats::VitalType::Health];
+    let stamina = &state.player.vitals[&stats::VitalType::Stamina];
+    let mana = &state.player.vitals[&stats::VitalType::Mana];
+    assert_eq!(
+        (health.base, health.buffed_max, health.current),
+        (185, 139, 139)
+    );
+    assert_eq!(
+        (stamina.base, stamina.buffed_max, stamina.current),
+        (220, 165, 165)
+    );
+    assert_eq!((mana.base, mana.buffed_max, mana.current), (170, 127, 127));
+    assert!((health.breakdown.vitae - 0.749_999_94).abs() < 1e-6);
+    assert!((stamina.breakdown.vitae - 0.749_999_94).abs() < 1e-6);
+    assert!((mana.breakdown.vitae - 0.749_999_94).abs() < 1e-6);
+
+    // GearMaxHealth (+10) and Enlightenment (3 -> +6) add to MaxHealth BEFORE vitae scaling,
+    // while additive MaxHealth enchantments (+20) apply AFTER vitae scaling.
+    {
+        let player = state.player_entity_mut().unwrap();
+        player
+            .properties
+            .set_int_prop(PropertyInt::GearMaxHealth, 10);
+        player
+            .properties
+            .set_int_prop(PropertyInt::Enlightenment, 3);
+    }
+    let add_health = Enchantment {
+        spell_id: 1337,
+        layer: 1,
+        spell_category: 42,
+        stat_mod_type: (EnchantmentTypeFlags::SECOND_ATT
+            | EnchantmentTypeFlags::SINGLE_STAT
+            | EnchantmentTypeFlags::ADDITIVE
+            | EnchantmentTypeFlags::BENEFICIAL)
+            .bits(),
+        stat_mod_key: stats::VitalType::Health as u32,
+        stat_mod_value: 20.0,
+        duration: 60.0,
+        ..Default::default()
+    };
+    state.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+        target: player_guid,
+        sequence: 2,
+        event: GameEvent::MagicUpdateEnchantment(Box::new(MagicUpdateEnchantmentEventData {
+            target: player_guid,
+            sequence: 2,
+            enchantment: add_health,
+        })),
+    })));
+    let health = &state.player.vitals[&stats::VitalType::Health];
+    // Base = 185 + 10 + 6 = 201; effective = round(201 * 0.75 + 20) = round(170.75) = 171.
+    assert_eq!(health.base, 201);
+    assert_eq!(health.buffed_max, 171);
+}
+
+#[test]
+fn local_player_entity_health_clears_after_death_teleport_and_tracks_respawn_hp() {
+    use crate::state::WorldState;
+    use holtburger_common::position::WorldPosition;
+    use holtburger_protocol::messages::{
+        GameMessage, PlayerTeleportData, PrivateUpdateVitalCurrentData, PrivateUpdateVitalData,
+    };
+
+    let mut state = WorldState::synthetic();
+    let player_guid = Guid(0x5000_0013);
+    state.seed_local_player_entity(player_guid, "Hero", WorldPosition::default());
+
+    state.handle_message(&GameMessage::PrivateUpdateVital(Box::new(
+        PrivateUpdateVitalData {
+            sequence: 1,
+            object_guid: None,
+            vital: 1,
+            ranks: 0,
+            start: 100,
+            xp: 0,
+            current: 100,
+        },
+    )));
+    let max_hp = state.player.vitals[&stats::VitalType::Health].buffed_max;
+    assert!(max_hp >= 100);
+    let entity = state.entities.get(player_guid).unwrap();
+    assert!(!entity.is_dead());
+    assert!((entity.health.unwrap().fraction - (100.0 / max_hp as f32)).abs() < 1e-6);
+
+    // Death zeroes entity health and marks entity dead.
+    let mut events = Vec::new();
+    state.update_health_fraction_at(player_guid, 0.0, std::time::Instant::now(), &mut events);
+    assert!(state.entities.get(player_guid).unwrap().is_dead());
+
+    // Lifestone teleport retires the death epoch and clears stale 0.0 health before respawn HP arrives.
+    state.handle_message(&GameMessage::PlayerTeleport(Box::new(PlayerTeleportData {
+        teleport_sequence: 1,
+    })));
+    let entity = state.entities.get(player_guid).unwrap();
+    assert!(!entity.is_dead());
+    assert_eq!(entity.health, None);
+
+    // Server restores HP via PrivateUpdateVitalCurrent -> entity.health syncs to current / max_hp.
+    state.handle_message(&GameMessage::PrivateUpdateVitalCurrent(Box::new(
+        PrivateUpdateVitalCurrentData {
+            sequence: 2,
+            object_guid: None,
+            vital: 2,
+            current: 75,
+        },
+    )));
+    let entity = state.entities.get(player_guid).unwrap();
+    assert!(!entity.is_dead());
+    assert!((entity.health.unwrap().fraction - (75.0 / max_hp as f32)).abs() < 1e-6);
 }

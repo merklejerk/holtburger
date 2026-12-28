@@ -265,6 +265,10 @@ impl WorldPosition {
         self
     }
 
+    /// Maximum landblock Chebyshev distance (`<= 2` blocks) within which two world positions
+    /// share a meaningful local Euclidean neighborhood.
+    pub const MAX_LOCAL_EUCLIDEAN_LANDBLOCKS: u8 = 2;
+
     pub fn landblock_chebyshev_distance_to(&self, other: &Self) -> Option<u8> {
         if self.landblock_id == Guid::NULL || other.landblock_id == Guid::NULL {
             return None;
@@ -274,6 +278,13 @@ impl WorldPosition {
         let (other_x, other_y) = other.landblock_coords();
 
         Some(self_x.abs_diff(other_x).max(self_y.abs_diff(other_y)))
+    }
+
+    /// Returns `true` when both positions have non-null landblocks within
+    /// [`Self::MAX_LOCAL_EUCLIDEAN_LANDBLOCKS`] landblocks of each other.
+    pub fn in_local_neighborhood(&self, other: &Self) -> bool {
+        self.landblock_chebyshev_distance_to(other)
+            .is_some_and(|dist| dist <= Self::MAX_LOCAL_EUCLIDEAN_LANDBLOCKS)
     }
 
     pub fn cell_coords(&self) -> (u8, u8) {

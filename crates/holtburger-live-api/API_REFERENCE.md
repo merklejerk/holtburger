@@ -4786,13 +4786,14 @@ Open vendor inventory and pricing parameters (`GET /v1/vendor` and `VendorUpdate
 
 ### VitalBreakdownView
 
-Detailed formula and modifier breakdown for a vital.
+Detailed formula, vitae, and modifier breakdown for a vital.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `finalization` | [`StatFinalizationView`](#statfinalizationview) | Yes | — |
 | `formula` | [`AttributeFormulaBreakdownView`](#attributeformulabreakdownview) \| `null` | No | — |
 | `modifiers` | [`ModifierBreakdownView`](#modifierbreakdownview) | Yes | — |
+| `vitae` | `number` (float) | Yes | — |
 
 ### VitalType
 

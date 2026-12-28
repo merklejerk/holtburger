@@ -203,6 +203,20 @@ impl WorldState {
                 .is_ok_and(|style| style == MotionStance::NonCombat as u32)
     }
 
+    /// Returns `true` when `PropertyInt::CombatMode` is `NonCombat` while accepted local-player
+    /// motion is still in a combat stance.
+    ///
+    /// Server behavior ignores `ChangeCombatMode(mode)` when server motion stance already matches
+    /// that mode's stance, so combat entry must resync through `NonCombat` first.
+    pub fn is_player_combat_stance_desynced_in_peace(&self) -> bool {
+        !self.player.guid.is_null()
+            && self.player_combat_mode()
+                == holtburger_protocol::messages::combat::CombatMode::NonCombat
+            && self.resolve_player_motion_style().is_ok_and(|style| {
+                style != MotionStance::NonCombat as u32 && style != MotionStance::Invalid as u32
+            })
+    }
+
     /// Effective local motion style, without requiring any particular movement rows.
     pub fn resolve_player_motion_style(&self) -> Result<u32, PlayerMotionTableLookupError> {
         if let Some(style) = self.reported_player_motion_style() {

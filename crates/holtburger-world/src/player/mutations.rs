@@ -70,7 +70,7 @@ pub struct VitalUpdateParams<'a> {
     pub current: u32,
     pub xp: u32,
     pub xp_table: &'a holtburger_dat::file_type::XpTable,
-    pub secondary_attribute_table: &'a holtburger_dat::file_type::SecondaryAttributeTable,
+    pub calculation: super::stats_calc::VitalCalculationContext<'a>,
 }
 
 impl PlayerState {
@@ -162,15 +162,14 @@ impl PlayerState {
             current,
             xp,
             xp_table,
-            secondary_attribute_table,
+            calculation,
         } = params;
 
         if let Some(vital_type) = stats::VitalType::from_id(vital_id) {
             self.vital_bases
                 .insert(vital_type, VitalBase { ranks, start });
 
-            let (base, buffed_max, breakdown) =
-                self.evaluate_vital(vital_type, secondary_attribute_table);
+            let (base, buffed_max, breakdown) = self.evaluate_vital(vital_type, calculation);
             let final_base = if base == 0 { current } else { base };
 
             let vital_obj = stats::Vital {

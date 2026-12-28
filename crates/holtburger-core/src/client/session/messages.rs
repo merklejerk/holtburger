@@ -336,6 +336,7 @@ impl ClientRuntime {
         }
 
         self.finish_character_world_events(sheet_changed);
+        self.advance_pending_combat_mode_resync().await?;
         self.try_complete_world_activation().await?;
         Ok(())
     }

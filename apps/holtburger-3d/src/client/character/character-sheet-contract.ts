@@ -99,6 +99,7 @@ const vital = z
 		breakdown: z
 			.object({
 				formula: attributeFormula.nullable(),
+				vitae: z.number().finite(),
 				modifiers: modifierBreakdown,
 				finalization,
 			})

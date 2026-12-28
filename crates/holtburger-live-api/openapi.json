@@ -16253,7 +16253,7 @@
         "type": "object"
       },
       "VitalBreakdownView": {
-        "description": "Detailed formula and modifier breakdown for a vital.",
+        "description": "Detailed formula, vitae, and modifier breakdown for a vital.",
         "properties": {
           "finalization": {
             "$ref": "#/components/schemas/StatFinalizationView"
@@ -16270,11 +16270,16 @@
           },
           "modifiers": {
             "$ref": "#/components/schemas/ModifierBreakdownView"
+          },
+          "vitae": {
+            "format": "float",
+            "type": "number"
           }
         },
         "required": [
           "finalization",
-          "modifiers"
+          "modifiers",
+          "vitae"
         ],
         "type": "object"
       },

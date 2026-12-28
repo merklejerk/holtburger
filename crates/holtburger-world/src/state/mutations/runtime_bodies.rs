@@ -252,9 +252,16 @@ impl WorldState {
             EntityNetworkMotion::Uninitialized,
             EntityNetworkMotion::Initialized,
         );
+        let mut cleared_health_state = None;
         let snapshot_changed = self.entities.get_mut(guid).is_some_and(|entity| {
             let changed = entity.network_motion != network_motion;
             entity.network_motion = network_motion;
+            // Clear stale death-epoch `0.0` health when retiring placement so respawned players
+            // never remain projected as dead before their respawn vital update arrives.
+            if entity.health.is_some_and(|h| h.fraction <= 0.0) {
+                entity.health = None;
+                cleared_health_state = Some(entity.physics.effective().semantic);
+            }
             changed
         });
         self.reset_authored_motion(guid, replacement);
@@ -266,6 +273,12 @@ impl WorldState {
             events.push(WorldEvent::EntityMotionUpdated {
                 guid,
                 motion: network_motion,
+            });
+        }
+        if let Some(physics_state) = cleared_health_state {
+            events.push(WorldEvent::EntityStateUpdated {
+                guid,
+                physics_state,
             });
         }
     }

@@ -1,7 +1,7 @@
 {
   "pluginApi": 1,
   "liveApi": "3.0.0",
-  "liveApiSchemaHash": "77b9bd6590280425",
+  "liveApiSchemaHash": "d822f118fcb6954a",
   "pluginUiSchemaHash": "94cdc7304d819f42",
   "limits": {
     "storageMaxBytes": 268435456,

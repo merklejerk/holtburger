@@ -430,9 +430,12 @@
 		}
 		for (const modifier of stat.breakdown.modifiers.contributions)
 			lines.push(modifierLine(modifier));
+		if ("vitae" in stat.breakdown) {
+			const vitaePenaltyPercent = Math.round((1 - stat.breakdown.vitae) * 100);
+			if (vitaePenaltyPercent !== 0)
+				lines.push(`Vitae penalty: -${vitaePenaltyPercent}%`);
+		}
 		if ("wide_modifiers" in stat.breakdown) {
-			if (stat.breakdown.vitae !== 1)
-				lines.push(`Vitae penalty: ×${stat.breakdown.vitae}`);
 			for (const modifier of stat.breakdown.wide_modifiers)
 				lines.push(
 					modifierLine(

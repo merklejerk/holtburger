@@ -231,11 +231,12 @@ impl From<AttributeBreakdown> for AttributeBreakdownView {
     }
 }
 
-/// Detailed formula and modifier breakdown for a vital.
+/// Detailed formula, vitae, and modifier breakdown for a vital.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VitalBreakdownView {
     pub formula: Option<AttributeFormulaBreakdownView>,
+    pub vitae: f32,
     pub modifiers: ModifierBreakdownView,
     pub finalization: StatFinalizationView,
 }
@@ -244,6 +245,7 @@ impl From<VitalBreakdown> for VitalBreakdownView {
     fn from(value: VitalBreakdown) -> Self {
         Self {
             formula: value.formula.map(Into::into),
+            vitae: value.vitae,
             modifiers: value.modifiers.into(),
             finalization: value.finalization.into(),
         }

@@ -610,6 +610,7 @@ describe("confirmed progression rewards", () => {
 				current: 5,
 				breakdown: {
 					formula: null,
+					vitae: 1,
 					modifiers,
 					finalization: {
 						before_rounding: 11,

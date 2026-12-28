@@ -317,11 +317,26 @@ pub(in crate::client) struct CharacterSessionState {
 /// Bounded lifetime for an unanswered combat-mode request; silent server no-ops must not latch admission forever.
 pub(in crate::client) const COMBAT_MODE_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// State of an in-flight combat-mode transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::client) enum PendingCombatModePhase {
+    /// Sent `ChangeCombatMode(mode)` directly and awaiting server confirmation.
+    AwaitingTarget,
+    /// Sent `ChangeCombatMode(NonCombat)` first to clear a desynced combat stance; awaiting the
+    /// server's `NonCombat` echo before sending `ChangeCombatMode(mode)`.
+    AwaitingPeaceResync,
+    /// Server echoed `NonCombat` for the resync; `ChangeCombatMode(mode)` must be sent at the end
+    /// of the current world-event batch.
+    ReadyToSendTarget,
+}
+
 /// One in-flight combat-mode request paired with its expiry deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::client) struct PendingCombatMode {
     /// Requested combat mode awaiting server confirmation.
     pub(in crate::client) mode: holtburger_protocol::messages::combat::CombatMode,
+    /// Current phase of the stance request (direct or two-step peace resync).
+    pub(in crate::client) phase: PendingCombatModePhase,
     /// Deadline after which an unanswered request stops blocking subsequent stance commands.
     pub(in crate::client) deadline: Instant,
 }
@@ -1725,7 +1740,20 @@ impl ClientRuntime {
                     .send(ClientViewEvent::ServerTimeUpdated { time: *time });
             }
             WorldEvent::CombatModeUpdated(mode) => {
-                self.expire_pending_combat_mode(Instant::now());
+                let now = Instant::now();
+                self.expire_pending_combat_mode(now);
+                if let Some(pending) = &mut self.portal.pending_combat_mode
+                    && matches!(
+                        pending.phase,
+                        PendingCombatModePhase::AwaitingPeaceResync
+                            | PendingCombatModePhase::ReadyToSendTarget
+                    )
+                    && *mode == holtburger_protocol::messages::combat::CombatMode::NonCombat
+                {
+                    pending.phase = PendingCombatModePhase::ReadyToSendTarget;
+                    pending.deadline = now + COMBAT_MODE_TIMEOUT;
+                    return;
+                }
                 // ACE reports peace when a requested combat family is unavailable. Otherwise
                 // only the requested mode settles admission; unrelated modes cannot retire it.
                 if self.pending_combat_mode() == Some(*mode)

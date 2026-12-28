@@ -86,8 +86,12 @@ const OUTDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.75;
 /// Straight hallways (`bend == 0`) impose no clamp and honor the caller's full `waypointRadius`,
 /// while 56 deg corridor bends admit ~0.75m and 90 deg doorways tighten to ~0.50m.
 const INDOOR_MAX_CORNER_CUT_M: f32 = 0.35;
-/// Floor on tightened indoor sharp-corner clearance (meters) for near-hairpin bends.
+/// Floor on tightened indoor sharp-corner clearance (meters) for near-hairpin bends and stairs.
 const INDOOR_SHARP_CORNER_RADIUS_M: f32 = 0.45;
+/// Minimum vertical elevation delta (meters) between adjacent indoor waypoints that marks a
+/// staircase/ramp transition, tightening intermediate corner clearance to
+/// `INDOOR_SHARP_CORNER_RADIUS_M` so gentle stairwell entries never cut into side banisters.
+const INDOOR_STAIR_CLAMP_MIN_DZ_M: f32 = 0.25;
 /// Bend angle (radians, 20 deg) below which outdoor intermediate advance uses the full requested
 /// radius.
 const CORNER_GENTLE_BEND_RAD: f32 = 20.0_f32.to_radians();
@@ -1346,10 +1350,11 @@ fn waypoint_bend_angle_rad(
 /// Computes `(bend_rad, effective_radius)` for intermediate waypoint `waypoints[waypoint_index]`.
 ///
 /// Outdoors, gentle bends (`<= 20 deg`) keep the caller's full `requested_radius`, while sharper
-/// bends tighten smoothly down to `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`). Indoors, the cap is
-/// derived from bounded chord sagitta (`INDOOR_MAX_CORNER_CUT_M / sin(bend / 2)`), so straight
-/// hallways honor `requested_radius` directly without clamping while 56 deg corridor bends admit
-/// ~0.75m and 90 deg doorways tighten to ~0.50m (floored at `INDOOR_SHARP_CORNER_RADIUS_M`).
+/// bends tighten smoothly down to `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`). Indoors, vertical
+/// staircase/ramp transitions (`|dz| >= INDOOR_STAIR_CLAMP_MIN_DZ_M`) clamp directly to
+/// `INDOOR_SHARP_CORNER_RADIUS_M` (`0.45m`) so gentle stairwell entries stay centered away from
+/// side banisters; flat indoor bends derive their cap from bounded chord sagitta
+/// (`INDOOR_MAX_CORNER_CUT_M / sin(bend / 2)`), honoring `requested_radius` on straight hallways.
 fn intermediate_waypoint_clearance(
     leg_start: WorldPosition,
     waypoints: &[WorldPosition],
@@ -1357,12 +1362,17 @@ fn intermediate_waypoint_clearance(
     requested_radius: f32,
 ) -> (f32, f32) {
     let waypoint = waypoints[waypoint_index];
-    let bend_rad = waypoint_bend_angle_rad(leg_start, waypoint, waypoints[waypoint_index + 1]);
+    let next_waypoint = waypoints[waypoint_index + 1];
+    let bend_rad = waypoint_bend_angle_rad(leg_start, waypoint, next_waypoint);
     let cap = if waypoint.is_outdoor_frame() {
         let t = ((bend_rad - CORNER_GENTLE_BEND_RAD)
             / (CORNER_SHARP_BEND_RAD - CORNER_GENTLE_BEND_RAD))
             .clamp(0.0, 1.0);
         requested_radius + (OUTDOOR_SHARP_CORNER_RADIUS_M - requested_radius) * t
+    } else if (waypoint.coords.z - leg_start.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M
+        || (next_waypoint.coords.z - waypoint.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M
+    {
+        INDOOR_SHARP_CORNER_RADIUS_M
     } else {
         let half_sin = (bend_rad * 0.5).sin();
         if half_sin <= 1e-4 {

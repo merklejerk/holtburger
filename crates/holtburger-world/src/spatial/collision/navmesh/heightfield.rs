@@ -13,7 +13,9 @@ pub(super) const OUTDOOR_TILE_SIZE_M: f32 = 48.0;
 pub(super) const OUTDOOR_TILES_PER_AXIS: usize = 4;
 /// Horizontal voxel size (meters) for outdoor `48m x 48m` tiles (`80 x 80` columns).
 pub(super) const OUTDOOR_VOXEL_CS: f32 = 0.60;
-/// Horizontal voxel size (meters) for indoor `EnvCell` tiles.
+/// Horizontal voxel size (meters) for indoor `EnvCell` tiles (`0.40m` 1-voxel interior wall/prop
+/// erosion closely matches retail's `~0.44m` player collision sphere radius while keeping `1.60m`
+/// staircases and doorways cleanly open).
 pub(super) const INDOOR_VOXEL_CS: f32 = 0.40;
 /// Vertical voxel quantum (meters) for solid/open span quantization.
 const VOXEL_CH: f32 = 0.10;
@@ -21,10 +23,18 @@ const VOXEL_CH: f32 = 0.10;
 /// Set slightly below retail's standing sphere top (`1.755m`) to admit authored low doorways such as
 /// Gharu'ndim tents (`1.60-1.75m`) and stone fort archways (`1.79m`) without blocking walkable sills.
 pub(super) const AGENT_HEADROOM_M: f32 = 1.60;
-/// Maximum step elevation difference between adjacent voxels merged into the same sloped quad.
+/// Maximum step elevation difference between adjacent sloped voxels merged into the same quad.
 const MAX_NEIGHBOR_MERGE_DZ_M: f32 = 0.45;
+/// Minimum `normal.z` classifying a span as a flat floor that must not merge with elevated
+/// adjacent furniture (stools, benches, tabletops) into a fake ramp.
+const FLAT_FLOOR_NORMAL_Z: f32 = 0.98;
+/// Minimum `normal.z` required for neighbors merged into a flat floor quad.
+const FLAT_FLOOR_NEIGHBOR_NORMAL_Z: f32 = 0.95;
+/// Maximum step elevation difference between flat floor voxels merged into the same quad so
+/// floors, stools, and tabletops stay distinct regardless of compass orientation.
+const MAX_FLAT_MERGE_DZ_M: f32 = 0.15;
 /// Maximum planar elevation deviation allowed from the bilinear quad plane when expanding a quad.
-const MAX_PLANE_MERGE_ERROR_M: f32 = 0.35;
+const MAX_PLANE_MERGE_ERROR_M: f32 = 0.20;
 /// Maximum horizontal side length (meters) for merged outdoor nav quads so query-time dynamic
 /// obstacles (doors, props, avoid zones) never shadow an entire 48m tile.
 const MAX_OUTDOOR_QUAD_SPAN_M: f32 = 6.0;
@@ -363,8 +373,12 @@ impl MultiSpanHeightfield {
         } else {
             (0.5 * self.cs * (dz_dx.abs() + dz_dy.abs())).max(0.05)
         };
-        let eps = if walkable { -0.02 } else { -0.15 };
+        // Use a tiny barycentric tolerance (`1e-3`) so large horizontal room ceilings never bloat
+        // outward in world space and seal open stairwell cutouts. Steep thin walls (`|nz| < 0.7`)
+        // use the world-space 4-corner probe below (`+-0.45 * cs`) for constant-meter wall coverage.
+        let eps = -1e-3_f32;
         let corner_off = 0.45 * self.cs;
+        let probe_wall_corners = !walkable && normal_z.abs() < 0.7;
 
         for iy in iy0..=iy1 {
             let cy = self.origin_y + (iy as f32 + 0.5) * self.cs;
@@ -389,7 +403,7 @@ impl MultiSpanHeightfield {
                             normal_z,
                         },
                     );
-                } else if !walkable {
+                } else if probe_wall_corners {
                     // Steep thin walls narrower than one voxel can pass through a corner without
                     // covering the voxel center; check the 4 cell corners conservatively.
                     let mut hit_lo = f32::INFINITY;
@@ -404,7 +418,7 @@ impl MultiSpanHeightfield {
                         let qy = cy + oy - a.y;
                         let cu = (qx * e1y - qy * e1x) * inv_denom;
                         let cv = (e0x * qy - e0y * qx) * inv_denom;
-                        if cu >= -0.02 && cv >= -0.02 && (cu + cv) <= 1.02 {
+                        if cu >= eps && cv >= eps && (cu + cv) <= 1.0 - eps {
                             let cz = (a.z + cu * dz0 + cv * dz1).clamp(tri_z_min, tri_z_max);
                             hit_lo = hit_lo.min((cz - 0.5 * half_dz).max(tri_z_min));
                             hit_hi = hit_hi.max((cz + 0.5 * half_dz).min(tri_z_max));
@@ -459,6 +473,11 @@ impl MultiSpanHeightfield {
                         let v2 = collider
                             .geometry
                             .point_to_landblock_space(poly.vertices[i + 1]);
+                        let tri_z_min = v0.z.min(v1.z).min(v2.z);
+                        let tri_z_max = v0.z.max(v1.z).max(v2.z);
+                        if tri_z_max < tile_min.z || tri_z_min > tile_max.z {
+                            continue;
+                        }
                         self.rasterize_triangle(v0, v1, v2, walkable, false, normal.z);
                     }
                 }
@@ -650,7 +669,7 @@ impl MultiSpanHeightfield {
                             !s.eroded
                                 && s.quad_id < 0
                                 && s.is_water == seed.is_water
-                                && (s.floor_z - prev_z_x).abs() <= MAX_NEIGHBOR_MERGE_DZ_M
+                                && span_merge_step_ok(seed, prev_z_x, **s)
                                 && slope_x.is_none_or(|sx| {
                                     let pred = seed.floor_z + sx * ((max_x + 1 - ix) as f32);
                                     (s.floor_z - pred).abs() <= MAX_PLANE_MERGE_ERROR_M
@@ -684,7 +703,7 @@ impl MultiSpanHeightfield {
                                 !s.eroded
                                     && s.quad_id < 0
                                     && s.is_water == seed.is_water
-                                    && (s.floor_z - prev_z).abs() <= MAX_NEIGHBOR_MERGE_DZ_M
+                                    && span_merge_step_ok(seed, prev_z, **s)
                                     && slope_y.is_none_or(|sy| {
                                         let pred = seed.floor_z
                                             + sx_est * (col_off as f32)
@@ -833,6 +852,20 @@ impl OpenSpan {
     }
 }
 
+/// Symmetric merge continuity check between a quad's `seed` span, the adjacent span elevation
+/// `prev_z`, and a `candidate` span. Keeps flat floors (`>= FLAT_FLOOR_NORMAL_Z`) strictly level
+/// regardless of whether elevated beveled furniture sits on the West/South or East/North side.
+fn span_merge_step_ok(seed: OpenSpan, prev_z: f32, candidate: OpenSpan) -> bool {
+    if seed.normal_z >= FLAT_FLOOR_NORMAL_Z {
+        candidate.normal_z >= FLAT_FLOOR_NEIGHBOR_NORMAL_Z
+            && (candidate.floor_z - seed.floor_z).abs() <= MAX_FLAT_MERGE_DZ_M
+    } else if candidate.normal_z >= FLAT_FLOOR_NORMAL_Z {
+        (candidate.floor_z - prev_z).abs() <= MAX_FLAT_MERGE_DZ_M
+    } else {
+        (candidate.floor_z - prev_z).abs() <= MAX_NEIGHBOR_MERGE_DZ_M
+    }
+}
+
 /// Computes the shared boundary segment between two adjacent axis-aligned quads in the same frame.
 pub(super) fn shared_quad_edge(a: &NavQuad, b: &NavQuad) -> (Vector3, Vector3) {
     shared_quad_edge_offset(a, (0.0, 0.0), b, (0.0, 0.0))
@@ -880,7 +913,9 @@ mod tests {
         // Synthetic reproduction of AC's tiled spiral staircase geometry: a 1.7m-wide ramp
         // (`x in [2.15, 3.85]`) rising along +Y to a flat landing at `y in [4.0, 6.0], z = 2.60`,
         // with vertical 0.15m riser/seam end-caps and sloped vertical side-skirt triangles.
-        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, 16, 18, INDOOR_VOXEL_CS);
+        let width = (6.4_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let height = (7.2_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
 
         // Flat approach floor y in [1.0, 2.5], z = 1.60
         let f0 = Vector3::new(2.0, 1.0, 1.60);
@@ -1010,8 +1045,10 @@ mod tests {
     fn intra_tile_step_down_is_directed_and_compass_invariant() {
         // A 1.1m drop (> 0.65m step-up, <= 1.5m step-down) must emit ONLY upper -> lower edges
         // regardless of whether the drop faces East (+X) or West (-X).
+        let width = (6.4_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let height = (3.2_f32 / INDOOR_VOXEL_CS).ceil() as usize;
         for drop_east in [true, false] {
-            let mut hf = MultiSpanHeightfield::new(0.0, 0.0, 16, 8, INDOOR_VOXEL_CS);
+            let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
             let (z_west, z_east) = if drop_east { (1.1, 0.0) } else { (0.0, 1.1) };
             let w0 = Vector3::new(0.0, 0.0, z_west);
             let w1 = Vector3::new(3.2, 0.0, z_west);
@@ -1060,6 +1097,86 @@ mod tests {
                     .iter()
                     .any(|e| e.target_quad == upper),
                 "lower -> upper 1.1m cliff must NOT connect (drop_east={drop_east})"
+            );
+        }
+    }
+
+    #[test]
+    fn large_ceiling_triangle_does_not_bloat_into_adjacent_stairwell_opening() {
+        // Reproduces a 10m-wide flat room ceiling (`normal_z = -1.0`) bordering a 1.60m stairwell
+        // cutout (`x in [10.0, 11.6]`). Scale-dependent barycentric bloat (`eps = -0.15`) expanded
+        // the ceiling ~1.5m outward in world space and completely sealed the stairwell headroom.
+        let width = (12.0_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let height = (10.0_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
+
+        // Large 10m x 10m ceiling slab at z = 2.8m covering x in [0, 10], leaving x in [10, 11.6] open.
+        let c0 = Vector3::new(0.0, 0.0, 2.8);
+        let c1 = Vector3::new(10.0, 0.0, 2.8);
+        let c2 = Vector3::new(10.0, 10.0, 2.8);
+        let c3 = Vector3::new(0.0, 10.0, 2.8);
+        hf.rasterize_triangle(c0, c1, c2, false, false, -1.0);
+        hf.rasterize_triangle(c0, c2, c3, false, false, -1.0);
+
+        // Rising stair ramp inside the 1.60m cutout x in [10.0, 11.6], rising z = 1.0 -> 3.0.
+        let r0 = Vector3::new(10.0, 2.0, 1.0);
+        let r1 = Vector3::new(11.6, 2.0, 1.0);
+        let r2 = Vector3::new(11.6, 6.0, 3.0);
+        let r3 = Vector3::new(10.0, 6.0, 3.0);
+        hf.rasterize_triangle(r0, r1, r2, true, false, 0.89);
+        hf.rasterize_triangle(r0, r2, r3, true, false, 0.89);
+
+        let tile = hf.build_nav_tile();
+        assert!(
+            tile.quads
+                .iter()
+                .any(|q| q.dist_xy(10.8, 4.0) < 0.5 && q.sample_z(10.8, 4.0) > 1.5),
+            "1.60m stairwell cutout beside a 10m ceiling must retain walkable mid-stair quads: {:?}",
+            tile.quads
+        );
+    }
+
+    #[test]
+    fn flat_floor_does_not_merge_with_adjacent_elevated_furniture() {
+        // Flat room floor (`z = 0.0`) adjacent to a 1-voxel-wide 0.45m-tall beveled stool/chair
+        // (`normal_z = 0.96`). Must stay compass-invariant whether the stool sits East (+X) or
+        // West (-X) of the flat floor.
+        let width = (4.8_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let height = (2.4_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        for stool_on_west in [false, true] {
+            let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
+            let (fx0, fx1, sx0, sx1, probe_x) = if stool_on_west {
+                (1.6_f32, 4.8_f32, 0.8_f32, 1.6_f32, 3.2_f32)
+            } else {
+                (0.0_f32, 3.2_f32, 3.2_f32, 4.0_f32, 1.2_f32)
+            };
+
+            let f0 = Vector3::new(fx0, 0.0, 0.0);
+            let f1 = Vector3::new(fx1, 0.0, 0.0);
+            let f2 = Vector3::new(fx1, 2.4, 0.0);
+            let f3 = Vector3::new(fx0, 2.4, 0.0);
+            hf.rasterize_triangle(f0, f1, f2, true, false, 1.0);
+            hf.rasterize_triangle(f0, f2, f3, true, false, 1.0);
+
+            let s0 = Vector3::new(sx0, 0.0, 0.45);
+            let s1 = Vector3::new(sx1, 0.0, 0.45);
+            let s2 = Vector3::new(sx1, 2.4, 0.45);
+            let s3 = Vector3::new(sx0, 2.4, 0.45);
+            hf.rasterize_triangle(s0, s1, s2, true, false, 0.96);
+            hf.rasterize_triangle(s0, s2, s3, true, false, 0.96);
+
+            let tile = hf.build_nav_tile();
+            let floor_quad = tile
+                .quads
+                .iter()
+                .find(|q| q.dist_xy(probe_x, 1.2) < 0.2)
+                .expect("flat floor quad");
+            assert!(
+                floor_quad.z00 <= MAX_FLAT_MERGE_DZ_M
+                    && floor_quad.z10 <= MAX_FLAT_MERGE_DZ_M
+                    && floor_quad.z01 <= MAX_FLAT_MERGE_DZ_M
+                    && floor_quad.z11 <= MAX_FLAT_MERGE_DZ_M,
+                "flat floor quad must not absorb adjacent elevated furniture (stool_on_west={stool_on_west}): {floor_quad:?}"
             );
         }
     }

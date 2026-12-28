@@ -13,8 +13,9 @@ use holtburger_content::{
     StaticColliderPlacement, TERRAIN_GRID_CELLS, TerrainCollisionSurfaceKind,
 };
 
-use crate::RETAIL_WALKABLE_NORMAL_Z;
+use crate::{RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
+use super::HORIZONTAL_PORTAL_MAX_HEIGHT_M;
 use super::heightfield::{
     INDOOR_VOXEL_CS, MultiSpanHeightfield, NavTile, OUTDOOR_TILE_SIZE_M, OUTDOOR_TILES_PER_AXIS,
     OUTDOOR_VOXEL_CS,
@@ -218,7 +219,14 @@ fn build_indoor_cell_tile(
         min_z = min_z.min(b.minimum().z);
         max_z = max_z.max(b.maximum().z);
     }
+    // Track whether this cell has a horizontal floor/ceiling portal (stairwell, atrium) while
+    // computing portal bounds in a single pass. Vertical-portal cells (rooms, doorways, windows,
+    // bar-counter apertures) clamp neighbor rasterization near `min_z` so lower adjacent room
+    // floors do not leak ghost walkable quads into elevated window/counter cells.
+    let mut has_horizontal_portal = false;
     for portal in &vol.portals {
+        let mut pz_min = f32::INFINITY;
+        let mut pz_max = f32::NEG_INFINITY;
         for &raw_v in &portal.aperture_vertices {
             let v = vol.placement.origin + vol.placement.orientation.rotate_vector(raw_v);
             min_x = min_x.min(v.x);
@@ -227,6 +235,12 @@ fn build_indoor_cell_tile(
             max_y = max_y.max(v.y);
             min_z = min_z.min(v.z);
             max_z = max_z.max(v.z);
+            pz_min = pz_min.min(v.z);
+            pz_max = pz_max.max(v.z);
+        }
+        if portal.aperture_vertices.len() >= 3 && (pz_max - pz_min) < HORIZONTAL_PORTAL_MAX_HEIGHT_M
+        {
+            has_horizontal_portal = true;
         }
     }
     if !min_x.is_finite() || !max_x.is_finite() {
@@ -239,8 +253,8 @@ fn build_indoor_cell_tile(
     min_y -= pad;
     max_x += pad;
     max_y += pad;
-    // Scale voxel size up only if an unusually large cavern EnvCell exceeds 256 * 0.25m = 64m so
-    // the tile footprint is never truncated.
+    // Scale voxel size up only if an unusually large cavern EnvCell exceeds 256 * 0.40m = 102.4m
+    // so the tile footprint is never truncated.
     let max_span = (max_x - min_x).max(max_y - min_y);
     let cs = INDOOR_VOXEL_CS.max(max_span / (MAX_INDOOR_GRID_DIM as f32));
     let width = (((max_x - min_x) / cs).ceil() as usize).clamp(2, MAX_INDOOR_GRID_DIM);
@@ -252,8 +266,14 @@ fn build_indoor_cell_tile(
     for c in own_colliders {
         hf.rasterize_collider(c, tile_min, tile_max);
     }
+    let neighbor_min_z = if has_horizontal_portal {
+        min_z - 1.5
+    } else {
+        min_z - RETAIL_GROUNDED_STEP_UP_M
+    };
+    let neighbor_tile_min = Vector3::new(min_x, min_y, neighbor_min_z);
     for c in neighbor_colliders {
-        hf.rasterize_collider(c, tile_min, tile_max);
+        hf.rasterize_collider(c, neighbor_tile_min, tile_max);
     }
 
     hf.build_nav_tile()

@@ -1540,3 +1540,71 @@ fn follow_path_mouselook_completes_initial_and_final_turn_inside_small_residual_
         "FollowPath FinalTurn must settle cleanly from inside the sub-milliradian band"
     );
 }
+
+#[test]
+fn indoor_staircase_entry_tightens_waypoint_clearance_even_on_gentle_bend() {
+    let cell = Guid(0xa9b4_011e);
+    let leg_start = WorldPosition {
+        landblock_id: cell,
+        coords: Vector3::new(0.0, 0.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    let stair_entry = WorldPosition {
+        landblock_id: cell,
+        coords: Vector3::new(1.0, 0.0, INDOOR_STAIR_CLAMP_MIN_DZ_M + 0.15),
+        rotation: Quaternion::identity(),
+    };
+    // Gentle ~22-deg bend continuing up a staircase (`dz > INDOOR_STAIR_CLAMP_MIN_DZ_M`).
+    let stair_mid = WorldPosition {
+        landblock_id: cell,
+        coords: Vector3::new(2.0, 0.4, 1.5),
+        rotation: Quaternion::identity(),
+    };
+    let (_, stair_radius) = intermediate_waypoint_clearance(
+        leg_start,
+        &[stair_entry, stair_mid],
+        0,
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    );
+    assert!(
+        (stair_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4,
+        "sloping indoor stair waypoint must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {stair_radius}"
+    );
+
+    // Flat approach into a sloping stair leg (only outgoing dz >= INDOOR_STAIR_CLAMP_MIN_DZ_M)
+    // must also tighten to INDOOR_SHARP_CORNER_RADIUS_M.
+    let flat_to_stair_entry = WorldPosition {
+        coords: Vector3::new(1.0, 0.0, 0.0),
+        ..stair_entry
+    };
+    let (_, entry_radius) = intermediate_waypoint_clearance(
+        leg_start,
+        &[flat_to_stair_entry, stair_mid],
+        0,
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    );
+    assert!(
+        (entry_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4,
+        "flat approach into sloping indoor stair leg must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {entry_radius}"
+    );
+
+    // Same gentle ~22-deg bend on a flat indoor floor keeps the wider sagitta clearance.
+    let flat_entry = WorldPosition {
+        coords: Vector3::new(1.0, 0.0, 0.0),
+        ..stair_entry
+    };
+    let flat_mid = WorldPosition {
+        coords: Vector3::new(2.0, 0.4, 0.0),
+        ..stair_mid
+    };
+    let (_, flat_radius) = intermediate_waypoint_clearance(
+        leg_start,
+        &[flat_entry, flat_mid],
+        0,
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    );
+    assert!(
+        (flat_radius - DEFAULT_PATH_WAYPOINT_RADIUS_M).abs() < 1e-4,
+        "flat indoor gentle bend should keep requested waypoint radius, got {flat_radius}"
+    );
+}

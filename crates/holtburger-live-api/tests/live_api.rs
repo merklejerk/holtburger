@@ -5844,6 +5844,14 @@ async fn entities_world_only_filters_stale_dungeon_and_preserves_distance_while_
             .is_some_and(|d| (d - 5.0).abs() < 1e-3),
         "entity_detail must also preserve distance while runtime body suspended: {detail:?}"
     );
+
+    // Cross-dungeon stale entity in a distant landblock must omit distance_to_self rather than
+    // reporting a bogus multi-kilometer coordinate delta across unrelated dungeons.
+    let stale_detail = engine.entity_detail(stale_cavern_mob, false).await.unwrap();
+    assert_eq!(
+        stale_detail.summary.distance_to_self, None,
+        "stale prior-dungeon entity must not report cross-world distance: {stale_detail:?}"
+    );
 }
 
 #[tokio::test]

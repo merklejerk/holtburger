@@ -21,6 +21,9 @@ pub(super) use tile_cache::LandblockNavTiles;
 
 /// Maximum waypoint count returned by geometric pathfinders and accepted by `FollowPath`.
 pub const MAX_PATH_WAYPOINTS: usize = 128;
+/// Maximum vertical aperture height (meters) classifying a `CellPortal` as a horizontal
+/// floor/ceiling opening (stairwell, atrium, shaft, or skylight) rather than a vertical doorway.
+pub(super) const HORIZONTAL_PORTAL_MAX_HEIGHT_M: f32 = 0.15;
 
 /// Min-heap priority queue entry ordered by `(f_cost, g_cost, key)` for deterministic tie-breaking.
 #[derive(Debug, Clone, Copy)]

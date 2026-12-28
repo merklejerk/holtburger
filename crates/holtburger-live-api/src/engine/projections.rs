@@ -152,9 +152,18 @@ pub(super) fn build_entity_summary(
         Some(EntityStorageLocation::Equipped { wearer_guid, .. }) => (None, Some(wearer_guid)),
         _ => (None, None),
     };
+    const MAX_EUCLIDEAN_DISTANCE_LANDBLOCKS: u8 = 2;
     let is_world_placed = container.is_none() && wielder.is_none();
-    let distance_to_self = (is_world_placed && !entity.position.landblock_id.is_null())
-        .then(|| self_pos.map(|p| p.distance_to(&entity.position)))
+    let distance_to_self = is_world_placed
+        .then(|| {
+            self_pos.and_then(|p| {
+                // Distant landblocks (> 2 blocks away, e.g., a stale prior dungeon or pre-sync
+                // portal-transition entity) share no meaningful Euclidean distance with self.
+                p.landblock_chebyshev_distance_to(&entity.position)
+                    .filter(|&d| d <= MAX_EUCLIDEAN_DISTANCE_LANDBLOCKS)
+                    .map(|_| p.distance_to(&entity.position))
+            })
+        })
         .flatten();
     let scale = entity
         .properties

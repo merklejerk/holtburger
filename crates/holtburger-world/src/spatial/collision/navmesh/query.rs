@@ -782,8 +782,15 @@ impl<'a> LazyNavSolver<'a> {
             }
             let (px, py) = q_rect.closest_contact_xy(ap_rect);
             let q_edge_z = quad.sample_z(px - gx, py - gy);
-            let max_z_gap = if ap.height < 0.15 { 6.0 } else { 2.5 };
-            if (ap.min.z - q_edge_z).abs() > max_z_gap {
+            let portal_z_reachable = if ap.height < 0.15 {
+                (ap.min.z - q_edge_z).abs() <= 6.0
+            } else {
+                // Accept floors near the portal sill as well as elevated ledges inside a tall
+                // vertical portal that still leave walkable headroom below the lintel.
+                (ap.min.z - q_edge_z).abs() <= 2.5
+                    || (q_edge_z >= ap.min.z && ap.max.z - q_edge_z >= AGENT_HEADROOM_M)
+            };
+            if !portal_z_reachable {
                 continue;
             }
             match target {

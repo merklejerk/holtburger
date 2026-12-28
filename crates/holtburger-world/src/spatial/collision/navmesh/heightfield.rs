@@ -580,7 +580,12 @@ impl MultiSpanHeightfield {
                         if self.solid[nidx].is_empty() {
                             continue;
                         }
-                        if !open[nidx].iter().any(|nsp| sp.connects_to(nsp)) {
+                        // Preserve landing spans at the base of traversable step-down ledges
+                        // (`nsp.connects_to(sp)`) so directed upper -> lower edges remain adjacent.
+                        if !open[nidx]
+                            .iter()
+                            .any(|nsp| sp.connects_to(nsp) || nsp.connects_to(sp))
+                        {
                             blocked = true;
                             break;
                         }

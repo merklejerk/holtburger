@@ -15,6 +15,7 @@ use holtburger_cli::state::{AppState, NetStats, QueuedScriptStartup};
 use holtburger_cli::types::{
     AppAction, AppEvent, ChatMessageTags, Interaction, Page, RedrawPriority, UpdateResult,
 };
+use holtburger_cli::window_title::TerminalTitleGuard;
 use holtburger_content::CharacterGenCatalog;
 use holtburger_core::errors::format_action_result_message;
 use holtburger_core::errors::is_actually_weenie_error;
@@ -943,6 +944,7 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     let account = resolve_session_account(&args)?;
+    let mut window_title = TerminalTitleGuard::new(account);
     let mut script_directories =
         ScriptDirectories::resolve(args.script_dir.clone(), args.script_bundle_dir.clone())?;
 
@@ -1134,6 +1136,7 @@ async fn run() -> Result<()> {
             break;
         }
     }
+    window_title.sync_app(&app_state);
 
     loop {
         let mut should_quit = false;
@@ -1331,6 +1334,7 @@ async fn run() -> Result<()> {
                     _ => None,
                 });
         live_api.sync_selection(current_selection);
+        window_title.sync_app(&app_state);
 
         // 4. Draw (If needed and frame budget allows)
         if pending_redraw.any() {

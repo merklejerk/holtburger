@@ -23,6 +23,7 @@ import {
 import type { HostContentSelection } from "./content-startup.js";
 import { SidecarHostClient } from "./host-protocol.js";
 import type { HostMode } from "../src/lib/host/host-transport.js";
+import { formatWindowTitle } from "./window-title.js";
 
 export type EntryArguments = ReturnType<typeof entryArguments>;
 
@@ -38,6 +39,7 @@ export function electronDevOrigin(mode: HostMode): string {
 export function entryArguments(): {
 	path: string;
 	title: string;
+	releaseHost: boolean;
 	mode: HostMode;
 	clientStartup?: ClientLaunchConfiguration;
 	explorerStartup?: ExplorerLaunchConfiguration;
@@ -129,9 +131,23 @@ export function entryArguments(): {
 			app.commandLine.appendSwitch(name, value);
 	}
 	applyPlatformStartupSwitches(process.platform, app.commandLine);
+	const title =
+		clientStartup !== undefined
+			? formatWindowTitle(
+					{
+						kind: "client",
+						accountName: clientStartup.account,
+						playerName: null,
+					},
+					{ releaseHost: release },
+				)
+			: explorerStartup !== undefined
+				? formatWindowTitle({ kind: "explorer" }, { releaseHost: release })
+				: formatWindowTitle({ kind: "launcher" }, { releaseHost: release });
 	return {
 		path: buildEntryPath(entry.path, launch.args),
-		title: entry.title + (release ? " (release host)" : ""),
+		title,
+		releaseHost: release,
 		mode,
 		clientStartup,
 		explorerStartup,

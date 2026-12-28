@@ -16,6 +16,7 @@ export class ApplicationWindow extends EventEmitter {
 	readonly #options: BaseWindowConstructorOptions;
 	readonly #view: WebContentsView;
 	#native: BaseWindow;
+	#title: string;
 	#borderless = false;
 	#detach: (() => void)[] = [];
 
@@ -27,6 +28,7 @@ export class ApplicationWindow extends EventEmitter {
 		super();
 		const { webPreferences, ...nativeOptions } = options;
 		this.#options = nativeOptions;
+		this.#title = nativeOptions.title ?? "";
 		this.#view = new WebContentsView({ webPreferences });
 		this.#native = new BaseWindow({ ...nativeOptions, frame: true });
 		this.#attach();
@@ -68,6 +70,15 @@ export class ApplicationWindow extends EventEmitter {
 
 	isBorderless(): boolean {
 		return this.#borderless;
+	}
+
+	/** Updates the OS window title and retains it across native chrome replacements. */
+	setTitle(title: string): void {
+		if (title === this.#title) return;
+		this.#title = title;
+		if (!this.#native.isDestroyed()) {
+			this.#native.setTitle(title);
+		}
 	}
 
 	/** Callers own fullscreen, maximization, geometry restoration, and resize policy. */
@@ -126,6 +137,7 @@ export class ApplicationWindow extends EventEmitter {
 					};
 		const replacement = new BaseWindow({
 			...this.#options,
+			title: this.#title,
 			...minimum,
 			frame: !options.borderless,
 			...position,

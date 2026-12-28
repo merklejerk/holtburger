@@ -7,6 +7,7 @@ pub mod state;
 pub mod theme;
 pub mod utils;
 pub mod version;
+pub mod window_title;
 
 pub mod installation;
 pub mod types;

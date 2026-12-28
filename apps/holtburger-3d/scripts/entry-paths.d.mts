@@ -1,6 +1,5 @@
 export interface EntryPath {
 	readonly path: string;
-	readonly title: string;
 }
 
 /** Detect the one-shot Live API discovery subcommand (`api [instances|guide] [--json]`). */

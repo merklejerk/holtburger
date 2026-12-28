@@ -14,8 +14,14 @@ vi.mock("electron", () => ({
 		readonly y: number | undefined;
 		readonly minWidth: number | undefined;
 		readonly minHeight: number | undefined;
+		title: string;
+		destroyed = false;
 		visible: boolean;
+		readonly setTitle = vi.fn((title: string) => {
+			this.title = title;
+		});
 		constructor(options: {
+			title?: string;
 			width: number;
 			height: number;
 			x?: number;
@@ -25,12 +31,19 @@ vi.mock("electron", () => ({
 			show?: boolean;
 		}) {
 			super();
+			this.title = options.title ?? "";
 			this.size = [options.width, options.height];
 			this.x = options.x;
 			this.y = options.y;
 			this.minWidth = options.minWidth;
 			this.minHeight = options.minHeight;
 			this.visible = options.show !== false;
+		}
+		getTitle() {
+			return this.title;
+		}
+		isDestroyed() {
+			return this.destroyed;
 		}
 		getContentSize() {
 			return this.size;
@@ -58,6 +71,7 @@ vi.mock("electron", () => ({
 			this.emit("show");
 		}
 		destroy() {
+			this.destroyed = true;
 			this.emit("closed");
 		}
 	},
@@ -162,6 +176,35 @@ describe("application window ownership", () => {
 		await vi.advanceTimersByTimeAsync(APP_WINDOW_TUNING.transitionTimeoutMs);
 		await failed;
 		expect(vi.getTimerCount()).toBe(0);
+		window.native.destroy();
+	});
+
+	it("updates the native window title and preserves it across chrome and surface replacements", () => {
+		const window = new ApplicationWindow({
+			title: "Holtburger",
+			...APP_WINDOW_TUNING.game.initialContentSize,
+			webPreferences: { sandbox: true },
+		});
+		expect(window.native.getTitle()).toBe("Holtburger");
+
+		window.setTitle("Mira (myacct) — Holtburger 3D");
+		expect(window.native.getTitle()).toBe("Mira (myacct) — Holtburger 3D");
+		expect(window.native.setTitle).toHaveBeenCalledTimes(1);
+
+		// Redundant title updates do not touch the native window again.
+		window.setTitle("Mira (myacct) — Holtburger 3D");
+		expect(window.native.setTitle).toHaveBeenCalledTimes(1);
+
+		window.setBorderless(true);
+		expect(window.native.getTitle()).toBe("Mira (myacct) — Holtburger 3D");
+
+		window.replaceSurface({
+			borderless: false,
+			contentSize: APP_WINDOW_TUNING.launcher.initialContentSize,
+			minimumSize: APP_WINDOW_TUNING.launcher.minimumSize,
+		});
+		expect(window.native.getTitle()).toBe("Mira (myacct) — Holtburger 3D");
+
 		window.native.destroy();
 	});
 });

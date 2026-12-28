@@ -107,6 +107,7 @@ import {
 	type WindowPlacementPolicy,
 } from "./window-display.js";
 import { observeWindowGeometry } from "./window-geometry.js";
+import { ClientWindowTitleTracker, formatWindowTitle } from "./window-title.js";
 
 /** Native resources are bound to exactly one admitted client endpoint. */
 interface ClientNativeAttempt extends ApplicationAttempt {
@@ -168,12 +169,21 @@ const clientCurrentStateSignalSchema = z
 	.object({
 		lifecycle: clientLifecycleWireSchema,
 		localPlayerGuid: z.number().int().nonnegative().nullable(),
+		accountName: z.string(),
+		playerName: z.string().nullable(),
 	})
 	.passthrough();
 
 const clientLocalPlayerEstablishedSignalSchema = z
 	.object({
 		playerGuid: z.number().int().positive(),
+	})
+	.passthrough();
+
+const clientPlayerEnteredSignalSchema = z
+	.object({
+		playerGuid: z.number().int().positive(),
+		name: z.string(),
 	})
 	.passthrough();
 
@@ -184,6 +194,12 @@ function lifecycleKeepsPluginsInWorld(
 		lifecycle.kind === "in-world" ||
 		(lifecycle.kind === "portal-space" && lifecycle.cause === "teleport")
 	);
+}
+
+function lifecycleHasActiveCharacter(
+	lifecycle: MainSessionLifecycleSignal,
+): boolean {
+	return lifecycle.kind === "in-world" || lifecycle.kind === "portal-space";
 }
 
 function lifecycleResetsCharacterContext(
@@ -455,6 +471,12 @@ export async function installClientSession(
 		view: LauncherViewMode = "client",
 	) => {
 		if (context.isQuitting()) return;
+		window.setTitle(
+			formatWindowTitle(
+				{ kind: "launcher" },
+				{ releaseHost: entry.releaseHost },
+			),
+		);
 		await stopWindowGeometry(geometrySlot);
 		if (context.isQuitting()) return;
 		pickerFailure = diagnostic;
@@ -574,6 +596,9 @@ export async function installClientSession(
 			};
 			let pluginInWorld = false;
 			let pluginCharacterKey: string | null = null;
+			const titleTracker = new ClientWindowTitleTracker(startup.account, {
+				releaseHost: entry.releaseHost,
+			});
 			const chatFilterBroker = new ChatFilterBroker(context.plugins);
 			const applyPluginLifecycle = (
 				lifecycle: MainSessionLifecycleSignal,
@@ -632,6 +657,9 @@ export async function installClientSession(
 						const parsed = clientLifecycleWireSchema.safeParse(payload);
 						if (parsed.success) {
 							applyPluginLifecycle(parsed.data);
+							if (!lifecycleHasActiveCharacter(parsed.data)) {
+								window.setTitle(titleTracker.clearCharacter());
+							}
 						}
 					} else if (event === "client-current-state") {
 						const parsed = clientCurrentStateSignalSchema.safeParse(payload);
@@ -639,6 +667,16 @@ export async function installClientSession(
 							applyPluginLifecycle(
 								parsed.data.lifecycle,
 								parsed.data.localPlayerGuid,
+							);
+							window.setTitle(
+								titleTracker.applyCurrentState({
+									characterActive: lifecycleHasActiveCharacter(
+										parsed.data.lifecycle,
+									),
+									localPlayerGuid: parsed.data.localPlayerGuid,
+									accountName: parsed.data.accountName,
+									playerName: parsed.data.playerName,
+								}),
 							);
 						}
 					} else if (event === "client-local-player-established") {
@@ -649,12 +687,27 @@ export async function installClientSession(
 								startup,
 								parsed.data.playerGuid,
 							);
+							window.setTitle(
+								titleTracker.applyLocalPlayerEstablished(
+									parsed.data.playerGuid,
+								),
+							);
 							void context.plugins
 								.updateClientContext({
 									inWorld: pluginInWorld,
 									characterKey: pluginCharacterKey,
 								})
 								.catch(console.error);
+						}
+					} else if (event === "client-player-entered") {
+						const parsed = clientPlayerEnteredSignalSchema.safeParse(payload);
+						if (parsed.success) {
+							window.setTitle(
+								titleTracker.applyPlayerEntered(
+									parsed.data.playerGuid,
+									parsed.data.name,
+								),
+							);
 						}
 					}
 					return { forward: true };
@@ -674,6 +727,19 @@ export async function installClientSession(
 		},
 		initialize: async (attempt) => {
 			attempt.opening = (async () => {
+				attempt.cancellation.signal.throwIfAborted();
+				window.setTitle(
+					formatWindowTitle(
+						attempt.mode === "client"
+							? {
+									kind: "client",
+									accountName: attempt.startup.account,
+									playerName: null,
+								}
+							: { kind: "explorer" },
+						{ releaseHost: entry.releaseHost },
+					),
+				);
 				await stopWindowGeometry(geometrySlot);
 				attempt.cancellation.signal.throwIfAborted();
 				attempt.resources = { kind: "settings", settings: userSettings };

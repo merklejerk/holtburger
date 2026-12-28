@@ -3,11 +3,9 @@ import { resolve } from "node:path";
 const ENTRY_PATHS = {
 	explorer: {
 		path: "explorer/index.html",
-		title: "Holtburger 3D Explorer",
 	},
 	client: {
 		path: "client/index.html",
-		title: "Holtburger 3D Client",
 	},
 };
 

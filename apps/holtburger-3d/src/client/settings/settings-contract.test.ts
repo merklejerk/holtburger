@@ -10,6 +10,10 @@ import {
 	clientUserSettingsSchema,
 } from "./settings-contract";
 import {
+	clientCharacterSectionsSchema,
+	clientUserSettingsPatchSchema,
+} from "./settings-sections";
+import {
 	CLIENT_AUDIO_DEFAULTS,
 	CLIENT_DEFAULT_THEME_ID,
 	CLIENT_GRAPHICS_RANGES,
@@ -654,4 +658,18 @@ it("defaults camera idle orbit timeout, accepts zero and bounded integers, and r
 				.success,
 		).toBe(false);
 	}
+});
+
+it("never synthesizes omitted top-level sections when parsing partial user or character patches", () => {
+	expect(clientUserSettingsPatchSchema.parse({ sections: {} })).toEqual({
+		sections: {},
+	});
+	expect(
+		clientUserSettingsPatchSchema.parse({
+			sections: { clockFormat: "24-hour" },
+		}),
+	).toEqual({
+		sections: { clockFormat: "24-hour" },
+	});
+	expect(clientCharacterSectionsSchema.parse({})).toEqual({});
 });

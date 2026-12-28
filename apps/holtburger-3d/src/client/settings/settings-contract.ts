@@ -406,14 +406,9 @@ export const clientUserSettingsSchema = z
 					.strict()
 					.readonly(),
 			)
-			.readonly()
-			.default({}),
+			.readonly(),
 		/** Back-to-front stacking order for HUD panels and plugin overlays arranged in edit mode. */
-		hudOrder: z
-			.array(z.string().min(1).max(128))
-			.max(128)
-			.readonly()
-			.default([]),
+		hudOrder: z.array(z.string().min(1).max(128)).max(128).readonly(),
 	})
 	.strict()
 	.readonly();

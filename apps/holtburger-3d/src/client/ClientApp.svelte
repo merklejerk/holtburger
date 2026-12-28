@@ -958,8 +958,18 @@
 			delayMs: 250,
 			save: (patch) => startupSettingsTransport.saveUserPatch(patch),
 			merge: (pending, next) => ({
-				sections: { ...pending.sections, ...next.sections },
-				hudPlacements: { ...pending.hudPlacements, ...next.hudPlacements },
+				...(pending.sections !== undefined || next.sections !== undefined
+					? { sections: { ...pending.sections, ...next.sections } }
+					: {}),
+				...(pending.hudPlacements !== undefined ||
+				next.hudPlacements !== undefined
+					? {
+							hudPlacements: {
+								...pending.hudPlacements,
+								...next.hudPlacements,
+							},
+						}
+					: {}),
 			}),
 			report: (error) =>
 				toastCenter.publish({

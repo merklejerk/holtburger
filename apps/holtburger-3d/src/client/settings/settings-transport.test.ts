@@ -87,6 +87,12 @@ describe("Electron client settings transport", () => {
 		expect(saveUserPatch).toHaveBeenCalledWith({
 			hudPlacements: { book: user.hudLayout.book },
 		});
+		await transport.saveUserPatch({
+			sections: { clockFormat: "24-hour" },
+		});
+		expect(saveUserPatch).toHaveBeenLastCalledWith({
+			sections: { clockFormat: "24-hour" },
+		});
 		const character = createDefaultClientCharacterSettings();
 		await transport.saveCharacterPatch(7, {
 			combatControls: character.combatControls,

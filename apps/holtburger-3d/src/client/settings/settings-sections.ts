@@ -96,6 +96,8 @@ export interface ClientUserSettingsPatch {
 export type ClientCharacterSettingsPatch =
 	Partial<ClientCharacterSectionValues>;
 
+// Top-level section schemas must not declare `.default(...)`: `.partial()` still
+// evaluates field defaults when keys are omitted, which would overwrite untouched sections.
 const clientUserSectionsSchema = z
 	.object(clientUserSectionSchemas)
 	.partial()

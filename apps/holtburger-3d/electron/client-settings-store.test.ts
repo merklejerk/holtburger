@@ -15,7 +15,10 @@ import {
 	createDefaultClientCharacterSettings,
 	createDefaultClientUserSettings,
 } from "../src/client/settings/settings-defaults";
-import { clientSettingsCollectionSchema } from "../src/client/settings/settings-sections";
+import {
+	clientSettingsCollectionSchema,
+	clientUserSettingsPatchSchema,
+} from "../src/client/settings/settings-sections";
 import {
 	CLIENT_ENVIRONMENT_OVERRIDES_DEFAULT,
 	MINUTES_PER_GAME_DAY,
@@ -1140,5 +1143,46 @@ describe("ClientSettingsStore", () => {
 			version: 1,
 			value: user.ui,
 		});
+	});
+
+	it("preserves persisted plugin surfaces and HUD order across unrelated validated user patches", async () => {
+		const path = await temporarySettingsPath();
+		const store = new ClientSettingsStore(path, initialWindow);
+		const pluginSurfaces = {
+			"org.example.plugin:hud": {
+				placement: {
+					horizontal: { alignment: "start" as const, offset: 42 },
+					vertical: { alignment: "center" as const, offset: -80 },
+					preferredWidth: 320,
+					preferredHeight: 140,
+				},
+				visible: false,
+			},
+		};
+		const hudOrder = ["chat", "plugin:org.example.plugin:hud"];
+
+		await store.saveUserPatch(
+			clientUserSettingsPatchSchema.parse({
+				sections: { pluginSurfaces, hudOrder },
+			}),
+		);
+		await store.saveUserPatch(
+			clientUserSettingsPatchSchema.parse({
+				sections: { clockFormat: "24-hour" },
+			}),
+		);
+		await store.saveUserPatch(
+			clientUserSettingsPatchSchema.parse({
+				sections: {},
+				hudPlacements: { inventory: defaultUser.hudLayout.inventory },
+			}),
+		);
+
+		const reloaded = new ClientSettingsStore(path, initialWindow);
+		await reloaded.load();
+		const loaded = await reloaded.loadUser(userContext, "persisted");
+		expect(loaded.settings.pluginSurfaces).toEqual(pluginSurfaces);
+		expect(loaded.settings.hudOrder).toEqual(hudOrder);
+		expect(loaded.settings.clockFormat).toBe("24-hour");
 	});
 });

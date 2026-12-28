@@ -22,6 +22,7 @@ fn character_sheet(guid: Guid) -> ClientCharacterSheet {
         attributes: vec![Attribute {
             attr_type: AttributeType::StrengthAttr,
             ranks: 1,
+            max_ranks: 190,
             start: 10,
             spent_xp: 100,
             next_rank_xp: Some(200),

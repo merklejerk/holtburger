@@ -304,6 +304,9 @@ pub fn format_weenie_error_id(error_id: u32, parameter: Option<&str>) -> String 
 }
 
 pub fn is_actually_weenie_error(err: WeenieError) -> bool {
+    // Retail behavior suppresses `TradeAiRefuseEmote` (0x04CD) as a non-error: ACE sends it
+    // immediately on NPC `Refuse`-category quest turn-ins to release the client drag lock before
+    // executing the NPC's emote script (`TakeItems` + rewards).
     !matches!(
         err,
         WeenieError::YouHaveSucceededSpecializingSkill
@@ -314,6 +317,7 @@ pub fn is_actually_weenie_error(err: WeenieError) -> bool {
             | WeenieError::ITeleported
             | WeenieError::YouHaveEnteredTheChannel
             | WeenieError::CharacterNotAvailable
+            | WeenieError::TradeAiRefuseEmote
     )
 }
 
@@ -335,6 +339,10 @@ pub fn format_action_result_message(reason: &ActionResultReason) -> String {
             }
         }
         ActionResultReason::Locked { name, .. } => format!("The {name} is locked"),
+        ActionResultReason::ContainerCloseUnconfirmed => {
+            "Container close was not confirmed. Access remains closed; you may try using the container again."
+                .into()
+        }
         ActionResultReason::Character(error) => error.to_string(),
         ActionResultReason::General(message)
         | ActionResultReason::Transport(message)

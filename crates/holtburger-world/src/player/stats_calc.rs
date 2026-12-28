@@ -162,6 +162,7 @@ impl PlayerState {
                 stats::Attribute {
                     attr_type,
                     ranks: 0,
+                    max_ranks: 0,
                     start: base,
                     spent_xp: 0,
                     next_rank_xp: None,

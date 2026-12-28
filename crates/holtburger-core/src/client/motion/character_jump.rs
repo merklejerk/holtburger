@@ -8,7 +8,7 @@ use holtburger_protocol::messages::movement::MotionStance;
 use thiserror::Error;
 
 /// Retail's minimum resolved jump height.
-const RETAIL_MINIMUM_JUMP_HEIGHT: f32 = 0.35;
+pub(in crate::client) const RETAIL_MINIMUM_JUMP_HEIGHT: f32 = 0.35;
 /// Twice retail gravity magnitude, used to convert jump height to launch speed.
 pub(in crate::client) const RETAIL_DOUBLE_GRAVITY: f32 = 19.6;
 

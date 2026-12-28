@@ -2,7 +2,7 @@
 
 use crate::client::control::ControlSource;
 use crate::client::types::{
-    ClientAttackProfile, ClientCombatControlState, ClientCombatEngagement,
+    AttackDoneOutcome, ClientAttackProfile, ClientCombatControlState, ClientCombatEngagement,
     ClientCombatRefillEstimate, ClientCombatStatus,
 };
 use holtburger_common::Guid;
@@ -10,6 +10,17 @@ use holtburger_protocol::errors::WeenieError;
 use std::time::{Duration, Instant};
 
 const STANDARD_REFILL_DURATION: Duration = Duration::from_secs(1);
+/// Maximum consecutive recoverable cancellations without an intervening commence/repeat before
+/// retiring to `Idle` so callers observe a clean terminal failure instead of spinning forever.
+const MAX_CONSECUTIVE_CANCELS: u8 = 5;
+
+fn cancel_retry_backoff(attempt: u8) -> Duration {
+    match attempt {
+        1 => Duration::from_millis(250),
+        2 => Duration::from_millis(500),
+        _ => Duration::from_millis(1_000),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::client) enum CombatControlEffect {
@@ -17,27 +28,13 @@ pub(in crate::client) enum CombatControlEffect {
     Cancel,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RestartGate {
-    Immediate,
-    ReadinessTransition,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum CombatPhase {
     Idle,
-    Charging {
-        ready_at: Instant,
-    },
-    Waiting {
-        gate: RestartGate,
-        observed_not_ready: bool,
-    },
+    Charging { ready_at: Instant },
+    Waiting { retry_at: Instant },
     Active,
-    Retiring {
-        cancel_sent: bool,
-        observed_not_ready: bool,
-    },
+    Retiring { cancel_sent: bool },
 }
 
 /// Owns request cardinality separately from presentation feedback and physical readiness.
@@ -53,6 +50,7 @@ pub(in crate::client) struct CombatEngagementRuntime {
     profile_update_ready: bool,
     refill: Option<ClientCombatRefillEstimate>,
     pending_error: Option<WeenieError>,
+    consecutive_cancels: u8,
 }
 
 impl Default for CombatEngagementRuntime {
@@ -67,6 +65,7 @@ impl Default for CombatEngagementRuntime {
             profile_update_ready: false,
             refill: None,
             pending_error: None,
+            consecutive_cancels: 0,
         }
     }
 }
@@ -79,6 +78,22 @@ impl CombatEngagementRuntime {
     /// Server sequence currently owning attack repetition, if one has been sent.
     pub(in crate::client) fn sent_engagement(self) -> Option<ClientCombatEngagement> {
         self.sent
+    }
+
+    /// Target GUID of an active (non-retiring) desired missile engagement, if any.
+    pub(in crate::client) fn active_missile_target(self) -> Option<Guid> {
+        if matches!(self.phase, CombatPhase::Retiring { .. }) {
+            return None;
+        }
+        self.desired.and_then(|engagement| {
+            matches!(engagement.profile, ClientAttackProfile::Missile { .. })
+                .then_some(engagement.target)
+        })
+    }
+
+    /// True when an active (non-retiring) desired engagement uses a missile profile.
+    pub(in crate::client) fn is_missile_engaged(self) -> bool {
+        self.active_missile_target().is_some()
     }
 
     pub(in crate::client) fn status(self) -> ClientCombatStatus {
@@ -140,17 +155,18 @@ impl CombatEngagementRuntime {
         self.desired = Some(desired);
         self.refill = None;
         self.pending_error = None;
+        self.consecutive_cancels = 0;
 
         if replacing_sent {
             self.profile_dirty = false;
             self.profile_update_ready = false;
-            self.phase = CombatPhase::Retiring {
-                cancel_sent: false,
-                observed_not_ready: false,
-            };
+            self.phase = CombatPhase::Retiring { cancel_sent: false };
             return;
         }
         if self.sent.is_some() {
+            // If a prior stop() is still awaiting the server's cancel AttackDone for the same
+            // target, stay in Retiring with `desired` re-armed so attack_done transitions straight
+            // to an immediate restart instead of dropping the new engagement.
             self.profile_dirty = self.sent != Some(desired);
             self.profile_update_ready = false;
             return;
@@ -179,10 +195,7 @@ impl CombatEngagementRuntime {
             self.profile_dirty = false;
             self.profile_update_ready = false;
             self.refill = None;
-            self.phase = CombatPhase::Retiring {
-                cancel_sent: false,
-                observed_not_ready: false,
-            };
+            self.phase = CombatPhase::Retiring { cancel_sent: false };
             return;
         }
         desired.profile = profile;
@@ -198,11 +211,9 @@ impl CombatEngagementRuntime {
         self.profile_update_ready = false;
         self.refill = None;
         self.pending_error = None;
+        self.consecutive_cancels = 0;
         self.phase = if self.sent.is_some() {
-            CombatPhase::Retiring {
-                cancel_sent: false,
-                observed_not_ready: false,
-            }
+            CombatPhase::Retiring { cancel_sent: false }
         } else {
             CombatPhase::Idle
         };
@@ -239,24 +250,13 @@ impl CombatEngagementRuntime {
                     return None;
                 }
                 if !ready {
-                    self.phase = CombatPhase::Waiting {
-                        gate: RestartGate::Immediate,
-                        observed_not_ready: true,
-                    };
+                    self.phase = CombatPhase::Waiting { retry_at: now };
                     return None;
                 }
                 self.issue_desired_attack()
             }
-            CombatPhase::Waiting {
-                gate,
-                mut observed_not_ready,
-            } => {
-                observed_not_ready |= !ready;
-                self.phase = CombatPhase::Waiting {
-                    gate,
-                    observed_not_ready,
-                };
-                if ready && (gate == RestartGate::Immediate || observed_not_ready) {
+            CombatPhase::Waiting { retry_at } => {
+                if ready && now >= retry_at {
                     self.issue_desired_attack()
                 } else {
                     None
@@ -266,15 +266,8 @@ impl CombatEngagementRuntime {
                 self.issue_desired_attack()
             }
             CombatPhase::Active => None,
-            CombatPhase::Retiring {
-                cancel_sent,
-                mut observed_not_ready,
-            } => {
-                observed_not_ready |= !ready;
-                self.phase = CombatPhase::Retiring {
-                    cancel_sent: true,
-                    observed_not_ready,
-                };
+            CombatPhase::Retiring { cancel_sent } => {
+                self.phase = CombatPhase::Retiring { cancel_sent: true };
                 (!cancel_sent).then_some(CombatControlEffect::Cancel)
             }
         }
@@ -292,6 +285,7 @@ impl CombatEngagementRuntime {
 
     pub(in crate::client) fn attack_commenced(&mut self) {
         if self.sent.is_some() && !matches!(self.phase, CombatPhase::Retiring { .. }) {
+            self.consecutive_cancels = 0;
             self.phase = CombatPhase::Active;
         }
     }
@@ -304,15 +298,32 @@ impl CombatEngagementRuntime {
                     | WeenieError::MissileOutOfRange
                     | WeenieError::ObjectGone
                     | WeenieError::NoObject
+                    | WeenieError::YoureTooBusy
+                    | WeenieError::YouCantDoThatWhileInTheAir
             )
         {
             self.pending_error = Some(error);
         }
     }
 
-    pub(in crate::client) fn attack_done(&mut self, error: WeenieError, now: Instant) {
-        let error = self.pending_error.take().unwrap_or(error);
-        if error == WeenieError::None {
+    pub(in crate::client) fn attack_done(
+        &mut self,
+        wire_error: WeenieError,
+        target_available: bool,
+        now: Instant,
+    ) -> AttackDoneOutcome {
+        let pending = self.pending_error.take();
+        // Stray `AttackDone` arriving when no attack sequence is in-flight on the server (e.g.
+        // while `Charging` a new target) must never clobber the active phase or refill timer.
+        if self.sent.is_none() {
+            return if wire_error == WeenieError::None {
+                AttackDoneOutcome::RepeatReady
+            } else {
+                AttackDoneOutcome::SequenceEnded
+            };
+        }
+        if wire_error == WeenieError::None {
+            self.consecutive_cancels = 0;
             if matches!(self.phase, CombatPhase::Active) {
                 self.refill = Some(ClientCombatRefillEstimate {
                     started_at: now,
@@ -320,45 +331,50 @@ impl CombatEngagementRuntime {
                 });
                 self.profile_update_ready = self.profile_dirty;
             }
-            return;
+            return AttackDoneOutcome::RepeatReady;
         }
 
-        let previous_sent = self.sent;
-        let retired_after_not_ready = matches!(
-            self.phase,
-            CombatPhase::Retiring {
-                observed_not_ready: true,
-                ..
-            }
-        );
+        let error = pending.unwrap_or(wire_error);
+        let was_retiring = matches!(self.phase, CombatPhase::Retiring { .. });
         self.sent = None;
         self.refill = None;
         self.profile_dirty = false;
         self.profile_update_ready = false;
+
+        // The server sends `ActionCancelled` when retiring an attack sequence, when a target dies
+        // mid-cycle, or when no engagement is desired. Classify expected sequence terminations as
+        // clean `SequenceEnded` instead of failures.
+        if was_retiring || self.desired.is_none() || !target_available {
+            self.consecutive_cancels = 0;
+            if self.desired.is_some() && target_available {
+                self.phase = CombatPhase::Waiting { retry_at: now };
+            } else {
+                self.desired = None;
+                self.phase = CombatPhase::Idle;
+            }
+            return AttackDoneOutcome::SequenceEnded;
+        }
+
         let recoverable = matches!(
             error,
-            WeenieError::ActionCancelled | WeenieError::YouChargedTooFar
+            WeenieError::ActionCancelled
+                | WeenieError::YouChargedTooFar
+                | WeenieError::YoureTooBusy
+                | WeenieError::YouCantDoThatWhileInTheAir
         );
-        self.phase = match (self.desired, recoverable) {
-            (Some(desired), true) => {
-                let replacement = previous_sent.is_some_and(|sent| {
-                    sent.target != desired.target
-                        || sent.profile.combat_mode() != desired.profile.combat_mode()
-                });
-                CombatPhase::Waiting {
-                    gate: if replacement {
-                        RestartGate::Immediate
-                    } else {
-                        RestartGate::ReadinessTransition
-                    },
-                    observed_not_ready: retired_after_not_ready,
-                }
-            }
-            (Some(_), false) | (None, _) => {
-                self.desired = None;
-                CombatPhase::Idle
-            }
-        };
+        if recoverable && self.consecutive_cancels < MAX_CONSECUTIVE_CANCELS {
+            self.consecutive_cancels += 1;
+            let backoff = cancel_retry_backoff(self.consecutive_cancels);
+            self.phase = CombatPhase::Waiting {
+                retry_at: now + backoff,
+            };
+            return AttackDoneOutcome::Interrupted { error };
+        }
+
+        self.desired = None;
+        self.consecutive_cancels = 0;
+        self.phase = CombatPhase::Idle;
+        AttackDoneOutcome::Failed { error }
     }
 }
 
@@ -385,7 +401,10 @@ mod tests {
             Some(CombatControlEffect::Attack(_))
         ));
 
-        runtime.attack_done(WeenieError::None, start + Duration::from_secs(1));
+        assert_eq!(
+            runtime.attack_done(WeenieError::None, true, start + Duration::from_secs(1)),
+            AttackDoneOutcome::RepeatReady
+        );
         assert_eq!(
             runtime.next_effect(start + Duration::from_secs(2), true),
             None
@@ -401,7 +420,10 @@ mod tests {
         runtime.update_profile(melee(0.2));
         runtime.update_profile(melee(0.8));
         assert_eq!(runtime.next_effect(start, true), None);
-        runtime.attack_done(WeenieError::None, start);
+        assert_eq!(
+            runtime.attack_done(WeenieError::None, true, start),
+            AttackDoneOutcome::RepeatReady
+        );
         let Some(CombatControlEffect::Attack(update)) = runtime.next_effect(start, true) else {
             panic!("completion should release the latest controls");
         };
@@ -416,7 +438,10 @@ mod tests {
         runtime.begin(Guid(2), melee(0.0), start, STANDARD_REFILL_DURATION);
         runtime.next_effect(start, true).unwrap();
         runtime.update_profile(melee(0.8));
-        runtime.attack_done(WeenieError::None, start);
+        assert_eq!(
+            runtime.attack_done(WeenieError::None, true, start),
+            AttackDoneOutcome::RepeatReady
+        );
 
         assert_eq!(runtime.next_effect(start, false), None);
         assert!(runtime.has_sent_sequence());
@@ -439,23 +464,103 @@ mod tests {
             Some(CombatControlEffect::Cancel)
         );
         assert_eq!(runtime.next_effect(start, true), None);
-        runtime.attack_done(WeenieError::ActionCancelled, start);
+        assert_eq!(
+            runtime.attack_done(WeenieError::ActionCancelled, true, start),
+            AttackDoneOutcome::SequenceEnded
+        );
         assert_eq!(runtime.status(), ClientCombatStatus::default());
     }
 
     #[test]
-    fn recoverable_failure_requires_a_readiness_transition() {
+    fn recoverable_cancel_retries_after_bounded_backoff_even_when_already_ready() {
         let start = Instant::now();
         let mut runtime = CombatEngagementRuntime::default();
         runtime.begin(Guid(2), melee(0.0), start, STANDARD_REFILL_DURATION);
         runtime.next_effect(start, true).unwrap();
-        runtime.attack_done(WeenieError::ActionCancelled, start);
+        assert_eq!(
+            runtime.attack_done(WeenieError::ActionCancelled, true, start),
+            AttackDoneOutcome::Interrupted {
+                error: WeenieError::ActionCancelled
+            }
+        );
         assert_eq!(runtime.next_effect(start, true), None);
-        assert_eq!(runtime.next_effect(start, false), None);
+        assert_eq!(
+            runtime.next_effect(start + Duration::from_millis(249), true),
+            None
+        );
         assert!(matches!(
-            runtime.next_effect(start, true),
+            runtime.next_effect(start + Duration::from_millis(250), true),
             Some(CombatControlEffect::Attack(_))
         ));
+    }
+
+    #[test]
+    fn repeated_cancels_without_commence_retire_cleanly_to_idle() {
+        let mut now = Instant::now();
+        let mut runtime = CombatEngagementRuntime::default();
+        runtime.begin(Guid(2), melee(0.0), now, STANDARD_REFILL_DURATION);
+        runtime.next_effect(now, true).unwrap();
+
+        for attempt in 1..=MAX_CONSECUTIVE_CANCELS {
+            runtime.note_weenie_error(WeenieError::YoureTooBusy);
+            assert_eq!(
+                runtime.attack_done(WeenieError::ActionCancelled, true, now),
+                AttackDoneOutcome::Interrupted {
+                    error: WeenieError::YoureTooBusy
+                }
+            );
+            now += cancel_retry_backoff(attempt);
+            assert!(matches!(
+                runtime.next_effect(now, true),
+                Some(CombatControlEffect::Attack(_))
+            ));
+        }
+
+        runtime.note_weenie_error(WeenieError::YoureTooBusy);
+        assert_eq!(
+            runtime.attack_done(WeenieError::ActionCancelled, true, now),
+            AttackDoneOutcome::Failed {
+                error: WeenieError::YoureTooBusy
+            }
+        );
+        assert_eq!(runtime.status().state, ClientCombatControlState::Idle);
+        assert_eq!(runtime.status().desired, None);
+    }
+
+    #[test]
+    fn stop_then_begin_same_target_while_retiring_rearms_cleanly_on_cancel_ack() {
+        let start = Instant::now();
+        let mut runtime = CombatEngagementRuntime::default();
+        runtime.begin(Guid(2), melee(0.0), start, STANDARD_REFILL_DURATION);
+        runtime.next_effect(start, true).unwrap();
+        runtime.stop();
+        assert_eq!(
+            runtime.next_effect(start, true),
+            Some(CombatControlEffect::Cancel)
+        );
+        runtime.begin(Guid(2), melee(0.0), start, STANDARD_REFILL_DURATION);
+        assert_eq!(
+            runtime.attack_done(WeenieError::ActionCancelled, true, start),
+            AttackDoneOutcome::SequenceEnded
+        );
+        assert!(matches!(
+            runtime.next_effect(start, true),
+            Some(CombatControlEffect::Attack(e)) if e.target == Guid(2)
+        ));
+    }
+
+    #[test]
+    fn target_death_cancel_terminates_as_clean_sequence_ended() {
+        let start = Instant::now();
+        let mut runtime = CombatEngagementRuntime::default();
+        runtime.begin(Guid(2), melee(0.0), start, STANDARD_REFILL_DURATION);
+        runtime.next_effect(start, true).unwrap();
+        assert_eq!(
+            runtime.attack_done(WeenieError::ActionCancelled, false, start),
+            AttackDoneOutcome::SequenceEnded
+        );
+        assert_eq!(runtime.status().state, ClientCombatControlState::Idle);
+        assert_eq!(runtime.status().desired, None);
     }
 
     #[test]
@@ -473,11 +578,19 @@ mod tests {
             Some(Guid(2))
         );
 
-        runtime.attack_done(WeenieError::ActionCancelled, start);
+        assert_eq!(
+            runtime.attack_done(WeenieError::ActionCancelled, true, start),
+            AttackDoneOutcome::Interrupted {
+                error: WeenieError::ActionCancelled
+            }
+        );
         assert!(!runtime.has_sent_sequence());
-        assert_eq!(runtime.next_effect(start, false), None);
+        assert_eq!(
+            runtime.next_effect(start + Duration::from_millis(250), false),
+            None
+        );
         assert!(matches!(
-            runtime.next_effect(start, true),
+            runtime.next_effect(start + Duration::from_millis(250), true),
             Some(CombatControlEffect::Attack(_))
         ));
     }
@@ -500,5 +613,57 @@ mod tests {
             runtime.next_effect(start + Duration::from_millis(501), true),
             Some(CombatControlEffect::Attack(_))
         ));
+    }
+
+    #[test]
+    fn unrelated_weenie_error_does_not_corrupt_successful_attack_done_and_stray_does_not_clobber_charging()
+     {
+        let start = Instant::now();
+        let mut runtime = CombatEngagementRuntime::default();
+        runtime.begin(Guid(2), melee(0.0), start, STANDARD_REFILL_DURATION);
+        runtime.next_effect(start, true).unwrap();
+
+        // An unrelated transient error arriving before a successful AttackDone(None) must not
+        // poison the healthy swing.
+        runtime.note_weenie_error(WeenieError::YoureTooBusy);
+        assert_eq!(
+            runtime.attack_done(WeenieError::None, true, start),
+            AttackDoneOutcome::RepeatReady
+        );
+        assert!(runtime.has_sent_sequence());
+        assert_eq!(runtime.status().state, ClientCombatControlState::Active);
+
+        // Stray AttackDone arriving while Charging a new target (sent == None) must leave Charging intact.
+        let mut fresh = CombatEngagementRuntime::default();
+        fresh.begin(Guid(3), melee(0.5), start, STANDARD_REFILL_DURATION);
+        assert_eq!(fresh.status().state, ClientCombatControlState::Charging);
+        assert_eq!(
+            fresh.attack_done(WeenieError::ActionCancelled, true, start),
+            AttackDoneOutcome::SequenceEnded
+        );
+        assert_eq!(fresh.status().state, ClientCombatControlState::Charging);
+        assert_eq!(fresh.status().desired.map(|d| d.target), Some(Guid(3)));
+    }
+
+    #[test]
+    fn active_missile_target_clears_when_retiring() {
+        let start = Instant::now();
+        let mut runtime = CombatEngagementRuntime::default();
+        runtime.begin(
+            Guid(9),
+            ClientAttackProfile::Missile {
+                height: AttackHeight::Medium,
+                accuracy: 0.5,
+            },
+            start,
+            STANDARD_REFILL_DURATION,
+        );
+        runtime.next_effect(start + Duration::from_millis(500), true);
+        assert_eq!(runtime.active_missile_target(), Some(Guid(9)));
+        assert!(runtime.is_missile_engaged());
+
+        runtime.stop();
+        assert_eq!(runtime.active_missile_target(), None);
+        assert!(!runtime.is_missile_engaged());
     }
 }

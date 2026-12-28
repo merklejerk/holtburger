@@ -1249,6 +1249,15 @@
           {
             "description": "Performs a retail-legal targeted jump to `target` (preserving current heading; indoor\n `landblockId` may be any resident cell or normalized landblock). When `power` is omitted,\n core auto-solves the lowest collision-verified arc and returns `accepted: false`,\n `outcome: rejected-unreachable` if unreachable. Sending `jump-to` while airborne returns\n `accepted: false`, `outcome: rejected-airborne` without interrupting an active jump. With\n `wait.until = \"settled\"`, waits for grounded touchdown, launch rejection, or interruption.",
             "properties": {
+              "horizontalSpeedOverride": {
+                "default": null,
+                "description": "Optional decoupled horizontal launch speed in m/s (from `JumpToPreview.horizontalSpeedOverride`).\n Requires explicit `power` to be set.",
+                "format": "float",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "kind": {
                 "const": "jump-to",
                 "type": "string"
@@ -1685,6 +1694,17 @@
           },
           {
             "properties": {
+              "itemGuid": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Guid"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Associated item GUID when the error originated from `InventoryServerSaveFailed`."
+              },
               "kind": {
                 "const": "error-notice",
                 "type": "string"
@@ -1693,6 +1713,7 @@
                 "type": "string"
               },
               "source": {
+                "description": "Origin of the error notice: `\"wire\"`, `\"weenie\"`, `\"client\"`, `\"container\"`, or `\"chat\"`.",
                 "type": "string"
               },
               "weenieError": {
@@ -1706,6 +1727,23 @@
               "kind",
               "message",
               "source"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "NPC examined an item given via `Give` (`TradeAiRefuseEmote`); item consumption may follow.",
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/Guid"
+              },
+              "kind": {
+                "const": "inventory-item-examined",
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "kind"
             ],
             "type": "object"
           },
@@ -3032,102 +3070,11 @@
             "type": "object"
           },
           {
-            "description": "Computes a collision-free, receding-horizon outdoor route from `from` to any outdoor\n destination `to` (10m to 8.2km away), returning `WorldPosition[]` waypoints ready for\n `steer` (`kind: \"follow-path\"`).\n\n - **Near field (resident `CollisionScene`)**: runs 3D sphere-swept A* and string-pulling\n   over exact terrain, bridges/ramps, and static colliders (trees, rocks, fences, walls) so\n   narrow tree trunks and gates can never slip between samples.\n - **Far field (beyond resident landblocks, or peninsula detours leaving the window)**: when\n   capability `\"content.macro-terrain\"` is available, runs native-24m A* directly over static\n   `cell.dat` / navigation heightmaps (zero downsampling aliasing) to pick a verified\n   collision-free carrot near the resident frontier, returning `reachedGoal: false` and\n   `macroRemainingDistance` so the caller simply re-queries as new landblocks stream in.",
+            "description": "Computes a unified, portal-stitched 3D route between any indoor or outdoor `from` and `to`\n positions over lazily cached multi-span navigation tiles (and 24m macro terrain routing\n when an outdoor target lies outside resident landblocks, up to `8192m`).\n\n Handles indoor dungeons, outdoor terrain/buildings, seamless indoor <-> outdoor transitions\n (including cross-landblock buildings and low doorways), non-Euclidean underground tunnels,\n multi-story stairwells, and query-time dynamic closed doors with zero tile rebuild.",
             "properties": {
               "arrivalRadius": {
                 "default": null,
-                "description": "Optional planar arrival tolerance in meters around `to` inside the resident collision\n window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching\n any walkable non-avoid point within `arrivalRadius` of `to` without a closed door\n between that point and `to` — useful for solid outdoor props/POIs.",
-                "format": "float",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "avoidPortals": {
-                "default": true,
-                "description": "When `true` (default), avoids currently visible/retained non-target outdoor world\n portal trigger zones (portals containing `to` are automatically exempted so routing\n into an intended outdoor portal still succeeds).",
-                "type": "boolean"
-              },
-              "avoidPositions": {
-                "default": null,
-                "description": "Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver.",
-                "items": {
-                  "$ref": "#/components/schemas/OutdoorAvoidZoneSpec"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "clearanceRadius": {
-                "default": null,
-                "description": "Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and\n walls (default `0.55`; finite in `[0.25, 1.5]`).",
-                "format": "float",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "from": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/WorldPosition"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null,
-                "description": "Start outdoor position (defaults to the local player's position). Must be outdoor."
-              },
-              "includeDynamicDoors": {
-                "default": true,
-                "description": "When `true` (default), treats currently visible/retained solid closed dynamic outdoor\n doors/gates in `WorldState` as obstacles (routing around them when open detours exist,\n or returning `blockedByDoor` + ~1.5m approach prefix for walled keeps/fortresses).",
-                "type": "boolean"
-              },
-              "kind": {
-                "const": "outdoor-path",
-                "type": "string"
-              },
-              "minSlopeNormalZ": {
-                "default": null,
-                "description": "Minimum upward terrain/deck normal Z considered walkable (default retail `0.66417414`;\n finite in `(0.0, 1.0]`). Use a stricter margin such as `0.72` to stay clear of cliff rims.",
-                "format": "float",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "spacing": {
-                "default": null,
-                "description": "Planar A* lattice spacing in meters inside the resident window (default `2.0`; finite\n in `[1.0, 4.0]`). Every step and chord runs 3D sphere sweeps regardless of spacing.",
-                "format": "float",
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "to": {
-                "allOf": [
-                  {
-                    "$ref": "#/components/schemas/WorldPosition"
-                  }
-                ],
-                "description": "Target outdoor position anywhere on Dereth within `8192m`. Must be outdoor."
-              }
-            },
-            "required": [
-              "kind",
-              "to"
-            ],
-            "type": "object"
-          },
-          {
-            "description": "Computes a collision-free, drop-preserving, string-pulled indoor route between two indoor\n positions in the same dungeon landblock over the resident BSP collision scene.\n\n Handles multi-cell indoor geometry (T-staircases, curved spiral stairwells, central\n pillars, stacked bridges over pits, and thin doorway vestibules) without 2.5D heightmap\n overlap. Returns `WorldPosition[]` waypoints ready for `steer` (`kind: \"follow-path\"`).\n\n When `includeDynamicDoors` is `true` (default), blocks on currently visible/retained solid\n closed door entities in `WorldState` (unseen doors beyond PVS are discovered on approach):\n if all routes are blocked by a known closed door, returns `reachable: false`,\n `blockedByDoor`, and prefix `waypoints` stopping ~1.5m in front of that door.",
-            "properties": {
-              "arrivalRadius": {
-                "default": null,
-                "description": "Optional planar arrival tolerance in meters around `to` (default `0.0`; finite in\n `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable, non-avoid floor\n node on the same level within `arrivalRadius` of `to` without a closed door between\n that node and `to` — useful for targeting solid indoor props, chests, pedestals, or\n NPCs.",
+                "description": "Optional horizontal arrival tolerance in meters around `to` (default `1.0`; finite in\n `[0.0, 8.0]`) — useful for behind-counter vendors or solid props/chests.",
                 "format": "float",
                 "type": [
                   "number",
@@ -3136,7 +3083,7 @@
               },
               "avoidCellIds": {
                 "default": null,
-                "description": "Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing.",
+                "description": "Optional indoor EnvCell GUIDs (`0..=256`) to exclude from indoor routing.",
                 "items": {
                   "$ref": "#/components/schemas/Guid"
                 },
@@ -3147,21 +3094,23 @@
               },
               "avoidPortals": {
                 "default": true,
-                "description": "When `true` (default), avoids currently visible/retained non-target world portal\n trigger zones in the same dungeon landblock (portals containing `to` are automatically\n exempted so routing into an intended portal alcove still succeeds).",
+                "description": "When `true` (default), avoids currently visible/retained non-target world portal\n trigger zones (portals covering `to` are automatically exempted).",
                 "type": "boolean"
               },
-              "clearanceRadius": {
+              "avoidPositions": {
                 "default": null,
-                "description": "Horizontal capsule clearance radius in meters from walls, pillars, and balustrades\n (default `0.45`; finite in `[0.25, 1.0]`).",
-                "format": "float",
+                "description": "Optional circular hazard/mob avoidance zones (`0..=64`) applied at query time.",
+                "items": {
+                  "$ref": "#/components/schemas/PathAvoidZoneSpec"
+                },
                 "type": [
-                  "number",
+                  "array",
                   "null"
                 ]
               },
               "corridorCellIds": {
                 "default": null,
-                "description": "Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search.\n Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped.\n When omitted, expands lazily across the resident dungeon landblock.",
+                "description": "Optional indoor EnvCell GUID corridor (`1..=256`) constraining indoor search.",
                 "items": {
                   "$ref": "#/components/schemas/Guid"
                 },
@@ -3180,29 +3129,29 @@
                   }
                 ],
                 "default": null,
-                "description": "Start indoor position (defaults to the local player's position). Must be indoor."
+                "description": "Start position (defaults to the local player's position). May be indoor or outdoor."
               },
               "includeDynamicDoors": {
                 "default": true,
-                "description": "When `true` (default), treats currently visible/retained solid closed dynamic door\n entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on\n approach).",
+                "description": "When `true` (default), treats currently visible/retained solid closed dynamic doors as\n obstacles (routing around open detours first, or reporting `blockedByDoor` when all\n routes pass through a closed door).",
                 "type": "boolean"
               },
               "kind": {
-                "const": "indoor-path",
+                "const": "path",
                 "type": "string"
               },
               "maxDropHeight": {
                 "default": null,
-                "description": "Maximum downward step/drop height in meters admitted per step (default `1.5`, retail\n grounded step-down; finite in `[0.5, 48.0]`). Drops `> 1.5m` are never string-pulled\n across open air and emit explicit lip -> landing waypoint pairs.",
+                "description": "Maximum vertical drop (meters) allowed across authored indoor drop portals (default\n `0.0`, walkable-only; finite in `[0.0, 12.0]`).",
                 "format": "float",
                 "type": [
                   "number",
                   "null"
                 ]
               },
-              "spacing": {
+              "minSlopeNormalZ": {
                 "default": null,
-                "description": "Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`).",
+                "description": "Minimum upward walkable surface normal Z (default retail `0.66417414`; finite in\n `(0.0, 1.0]`).",
                 "format": "float",
                 "type": [
                   "number",
@@ -3215,7 +3164,7 @@
                     "$ref": "#/components/schemas/WorldPosition"
                   }
                 ],
-                "description": "Target indoor position in the same dungeon landblock. Must be indoor."
+                "description": "Target position anywhere in the resident scene or outdoors within `8192m`."
               }
             },
             "required": [
@@ -3573,29 +3522,12 @@
           {
             "allOf": [
               {
-                "$ref": "#/components/schemas/OutdoorPathPreview"
+                "$ref": "#/components/schemas/PathPreview"
               }
             ],
             "properties": {
               "kind": {
-                "const": "outdoor-path",
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
-          {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/IndoorPathPreview"
-              }
-            ],
-            "properties": {
-              "kind": {
-                "const": "indoor-path",
+                "const": "path",
                 "type": "string"
               }
             },
@@ -4196,6 +4128,31 @@
           }
         ]
       },
+      "AttackDoneOutcomeView": {
+        "description": "Resolved semantic classification of a server `AttackDone` event.",
+        "oneOf": [
+          {
+            "const": "repeat-ready",
+            "description": "Normal shot completed; server auto-repeat continues.",
+            "type": "string"
+          },
+          {
+            "const": "sequence-ended",
+            "description": "Attack sequence ended cleanly (stop/retire, target died/unavailable, or idle).",
+            "type": "string"
+          },
+          {
+            "const": "interrupted",
+            "description": "Recoverable interruption while still desiring an available target; retry scheduled.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Terminal rejection or retry budget exhausted; engagement returned to idle.",
+            "type": "string"
+          }
+        ]
+      },
       "AttackHeightSpec": {
         "enum": [
           "low",
@@ -4689,7 +4646,7 @@
                 "type": "null"
               }
             ],
-            "description": "Verified walkable interior floor point inside this cell (`null` for floorless air/shaft\n cells). Prefer this over `origin` when targeting `indoor-path`, since `origin` can sit\n inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways."
+            "description": "Verified walkable interior floor point inside this cell (`null` for floorless air/shaft\n cells). Prefer this over `origin` when targeting `path`, since `origin` can sit\n inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways."
           },
           "origin": {
             "$ref": "#/components/schemas/Vector3"
@@ -4738,7 +4695,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "maxRanks": {
+            "description": "Maximum XP ranks allowed by the portal XP table (190 in vanilla EoR).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nextRankXp": {
+            "description": "Cumulative total XP required to reach `ranks + 1` (subtract `spentXp` for remaining XP), or `null` at cap.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -4767,6 +4731,7 @@
           "base",
           "breakdown",
           "current",
+          "maxRanks",
           "ranks",
           "spentXp",
           "start"
@@ -5260,7 +5225,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "maxRanks": {
+            "description": "Maximum XP ranks allowed by the portal XP table (196 in vanilla EoR).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nextRankXp": {
+            "description": "Cumulative total XP required to reach `ranks + 1` (subtract `spentXp` for remaining XP), or `null` at cap.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -5292,6 +5264,7 @@
           "breakdown",
           "buffedMax",
           "current",
+          "maxRanks",
           "ranks",
           "spentXp",
           "start",
@@ -5645,20 +5618,33 @@
           {
             "properties": {
               "error": {
-                "type": "string"
+                "description": "Resolved `WeenieError` name when `outcome` is `interrupted` or `failed`; `null` on clean completions.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "kind": {
                 "const": "attack-done",
                 "type": "string"
               },
               "ok": {
+                "description": "True for `repeat-ready` and `sequence-ended`; false only for genuine interruptions/failures.",
                 "type": "boolean"
+              },
+              "outcome": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/AttackDoneOutcomeView"
+                  }
+                ],
+                "description": "Semantic outcome normalized by core from ACE's wire `AttackDone` + preceding errors."
               }
             },
             "required": [
-              "error",
               "kind",
-              "ok"
+              "ok",
+              "outcome"
             ],
             "type": "object"
           },
@@ -10630,102 +10616,6 @@
           }
         ]
       },
-      "IndoorPathFailureReason": {
-        "description": "Structured diagnostic reason returned when [`IndoorPathResult::reachable`] is `false`.",
-        "oneOf": [
-          {
-            "const": "start-off-mesh",
-            "description": "Start position could not be grounded onto a walkable floor in its cell.",
-            "type": "string"
-          },
-          {
-            "const": "goal-off-mesh",
-            "description": "Goal position could not be grounded onto a walkable floor in its cell (e.g. an empty\n upper-air ceiling cell or a point inside solid geometry).",
-            "type": "string"
-          },
-          {
-            "const": "blocked-by-door",
-            "description": "All valid routes are blocked by a currently visible/retained solid closed door\n (`blocked_by_door`).",
-            "type": "string"
-          },
-          {
-            "const": "node-budget-exceeded",
-            "description": "A* exhausted its expansion budget before reaching the goal.",
-            "type": "string"
-          },
-          {
-            "const": "goal-unreachable",
-            "description": "Search exhausted reachable cells without finding a valid route under the active\n `max_drop_height`, `corridor_cell_ids`, and `avoid_cell_ids` constraints.",
-            "type": "string"
-          }
-        ]
-      },
-      "IndoorPathPreview": {
-        "description": "Result of `ApiPreviewRequest::IndoorPath`.",
-        "properties": {
-          "blockedByDoor": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Guid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/\n retained solid closed door."
-          },
-          "dropWaypointIndices": {
-            "description": "Present when `waypoints` includes one or more drop edges (`> 1.5m`), listing 0-based\n indices of each pre-drop lip waypoint (whose immediate successor is the post-drop landing).",
-            "items": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "type": "array"
-          },
-          "failureReason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/IndoorPathFailureReason"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present when `reachable` is `false`, identifying why no route was returned."
-          },
-          "reachable": {
-            "description": "`true` when a complete collision-free route from `from` to `to` exists without hitting a\n currently visible/retained solid closed door.",
-            "type": "boolean"
-          },
-          "totalDistance": {
-            "description": "Total 3D polyline length of `waypoints` from `from` in meters.",
-            "format": "float",
-            "type": "number"
-          },
-          "visitedCellIds": {
-            "description": "Distinct indoor EnvCell GUIDs traversed by `waypoints` in travel order.",
-            "items": {
-              "$ref": "#/components/schemas/Guid"
-            },
-            "type": "array"
-          },
-          "waypoints": {
-            "description": "Ordered, string-pulled `WorldPosition` waypoints ready for `steer` (`kind: \"follow-path\"`),\n capped at `128`. When `blockedByDoor` is set, contains the walkable prefix stopping ~1.5m\n in front of that door (empty if already within ~1.5m).",
-            "items": {
-              "$ref": "#/components/schemas/WorldPosition"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "reachable",
-          "totalDistance",
-          "visitedCellIds",
-          "waypoints"
-        ],
-        "type": "object"
-      },
       "InspectionSubjectKind": {
         "description": "Subject classification of a flattened `ObjectInspectionView`.",
         "enum": [
@@ -10864,7 +10754,7 @@
             "$ref": "#/components/schemas/Guid"
           },
           "settledBy": {
-            "description": "`\"updated\"`, `\"despawned\"`, `\"already-in-target\"`, or `\"rejected\"`.",
+            "description": "`\"updated\"`, `\"despawned\"`, `\"already-in-target\"`, `\"examined\"`, or `\"rejected\"`.",
             "type": "string"
           },
           "sourceStackCount": {
@@ -11349,6 +11239,23 @@
             "type": "object"
           },
           {
+            "description": "Rejected synchronously by local client admission before wire dispatch.",
+            "properties": {
+              "kind": {
+                "const": "rejected",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
             "description": "Timed out waiting for `UseDone`; server outcome remains unknown.",
             "properties": {
               "kind": {
@@ -11464,7 +11371,7 @@
             ]
           },
           "attempts": {
-            "description": "Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto-solve).",
+            "description": "Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=17` for auto-solve).",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -11476,6 +11383,14 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "horizontalSpeedOverride": {
+            "description": "Optional decoupled horizontal launch speed in m/s selected by auto-solve on deep downward\n drops (e.g. under low doorway lintels). Pass back alongside `power` on `jump-to` to replay\n the exact previewed trajectory.",
+            "format": "float",
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -12398,32 +12313,6 @@
         ],
         "type": "object"
       },
-      "OutdoorAvoidZoneSpec": {
-        "description": "One circular outdoor hazard/avoidance zone accepted by `POST /v1/preview` (`kind: \"outdoor-path\"`).",
-        "properties": {
-          "position": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorldPosition"
-              }
-            ],
-            "description": "Center outdoor position of the avoidance circle."
-          },
-          "radius": {
-            "default": null,
-            "description": "Horizontal exclusion radius in meters (default `4.0`; finite in `[0.5, 128.0]`).",
-            "format": "float",
-            "type": [
-              "number",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "position"
-        ],
-        "type": "object"
-      },
       "OutdoorCoordsPreview": {
         "description": "Result of `ApiPreviewRequest::OutdoorCoords`.",
         "properties": {
@@ -12486,98 +12375,6 @@
         ],
         "type": "object"
       },
-      "OutdoorPathFailureReason": {
-        "description": "Structured diagnostic reason returned when [`OutdoorPathResult::reachable`] is `false`.",
-        "oneOf": [
-          {
-            "const": "start-unwalkable",
-            "description": "Start position sits on unwalkable terrain, ocean water, or inside a solid static collider\n with no walkable lattice cell within the start-snap radius.",
-            "type": "string"
-          },
-          {
-            "const": "goal-unwalkable",
-            "description": "Target position sits on unwalkable terrain, ocean water, an avoidance zone, or inside a\n solid static collider with no walkable lattice cell within the goal-snap / `arrival_radius`\n window.",
-            "type": "string"
-          },
-          {
-            "const": "blocked-by-door",
-            "description": "All valid routes are blocked by a currently visible/retained solid closed outdoor door or\n fortress gate (`blocked_by_door`).",
-            "type": "string"
-          },
-          {
-            "const": "node-budget-exceeded",
-            "description": "A* exhausted its expansion budget before reaching the goal or frontier carrot.",
-            "type": "string"
-          },
-          {
-            "const": "goal-unreachable",
-            "description": "Search exhausted reachable terrain without finding a valid route under the active\n `min_slope_normal_z`, `clearance_radius`, and `avoid_zones` constraints.",
-            "type": "string"
-          }
-        ]
-      },
-      "OutdoorPathPreview": {
-        "description": "Result of `ApiPreviewRequest::OutdoorPath`.",
-        "properties": {
-          "blockedByDoor": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Guid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/\n retained solid closed outdoor door or fortress gate."
-          },
-          "failureReason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OutdoorPathFailureReason"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present when `reachable` is `false`, identifying why no route was returned."
-          },
-          "macroRemainingDistance": {
-            "description": "Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when\n `reachedGoal` is `false` and macro terrain routing ran.",
-            "format": "float",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "reachable": {
-            "description": "`true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists.",
-            "type": "boolean"
-          },
-          "reachedGoal": {
-            "description": "`true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`);\n `false` when `to` lies outside the resident collision window (or requires an out-of-window\n detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier,\n or when `reachable` is `false`.",
-            "type": "boolean"
-          },
-          "totalDistance": {
-            "description": "Total 3D polyline length of `waypoints` from `from` in meters.",
-            "format": "float",
-            "type": "number"
-          },
-          "waypoints": {
-            "description": "Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer`\n (`kind: \"follow-path\"`), capped at `128`. When `blockedByDoor` is set, contains the\n walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false`\n due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the\n closest reachable frontier prefix if near-field search progressed toward `to`.",
-            "items": {
-              "$ref": "#/components/schemas/WorldPosition"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "reachable",
-          "reachedGoal",
-          "totalDistance",
-          "waypoints"
-        ],
-        "type": "object"
-      },
       "OutgoingCustomOpcodeKind": {
         "description": "Wire envelope carrying an outgoing unknown / custom-server opcode.",
         "oneOf": [
@@ -12592,6 +12389,133 @@
             "type": "string"
           }
         ]
+      },
+      "PathAvoidZoneSpec": {
+        "description": "One circular hazard/avoidance zone accepted by `POST /v1/preview` (`kind: \"path\"`).",
+        "properties": {
+          "position": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              }
+            ],
+            "description": "Center of the avoid zone (indoor or outdoor `WorldPosition`)."
+          },
+          "radius": {
+            "default": null,
+            "description": "Horizontal exclusion radius in meters (default `3.0`; finite in `[0.5, 25.0]`).",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "PathFailureReason": {
+        "description": "Structured diagnostic reason returned when [`PathResult::reachable`] is `false`.",
+        "oneOf": [
+          {
+            "const": "start-off-mesh",
+            "description": "Start position could not be projected onto any resident walkable navmesh surface.",
+            "type": "string"
+          },
+          {
+            "const": "goal-off-mesh",
+            "description": "Target position could not be projected onto any walkable navmesh surface.",
+            "type": "string"
+          },
+          {
+            "const": "blocked-by-door",
+            "description": "All candidate routes are blocked by one or more currently solid closed doors.",
+            "type": "string"
+          },
+          {
+            "const": "node-budget-exceeded",
+            "description": "Search exhausted the expansion budget before reaching the goal.",
+            "type": "string"
+          },
+          {
+            "const": "goal-unreachable",
+            "description": "No walkable path exists connecting start and goal within the active constraints.",
+            "type": "string"
+          }
+        ]
+      },
+      "PathPreview": {
+        "description": "Result of unified `ApiPreviewRequest::Path`.",
+        "properties": {
+          "blockedByDoor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/\n retained solid closed dynamic door."
+          },
+          "dropWaypointIndices": {
+            "description": "Indices into `waypoints` where the path steps across a directed vertical drop portal.",
+            "items": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "failureReason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PathFailureReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when `reachable` is `false`, identifying why no route was returned."
+          },
+          "macroRemainingDistance": {
+            "description": "Remaining estimated macro distance (meters) from the final waypoint to `to` when\n `reachedGoal` is `false` and macro terrain routing ran.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "reachable": {
+            "description": "`true` when a traversable route (full to `to`, or receding-horizon leg toward a far-field\n outdoor target) exists without hitting a currently visible/retained solid closed door.",
+            "type": "boolean"
+          },
+          "reachedGoal": {
+            "description": "`true` when `waypoints` reach `to` (or within `arrivalRadius`); `false` when returning a\n receding-horizon resident frontier prefix toward a non-resident outdoor target, or when\n `reachable` is `false`.",
+            "type": "boolean"
+          },
+          "totalDistance": {
+            "description": "Total 3D polyline length of `waypoints` from `from` in meters.",
+            "format": "float",
+            "type": "number"
+          },
+          "waypoints": {
+            "description": "Ordered, funnel-smoothed 3D `WorldPosition` waypoints ready for `steer`\n (`kind: \"follow-path\"`), capped at `128`. Each waypoint carries its exact owning\n `landblockId` (indoor `EnvCell` ID indoors, normalized outdoor cell ID outdoors).",
+            "items": {
+              "$ref": "#/components/schemas/WorldPosition"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reachable",
+          "reachedGoal",
+          "totalDistance",
+          "waypoints"
+        ],
+        "type": "object"
       },
       "PortalTraversalKind": {
         "description": "How a grounded actor can traverse an indoor cell portal.",
@@ -14265,7 +14189,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "maxRanks": {
+            "description": "Maximum XP ranks allowed for the current training level (0 untrained/unusable, 208 trained, 226 specialized).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nextRankXp": {
+            "description": "Cumulative total XP required to reach `ranks + 1` (subtract `spentXp` for remaining XP), or `null` when untrained/unusable or at cap.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -14305,6 +14236,7 @@
           "breakdown",
           "current",
           "init",
+          "maxRanks",
           "ranks",
           "skillType",
           "specializedCost",
@@ -16929,7 +16861,7 @@
   "info": {
     "description": "Localhost automation and inspection API for Holtburger clients (h3d and TUI). All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; WebSocket clients connect to `/v1/ws` using the same schemas.",
     "title": "Holtburger Live API",
-    "version": "2.1.0"
+    "version": "3.0.0"
   },
   "openapi": "3.1.0",
   "paths": {

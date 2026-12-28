@@ -80,6 +80,21 @@ impl TerrainCollisionCell {
             TerrainCollisionSurfaceKind::Authored => &self.authored_triangles,
         }
     }
+
+    /// Returns `true` when triangle `tri_index` (`0` or `1`) is displaced downward by water
+    /// immersion relative to its undisplaced authored surface.
+    pub fn triangle_is_water(&self, tri_index: usize) -> bool {
+        let immersed = &self.immersed_triangles[tri_index];
+        let authored = &self.authored_triangles[tri_index];
+        let avg_imm =
+            (immersed.vertices[0].z + immersed.vertices[1].z + immersed.vertices[2].z) / 3.0;
+        let avg_auth =
+            (authored.vertices[0].z + authored.vertices[1].z + authored.vertices[2].z) / 3.0;
+        (avg_auth - avg_imm) > Self::WATER_DISPLACEMENT_EPSILON_M
+    }
+
+    /// Minimum downward authored-vs-immersed Z offset (meters) classifying a water surface.
+    pub const WATER_DISPLACEMENT_EPSILON_M: f32 = 0.05;
 }
 
 /// Derived terrain collision geometry for one outdoor landblock.
@@ -237,7 +252,8 @@ impl TerrainCollisionSurface {
             + weights[2] * authored.vertices[2].z;
         // `TerrainCollisionSurface` lowers water vertices by `TERRAIN_WATER_COLLISION_DEPTH` (0.9m)
         // on immersed triangles while preserving undisplaced authored triangles.
-        let is_water = self.entirely_water || (authored_z - z) > 0.05;
+        let is_water = self.entirely_water
+            || (authored_z - z) > TerrainCollisionCell::WATER_DISPLACEMENT_EPSILON_M;
         Some(TerrainSurfaceSample {
             z,
             normal: immersed.normal,

@@ -342,6 +342,8 @@ impl ClientRuntime {
             let target_view = request.target.into_view();
             self.cancel_rest_posture();
             self.movement
+                .retire_server_movement_takeover(&mut self.world);
+            self.movement
                 .enqueue_stop_local_steering(if origin == ControlSource::User {
                     LocalNavigationOutcome::InterruptedByUser
                 } else {
@@ -352,7 +354,7 @@ impl ClientRuntime {
             if let Some(superseded) = self.targeted_jump.enqueue(
                 correlation_id,
                 origin,
-                request.power,
+                request.launch,
                 target_view,
                 request.target.position(),
                 current_position,
@@ -837,9 +839,41 @@ impl ClientRuntime {
         }
     }
 
+    fn inventory_action_item_guid(action: &GameAction) -> Option<Guid> {
+        match action {
+            GameAction::PutItemInContainer(data) => Some(data.item_guid),
+            GameAction::GetAndWieldItem(data) => Some(data.item_guid),
+            GameAction::StackableSplitToContainer(data) => Some(data.stack_guid),
+            GameAction::StackableMerge(data) => Some(data.merge_from_guid),
+            GameAction::GiveObjectRequest(data) => Some(data.item_guid),
+            GameAction::DropItem(data) => Some(data.item_guid),
+            _ => None,
+        }
+    }
+
+    fn requires_pre_action_stop_flush(action: &GameAction) -> bool {
+        matches!(
+            action,
+            GameAction::Use(_)
+                | GameAction::UseWithTarget(_)
+                | GameAction::GiveObjectRequest(_)
+                | GameAction::CastTargetedSpell(_)
+                | GameAction::CastUntargetedSpell(_)
+        )
+    }
+
     pub(in crate::client) async fn send_game_action(&mut self, action: GameAction) -> Result<()> {
         let now = Instant::now();
         self.expire_pending_combat_mode(now);
+        if Self::requires_pre_action_stop_flush(&action) {
+            let flush_events = self
+                .movement
+                .flush_pending_stop_publication(now, &mut self.world, &mut self.session)
+                .await?;
+            for event in flush_events {
+                self.handle_runtime_world_event(&event);
+            }
+        }
         let requested_mode = match &action {
             GameAction::ChangeCombatMode(data) => Some(data.mode),
             _ => None,
@@ -857,6 +891,7 @@ impl ClientRuntime {
             }
             return Ok(());
         }
+        let inventory_item = Self::inventory_action_item_guid(&action);
         let transfer = match &action {
             GameAction::PutItemInContainer(data)
                 if self.world.is_world_container_content(data.item_guid)
@@ -870,14 +905,18 @@ impl ClientRuntime {
             self.world.retain_inventory_transfer(item);
         }
         let result = self.session.send_action(action).await;
-        if result.is_ok()
-            && let Some(mode) = requested_mode
-            && mode != self.world.player_combat_mode()
-        {
-            self.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
-                mode,
-                deadline: now + crate::client::COMBAT_MODE_TIMEOUT,
-            });
+        if result.is_ok() {
+            if let Some(item_guid) = inventory_item {
+                self.portal.record_inventory_request_item(item_guid, now);
+            }
+            if let Some(mode) = requested_mode
+                && mode != self.world.player_combat_mode()
+            {
+                self.portal.pending_combat_mode = Some(crate::client::PendingCombatMode {
+                    mode,
+                    deadline: now + crate::client::COMBAT_MODE_TIMEOUT,
+                });
+            }
         }
         if result.is_err()
             && let Some(item) = transfer
@@ -1491,7 +1530,7 @@ impl ClientRuntime {
                 }))
             }
         };
-        self.character.progression.guard(quote);
+        self.character.progression.guard(quote, Instant::now());
         self.emit_character_sheet();
         match self.send_game_action(action).await {
             Ok(()) => {
@@ -1505,6 +1544,9 @@ impl ClientRuntime {
                 Ok(())
             }
             Err(error) => {
+                if self.character.progression.release(intent.target()) {
+                    self.emit_character_sheet();
+                }
                 let _ = self
                     .client_view_event_tx
                     .send(ClientViewEvent::ProgressionFeedback(
@@ -3196,6 +3238,7 @@ mod tests {
             Attribute {
                 attr_type: AttributeType::StrengthAttr,
                 ranks: 1,
+                max_ranks: 3,
                 start: 10,
                 spent_xp: 100,
                 next_rank_xp: Some(300),

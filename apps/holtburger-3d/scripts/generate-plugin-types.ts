@@ -137,7 +137,10 @@ export async function generatePluginApiSchemaJson(): Promise<string> {
 		readFile(LIVE_API_OPENAPI_URL, "utf8"),
 	]);
 	const openApi = JSON.parse(openApiRaw) as { info?: { version?: string } };
-	const liveApiVersion = openApi.info?.version ?? "2.1.0";
+	const liveApiVersion = openApi.info?.version;
+	if (!liveApiVersion) {
+		throw new Error("OpenAPI schema is missing required info.version");
+	}
 	const liveApiSchemaHash = meta.fnv1a64Hex(
 		openApiRaw.replaceAll("\r\n", "\n"),
 	);
@@ -212,7 +215,10 @@ export async function generatePluginTypesSource(): Promise<string> {
 		PLUGIN_UI_SCHEMA_HASH,
 	} = meta;
 	const openApi = JSON.parse(openApiRaw) as { info?: { version?: string } };
-	const liveApiVersion = openApi.info?.version ?? "2.1.0";
+	const liveApiVersion = openApi.info?.version;
+	if (!liveApiVersion) {
+		throw new Error("OpenAPI schema is missing required info.version");
+	}
 	const liveApiSchemaHash = meta.fnv1a64Hex(
 		openApiRaw.replaceAll("\r\n", "\n"),
 	);

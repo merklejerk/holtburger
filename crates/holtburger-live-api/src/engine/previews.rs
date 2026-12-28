@@ -31,11 +31,11 @@ use crate::sheet_views::{
     ProgressionQuoteOutcomeView,
 };
 use crate::types::{
-    ApiPreviewRequest, ApiPreviewResponse, DEFAULT_SPHERE_SWEEP_RADIUS, IndoorPathPreview,
-    InventoryPreviewView, ItemUseTargetPreview, JumpToPreview, MAX_INDOOR_PATH_CELL_FILTER_IDS,
-    MAX_RAYCAST_BATCH, MissingSpellComponentView, OutdoorAvoidZoneSpec, OutdoorCoordsPreview,
-    OutdoorPathPreview, RaycastHitView, RaycastPreview, RaycastSpec, SpellCastReadinessView,
-    SphereSweepPreview, WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
+    ApiPreviewRequest, ApiPreviewResponse, DEFAULT_SPHERE_SWEEP_RADIUS, InventoryPreviewView,
+    ItemUseTargetPreview, JumpToPreview, MAX_PATH_CELL_FILTER_IDS, MAX_RAYCAST_BATCH,
+    MissingSpellComponentView, OutdoorCoordsPreview, PathAvoidZoneSpec, PathPreview,
+    RaycastHitView, RaycastPreview, RaycastSpec, SpellCastReadinessView, SphereSweepPreview,
+    WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
 };
 
 impl LiveApiEngine {
@@ -592,7 +592,8 @@ impl LiveApiEngine {
                         .await?;
                 Ok(ApiPreviewResponse::JumpTo(JumpToPreview {
                     reachable: solution.reachable,
-                    power: solution.power.map(JumpExtent::get),
+                    power: solution.power().map(JumpExtent::get),
+                    horizontal_speed_override: solution.horizontal_speed_override(),
                     landed_position: solution.landed_position,
                     apex_z: solution.apex_z,
                     flight_duration_ms: solution.flight_duration_ms,
@@ -625,83 +626,106 @@ impl LiveApiEngine {
                 })
                 .await
             }
-            ApiPreviewRequest::OutdoorPath {
+            ApiPreviewRequest::Path {
                 from,
                 to,
+                corridor_cell_ids,
+                avoid_cell_ids,
                 avoid_positions,
-                clearance_radius,
+                max_drop_height,
                 arrival_radius,
-                spacing,
                 min_slope_normal_z,
                 include_dynamic_doors,
                 avoid_portals,
             } => {
-                use holtburger_world::{OutdoorAvoidZone, OutdoorPathRequest};
+                use holtburger_world::{PathAvoidZone, PathRequest};
 
                 if !to.coords.x.is_finite()
                     || !to.coords.y.is_finite()
                     || !to.coords.z.is_finite()
                     || to.landblock_id.is_null()
-                    || !to.is_outdoor_frame()
                 {
                     return Err(ApiError::invalid(
-                        "outdoor-path `to` must be a finite outdoor WorldPosition (use `kind: \"indoor-path\"` indoors)",
+                        "path `to` must be a finite, non-null WorldPosition",
                     ));
                 }
-                let to = to
-                    .normalize_outdoor_landblock_frame()
-                    .map_err(|_| ApiError::invalid("outdoor-path `to` is outside Dereth bounds"))?;
-                let spacing = validate_finite_range(
-                    spacing.unwrap_or(OutdoorPathRequest::DEFAULT_SPACING_M),
-                    OutdoorPathRequest::MIN_SPACING_M,
-                    OutdoorPathRequest::MAX_SPACING_M,
-                    "outdoor-path spacing",
-                )?;
-                let clearance_radius = validate_finite_range(
-                    clearance_radius.unwrap_or(OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M),
-                    OutdoorPathRequest::MIN_CLEARANCE_RADIUS_M,
-                    OutdoorPathRequest::MAX_CLEARANCE_RADIUS_M,
-                    "outdoor-path clearanceRadius",
+                let to = if to.is_outdoor_frame() {
+                    to.normalize_outdoor_landblock_frame()
+                        .map_err(|_| ApiError::invalid("path `to` is outside Dereth bounds"))?
+                } else {
+                    to
+                };
+                let max_drop_height = validate_finite_range(
+                    max_drop_height.unwrap_or(0.0),
+                    PathRequest::MIN_DROP_HEIGHT_M,
+                    PathRequest::MAX_DROP_HEIGHT_M,
+                    "path maxDropHeight",
                 )?;
                 let arrival_radius = validate_finite_range(
-                    arrival_radius.unwrap_or(OutdoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M),
+                    arrival_radius.unwrap_or(PathRequest::DEFAULT_ARRIVAL_RADIUS_M),
                     0.0,
-                    OutdoorPathRequest::MAX_ARRIVAL_RADIUS_M,
-                    "outdoor-path arrivalRadius",
+                    PathRequest::MAX_ARRIVAL_RADIUS_M,
+                    "path arrivalRadius",
                 )?;
                 let min_slope_normal_z = validate_finite_half_open_range(
                     min_slope_normal_z.unwrap_or(holtburger_world::RETAIL_WALKABLE_NORMAL_Z),
                     0.0,
                     1.0,
-                    "outdoor-path minSlopeNormalZ",
+                    "path minSlopeNormalZ",
                 )?;
-                let raw_avoids = avoid_positions.unwrap_or_default();
-                if raw_avoids.len() > OutdoorPathRequest::MAX_AVOID_ZONES {
+                if let Some(ids) = corridor_cell_ids.as_ref() {
+                    if ids.is_empty() || ids.len() > MAX_PATH_CELL_FILTER_IDS {
+                        return Err(ApiError::invalid(format!(
+                            "path `corridorCellIds` must contain 1..={MAX_PATH_CELL_FILTER_IDS} indoor cell GUIDs"
+                        )));
+                    }
+                    if ids.iter().any(|id| !WorldPosition::is_indoor_cell_id(*id)) {
+                        return Err(ApiError::invalid(
+                            "path `corridorCellIds` must contain indoor EnvCell GUIDs",
+                        ));
+                    }
+                }
+                let avoid_ids = avoid_cell_ids.unwrap_or_default();
+                if avoid_ids.len() > MAX_PATH_CELL_FILTER_IDS {
                     return Err(ApiError::invalid(format!(
-                        "outdoor-path `avoidPositions` exceeds max {} entries",
-                        OutdoorPathRequest::MAX_AVOID_ZONES
+                        "path `avoidCellIds` must contain at most {MAX_PATH_CELL_FILTER_IDS} indoor cell GUIDs"
+                    )));
+                }
+                if avoid_ids
+                    .iter()
+                    .any(|id| !WorldPosition::is_indoor_cell_id(*id))
+                {
+                    return Err(ApiError::invalid(
+                        "path `avoidCellIds` must contain indoor EnvCell GUIDs",
+                    ));
+                }
+                let raw_avoids = avoid_positions.unwrap_or_default();
+                if raw_avoids.len() > PathRequest::MAX_AVOID_ZONES {
+                    return Err(ApiError::invalid(format!(
+                        "path `avoidPositions` exceeds max {} entries",
+                        PathRequest::MAX_AVOID_ZONES
                     )));
                 }
                 let mut avoid_zones = Vec::with_capacity(raw_avoids.len());
-                for OutdoorAvoidZoneSpec { position, radius } in raw_avoids {
+                for PathAvoidZoneSpec { position, radius } in raw_avoids {
                     if !position.coords.x.is_finite()
                         || !position.coords.y.is_finite()
                         || !position.coords.z.is_finite()
                         || position.landblock_id.is_null()
-                        || !position.is_outdoor_frame()
                     {
                         return Err(ApiError::invalid(
-                            "outdoor-path `avoidPositions` entries must have finite outdoor WorldPositions",
+                            "path `avoidPositions` entries must have finite, non-null WorldPositions",
                         ));
                     }
                     let radius = validate_finite_range(
-                        radius.unwrap_or(OutdoorAvoidZone::DEFAULT_RADIUS_M),
-                        OutdoorAvoidZone::MIN_RADIUS_M,
-                        OutdoorAvoidZone::MAX_RADIUS_M,
-                        "outdoor-path avoidPositions radius",
+                        radius.unwrap_or(PathAvoidZone::DEFAULT_RADIUS_M),
+                        PathAvoidZone::MIN_RADIUS_M,
+                        PathAvoidZone::MAX_RADIUS_M,
+                        "path avoidPositions radius",
                     )?;
-                    avoid_zones.push(OutdoorAvoidZone { position, radius });
+                    avoid_zones.push(PathAvoidZone { position, radius });
                 }
+
                 let terrain_source = self
                     .inner
                     .catalogs
@@ -717,21 +741,17 @@ impl LiveApiEngine {
                             .or_else(|| local_player_pose(ctx.world()))
                             .ok_or_else(|| {
                                 ApiError::invalid(
-                                    "outdoor-path `from` omitted and local player position is unavailable",
+                                    "path `from` omitted and local player position is unavailable",
                                 )
                             })?;
                         let doors = if include_dynamic_doors {
-                            ctx.world()
-                                .collect_path_door_obstacles(|pos| pos.is_outdoor_frame())
+                            ctx.world().collect_path_door_obstacles()
                         } else {
                             Vec::new()
                         };
-                        let solids = ctx
-                            .world()
-                            .collect_path_solid_obstacles(|pos| pos.is_outdoor_frame());
+                        let solids = ctx.world().collect_path_solid_obstacles();
                         let portal_hazards = if avoid_portals {
-                            ctx.world()
-                                .collect_path_portal_hazards(|pos| pos.is_outdoor_frame())
+                            ctx.world().collect_path_portal_hazards()
                         } else {
                             Vec::new()
                         };
@@ -742,221 +762,68 @@ impl LiveApiEngine {
                     || !from_pos.coords.y.is_finite()
                     || !from_pos.coords.z.is_finite()
                     || from_pos.landblock_id.is_null()
-                    || !from_pos.is_outdoor_frame()
                 {
                     return Err(ApiError::invalid(
-                        "outdoor-path `from` must be a finite outdoor WorldPosition (use `kind: \"indoor-path\"` indoors)",
+                        "path `from` must be a finite, non-null WorldPosition",
                     ));
                 }
-                let from_pos = from_pos.normalize_outdoor_landblock_frame().map_err(|_| {
-                    ApiError::invalid("outdoor-path `from` is outside Dereth bounds")
-                })?;
+                let from_pos = if from_pos.is_outdoor_frame() {
+                    from_pos
+                        .normalize_outdoor_landblock_frame()
+                        .map_err(|_| ApiError::invalid("path `from` is outside Dereth bounds"))?
+                } else {
+                    from_pos
+                };
                 let from_global = from_pos.global_coords();
                 let to_global = to.global_coords();
-                append_outdoor_portal_avoid_zones(
+                append_portal_avoid_zones(
                     &mut avoid_zones,
                     portal_hazards,
-                    to_global,
-                    clearance_radius,
+                    to,
+                    PathRequest::PORTAL_EXEMPTION_CLEARANCE_M,
                 );
-                let planar_dist = (to_global.x - from_global.x).hypot(to_global.y - from_global.y);
-                if planar_dist > OutdoorPathRequest::MAX_MACRO_RANGE_M {
-                    return Err(ApiError::invalid(format!(
-                        "outdoor-path distance ({planar_dist:.0}m) exceeds max macro range {}m",
-                        OutdoorPathRequest::MAX_MACRO_RANGE_M
-                    )));
+                if to.is_outdoor_frame() {
+                    let planar_dist =
+                        (to_global.x - from_global.x).hypot(to_global.y - from_global.y);
+                    if planar_dist > PathRequest::MAX_MACRO_RANGE_M {
+                        return Err(ApiError::invalid(format!(
+                            "path distance ({planar_dist:.0}m) exceeds max macro range {}m",
+                            PathRequest::MAX_MACRO_RANGE_M
+                        )));
+                    }
                 }
                 let result = tokio::task::spawn_blocking(move || {
-                    scene.find_outdoor_path(&OutdoorPathRequest {
+                    scene.find_path(&PathRequest {
                         from: from_pos,
                         to,
-                        min_slope_normal_z,
-                        spacing,
-                        clearance_radius,
+                        max_drop_height,
                         arrival_radius,
-                        avoid_zones: &avoid_zones,
+                        min_slope_normal_z,
                         blocking_doors: &blocking_doors,
                         solid_obstacles: &solid_obstacles,
+                        avoid_zones: &avoid_zones,
+                        avoid_cells: &avoid_ids,
+                        corridor_cells: corridor_cell_ids.as_deref(),
                         macro_terrain: terrain_source.as_deref(),
                     })
                 })
                 .await
                 .map_err(|e| {
-                    ApiError::new(
-                        ApiErrorCode::Internal,
-                        format!("outdoor-path worker failed: {e}"),
-                    )
+                    ApiError::new(ApiErrorCode::Internal, format!("path worker failed: {e}"))
                 })?
                 .ok_or_else(|| {
                     ApiError::invalid(
-                        "outdoor-path `from` landblock is not resident in the collision scene",
+                        "path `from` landblock is not resident in the collision scene",
                     )
                 })?;
-                Ok(ApiPreviewResponse::OutdoorPath(OutdoorPathPreview {
+                Ok(ApiPreviewResponse::Path(PathPreview {
                     reachable: result.reachable,
                     reached_goal: result.reached_goal,
                     waypoints: result.waypoints,
+                    drop_waypoint_indices: result.drop_waypoints,
                     total_distance: result.total_distance,
                     macro_remaining_distance: result.macro_remaining_distance,
                     blocked_by_door: result.blocked_by_door,
-                    failure_reason: result.failure_reason,
-                }))
-            }
-            ApiPreviewRequest::IndoorPath {
-                from,
-                to,
-                corridor_cell_ids,
-                avoid_cell_ids,
-                max_drop_height,
-                spacing,
-                clearance_radius,
-                arrival_radius,
-                include_dynamic_doors,
-                avoid_portals,
-            } => {
-                use holtburger_world::IndoorPathRequest;
-
-                let max_drop_height = validate_finite_range(
-                    max_drop_height.unwrap_or(holtburger_world::RETAIL_GROUNDED_STEP_DOWN_M),
-                    IndoorPathRequest::MIN_DROP_HEIGHT_M,
-                    IndoorPathRequest::MAX_DROP_HEIGHT_M,
-                    "indoor-path maxDropHeight",
-                )?;
-                let spacing = validate_finite_range(
-                    spacing.unwrap_or(IndoorPathRequest::DEFAULT_SPACING_M),
-                    IndoorPathRequest::MIN_SPACING_M,
-                    IndoorPathRequest::MAX_SPACING_M,
-                    "indoor-path spacing",
-                )?;
-                let clearance_radius = validate_finite_range(
-                    clearance_radius.unwrap_or(IndoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M),
-                    IndoorPathRequest::MIN_CLEARANCE_RADIUS_M,
-                    IndoorPathRequest::MAX_CLEARANCE_RADIUS_M,
-                    "indoor-path clearanceRadius",
-                )?;
-                let arrival_radius = validate_finite_range(
-                    arrival_radius.unwrap_or(IndoorPathRequest::DEFAULT_ARRIVAL_RADIUS_M),
-                    0.0,
-                    IndoorPathRequest::MAX_ARRIVAL_RADIUS_M,
-                    "indoor-path arrivalRadius",
-                )?;
-                if !to.coords.x.is_finite()
-                    || !to.coords.y.is_finite()
-                    || !to.coords.z.is_finite()
-                    || !to.is_indoors()
-                {
-                    return Err(ApiError::invalid(
-                        "indoor-path `to` must be a finite indoor EnvCell WorldPosition",
-                    ));
-                }
-                let to_prefix = to.landblock_id.0 & 0xffff_0000;
-                if let Some(ids) = corridor_cell_ids.as_ref() {
-                    if ids.is_empty() || ids.len() > MAX_INDOOR_PATH_CELL_FILTER_IDS {
-                        return Err(ApiError::invalid(format!(
-                            "indoor-path `corridorCellIds` must contain 1..={MAX_INDOOR_PATH_CELL_FILTER_IDS} indoor cell GUIDs"
-                        )));
-                    }
-                    if ids.iter().any(|id| {
-                        (id.0 & 0xffff_0000) != to_prefix || !WorldPosition::is_indoor_cell_id(*id)
-                    }) {
-                        return Err(ApiError::invalid(
-                            "indoor-path `corridorCellIds` must all be indoor EnvCell GUIDs in the same landblock as `to`",
-                        ));
-                    }
-                }
-                let avoid_ids = avoid_cell_ids.unwrap_or_default();
-                if avoid_ids.len() > MAX_INDOOR_PATH_CELL_FILTER_IDS {
-                    return Err(ApiError::invalid(format!(
-                        "indoor-path `avoidCellIds` must contain at most {MAX_INDOOR_PATH_CELL_FILTER_IDS} indoor cell GUIDs"
-                    )));
-                }
-                if avoid_ids.iter().any(|id| {
-                    (id.0 & 0xffff_0000) != to_prefix || !WorldPosition::is_indoor_cell_id(*id)
-                }) {
-                    return Err(ApiError::invalid(
-                        "indoor-path `avoidCellIds` must all be indoor EnvCell GUIDs in the same landblock as `to`",
-                    ));
-                }
-                let (scene, from_pos, blocking_doors, solid_obstacles, avoid_positions) = self
-                    .read_runtime(move |ctx| -> ApiResult<_> {
-                        let Some(scene) = ctx.collision_scene() else {
-                            return Err(ApiError::unsupported("world.spatial"));
-                        };
-                        let resolved_from = from
-                            .or_else(|| local_player_pose(ctx.world()))
-                            .ok_or_else(|| {
-                                ApiError::invalid(
-                                    "indoor-path `from` omitted and local player position is unavailable",
-                                )
-                            })?;
-                        let doors = if include_dynamic_doors {
-                            ctx.world().collect_path_door_obstacles(|pos| {
-                                (pos.landblock_id.0 & 0xffff_0000) == to_prefix
-                            })
-                        } else {
-                            Vec::new()
-                        };
-                        let solids = ctx.world().collect_path_solid_obstacles(|pos| {
-                            (pos.landblock_id.0 & 0xffff_0000) == to_prefix
-                        });
-                        let portal_hazards = if avoid_portals {
-                            ctx.world().collect_path_portal_hazards(|pos| {
-                                (pos.landblock_id.0 & 0xffff_0000) == to_prefix
-                            })
-                        } else {
-                            Vec::new()
-                        };
-                        Ok((scene, resolved_from, doors, solids, portal_hazards))
-                    })
-                    .await??;
-                if !from_pos.coords.x.is_finite()
-                    || !from_pos.coords.y.is_finite()
-                    || !from_pos.coords.z.is_finite()
-                    || !from_pos.is_indoors()
-                {
-                    return Err(ApiError::invalid(
-                        "indoor-path `from` must be a finite indoor EnvCell WorldPosition",
-                    ));
-                }
-                if (from_pos.landblock_id.0 & 0xffff_0000) != to_prefix {
-                    return Err(ApiError::invalid(
-                        "indoor-path `from` and `to` must belong to the same dungeon landblock",
-                    ));
-                }
-                let result = tokio::task::spawn_blocking(move || {
-                    scene.find_indoor_path(&IndoorPathRequest {
-                        from: from_pos,
-                        to,
-                        corridor_cell_ids: corridor_cell_ids.as_deref(),
-                        avoid_cell_ids: &avoid_ids,
-                        avoid_positions: &avoid_positions,
-                        max_drop_height,
-                        spacing,
-                        clearance_radius,
-                        arrival_radius,
-                        blocking_doors: &blocking_doors,
-                        solid_obstacles: &solid_obstacles,
-                    })
-                })
-                .await
-                .map_err(|e| {
-                    ApiError::new(
-                        ApiErrorCode::Internal,
-                        format!("indoor-path worker failed: {e}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    ApiError::invalid(
-                        "indoor-path dungeon landblock is not currently resident in the collision scene",
-                    )
-                })?;
-                Ok(ApiPreviewResponse::IndoorPath(IndoorPathPreview {
-                    reachable: result.reachable,
-                    waypoints: result.waypoints,
-                    visited_cell_ids: result.visited_cell_ids,
-                    total_distance: result.total_distance,
-                    blocked_by_door: result.blocked_by_door,
-                    drop_waypoint_indices: result.drop_waypoint_indices,
                     failure_reason: result.failure_reason,
                 }))
             }
@@ -1221,22 +1088,30 @@ fn raycast_hit(
     }
 }
 
-/// Appends engine-collected outdoor portal trigger hazards to `avoid_zones`, exempting any
-/// portal whose clearance-padded trigger zone covers `to_global` so routing directly to an
-/// intended outdoor portal (or adjacent target) still succeeds (parity with `indoor-path`).
-fn append_outdoor_portal_avoid_zones(
-    avoid_zones: &mut Vec<holtburger_world::OutdoorAvoidZone>,
+/// Appends engine-collected portal trigger hazards to `avoid_zones`, exempting only portals in
+/// the same domain/cell and elevation band whose clearance-padded trigger zone covers `to`.
+fn append_portal_avoid_zones(
+    avoid_zones: &mut Vec<holtburger_world::PathAvoidZone>,
     portal_hazards: Vec<(WorldPosition, f32)>,
-    to_global: Vector3,
+    to: WorldPosition,
     clearance_radius: f32,
 ) {
+    let to_global = to.global_coords();
     for (position, radius) in portal_hazards {
+        let same_domain = if position.is_outdoor_frame() {
+            to.is_outdoor_frame()
+        } else {
+            !to.is_outdoor_frame() && position.landblock_id == to.landblock_id
+        };
         let portal_global = position.global_coords();
         let dist_to_goal_xy = (portal_global.x - to_global.x).hypot(portal_global.y - to_global.y);
-        if dist_to_goal_xy <= radius + clearance_radius + 0.5 {
+        if same_domain
+            && (portal_global.z - to_global.z).abs() <= 4.0
+            && dist_to_goal_xy <= radius + clearance_radius + 0.5
+        {
             continue;
         }
-        avoid_zones.push(holtburger_world::OutdoorAvoidZone { position, radius });
+        avoid_zones.push(holtburger_world::PathAvoidZone { position, radius });
     }
 }
 
@@ -1245,7 +1120,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn append_outdoor_portal_avoid_zones_keeps_non_target_portals_and_exempts_goal_portal() {
+    fn append_portal_avoid_zones_keeps_non_target_portals_and_exempts_goal_portal() {
         let lb = Guid(0x7F90_0001);
         let target_portal = WorldPosition::from_outdoor_frame(
             lb,
@@ -1264,11 +1139,11 @@ mod tests {
         );
 
         let mut zones = Vec::new();
-        append_outdoor_portal_avoid_zones(
+        append_portal_avoid_zones(
             &mut zones,
             vec![(target_portal, 3.5), (side_portal, 4.0)],
-            adjacent_goal.global_coords(),
-            holtburger_world::OutdoorPathRequest::DEFAULT_CLEARANCE_RADIUS_M,
+            adjacent_goal,
+            holtburger_world::PathRequest::PORTAL_EXEMPTION_CLEARANCE_M,
         );
 
         assert_eq!(zones.len(), 1);

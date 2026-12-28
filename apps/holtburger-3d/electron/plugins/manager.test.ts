@@ -86,7 +86,7 @@ function makeLiveApiMock(): PluginLiveApiBridge {
 	return {
 		query: vi.fn(async (q: unknown) => {
 			if ((q as { kind?: string })?.kind === "info") {
-				return { apiVersion: "2.1.0", schemaHash: "abcd1234" };
+				return { apiVersion: "3.0.0", schemaHash: "abcd1234" };
 			}
 			return { health: 100 };
 		}),
@@ -149,7 +149,7 @@ describe("PluginManager", () => {
 			name: "Oracle",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 			network: ["raw.githubusercontent.com"],
 		});
 		const incompatDir = await createPluginDir(root, {
@@ -157,7 +157,7 @@ describe("PluginManager", () => {
 			name: "Old",
 			version: "0.1.0",
 			pluginApi: HOST_PLUGIN_API + 9,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 		});
 		await manager.linkDevFolder(compatDir);
 		await manager.linkDevFolder(incompatDir);
@@ -193,7 +193,7 @@ describe("PluginManager", () => {
 			name: "Oracle",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 			network: ["raw.githubusercontent.com"],
 		});
 		await mkdir(join(dir, "data"), { recursive: true });
@@ -314,7 +314,7 @@ describe("PluginManager", () => {
 			name: "Oracle",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 		});
 		await manager.linkDevFolder(dir);
 		await manager.attachSession({ serverScope: "coldeve:9000", liveApi });
@@ -399,21 +399,21 @@ describe("PluginManager", () => {
 			name: "Active",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 		});
 		const disabledDir = await createPluginDir(root, {
 			id: "disabled-one",
 			name: "Disabled",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 		});
 		const incompatDir = await createPluginDir(root, {
 			id: "incompat-one",
 			name: "Incompat",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API + 5,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 		});
 		await manager.linkDevFolder(activeDir);
 		await manager.linkDevFolder(disabledDir);
@@ -481,7 +481,7 @@ describe("PluginManager", () => {
 				name: "Serial v1",
 				version: "1.0.0",
 				pluginApi: HOST_PLUGIN_API,
-				liveApi: "^2.1.0",
+				liveApi: "^3.0.0",
 				network: ["raw.githubusercontent.com"],
 			},
 			"h3d.log('v1');",
@@ -592,7 +592,7 @@ describe("PluginManager", () => {
 				name: "Serial v2",
 				version: "2.0.0",
 				pluginApi: HOST_PLUGIN_API,
-				liveApi: "^2.1.0",
+				liveApi: "^3.0.0",
 				network: ["raw.githubusercontent.com"],
 			}),
 		);

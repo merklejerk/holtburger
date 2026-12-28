@@ -926,6 +926,7 @@ mod tests {
                 Attribute {
                     attr_type: AttributeType::StrengthAttr,
                     ranks: 0,
+                    max_ranks: 0,
                     start: 100,
                     spent_xp: 0,
                     next_rank_xp: None,

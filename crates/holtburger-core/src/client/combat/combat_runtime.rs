@@ -4,7 +4,7 @@ use crate::client::control::ControlSource;
 use crate::client::movement_types::ClientMovementPolicy;
 use crate::client::types::{
     ActionResultReason, ActionResultSource, ClientAttackProfile, ClientCommand, ClientViewEvent,
-    CombatFeedback, SpellCastAim,
+    SpellCastAim,
 };
 use crate::client::{ClientRuntime, ClientState};
 use anyhow::Result;
@@ -164,9 +164,10 @@ impl ClientRuntime {
 
     /// Whether a received server directive supersedes combat-owned movement.
     ///
-    /// ACE melee sticky remains combat-owned for its sent target. Matching missile-facing turns
-    /// are filtered before world admission; any directive that reaches this policy retires
-    /// missile combat rather than introducing chase movement.
+    /// ACE melee sticky remains combat-owned for its sent target. All `TurnToObject` directives
+    /// while missile-engaged are suppressed before world admission and ignored here; any other
+    /// directive that reaches this policy retires missile combat rather than introducing chase
+    /// movement.
     pub(in crate::client) fn server_motion_interrupts_combat(
         &self,
         data: &MovementEventData,
@@ -174,6 +175,13 @@ impl ClientRuntime {
         let Some(directive) = EntityMotionDirective::from_movement_event(data) else {
             return false;
         };
+        // Facing-only TurnToObject directives (e.g., stale rotations from a prior target or recent
+        // corpse interaction) must never cancel an active, charging, or waiting missile engagement.
+        if self.combat_engagement.is_missile_engaged()
+            && matches!(directive, EntityMotionDirective::TurnToObject { .. })
+        {
+            return false;
+        }
         let Some(sent) = self.combat_engagement.sent_engagement() else {
             return true;
         };
@@ -302,22 +310,30 @@ impl ClientRuntime {
         }
     }
 
-    pub(in crate::client) fn observe_combat_feedback(
+    pub(in crate::client) fn observe_attack_done(
         &mut self,
-        feedback: &CombatFeedback,
+        wire_error: holtburger_protocol::errors::WeenieError,
         now: Instant,
-    ) {
+    ) -> crate::client::types::AttackDoneOutcome {
         let previous = self.combat_engagement.status();
-        match feedback {
-            CombatFeedback::AttackCommenced => self.combat_engagement.attack_commenced(),
-            CombatFeedback::AttackDone { error } => {
-                self.combat_engagement.attack_done(*error, now);
-                if self.combat_engagement.sent_engagement().is_none() {
-                    self.combat_attribution.retire(now);
-                }
-            }
-            _ => {}
+        let target_available = previous.desired.is_some_and(|desired| {
+            self.world
+                .combat_target_status(desired.target)
+                .is_available()
+        });
+        let outcome = self
+            .combat_engagement
+            .attack_done(wire_error, target_available, now);
+        if self.combat_engagement.sent_engagement().is_none() {
+            self.combat_attribution.retire(now);
         }
+        self.emit_combat_status_if_changed(previous);
+        outcome
+    }
+
+    pub(in crate::client) fn observe_attack_commenced(&mut self) {
+        let previous = self.combat_engagement.status();
+        self.combat_engagement.attack_commenced();
         self.emit_combat_status_if_changed(previous);
     }
 
@@ -1560,7 +1576,7 @@ mod tests {
             client.combat_engagement.status().desired.unwrap().profile,
             replacement
         );
-        client.observe_combat_feedback(&CombatFeedback::AttackCommenced, Instant::now());
+        client.observe_attack_commenced();
         assert_eq!(
             client.combat_engagement.status().processed_intent_sequence,
             11
@@ -1830,6 +1846,21 @@ mod tests {
         );
         assert!(client.combat_engagement.next_effect(now, true).is_some());
         assert!(client.server_motion_interrupts_combat(&object_motion(Guid(2))));
+
+        // Facing-only TurnToObject directives (e.g. stale turn from a prior target or corpse)
+        // must not cancel a charging, waiting, or active missile engagement.
+        let turn_motion = |target| {
+            server_motion(
+                MovementTypeData::TurnToObject(TurnToObject {
+                    target,
+                    desired_heading: 90.0,
+                    params: TurnToParameters::default(),
+                }),
+                MovementType::TurnToObject,
+            )
+        };
+        assert!(!client.server_motion_interrupts_combat(&turn_motion(Guid(2))));
+        assert!(!client.server_motion_interrupts_combat(&turn_motion(Guid(99))));
     }
 
     #[test]

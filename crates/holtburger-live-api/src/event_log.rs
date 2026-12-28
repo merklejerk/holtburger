@@ -29,14 +29,15 @@ use holtburger_world::vendor::VendorDraftQuote;
 use tokio::sync::{Notify, broadcast};
 
 use crate::types::{
-    ApiEvent, ApiEventEnvelope, ApiEventTopic, AppraisalStatus, AutoMergeOutcome, AutoMergeStatus,
-    BookPageView, BookView, CombatFeedbackDetail, ConfirmationView, EventSpeaker, EventsPage,
-    InspectionSubjectKind, ItemUseCompletionView, LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS,
-    MotionEventFrame, ObjectInspectionView, SalvagePreview, SalvagePreviewBagView,
-    SalvageSubmitOutcomeView, TradeSessionView, TradeSideView, TradeView, VendorCurrencyQuoteView,
-    VendorDraftQuoteView, VendorFillView, VendorItemView, VendorLineQuoteView,
-    VendorPreviewOutcomeView, VendorPreviewView, VendorTradeOutcomeView, VendorTradePhaseView,
-    VendorTradeResultView, VendorValueLimitsView, VendorView, to_camel_json,
+    ApiEvent, ApiEventEnvelope, ApiEventTopic, AppraisalStatus, AttackDoneOutcomeView,
+    AutoMergeOutcome, AutoMergeStatus, BookPageView, BookView, CombatFeedbackDetail,
+    ConfirmationView, EventSpeaker, EventsPage, InspectionSubjectKind, ItemUseCompletionView,
+    LifecyclePhaseView, MAX_WAIT_TIMEOUT_MS, MotionEventFrame, ObjectInspectionView,
+    SalvagePreview, SalvagePreviewBagView, SalvageSubmitOutcomeView, TradeSessionView,
+    TradeSideView, TradeView, VendorCurrencyQuoteView, VendorDraftQuoteView, VendorFillView,
+    VendorItemView, VendorLineQuoteView, VendorPreviewOutcomeView, VendorPreviewView,
+    VendorTradeOutcomeView, VendorTradePhaseView, VendorTradeResultView, VendorValueLimitsView,
+    VendorView, to_camel_json,
 };
 
 pub const EVENT_LOG_CAPACITY: usize = 2_048;
@@ -370,9 +371,31 @@ fn project_speaker(speaker: &ChatSpeaker) -> EventSpeaker {
 
 fn project_combat_feedback(feedback: &CombatFeedback) -> CombatFeedbackDetail {
     match feedback {
-        CombatFeedback::AttackDone { error } => CombatFeedbackDetail::AttackDone {
-            error: format!("{error:?}"),
-            ok: *error == holtburger_protocol::errors::WeenieError::None,
+        CombatFeedback::AttackDone { outcome } => match outcome {
+            holtburger_core::AttackDoneOutcome::RepeatReady => CombatFeedbackDetail::AttackDone {
+                outcome: AttackDoneOutcomeView::RepeatReady,
+                error: None,
+                ok: true,
+            },
+            holtburger_core::AttackDoneOutcome::SequenceEnded => CombatFeedbackDetail::AttackDone {
+                outcome: AttackDoneOutcomeView::SequenceEnded,
+                error: None,
+                ok: true,
+            },
+            holtburger_core::AttackDoneOutcome::Interrupted { error } => {
+                CombatFeedbackDetail::AttackDone {
+                    outcome: AttackDoneOutcomeView::Interrupted,
+                    error: Some(format!("{error:?}")),
+                    ok: false,
+                }
+            }
+            holtburger_core::AttackDoneOutcome::Failed { error } => {
+                CombatFeedbackDetail::AttackDone {
+                    outcome: AttackDoneOutcomeView::Failed,
+                    error: Some(format!("{error:?}")),
+                    ok: false,
+                }
+            }
         },
         CombatFeedback::AttackCommenced => CombatFeedbackDetail::AttackCommenced,
         CombatFeedback::AttackerNotification {
@@ -814,6 +837,12 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 },
             );
         }
+        ClientViewEvent::InventoryItemExamined { item_guid } => {
+            log.push(
+                ApiEventTopic::Inventory,
+                ApiEvent::InventoryItemExamined { item: *item_guid },
+            );
+        }
         ClientViewEvent::WeenieError { error, parameter } => {
             if *error != holtburger_protocol::errors::WeenieError::None
                 && !holtburger_core::errors::is_actually_weenie_error(*error)
@@ -830,30 +859,47 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     ),
                     weenie_error: (*error != holtburger_protocol::errors::WeenieError::None)
                         .then(|| format!("{error:?}")),
+                    item_guid: None,
                 },
             );
         }
         ClientViewEvent::ActionResult { source, reason } => {
-            if let holtburger_core::ActionResultReason::Weenie(error, _) = reason
-                && *error != holtburger_protocol::errors::WeenieError::None
-                && !holtburger_core::errors::is_actually_weenie_error(*error)
+            let protocol_error = match reason {
+                holtburger_core::ActionResultReason::Weenie(error, _)
+                | holtburger_core::ActionResultReason::InventoryServerSaveFailed {
+                    error, ..
+                } => Some(*error),
+                _ => None,
+            };
+            if let Some(error) = protocol_error
+                && error != holtburger_protocol::errors::WeenieError::None
+                && !holtburger_core::errors::is_actually_weenie_error(error)
             {
                 return;
             }
-            let weenie_error = match reason {
-                holtburger_core::ActionResultReason::Weenie(error, _)
-                    if *error != holtburger_protocol::errors::WeenieError::None =>
-                {
-                    Some(format!("{error:?}"))
-                }
+            let weenie_error = protocol_error
+                .filter(|error| *error != holtburger_protocol::errors::WeenieError::None)
+                .map(|error| format!("{error:?}"));
+            let item_guid = match reason {
+                holtburger_core::ActionResultReason::InventoryServerSaveFailed {
+                    item_guid,
+                    ..
+                } if !item_guid.is_null() => Some(*item_guid),
                 _ => None,
+            };
+            let error_source = match reason {
+                holtburger_core::ActionResultReason::ContainerCloseUnconfirmed => {
+                    "container".into()
+                }
+                _ => format!("{source:?}").to_lowercase(),
             };
             log.push(
                 ApiEventTopic::Errors,
                 ApiEvent::ErrorNotice {
-                    source: format!("{source:?}").to_lowercase(),
+                    source: error_source,
                     message: holtburger_core::errors::format_action_result_message(reason),
                     weenie_error,
+                    item_guid,
                 },
             );
         }
@@ -864,6 +910,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                     source: "chat".into(),
                     message: message.clone(),
                     weenie_error: None,
+                    item_guid: None,
                 },
             );
         }
@@ -1369,6 +1416,31 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 },
             );
         }
+        ClientViewEvent::ItemUseResult(result) => match &result.outcome {
+            holtburger_core::client::item_use::ItemUseOutcome::Rejected { reason } => {
+                log.push(
+                    ApiEventTopic::Busy,
+                    ApiEvent::ItemUseFinished {
+                        sequence: result.sequence,
+                        outcome: ItemUseCompletionView::Rejected {
+                            reason: reason.clone(),
+                        },
+                    },
+                );
+            }
+            holtburger_core::client::item_use::ItemUseOutcome::ConsequenceChanged { .. } => {
+                log.push(
+                    ApiEventTopic::Busy,
+                    ApiEvent::ItemUseFinished {
+                        sequence: result.sequence,
+                        outcome: ItemUseCompletionView::Rejected {
+                            reason: "Item use consequence changed before dispatch.".into(),
+                        },
+                    },
+                );
+            }
+            holtburger_core::client::item_use::ItemUseOutcome::Executed => {}
+        },
         // Presentation-only, internal, or snapshot-redundant events intentionally not projected
         // onto the Live API semantic ring buffer. Exhaustive matching guarantees newly added
         // `ClientViewEvent` variants force a conscious projection decision at compile time.
@@ -1381,7 +1453,6 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
         | ClientViewEvent::SpellInspectionContext(_)
         | ClientViewEvent::SpellInspectionResult(_)
         | ClientViewEvent::SalvagePreview(_)
-        | ClientViewEvent::ItemUseResult(_)
         | ClientViewEvent::ItemUseTargetResult(_)
         | ClientViewEvent::InventoryPreview(_)
         | ClientViewEvent::EntityCollisionDisabled(_)
@@ -1598,6 +1669,77 @@ mod tests {
                 detail: CombatFeedbackDetail::SpellResisted {
                     self_resisted: true,
                     message: "You resist the spell cast by Hollow Minion.".into(),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn inventory_save_failed_filters_refuse_emote_and_populates_structured_fields() {
+        let log = EventLog::new();
+        let item = Guid(0x8000_1234);
+
+        // TradeAiRefuseEmote is filtered as non-error; InventoryItemExamined projects on Inventory.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: holtburger_core::ActionResultSource::Wire,
+                reason: holtburger_core::ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: item,
+                    error: holtburger_protocol::errors::WeenieError::TradeAiRefuseEmote,
+                },
+            },
+        );
+        assert_eq!(log.read_since(0, None, 10).events.len(), 0);
+
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::InventoryItemExamined { item_guid: item },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: holtburger_core::ActionResultSource::Wire,
+                reason: holtburger_core::ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: item,
+                    error:
+                        holtburger_protocol::errors::WeenieError::YouHaveSolvedThisQuestTooRecently,
+                },
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ItemUseResult(holtburger_core::client::item_use::ItemUseResult {
+                sequence: 7,
+                outcome: holtburger_core::client::item_use::ItemUseOutcome::Rejected {
+                    reason: "An inventory change is still pending.".into(),
+                },
+            }),
+        );
+
+        let page = log.read_since(0, None, 10);
+        assert_eq!(page.events.len(), 3);
+        assert_eq!(
+            page.events[0].event,
+            ApiEvent::InventoryItemExamined { item }
+        );
+        assert_eq!(
+            page.events[1].event,
+            ApiEvent::ErrorNotice {
+                source: "wire".into(),
+                message:
+                    "Inventory save failed for 0x80001234: You have solved this quest too recently."
+                        .into(),
+                weenie_error: Some("YouHaveSolvedThisQuestTooRecently".into()),
+                item_guid: Some(item),
+            }
+        );
+        assert_eq!(
+            page.events[2].event,
+            ApiEvent::ItemUseFinished {
+                sequence: 7,
+                outcome: ItemUseCompletionView::Rejected {
+                    reason: "An inventory change is still pending.".into(),
                 },
             }
         );

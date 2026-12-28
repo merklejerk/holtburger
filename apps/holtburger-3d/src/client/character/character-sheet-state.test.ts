@@ -34,6 +34,7 @@ function sheet(character = 7, ranks = 1): CharacterSheet {
 			{
 				attr_type: "StrengthAttr",
 				ranks,
+				max_ranks: 190,
 				start: 10,
 				spent_xp: ranks * 100,
 				next_rank_xp: 300,
@@ -296,7 +297,7 @@ describe("ClientCharacterSheetState", () => {
 		expect(owner.read().evaluations.size).toBe(0);
 	});
 
-	it("updates row guards without repricing unchanged purchase facts", () => {
+	it("requotes purchases when guardedTargets changes reserved resources", () => {
 		const evaluate = vi.fn(async () => {});
 		const owner = new ClientCharacterSheetState(
 			evaluate,
@@ -311,10 +312,50 @@ describe("ClientCharacterSheetState", () => {
 			...initial,
 			guardedTargets: [{ Attribute: "StrengthAttr" }],
 		});
-		expect(evaluate).toHaveBeenCalledTimes(requests);
+		expect(evaluate).toHaveBeenCalledTimes(requests + 1);
 		expect(owner.read().sheet?.guardedTargets).toEqual([
 			{ Attribute: "StrengthAttr" },
 		]);
+	});
+
+	it("releases pending state on DispatchFailed or when a guarded target expires", async () => {
+		const evaluate = vi.fn(async () => {});
+		const reportFailure = vi.fn();
+		const owner = new ClientCharacterSheetState(
+			evaluate,
+			async () => {},
+			async () => {},
+			reportFailure,
+		);
+		const initial = sheet();
+		owner.reset(initial, "in-world");
+		await owner.purchase(quote());
+		expect(owner.read().pendingTargets.size).toBe(1);
+
+		// DispatchFailed must clear pending and trigger a fresh quote.
+		const beforeDispatchFail = evaluate.mock.calls.length;
+		owner.acceptFeedback({
+			DispatchFailed: {
+				intent: quote().quote.intent,
+				message: "socket write failed",
+			},
+		});
+		expect(owner.read().pendingTargets.size).toBe(0);
+		expect(evaluate).toHaveBeenCalledTimes(beforeDispatchFail + 1);
+
+		// Guard expiry (target enters guardedTargets then disappears without stat change) clears pending.
+		await owner.purchase(quote());
+		expect(owner.read().pendingTargets.size).toBe(1);
+		owner.replace({
+			...initial,
+			guardedTargets: [{ Attribute: "StrengthAttr" }],
+		});
+		expect(owner.read().pendingTargets.size).toBe(1);
+		owner.replace({
+			...initial,
+			guardedTargets: [],
+		});
+		expect(owner.read().pendingTargets.size).toBe(0);
 	});
 
 	it("keeps an ambiguous bridge failure guarded until authoritative target change", async () => {
@@ -494,6 +535,7 @@ describe("confirmed progression rewards", () => {
 				stat: {
 					skill_type: "HeavyWeapons",
 					ranks: 0,
+					max_ranks: 208,
 					init: 0,
 					spent_xp: 0,
 					next_rank_xp: 100,
@@ -559,6 +601,7 @@ describe("confirmed progression rewards", () => {
 			{
 				vital_type: "Health",
 				ranks: 1,
+				max_ranks: 196,
 				start: 10,
 				spent_xp: 100,
 				next_rank_xp: 200,

@@ -3133,7 +3133,6 @@ fn recovered_body_publication_reanchors_rotation_without_restarting_terminal_dir
     assert!(world.motion_runtimes.retain_terminal_directive(
         guid,
         directive,
-        initial_pose.rotation,
         MotionOrder {
             style: Some(MotionCommand(STYLE)),
             ..MotionOrder::default()
@@ -3241,4 +3240,105 @@ fn repeated_substate_cannot_collapse_across_an_active_action() {
     }
     assert!(completed);
     assert_eq!(runtime.action_count(), 0);
+}
+
+#[test]
+fn terminal_directive_tombstone_survives_manual_playback_and_allows_fresh_directive() {
+    let catalog = catalog();
+    let table = catalog.table(0x0900_0001).unwrap();
+    let guid = holtburger_common::Guid(0x5000_0001);
+    let mut registry = MotionRuntimeRegistry::new();
+    let pose = holtburger_common::position::WorldPosition {
+        landblock_id: holtburger_common::Guid(0x1000_0001),
+        coords: Vector3::zero(),
+        rotation: Quaternion::identity(),
+    };
+    let move_directive = |seq: u16| crate::entity::EntityMotionDirective::MoveToPosition {
+        admission: crate::entity::EntityMotionAdmission {
+            object_instance_sequence: 1,
+            movement_sequence: seq,
+            server_control_sequence: seq,
+            is_autonomous: false,
+        },
+        target: crate::entity::OrderedMotionPosition {
+            cell_id: holtburger_common::Guid(0x1000_0001),
+            x: crate::entity::OrderedMotionScalar::from_f32(0.0).unwrap(),
+            y: crate::entity::OrderedMotionScalar::from_f32(20.0).unwrap(),
+            z: crate::entity::OrderedMotionScalar::from_f32(0.0).unwrap(),
+        },
+        params: crate::entity::EntityMoveToParameters {
+            flags: 0x0000_0002 | 0x0000_0200, // CAN_RUN | MOVE_TOWARDS
+            distance_to_object: crate::entity::OrderedMotionScalar::from_f32(1.0).unwrap(),
+            min_distance: crate::entity::OrderedMotionScalar::from_f32(0.0).unwrap(),
+            fail_distance: crate::entity::OrderedMotionScalar::from_f32(100.0).unwrap(),
+            speed: crate::entity::OrderedMotionScalar::from_f32(1.0).unwrap(),
+            walk_run_threshold: crate::entity::OrderedMotionScalar::from_f32(1.0).unwrap(),
+            desired_heading_degrees: crate::entity::OrderedMotionScalar::from_f32(0.0).unwrap(),
+        },
+        run_rate: crate::entity::OrderedMotionScalar::from_f32(1.0).unwrap(),
+    };
+    let stale_directive = move_directive(1);
+    let snapshot = crate::entity::EntityMotionSnapshot {
+        directive: Some(stale_directive),
+        ..crate::entity::EntityMotionSnapshot::default()
+    };
+    let remote_input = |snap| RemoteMotionInput {
+        frame_policy: crate::motion::RemoteFramePolicy::Command,
+        snapshot: snap,
+        pose,
+        contact: MotionContact::RequiresSupport(ContactState::Grounded),
+        target: None,
+        omega: Vector3::zero(),
+    };
+
+    // Start the server directive, then retire it as superseded.
+    registry.drive_remote(table, guid, remote_input(snapshot), 0.05);
+    assert_eq!(
+        registry.state(guid).unwrap().substate,
+        MotionCommand::RUN_FORWARD
+    );
+
+    let idle_order = MotionOrder {
+        style: Some(MotionCommand(STYLE)),
+        ..MotionOrder::default()
+    };
+    registry.retire_superseded_directive(table, guid, stale_directive, idle_order);
+    assert_eq!(registry.state(guid).unwrap().substate, MotionCommand(STAND));
+
+    // Manual locomotion clears `remote_motion` (`remote_motion_sample() == None`), yet must
+    // preserve the retired directive tombstone.
+    registry.drive_manual(
+        table,
+        guid,
+        MotionOrder {
+            style: Some(MotionCommand(STYLE)),
+            forward: Some((MotionCommand::RUN_FORWARD, 1.0)),
+            ..MotionOrder::default()
+        },
+        crate::motion::CharacterMotionPresentation::Grounded,
+        0.05,
+    );
+    assert!(registry.get(guid).unwrap().remote_motion_sample().is_none());
+    registry.clear_locomotion(guid);
+
+    // Subsequent remote ticks against the unchanged wire snapshot must stay idle.
+    for _ in 0..3 {
+        let translation = registry
+            .drive_remote(table, guid, remote_input(snapshot), 0.05)
+            .offset
+            .translation;
+        assert_eq!(registry.state(guid).unwrap().substate, MotionCommand(STAND));
+        assert_eq!(translation, Vector3::zero());
+    }
+
+    // A fresh server directive with a newer sequence must still execute normally.
+    let fresh_snapshot = crate::entity::EntityMotionSnapshot {
+        directive: Some(move_directive(2)),
+        ..snapshot
+    };
+    registry.drive_remote(table, guid, remote_input(fresh_snapshot), 0.05);
+    assert_eq!(
+        registry.state(guid).unwrap().substate,
+        MotionCommand::RUN_FORWARD
+    );
 }

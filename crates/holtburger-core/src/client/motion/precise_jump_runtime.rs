@@ -19,7 +19,8 @@ use crate::client::camera::ClientCameraIdentity;
 use crate::client::character_jump::ResolvedJump;
 use crate::client::character_motion::JumpExtent;
 use crate::client::precise_jump::{
-    PreciseJumpLaunchCandidate, PreciseJumpWorldDisplacement, resolve_selected_precise_jump,
+    PreciseJumpLaunchCandidate, PreciseJumpLaunchParams, PreciseJumpWorldDisplacement,
+    resolve_selected_precise_jump,
 };
 use crate::client::precise_jump_prediction::{
     PreciseJumpFlight, PreciseJumpFlightRequest, PreciseJumpPredictionControl,
@@ -226,10 +227,10 @@ struct PendingPreciseJumpCommit {
     world_generation: u64,
 }
 
-/// Selected target and power consumed once at the next ordinary release tick.
+/// Selected target and launch parameters consumed once at the next ordinary release tick.
 pub(in crate::client) struct PreparedPreciseJumpCommit {
     sequence: PreciseJumpActionSequence,
-    extent: JumpExtent,
+    launch: PreciseJumpLaunchParams,
     target: PreciseJumpTargetView,
 }
 
@@ -237,12 +238,12 @@ impl PreparedPreciseJumpCommit {
     /// Constructs a camera-free commit for `ClientCommand::JumpTo`.
     pub(in crate::client) fn from_targeted(
         sequence: PreciseJumpActionSequence,
-        extent: JumpExtent,
+        launch: PreciseJumpLaunchParams,
         target: PreciseJumpTargetView,
     ) -> Self {
         Self {
             sequence,
-            extent,
+            launch,
             target,
         }
     }
@@ -274,7 +275,7 @@ impl PreparedPreciseJumpCommit {
             physical.definition,
             body.pose.rotation.to_heading(),
             delta,
-            self.extent,
+            self.launch,
         )
         .map_err(|_| fail())?;
         Ok((
@@ -544,7 +545,7 @@ impl PreciseJumpRuntime {
         }
         Some(Ok(PreparedPreciseJumpCommit {
             sequence: request.sequence,
-            extent: request.power,
+            launch: PreciseJumpLaunchParams::new(request.power),
             target: request.target,
         }))
     }
@@ -939,6 +940,7 @@ mod tests {
             Attribute {
                 attr_type: AttributeType::StrengthAttr,
                 ranks: 0,
+                max_ranks: 0,
                 start: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -953,6 +955,7 @@ mod tests {
                 Skill {
                     skill_type,
                     ranks: 0,
+                    max_ranks: 0,
                     init: value,
                     spent_xp: 0,
                     next_rank_xp: None,
@@ -970,6 +973,7 @@ mod tests {
             Vital {
                 vital_type: VitalType::Stamina,
                 ranks: 0,
+                max_ranks: 0,
                 start: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -1292,7 +1296,7 @@ mod tests {
                 runtime.poll(1, Some(camera), &world);
             }
             let chosen = click(&mut runtime, camera, &displayed.launch);
-            assert_eq!(chosen.extent, displayed.launch.power);
+            assert_eq!(chosen.launch.extent(), displayed.launch.power);
             assert_eq!(chosen.target, displayed.launch.target);
             assert!(
                 chosen

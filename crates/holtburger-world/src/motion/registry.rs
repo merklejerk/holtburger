@@ -8,8 +8,8 @@
 mod remote;
 mod sticky;
 pub use remote::RemoteMotionSample;
-use remote::RemoteMotionState;
 pub(crate) use remote::{RemoteFramePolicy, RemoteMotionInput};
+use remote::{RemoteMotionState, RetiredRemoteDirective};
 use std::time::Instant;
 use sticky::StickyMotion;
 
@@ -52,8 +52,11 @@ pub struct BodyMotionRuntime {
     /// Table this playback was built against. A body that changes tables starts over, because its
     /// substate and cursor mean nothing in a table that does not define them.
     motion_table_id: u32,
-    /// Remote directive progress shares the body lifetime with command playback.
+    /// Remote sample and active directive state; cleared while local playback owns the body.
     remote_motion: Option<RemoteMotionState>,
+    /// Durable terminal tombstone preventing an unchanged wire directive from restarting after
+    /// completion, failure, or local movement takeover.
+    retired_directive: Option<RetiredRemoteDirective>,
     /// Explicit target lifetime shared by local and remote authored playback.
     sticky: StickyMotion,
     state: MotionState,
@@ -665,6 +668,7 @@ impl BodyMotionRuntime {
         let mut runtime = Self {
             motion_table_id: table.id,
             remote_motion: None,
+            retired_directive: None,
             sticky: StickyMotion::default(),
             state: MotionState::default(),
             sequence: MotionSequenceRuntime::new(),
@@ -756,12 +760,14 @@ impl BodyMotionRuntime {
     fn bind_table(&mut self, table: &MotionSequenceTable) {
         if self.motion_table_id != table.id {
             let remote = self.remote_motion;
+            let retired = self.retired_directive;
             let sticky = self.sticky;
             self.interrupt_transitions();
             let feedback = std::mem::take(&mut self.local_feedback);
             *self = Self::establish(table, self.steady_order);
             self.local_feedback = feedback;
             self.remote_motion = remote;
+            self.retired_directive = retired;
             self.sticky = sticky;
         }
     }

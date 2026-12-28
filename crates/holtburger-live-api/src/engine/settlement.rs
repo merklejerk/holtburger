@@ -183,6 +183,7 @@ impl LiveApiEngine {
             Some(SettlementMatcher::Inventory {
                 item,
                 is_split: true,
+                ..
             }) => Some(item),
             _ => None,
         };
@@ -288,13 +289,22 @@ impl LiveApiEngine {
 
         loop {
             let now = tokio::time::Instant::now();
+            if let Some(outcome) = matcher.poll_secondary_deadline(now) {
+                return Ok(settled_response(
+                    correlation_id,
+                    outcome,
+                    self.inner.event_log.latest_seq(),
+                ));
+            }
             if now >= deadline {
                 return Ok(timed_out_response(
                     correlation_id,
                     self.inner.event_log.latest_seq(),
                 ));
             }
-            let remaining = deadline.saturating_duration_since(now);
+            let remaining = matcher
+                .effective_deadline(deadline)
+                .saturating_duration_since(now);
             let step_timeout = if awaits_portal_arrival {
                 remaining.min(RECALL_LIFECYCLE_POLL_INTERVAL)
             } else {
@@ -302,6 +312,9 @@ impl LiveApiEngine {
             };
             match tokio::time::timeout(step_timeout, rx.recv()).await {
                 Ok(Ok(envelope)) => {
+                    if matcher.observe_intermediate(&envelope.event, tokio::time::Instant::now()) {
+                        continue;
+                    }
                     if let (
                         SettlementMatcher::Progression {
                             target,
@@ -320,6 +333,11 @@ impl LiveApiEngine {
                         if let Some(after) = after
                             && after != before
                         {
+                            let actual_xp_spent = if after.training != before.training {
+                                *xp_spent
+                            } else {
+                                after.spent_xp.saturating_sub(before.spent_xp)
+                            };
                             return Ok(settled_response(
                                 correlation_id,
                                 CommandOutcome::Progression(ProgressionOutcome {
@@ -328,7 +346,7 @@ impl LiveApiEngine {
                                     previous_ranks: before.ranks,
                                     resulting_ranks: after.ranks,
                                     training: after.training,
-                                    xp_spent: *xp_spent,
+                                    xp_spent: actual_xp_spent,
                                     credits_spent: *credits_spent,
                                     error: None,
                                 }),
@@ -386,6 +404,7 @@ impl LiveApiEngine {
                                 SettlementMatcher::Inventory {
                                     item,
                                     is_split: true,
+                                    ..
                                 },
                                 CommandOutcome::Inventory(inv),
                             ) if inv.settled_by == "updated" => {
@@ -600,7 +619,22 @@ impl LiveApiEngine {
                     }
                     continue;
                 }
-                Ok(Err(broadcast::error::RecvError::Closed)) | Err(_) => {
+                Err(_) => {
+                    if let Some(outcome) =
+                        matcher.poll_secondary_deadline(tokio::time::Instant::now())
+                    {
+                        return Ok(settled_response(
+                            correlation_id,
+                            outcome,
+                            self.inner.event_log.latest_seq(),
+                        ));
+                    }
+                    return Ok(timed_out_response(
+                        correlation_id,
+                        self.inner.event_log.latest_seq(),
+                    ));
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) => {
                     return Ok(timed_out_response(
                         correlation_id,
                         self.inner.event_log.latest_seq(),
@@ -801,7 +835,7 @@ impl LiveApiEngine {
 
     /// Waits briefly after `UseDone` for a world door's landblock-broadcast `SetState(ETHEREAL)`
     /// (or authored open hook) to clear solid collision so immediate `GET /v1/entities` and
-    /// `indoor-path` queries see the door as open.
+    /// `path` queries see the door as open.
     async fn drain_door_open(
         &self,
         rx: &mut broadcast::Receiver<ApiEventEnvelope>,
@@ -837,7 +871,8 @@ impl LiveApiEngine {
                     trace.observe(&env.event);
                     if matches!(
                         &env.event,
-                        ApiEvent::ErrorNotice { source, .. } if source != "chat"
+                        ApiEvent::ErrorNotice { source, .. }
+                            if is_command_aborting_error_source(source)
                     ) {
                         break;
                     }
@@ -878,7 +913,11 @@ impl LiveApiEngine {
             &mut unit,
             |_, event, trace| {
                 trace.vendor_updated_guid == Some(vendor_guid)
-                    || matches!(event, ApiEvent::ErrorNotice { source, .. } if source != "chat")
+                    || matches!(
+                        event,
+                        ApiEvent::ErrorNotice { source, .. }
+                            if is_command_aborting_error_source(source)
+                    )
             },
             || {
                 self.read_runtime(move |ctx| {
@@ -1133,7 +1172,7 @@ impl SettlementTrace {
         self.error_notices
             .iter()
             .rev()
-            .find(|notice| notice.source != "chat" && notice.source != "client")
+            .find(|notice| matches!(notice.source.as_str(), "wire" | "weenie"))
     }
 
     fn has_portal_use_signal(&self) -> bool {
@@ -1165,6 +1204,7 @@ impl SettlementTrace {
                 source,
                 message,
                 weenie_error,
+                ..
             } => {
                 self.error_notices.push(ObservedErrorNotice {
                     source: source.clone(),
@@ -1473,6 +1513,8 @@ pub(super) enum SettlementMatcher {
     Inventory {
         item: Guid,
         is_split: bool,
+        is_give: bool,
+        examined_deadline: Option<tokio::time::Instant>,
     },
     EquipmentSet {
         bindings: Vec<EquipmentBindingSpec>,
@@ -1485,6 +1527,61 @@ pub(super) enum SettlementMatcher {
     Recall {
         entered_portal_space: bool,
     },
+}
+
+const POST_EXAMINE_WAIT: Duration = Duration::from_millis(2_500);
+
+impl SettlementMatcher {
+    fn effective_deadline(&self, deadline: tokio::time::Instant) -> tokio::time::Instant {
+        match self {
+            Self::Inventory {
+                examined_deadline: Some(ex_deadline),
+                ..
+            } => deadline.min(*ex_deadline),
+            _ => deadline,
+        }
+    }
+
+    fn poll_secondary_deadline(&self, now: tokio::time::Instant) -> Option<CommandOutcome> {
+        match self {
+            Self::Inventory {
+                item,
+                examined_deadline: Some(ex_deadline),
+                ..
+            } if now >= *ex_deadline => Some(CommandOutcome::Inventory(InventoryOutcome {
+                item: *item,
+                settled_by: "examined".into(),
+                source_stack_count: None,
+                created_item: None,
+                error: None,
+            })),
+            _ => None,
+        }
+    }
+
+    fn observe_intermediate(&mut self, event: &ApiEvent, now: tokio::time::Instant) -> bool {
+        if let (
+            Self::Inventory {
+                item,
+                is_give: true,
+                examined_deadline,
+                ..
+            },
+            ApiEvent::InventoryItemExamined { item: examined },
+        ) = (self, event)
+            && examined == item
+        {
+            *examined_deadline = Some(now + POST_EXAMINE_WAIT);
+            return true;
+        }
+        false
+    }
+}
+
+/// Returns `true` for error notices that can abort a settled command (excluding chat errors and
+/// background container-close timeout warnings).
+fn is_command_aborting_error_source(source: &str) -> bool {
+    !matches!(source, "chat" | "container")
 }
 
 pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatcher> {
@@ -1533,6 +1630,11 @@ pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatch
                 intent.target,
                 holtburger_core::client::inventory_plan::InventoryTarget::Split { .. }
             ),
+            is_give: matches!(
+                intent.target,
+                holtburger_core::client::inventory_plan::InventoryTarget::Give { .. }
+            ),
+            examined_deadline: None,
         }),
         ApiCommand::ApplyEquipmentSet { bindings } => Some(SettlementMatcher::EquipmentSet {
             bindings: bindings.clone(),
@@ -1586,6 +1688,7 @@ fn match_settlement(
                 source,
                 message,
                 weenie_error,
+                ..
             } if source == "client" => Some(CommandOutcome::Busy(busy_outcome(
                 BusyOperationKind::SpellCast,
                 false,
@@ -1598,10 +1701,11 @@ fn match_settlement(
                 source,
                 message,
                 weenie_error,
+                ..
             } if *expects_teleport
                 && *cast_finished
                 && !*entered_portal_space
-                && source != "chat"
+                && is_command_aborting_error_source(source)
                 && weenie_error.is_some() =>
             {
                 Some(CommandOutcome::Busy(busy_outcome(
@@ -1778,13 +1882,15 @@ fn match_settlement(
             ApiEvent::ErrorNotice {
                 source, message, ..
             },
-        ) if source != "chat" => Some(CommandOutcome::BookPage(BookPageOutcome {
-            book: *book,
-            page_index: *page_index,
-            author_name: String::new(),
-            text: None,
-            error: Some(message.clone()),
-        })),
+        ) if is_command_aborting_error_source(source) => {
+            Some(CommandOutcome::BookPage(BookPageOutcome {
+                book: *book,
+                page_index: *page_index,
+                author_name: String::new(),
+                text: None,
+                error: Some(message.clone()),
+            }))
+        }
         (
             SettlementMatcher::Progression {
                 target,
@@ -1834,16 +1940,18 @@ fn match_settlement(
             ApiEvent::ErrorNotice {
                 source, message, ..
             },
-        ) if source != "chat" => Some(CommandOutcome::Progression(ProgressionOutcome {
-            target: (*target).into(),
-            succeeded: false,
-            previous_ranks: before_state.ranks,
-            resulting_ranks: before_state.ranks,
-            training: before_state.training,
-            xp_spent: 0,
-            credits_spent: 0,
-            error: Some(message.clone()),
-        })),
+        ) if is_command_aborting_error_source(source) => {
+            Some(CommandOutcome::Progression(ProgressionOutcome {
+                target: (*target).into(),
+                succeeded: false,
+                previous_ranks: before_state.ranks,
+                resulting_ranks: before_state.ranks,
+                training: before_state.training,
+                xp_spent: 0,
+                credits_spent: 0,
+                error: Some(message.clone()),
+            }))
+        }
         (SettlementMatcher::SetCharacterTitle { title_id }, ApiEvent::CharacterSheetUpdated) => {
             Some(CommandOutcome::CharacterTitle(CharacterTitleOutcome {
                 title_id: *title_id,
@@ -1856,11 +1964,13 @@ fn match_settlement(
             ApiEvent::ErrorNotice {
                 source, message, ..
             },
-        ) if source != "chat" => Some(CommandOutcome::CharacterTitle(CharacterTitleOutcome {
-            title_id: *title_id,
-            succeeded: false,
-            error: Some(message.clone()),
-        })),
+        ) if is_command_aborting_error_source(source) => {
+            Some(CommandOutcome::CharacterTitle(CharacterTitleOutcome {
+                title_id: *title_id,
+                succeeded: false,
+                error: Some(message.clone()),
+            }))
+        }
         (SettlementMatcher::HousingRefresh, ApiEvent::HousingUpdated { housing })
             if !housing.refreshing =>
         {
@@ -1900,11 +2010,13 @@ fn match_settlement(
             ApiEvent::ErrorNotice {
                 source, message, ..
             },
-        ) if source != "chat" => Some(CommandOutcome::HousingQuery(HousingQueryOutcome {
-            succeeded: false,
-            housing: None,
-            error: Some(message.clone()),
-        })),
+        ) if is_command_aborting_error_source(source) => {
+            Some(CommandOutcome::HousingQuery(HousingQueryOutcome {
+                succeeded: false,
+                housing: None,
+                error: Some(message.clone()),
+            }))
+        }
         (
             SettlementMatcher::HousingPayment { sequence },
             ApiEvent::HousingPaymentFinished { result },
@@ -2001,26 +2113,35 @@ fn match_settlement(
         (
             SettlementMatcher::Inventory { item, .. },
             ApiEvent::ErrorNotice {
-                source, message, ..
+                source,
+                message,
+                item_guid,
+                ..
             },
-        ) if source != "chat" => Some(CommandOutcome::Inventory(InventoryOutcome {
-            item: *item,
-            settled_by: "rejected".into(),
-            source_stack_count: None,
-            created_item: None,
-            error: Some(message.clone()),
-        })),
+        ) if is_command_aborting_error_source(source)
+            && (*item_guid == Some(*item) || item_guid.is_none()) =>
+        {
+            Some(CommandOutcome::Inventory(InventoryOutcome {
+                item: *item,
+                settled_by: "rejected".into(),
+                source_stack_count: None,
+                created_item: None,
+                error: Some(message.clone()),
+            }))
+        }
         (
             SettlementMatcher::EquipmentSet { bindings },
             ApiEvent::ErrorNotice {
                 source, message, ..
             },
-        ) if source != "chat" => Some(CommandOutcome::EquipmentSet(EquipmentSetOutcome {
-            settled_by: "rejected".into(),
-            satisfied: 0,
-            total: bindings.len(),
-            error: Some(message.clone()),
-        })),
+        ) if is_command_aborting_error_source(source) => {
+            Some(CommandOutcome::EquipmentSet(EquipmentSetOutcome {
+                settled_by: "rejected".into(),
+                satisfied: 0,
+                total: bindings.len(),
+                error: Some(message.clone()),
+            }))
+        }
         (SettlementMatcher::AutoMerge, ApiEvent::AutoMergeFinished { outcome }) => {
             Some(CommandOutcome::AutoMerge(outcome.clone()))
         }
@@ -2237,6 +2358,8 @@ mod tests {
         let mut matcher = SettlementMatcher::Inventory {
             item,
             is_split: false,
+            is_give: false,
+            examined_deadline: None,
         };
         let removed_env = ApiEventEnvelope {
             seq: 1,
@@ -2376,6 +2499,7 @@ mod tests {
                 source: "client".into(),
                 message: "Select a target before casting this spell.".into(),
                 weenie_error: None,
+                item_guid: None,
             },
         };
         let outcome = match_settlement(&mut matcher, None, &envelope);
@@ -2647,6 +2771,97 @@ mod tests {
                 assert_eq!(busy.teleported, Some(true));
             }
             other => panic!("expected interrupted non-teleport Busy outcome, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unrelated_container_close_or_other_item_error_does_not_reject_inventory_settlement() {
+        let item = Guid(0x8000_0042);
+        let other_item = Guid(0x8000_0099);
+        let mut matcher = SettlementMatcher::Inventory {
+            item,
+            is_split: false,
+            is_give: false,
+            examined_deadline: None,
+        };
+        let container_close_err = ApiEventEnvelope {
+            seq: 1,
+            timestamp_ms: 0,
+            topic: crate::types::ApiEventTopic::Errors,
+            event: ApiEvent::ErrorNotice {
+                source: "container".into(),
+                message: "Container close was not confirmed. Access remains closed; you may try using the container again.".into(),
+                weenie_error: None,
+                item_guid: None,
+            },
+        };
+        assert!(match_settlement(&mut matcher, None, &container_close_err).is_none());
+
+        // Container-close timeout notices must not be misclassified as wire errors in SettlementTrace.
+        let mut trace = SettlementTrace::default();
+        trace.observe(&container_close_err.event);
+        assert!(trace.last_wire_error().is_none());
+
+        // Non-Give inventory commands must ignore InventoryItemExamined; Give arms POST_EXAMINE_WAIT.
+        let now = tokio::time::Instant::now();
+        let examined_ev = ApiEvent::InventoryItemExamined { item };
+        assert!(!matcher.observe_intermediate(&examined_ev, now));
+        assert!(
+            matcher
+                .poll_secondary_deadline(now + POST_EXAMINE_WAIT)
+                .is_none()
+        );
+
+        let mut give_matcher = SettlementMatcher::Inventory {
+            item,
+            is_split: false,
+            is_give: true,
+            examined_deadline: None,
+        };
+        assert!(give_matcher.observe_intermediate(&examined_ev, now));
+        assert!(give_matcher.poll_secondary_deadline(now).is_none());
+        match give_matcher.poll_secondary_deadline(now + POST_EXAMINE_WAIT) {
+            Some(CommandOutcome::Inventory(inv)) => {
+                assert_eq!(inv.item, item);
+                assert_eq!(inv.settled_by, "examined");
+            }
+            other => panic!("expected examined Inventory outcome, got {other:?}"),
+        }
+
+        let other_item_err = ApiEventEnvelope {
+            seq: 2,
+            timestamp_ms: 0,
+            topic: crate::types::ApiEventTopic::Errors,
+            event: ApiEvent::ErrorNotice {
+                source: "wire".into(),
+                message:
+                    "Inventory save failed for 0x80000099: You have solved this quest too recently."
+                        .into(),
+                weenie_error: Some("YouHaveSolvedThisQuestTooRecently".into()),
+                item_guid: Some(other_item),
+            },
+        };
+        assert!(match_settlement(&mut matcher, None, &other_item_err).is_none());
+
+        let matching_item_err = ApiEventEnvelope {
+            seq: 3,
+            timestamp_ms: 0,
+            topic: crate::types::ApiEventTopic::Errors,
+            event: ApiEvent::ErrorNotice {
+                source: "wire".into(),
+                message:
+                    "Inventory save failed for 0x80000042: You have solved this quest too recently."
+                        .into(),
+                weenie_error: Some("YouHaveSolvedThisQuestTooRecently".into()),
+                item_guid: Some(item),
+            },
+        };
+        match match_settlement(&mut matcher, None, &matching_item_err) {
+            Some(CommandOutcome::Inventory(inv)) => {
+                assert_eq!(inv.item, item);
+                assert_eq!(inv.settled_by, "rejected");
+            }
+            other => panic!("expected rejected Inventory outcome, got {other:?}"),
         }
     }
 }

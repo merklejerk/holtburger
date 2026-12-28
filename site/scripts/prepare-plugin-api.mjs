@@ -50,7 +50,7 @@ const MANIFEST_DESCRIPTIONS = {
 	pluginApi:
 		'Exact host Plugin API integer required by this plugin (no backwards-compatibility shims).',
 	liveApi:
-		'SemVer range satisfied by the host Live API version (e.g. `^2.1.0`).',
+		'SemVer range satisfied by the host Live API version (e.g. `^3.0.0`).',
 	network:
 		'Opt-in outbound HTTPS allowlist: exact hostnames (`api.treestats.net`), subdomain wildcards (`*.fandom.com`), or `*` for any public HTTPS host. Localhost and private LAN hosts are always blocked.',
 	commands:

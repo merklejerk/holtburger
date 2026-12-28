@@ -47,7 +47,7 @@ import { buildPluginWorkerSource } from "./worker-bootstrap.js";
 export type { PluginLiveApiBridge };
 
 /** Default Live API SemVer reported before a live client sidecar provides `/v1/info`. */
-const DEFAULT_HOST_LIVE_API_VERSION = "2.1.0";
+export const DEFAULT_HOST_LIVE_API_VERSION = "3.0.0";
 
 const MAX_RECENT_LOGS = 80;
 const LOG_SNAPSHOT_COALESCE_MS = 100;

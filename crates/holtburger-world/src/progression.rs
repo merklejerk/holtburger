@@ -84,6 +84,20 @@ pub struct ProgressionQuote {
     pub available_credits: u32,
 }
 
+impl ProgressionQuote {
+    /// Returns true when both quotes produce the identical purchase against the same character
+    /// and target state, ignoring unrelated changes in remaining balance (`available_xp` /
+    /// `available_credits`) from concurrent in-flight purchases on other targets.
+    pub fn has_same_consequence(&self, other: &Self) -> bool {
+        self.character == other.character
+            && self.intent == other.intent
+            && self.target_state == other.target_state
+            && self.resulting_ranks == other.resulting_ranks
+            && self.xp_spent == other.xp_spent
+            && self.credits_spent == other.credits_spent
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProgressionUnavailable {
     CharacterUnavailable,
@@ -163,6 +177,17 @@ impl WorldState {
         &self,
         intent: ProgressionIntent,
     ) -> Result<ProgressionQuote, ProgressionUnavailable> {
+        self.evaluate_progression_with_reservations(intent, 0, 0)
+    }
+
+    /// Quote a purchase from current world facts after deducting `reserved_xp` and
+    /// `reserved_credits` already committed to in-flight progression submissions.
+    pub fn evaluate_progression_with_reservations(
+        &self,
+        intent: ProgressionIntent,
+        reserved_xp: u64,
+        reserved_credits: u32,
+    ) -> Result<ProgressionQuote, ProgressionUnavailable> {
         use ProgressionUnavailable as Unavailable;
 
         if self.player.guid == Guid::NULL {
@@ -175,6 +200,8 @@ impl WorldState {
             .ok_or(Unavailable::TargetUnavailable)?;
 
         let level = self.get_level_info();
+        let available_xp = level.unspent_xp.saturating_sub(reserved_xp);
+        let available_credits = level.unspent_skill_points.saturating_sub(reserved_credits);
         let mut quote = ProgressionQuote {
             character: self.player.guid,
             intent,
@@ -182,8 +209,8 @@ impl WorldState {
             resulting_ranks: target_state.ranks,
             xp_spent: 0,
             credits_spent: 0,
-            available_xp: level.unspent_xp,
-            available_credits: level.unspent_skill_points,
+            available_xp,
+            available_credits,
         };
 
         match intent {
@@ -201,10 +228,10 @@ impl WorldState {
                     .ok_or(Unavailable::NotTrainable)?;
                 let cost = u32::try_from(definition.trained_cost)
                     .map_err(|_| Unavailable::NotTrainable)?;
-                if level.unspent_skill_points < cost {
+                if available_credits < cost {
                     return Err(Unavailable::InsufficientCredits {
                         required: cost,
-                        available: level.unspent_skill_points,
+                        available: available_credits,
                     });
                 }
                 quote.credits_spent = cost;
@@ -246,13 +273,13 @@ impl WorldState {
                         .take_while(|(_, threshold)| {
                             threshold
                                 .checked_sub(target_state.spent_xp)
-                                .is_some_and(|spend| u64::from(spend) <= level.unspent_xp)
+                                .is_some_and(|spend| u64::from(spend) <= available_xp)
                         })
                         .last()
                         .map(|(rank, _)| rank as u32)
                         .ok_or(Unavailable::InsufficientXp {
                             required: next_threshold - target_state.spent_xp,
-                            available: level.unspent_xp,
+                            available: available_xp,
                         })?,
                     ProgressionIntent::Train { .. } => unreachable!(),
                 };
@@ -265,10 +292,10 @@ impl WorldState {
                 if spend == 0 {
                     return Err(Unavailable::InconsistentExperience);
                 }
-                if u64::from(spend) > level.unspent_xp {
+                if u64::from(spend) > available_xp {
                     return Err(Unavailable::InsufficientXp {
                         required: spend,
-                        available: level.unspent_xp,
+                        available: available_xp,
                     });
                 }
                 quote.resulting_ranks = target_rank;
@@ -311,6 +338,7 @@ mod tests {
             Attribute {
                 attr_type: AttributeType::StrengthAttr,
                 ranks: 1,
+                max_ranks: 3,
                 start: 10,
                 spent_xp: 125,
                 next_rank_xp: Some(300),
@@ -324,6 +352,7 @@ mod tests {
             Skill {
                 skill_type: SkillType::MeleeDefense,
                 ranks: 1,
+                max_ranks: 3,
                 init: 0,
                 spent_xp: 100,
                 next_rank_xp: Some(300),

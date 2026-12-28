@@ -271,6 +271,7 @@ mod inspection_tests {
         Skill {
             skill_type: kind,
             ranks,
+            max_ranks: 0,
             init: 10,
             spent_xp: 0,
             next_rank_xp: None,

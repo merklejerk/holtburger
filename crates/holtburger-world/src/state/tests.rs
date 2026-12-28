@@ -124,6 +124,7 @@ fn seed_player_run_skill(world: &mut WorldState, run_skill: u32) {
         Skill {
             skill_type: SkillType::Run,
             ranks: 0,
+            max_ranks: 0,
             init: run_skill,
             spent_xp: 0,
             next_rank_xp: None,
@@ -1369,6 +1370,7 @@ fn derived_skill_refresh_reads_current_player_augmentation_properties() {
         Skill {
             skill_type: SkillType::HeavyWeapons,
             ranks: 10,
+            max_ranks: 0,
             init: 0,
             spent_xp: 0,
             next_rank_xp: None,

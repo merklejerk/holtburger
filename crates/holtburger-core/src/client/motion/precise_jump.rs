@@ -83,16 +83,68 @@ impl SelectedPreciseJumpLaunch {
     }
 }
 
-/// Resolves exactly the supplied power, independently of current support or landing success.
-/// A below-height target uses capped movement toward it and a same-height flight horizon.
+/// Validated jump launch parameters combining vertical jump extent with an optional decoupled
+/// horizontal speed override (meters/second, finite and non-negative) for low-lintel drops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreciseJumpLaunchParams {
+    extent: JumpExtent,
+    planar_speed_override: Option<f32>,
+}
+
+impl PreciseJumpLaunchParams {
+    /// Creates standard analytic-speed launch parameters for `extent`.
+    pub const fn new(extent: JumpExtent) -> Self {
+        Self {
+            extent,
+            planar_speed_override: None,
+        }
+    }
+
+    /// Creates decoupled-speed launch parameters if `speed` is finite and non-negative.
+    pub fn with_planar_speed_override(extent: JumpExtent, speed: f32) -> Option<Self> {
+        (speed.is_finite() && speed >= 0.0).then_some(Self {
+            extent,
+            planar_speed_override: Some(speed),
+        })
+    }
+
+    pub const fn extent(self) -> JumpExtent {
+        self.extent
+    }
+
+    pub const fn planar_speed_override(self) -> Option<f32> {
+        self.planar_speed_override
+    }
+}
+
+impl From<JumpExtent> for PreciseJumpLaunchParams {
+    fn from(extent: JumpExtent) -> Self {
+        Self::new(extent)
+    }
+}
+
+fn scale_planar_direction(delta: Vector3, speed: f32) -> Vector3 {
+    let dir = Vector3::new(delta.x, delta.y, 0.0);
+    let distance = dir.length();
+    if distance > 1e-5 {
+        dir * (speed / distance)
+    } else {
+        Vector3::zero()
+    }
+}
+
+/// Resolves exactly the supplied launch parameters, independently of current support or landing
+/// success. A below-height target uses capped movement toward it and a same-height flight horizon.
 pub fn resolve_selected_precise_jump(
     integration_step: Duration,
     capabilities: &SelfJumpCapabilities,
     definition: PhysicalBodyDefinition,
     heading: f32,
     displacement: PreciseJumpWorldDisplacement,
-    extent: JumpExtent,
+    launch: impl Into<PreciseJumpLaunchParams>,
 ) -> Result<SelectedPreciseJumpLaunch, PreciseJumpCandidateRejection> {
+    let launch = launch.into();
+    let extent = launch.extent();
     if integration_step.is_zero()
         || integration_step.as_secs_f32() > holtburger_world::MOBILE_CONTACT_TICK_SECONDS
     {
@@ -130,24 +182,20 @@ pub fn resolve_selected_precise_jump(
     let desired_velocity =
         desired_time.map(|seconds| Vector3::new(delta.x / seconds, delta.y / seconds, vertical));
     let flight_duration_seconds = desired_time.unwrap_or(2.0 * curve_vertical / gravity);
-    let planar = match desired_velocity {
-        Some(velocity) => {
-            let planar = Vector3::new(velocity.x, velocity.y, 0.0);
-            let speed = planar.length();
-            if speed > maximum_speed {
-                planar * (maximum_speed / speed)
-            } else {
-                planar
+    let planar = if let Some(speed_override) = launch.planar_speed_override() {
+        scale_planar_direction(delta, speed_override.min(maximum_speed))
+    } else {
+        match desired_velocity {
+            Some(velocity) => {
+                let planar = Vector3::new(velocity.x, velocity.y, 0.0);
+                let speed = planar.length();
+                if speed > maximum_speed {
+                    planar * (maximum_speed / speed)
+                } else {
+                    planar
+                }
             }
-        }
-        None => {
-            let planar = Vector3::new(delta.x, delta.y, 0.0);
-            let distance = planar.length();
-            if distance > 0.0 {
-                planar * (maximum_speed / distance)
-            } else {
-                Vector3::zero()
-            }
+            None => scale_planar_direction(delta, maximum_speed),
         }
     };
     if !flight_duration_seconds.is_finite()

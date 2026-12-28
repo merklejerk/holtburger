@@ -70,6 +70,7 @@ fn set_attr(player: &mut PlayerState, attr: stats::AttributeType, val: u32) {
         stats::Attribute {
             attr_type: attr,
             ranks: 0,
+            max_ranks: 0,
             start: val,
             spent_xp: 0,
             next_rank_xp: None,

@@ -46,31 +46,34 @@ pub struct RemoteMotionSample {
     pub rotation: Quaternion,
 }
 
-/// Retain terminal identity so an unchanged terminated directive cannot restart after displacement.
+/// Active remote directive reducer state tracked while remote playback owns the body.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct RemoteDirective {
-    /// Wire admission identity retained after completion or failure.
+struct ActiveRemoteDirective {
+    /// Wire admission identity for the currently executing directive.
     directive: EntityMotionDirective,
-    /// Active reducer successor or the order retained after local/remote termination.
-    progress: RemoteDirectiveProgress,
-}
-
-/// Terminal playback belongs to the directive identity, so unchanged wire state cannot restart it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum RemoteDirectiveProgress {
     /// Pure-reducer successor for the next movement sample.
-    Active(ServerDirectedMotionState),
-    /// Return order before support presentation; failures stop all movement channels.
-    Terminal(MotionOrder),
+    state: ServerDirectedMotionState,
 }
 
-/// Entity-owned source timeline, preserved across content rebinding and physical return completion.
+/// Durable terminal tombstone for a completed, failed, or locally superseded wire directive.
+///
+/// Stored independently of `RemoteMotionState` so local/manual playback clearing the transient
+/// remote sample cannot erase the tombstone and resurrect a stale directive on a later tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RetiredRemoteDirective {
+    /// Wire admission identity retained after completion, failure, or local takeover.
+    directive: EntityMotionDirective,
+    /// Return order before support presentation; failures and local takeovers stop locomotion.
+    order: MotionOrder,
+}
+
+/// Entity-owned remote sample and active directive state, preserved across content rebinding.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct RemoteMotionState {
     /// Next source orientation; character commands advance it independently of body corrections.
     rotation: Quaternion,
-    /// Current remote directive lifetime, when the wire supplied a directive.
-    directive: Option<RemoteDirective>,
+    /// Active remote directive reducer state, when a wire directive is still executing.
+    directive: Option<ActiveRemoteDirective>,
     /// The completed sample's starting frame, consumed after the source orientation advances.
     sample: RemoteMotionSample,
     /// Angular source for the current admitted sample, supplied alongside its body facts.
@@ -107,6 +110,7 @@ impl RemoteMotionState {
         guid: Guid,
         input: RemoteMotionInput,
         sticky: &mut super::StickyMotion,
+        retired: &mut Option<RetiredRemoteDirective>,
     ) -> MotionOrder {
         self.omega = input.omega;
         if input.frame_policy == RemoteFramePolicy::Body {
@@ -124,22 +128,25 @@ impl RemoteMotionState {
         );
         let Some(directive) = input.snapshot.directive else {
             self.directive = None;
+            *retired = None;
             return terminal;
         };
+        if let Some(tombstone) = *retired
+            && tombstone.directive == directive
+        {
+            self.directive = None;
+            return tombstone.order.with_character_presentation(
+                input
+                    .contact
+                    .presentation(CharacterMotionPresentation::Grounded),
+            );
+        }
+        *retired = None;
         let state = match self.directive {
-            Some(retained) if retained.directive == directive => match retained.progress {
-                RemoteDirectiveProgress::Active(state) => state,
-                RemoteDirectiveProgress::Terminal(order) => {
-                    return order.with_character_presentation(
-                        input
-                            .contact
-                            .presentation(CharacterMotionPresentation::Grounded),
-                    );
-                }
-            },
+            Some(active) if active.directive == directive => active.state,
             _ => begin_server_directed_motion(directive, pose, input.target),
         };
-        let (progress, order) = match resolve_server_directed_motion(
+        match resolve_server_directed_motion(
             state,
             steady,
             pose,
@@ -147,13 +154,22 @@ impl RemoteMotionState {
             input.target,
         ) {
             ServerDirectedMotionResolution::Active(step) => {
-                (RemoteDirectiveProgress::Active(step.state), step.order)
+                self.directive = Some(ActiveRemoteDirective {
+                    directive,
+                    state: step.state,
+                });
+                step.order
             }
             ServerDirectedMotionResolution::Complete { sticky_target } => {
                 if let Some(target) = sticky_target {
                     sticky.admit(Some(target), std::time::Instant::now());
                 }
-                (RemoteDirectiveProgress::Terminal(steady), terminal)
+                self.directive = None;
+                *retired = Some(RetiredRemoteDirective {
+                    directive,
+                    order: steady,
+                });
+                terminal
             }
             ServerDirectedMotionResolution::Failed(failure) => {
                 log::log!(
@@ -164,21 +180,18 @@ impl RemoteMotionState {
                     style: steady.style,
                     ..MotionOrder::default()
                 };
-                (
-                    RemoteDirectiveProgress::Terminal(stopped),
-                    stopped.with_character_presentation(
-                        input
-                            .contact
-                            .presentation(CharacterMotionPresentation::Grounded),
-                    ),
+                self.directive = None;
+                *retired = Some(RetiredRemoteDirective {
+                    directive,
+                    order: stopped,
+                });
+                stopped.with_character_presentation(
+                    input
+                        .contact
+                        .presentation(CharacterMotionPresentation::Grounded),
                 )
             }
-        };
-        self.directive = Some(RemoteDirective {
-            directive,
-            progress,
-        });
-        order
+        }
     }
 }
 
@@ -190,19 +203,41 @@ impl MotionRuntimeRegistry {
         &mut self,
         guid: Guid,
         directive: EntityMotionDirective,
-        rotation: Quaternion,
         order: MotionOrder,
     ) -> bool {
         self.mutate_body(guid, |runtime| {
-            let remote = runtime
-                .remote_motion
-                .get_or_insert_with(|| RemoteMotionState::new(rotation));
-            remote.directive = Some(RemoteDirective {
-                directive,
-                progress: RemoteDirectiveProgress::Terminal(order),
-            });
+            if let Some(remote) = &mut runtime.remote_motion {
+                remote.directive = None;
+            }
+            runtime.retired_directive = Some(RetiredRemoteDirective { directive, order });
         })
         .is_some()
+    }
+
+    /// Marks a wire directive as retired after local movement takeover, initializing the runtime if
+    /// needed and returning ordinary locomotion playback to `order` without disturbing gestures.
+    pub(crate) fn retire_superseded_directive(
+        &mut self,
+        table: &MotionSequenceTable,
+        guid: Guid,
+        directive: EntityMotionDirective,
+        order: MotionOrder,
+    ) {
+        self.upsert_body(table, guid, |runtime| {
+            runtime.bind_table(table);
+            if let Some(remote) = &mut runtime.remote_motion {
+                remote.directive = None;
+            }
+            runtime.retired_directive = Some(RetiredRemoteDirective { directive, order });
+            let ordinary_is_locomotion_only = runtime.ordinary_is_locomotion
+                && runtime.active_action.is_none()
+                && runtime.action_queue.is_empty()
+                && runtime.pending_override.is_none();
+            if ordinary_is_locomotion_only {
+                runtime.accept_order(table, order);
+                runtime.sequence.remove_transition_prefix();
+            }
+        });
     }
 
     /// Applies one accepted packet in order, before any later packet or positive-duration tick.
@@ -280,6 +315,7 @@ impl MotionRuntimeRegistry {
         self.mutate_body(guid, |runtime| match effect {
             AuthoritativePoseEffect::Initialize { .. } | AuthoritativePoseEffect::Reset { .. } => {
                 runtime.remote_motion = None;
+                runtime.retired_directive = None;
                 runtime.sticky = super::StickyMotion::default();
             }
             AuthoritativePoseEffect::Interpolate {
@@ -320,7 +356,7 @@ impl BodyMotionRuntime {
         let remote = self
             .remote_motion
             .get_or_insert_with(|| RemoteMotionState::new(input.pose.rotation));
-        let resolved = remote.order(guid, input, &mut self.sticky);
+        let resolved = remote.order(guid, input, &mut self.sticky, &mut self.retired_directive);
         if snapshot.directive.is_some() {
             return resolved;
         }

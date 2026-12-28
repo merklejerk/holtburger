@@ -34,6 +34,23 @@ pub struct XpTable {
 impl XpTable {
     pub const FILE_ID: u32 = 0x0E000018;
 
+    pub fn max_attribute_ranks(&self) -> u32 {
+        self.attribute_xp_list.len().saturating_sub(1) as u32
+    }
+
+    pub fn max_vital_ranks(&self) -> u32 {
+        self.vital_xp_list.len().saturating_sub(1) as u32
+    }
+
+    pub fn max_skill_ranks(&self, is_specialized: bool) -> u32 {
+        let list = if is_specialized {
+            &self.specialized_skill_xp_list
+        } else {
+            &self.trained_skill_xp_list
+        };
+        list.len().saturating_sub(1) as u32
+    }
+
     pub fn get_next_attribute_rank_xp(&self, ranks: u32) -> Option<u32> {
         let next_rank = (ranks + 1) as usize;
         if next_rank < self.attribute_xp_list.len() {

@@ -3,10 +3,8 @@
 mod cell_topology;
 mod door_obstacle;
 mod entity_surface_ray;
-mod indoor_path;
+mod navmesh;
 mod obstruction;
-mod outdoor_path;
-mod path_common;
 mod point_placement;
 mod selection_ray;
 mod solid_recovery;
@@ -23,16 +21,12 @@ pub use cell_topology::{
 };
 pub use door_obstacle::{PathDoorObstacle, PathSolidObstacle};
 pub use entity_surface_ray::{CollisionSurfaceRayHit, EntitySurfaceRayHit};
-pub use indoor_path::{IndoorPathFailureReason, IndoorPathRequest, IndoorPathResult};
+pub use navmesh::{MAX_PATH_WAYPOINTS, PathAvoidZone, PathFailureReason, PathRequest, PathResult};
 pub use obstruction::{
     DYNAMIC_DOOR_RAY_HEIGHT, DYNAMIC_DOOR_RAY_RADIUS, FallbackDoorObstacle, ForwardObstruction,
     ForwardObstructionKind, SolidDoorPartition, diagnose_forward_obstruction,
     ray_intersects_vertical_cylinder,
 };
-pub use outdoor_path::{
-    OutdoorAvoidZone, OutdoorPathFailureReason, OutdoorPathRequest, OutdoorPathResult,
-};
-pub use path_common::MAX_PATH_WAYPOINTS;
 pub use point_placement::PointPlacement;
 pub use selection_ray::{
     AvailableEntitySelectionCandidates, EntitySelectionCandidateResult, EntitySelectionQueryError,
@@ -1226,6 +1220,8 @@ struct ResidentLandblock {
     asset: LandblockCollisionAsset,
     /// Static support kernels in the source collider order, prepared only on product insertion.
     support: Box<[PreparedStaticSupport]>,
+    /// Lazily built outdoor `48m x 48m` and indoor `EnvCell` navigation tiles shared across snapshots.
+    nav_tiles: navmesh::LandblockNavTiles,
 }
 
 impl ResidentLandblock {
@@ -1236,7 +1232,11 @@ impl ResidentLandblock {
             .iter()
             .map(|collider| PreparedStaticSupport::new(collider))
             .collect();
-        Self { asset, support }
+        Self {
+            asset,
+            support,
+            nav_tiles: navmesh::LandblockNavTiles::default(),
+        }
     }
 }
 

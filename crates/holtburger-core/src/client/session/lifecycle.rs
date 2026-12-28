@@ -616,6 +616,7 @@ mod tests {
             Attribute {
                 attr_type: AttributeType::StrengthAttr,
                 ranks: 1,
+                max_ranks: 3,
                 start: 10,
                 spent_xp: 100,
                 next_rank_xp: Some(300),
@@ -640,7 +641,10 @@ mod tests {
             .progression
             .validate(&client.world, quote)
             .unwrap();
-        client.character.progression.guard(validated);
+        client
+            .character
+            .progression
+            .guard(validated, Instant::now());
         assert!(!client.guarded_progression_targets().is_empty());
 
         client

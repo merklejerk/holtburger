@@ -10,16 +10,18 @@ use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_world::state::SelfJumpCapabilities;
 use holtburger_world::{
     CollisionQueryPolicy, CollisionScene, ContactState, EntityCollisionSnapshot,
-    PhysicalBodyDefinition, PhysicalCollisionFilter, SpatialBody, StaticSphereSweepRequest,
-    WalkableSurfacePad,
+    PhysicalBodyDefinition, PhysicalCollisionFilter, RETAIL_GROUNDED_STEP_UP_M,
+    RETAIL_WALKABLE_NORMAL_Z, SpatialBody, StaticSphereSweepRequest, WalkableSurfacePad,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::client::character_jump::RETAIL_DOUBLE_GRAVITY;
+use crate::client::character_jump::{RETAIL_DOUBLE_GRAVITY, RETAIL_MINIMUM_JUMP_HEIGHT};
 use crate::client::character_kinematics::retail_jump_kinematics;
 use crate::client::character_motion::JumpExtent;
 use crate::client::control::ControlSource;
-use crate::client::precise_jump::{PreciseJumpWorldDisplacement, resolve_selected_precise_jump};
+use crate::client::precise_jump::{
+    PreciseJumpLaunchParams, PreciseJumpWorldDisplacement, resolve_selected_precise_jump,
+};
 use crate::client::precise_jump_prediction::{
     PRECISE_JUMP_FIXED_TICK, PreciseJumpFlight, PreciseJumpFlightOutcome, PreciseJumpFlightRequest,
     PreciseJumpPredictionControl, PreciseJumpPredictionError,
@@ -51,19 +53,78 @@ const DOWNWARD_DROP_MIN_DESCENT_M: f32 = 1.2;
 /// Maximum elevation mismatch (meters) between touchdown and target floor for downward-drop fallback.
 const DOWNWARD_DROP_MAX_Z_DELTA_M: f32 = 0.6;
 
-/// Maximum horizontal distance (meters) between touchdown and target for downward-drop fallback.
+/// Base horizontal distance (meters) between touchdown and target for shallow downward-drop
+/// fallback, plus the maximum cap for deep (6-9m) drops where clearing the takeoff lip inevitably
+/// carries the jumper farther horizontally before landing.
 const DOWNWARD_DROP_MAX_HORIZ_MISS_M: f32 = 1.5;
+const DOWNWARD_DROP_MAX_DEEP_HORIZ_MISS_M: f32 = 4.0;
+const DOWNWARD_DROP_HORIZ_MISS_PER_DESCENT_M: f32 = 0.45;
 
 /// Waist-height lift and sphere radius (meters) used to verify unobstructed walkability from a
 /// downward-drop touchdown point to the requested target.
 const DOWNWARD_DROP_SWEEP_LIFT_M: f32 = 0.55;
 const DOWNWARD_DROP_SWEEP_RADIUS_M: f32 = 0.30;
+/// Horizontal miss threshold (meters) above which intermediate downward floor probes verify
+/// continuous walkable floor (rejecting chasms/trenches between separated ledges at the same Z).
+const DOWNWARD_DROP_FLOOR_PROBE_MIN_HORIZ_M: f32 = 1.0;
+const DOWNWARD_DROP_FLOOR_PROBE_STEP_M: f32 = 0.85;
+const DOWNWARD_DROP_FLOOR_PROBE_RADIUS_M: f32 = 0.25;
+const DOWNWARD_DROP_FLOOR_PROBE_DEPTH_M: f32 = 0.75;
 
 /// Minimum interval width between consecutive coarse ladder steps eligible for midpoint refinement.
 const AUTO_POWER_REFINEMENT_MIN_GAP: f32 = 0.08;
 
 /// Maximum additional midpoint refinement rollouts when the coarse ladder is blocked.
 const AUTO_POWER_REFINEMENT_MAX_PROBES: usize = 4;
+
+/// Relative speed multipliers over analytic `d_xy / T(v_z)` and absolute fractions of
+/// `max_run_speed` probed at minimum jump height on deep downward drops
+/// (`delta.z <= -DOWNWARD_DROP_MIN_DESCENT_M`) so the jumper clears takeoff lips without
+/// climbing into low doorway lintels or overshooting close pit targets.
+const DOWNWARD_DROP_ANALYTIC_MULTIPLIERS: [f32; 3] = [1.5, 2.0, 2.6];
+const DOWNWARD_DROP_SPEED_FRACTIONS: [f32; 4] = [0.28, 0.45, 0.70, 1.00];
+const DOWNWARD_DROP_SPEED_DEDUP_EPSILON_MPS: f32 = 0.25;
+
+/// Builds a deterministic, deduplicated ascending horizontal speed ladder (m/s) for deep downward
+/// drops at retail's minimum jump height (`0.35m`).
+fn build_downward_drop_speeds(
+    delta: Vector3,
+    gravity: f32,
+    dt: f32,
+    max_run_speed: f32,
+) -> Vec<f32> {
+    let v_z = (RETAIL_DOUBLE_GRAVITY * RETAIL_MINIMUM_JUMP_HEIGHT).sqrt();
+    let v_c = v_z - 0.5 * gravity * dt;
+    let disc = (v_c * v_c - 2.0 * gravity * delta.z).max(0.0);
+    let flight_t = ((v_c + disc.sqrt()) / gravity).max(0.1);
+    let analytic_speed = delta.x.hypot(delta.y) / flight_t;
+
+    let mut raw = Vec::with_capacity(
+        DOWNWARD_DROP_ANALYTIC_MULTIPLIERS.len() + DOWNWARD_DROP_SPEED_FRACTIONS.len(),
+    );
+    if analytic_speed.is_finite() && analytic_speed > 0.2 {
+        for mult in DOWNWARD_DROP_ANALYTIC_MULTIPLIERS {
+            raw.push((analytic_speed * mult).min(max_run_speed));
+        }
+    }
+    for frac in DOWNWARD_DROP_SPEED_FRACTIONS {
+        raw.push(max_run_speed * frac);
+    }
+    raw.sort_by(|a, b| a.total_cmp(b));
+    let mut deduped = Vec::with_capacity(raw.len());
+    for speed in raw {
+        if speed <= analytic_speed + DOWNWARD_DROP_SPEED_DEDUP_EPSILON_MPS {
+            continue;
+        }
+        if deduped
+            .last()
+            .is_none_or(|prev: &f32| (speed - *prev).abs() >= DOWNWARD_DROP_SPEED_DEDUP_EPSILON_MPS)
+        {
+            deduped.push(speed);
+        }
+    }
+    deduped
+}
 
 /// Camera-free, pre-validated target specification for previewing or executing a targeted jump.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,7 +188,7 @@ impl TargetedJumpTarget {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TargetedJumpRequest {
     pub target: TargetedJumpTarget,
-    pub power: JumpExtent,
+    pub launch: PreciseJumpLaunchParams,
     /// Optional world-generation guard for commands preceded by an off-tick auto-solve.
     pub expected_world_generation: Option<u64>,
 }
@@ -317,7 +378,7 @@ pub fn evaluate_walkable_surface_jumps(
         let solution = solve_targeted_jump(snapshot, target, None, false, cancelled)?;
         results.push(WalkableSurfaceJumpEvaluation {
             reachable: solution.reachable,
-            power: solution.power,
+            power: solution.power(),
             landed_position: solution.landed_position,
             apex_z: solution.apex_z,
             reason: solution.reason,
@@ -347,8 +408,8 @@ pub enum TargetedJumpUnreachableReason {
 pub struct TargetedJumpSolution {
     /// `true` iff a collision-verified landing matched the requested target surface.
     pub reachable: bool,
-    /// Selected or auto-solved power (`None` if validation/pre-flight failed before rollout).
-    pub power: Option<JumpExtent>,
+    /// Selected or auto-solved launch parameters (`None` if pre-flight failed before rollout).
+    pub launch: Option<PreciseJumpLaunchParams>,
     /// Predicted landing surface position (best attempt when `reachable == false`).
     pub landed_position: Option<WorldPosition>,
     /// Maximum body Z altitude reached along the predicted trajectory (useful under low ceilings).
@@ -357,10 +418,23 @@ pub struct TargetedJumpSolution {
     pub flight_duration_ms: Option<u32>,
     /// Structured reason when `reachable == false`.
     pub reason: Option<TargetedJumpUnreachableReason>,
-    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto).
+    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=17` for auto).
     pub attempts: u8,
     /// Sampled world positions along the simulated physics arc (populated when requested).
     pub trajectory: Vec<WorldPosition>,
+}
+
+impl TargetedJumpSolution {
+    /// Selected or auto-solved vertical jump extent, if available.
+    pub fn power(&self) -> Option<JumpExtent> {
+        self.launch.map(PreciseJumpLaunchParams::extent)
+    }
+
+    /// Optional decoupled horizontal launch speed (m/s) selected by auto-solve on deep drops.
+    pub fn horizontal_speed_override(&self) -> Option<f32> {
+        self.launch
+            .and_then(PreciseJumpLaunchParams::planar_speed_override)
+    }
 }
 
 /// Active targeted jump snapshot exposed on `SelfView` while a jump is queued or in-flight.
@@ -495,10 +569,21 @@ fn compute_minimum_analytic_extent(
     raw_extent.is_finite().then_some(raw_extent.max(0.0))
 }
 
+/// Computes the lowest `JumpExtent` above retail's `0.35m` minimum jump height floor.
+/// Any smaller extent resolves to the exact same vertical launch velocity.
+fn minimum_effective_extent(full_extent_jump_height: f32) -> f32 {
+    if !full_extent_jump_height.is_finite() || full_extent_jump_height <= 0.0 {
+        return JumpExtent::MINIMUM.get();
+    }
+    (RETAIL_MINIMUM_JUMP_HEIGHT / full_extent_jump_height)
+        .clamp(JumpExtent::MINIMUM.get(), JumpExtent::MAXIMUM.get())
+}
+
 /// Builds a deterministic, deduplicated ascending ladder of at most 6 candidate powers
-/// from `min_extent` up to `JumpExtent::MAXIMUM`.
-fn build_power_ladder(min_extent: f32) -> Vec<JumpExtent> {
-    let min_val = min_extent.clamp(JumpExtent::MINIMUM.get(), JumpExtent::MAXIMUM.get());
+/// from `min_extent` (clamped at retail's minimum effective height floor) up to `JumpExtent::MAXIMUM`.
+fn build_power_ladder(min_extent: f32, full_extent_jump_height: f32) -> Vec<JumpExtent> {
+    let min_floor = minimum_effective_extent(full_extent_jump_height);
+    let min_val = min_extent.clamp(min_floor, JumpExtent::MAXIMUM.get());
     let margin_val = (min_val + AUTO_POWER_SAFETY_MARGIN).min(JumpExtent::MAXIMUM.get());
 
     let mut raw = Vec::with_capacity(6);
@@ -588,7 +673,7 @@ fn extract_trajectory(
 
 struct BestJumpMiss {
     miss_distance: f32,
-    extent: JumpExtent,
+    launch: PreciseJumpLaunchParams,
     anchor: Guid,
     contact_point: Vector3,
     committed_cell: Option<Guid>,
@@ -616,7 +701,7 @@ pub fn solve_targeted_jump(
     let unreachable = |reason| {
         Ok(TargetedJumpSolution {
             reachable: false,
-            power: None,
+            launch: None,
             landed_position: None,
             apex_z: None,
             flight_duration_ms: None,
@@ -647,7 +732,11 @@ pub fn solve_targeted_jump(
                 // MAXIMUM to provide a diagnostic landing position.
                 (vec![JumpExtent::MAXIMUM], true, false)
             } else {
-                (build_power_ladder(min_raw), false, false)
+                (
+                    build_power_ladder(min_raw, snapshot.capabilities.full_extent_jump_height),
+                    false,
+                    false,
+                )
             }
         }
     };
@@ -671,8 +760,39 @@ pub fn solve_targeted_jump(
         cancelled,
     };
 
-    if let Some(solution) = run_jump_pass(&search_ctx, &mut state, &candidates)? {
+    let analytic_candidates: Vec<PreciseJumpLaunchParams> = candidates
+        .iter()
+        .copied()
+        .map(PreciseJumpLaunchParams::new)
+        .collect();
+    if let Some(solution) = run_jump_pass(&search_ctx, &mut state, &analytic_candidates)? {
         return Ok(solution);
+    }
+
+    // For deep downward drops (e.g. indoor 6-9m pit/stairwell drops under low 2.5-3.0m doorway
+    // lintels), `d_xy / T(v_z)` at minimum jump height is often too slow to clear the takeoff
+    // ledge lip before descending, while higher powers smash the lintel. Probe decoupled
+    // horizontal speeds at retail's minimum jump height (`0.35m` apex) before midpoint refinement.
+    if power.is_none()
+        && !out_of_range_ballistic
+        && displacement.get().z <= -DOWNWARD_DROP_MIN_DESCENT_M
+        && state.incomplete_reason != Some(TargetedJumpUnreachableReason::CollisionUnavailable)
+        && let Ok(min_extent) = JumpExtent::new(minimum_effective_extent(
+            snapshot.capabilities.full_extent_jump_height,
+        ))
+    {
+        let drop_candidates: Vec<PreciseJumpLaunchParams> = build_downward_drop_speeds(
+            displacement.get(),
+            preflight.gravity,
+            preflight.dt,
+            preflight.max_run_speed,
+        )
+        .into_iter()
+        .filter_map(|speed| PreciseJumpLaunchParams::with_planar_speed_override(min_extent, speed))
+        .collect();
+        if let Some(solution) = run_jump_pass(&search_ctx, &mut state, &drop_candidates)? {
+            return Ok(solution);
+        }
     }
 
     // When auto-solve's coarse ladder is blocked (e.g. a parapet lip blocking low arcs while a
@@ -682,7 +802,10 @@ pub fn solve_targeted_jump(
         && state.best_miss.is_some()
         && state.incomplete_reason != Some(TargetedJumpUnreachableReason::CollisionUnavailable)
     {
-        let refined = build_refinement_ladder(&candidates);
+        let refined: Vec<PreciseJumpLaunchParams> = build_refinement_ladder(&candidates)
+            .into_iter()
+            .map(PreciseJumpLaunchParams::new)
+            .collect();
         if !refined.is_empty()
             && let Some(solution) = run_jump_pass(&search_ctx, &mut state, &refined)?
         {
@@ -691,12 +814,12 @@ pub fn solve_targeted_jump(
     }
 
     // For downward drops (e.g. indoor 6m pit drops targeting a lower doorway), accept the closest
-    // safe walkable touchdown at the target floor elevation within 1.5m horizontally whenever a
-    // waist-height static sweep from touchdown to target is unobstructed.
+    // safe walkable touchdown at the target floor elevation within the descent-scaled horizontal
+    // envelope (1.5m..=4.0m) whenever the waist-height sweep and intermediate floor probes pass.
     if !out_of_range_ballistic && let Some(miss) = state.best_downward_drop.take() {
         return Ok(TargetedJumpSolution {
             reachable: true,
-            power: Some(miss.extent),
+            launch: Some(miss.launch),
             landed_position: Some(miss.landed_pos),
             apex_z: miss.apex_z,
             flight_duration_ms: Some(miss.duration_ms),
@@ -718,21 +841,27 @@ pub fn solve_targeted_jump(
             .unwrap_or(TargetedJumpUnreachableReason::Blocked)
     };
 
-    let (miss_power, landed_position, apex_z, flight_duration_ms, trajectory) =
+    let (miss_launch, landed_position, apex_z, flight_duration_ms, trajectory) =
         match state.best_miss {
             Some(miss) => (
-                Some(miss.extent),
+                Some(miss.launch),
                 Some(miss.landed_pos),
                 miss.apex_z,
                 Some(miss.duration_ms),
                 miss.trajectory,
             ),
-            None => (power, None, None, None, Vec::new()),
+            None => (
+                power.map(PreciseJumpLaunchParams::new),
+                None,
+                None,
+                None,
+                Vec::new(),
+            ),
         };
 
     Ok(TargetedJumpSolution {
         reachable: false,
-        power: miss_power,
+        launch: miss_launch,
         landed_position,
         apex_z,
         flight_duration_ms,
@@ -765,20 +894,20 @@ struct JumpSearchState {
 fn run_jump_pass(
     ctx: &JumpSearchContext<'_>,
     state: &mut JumpSearchState,
-    extents: &[JumpExtent],
+    candidates: &[PreciseJumpLaunchParams],
 ) -> Result<Option<TargetedJumpSolution>, PreciseJumpPredictionError> {
-    for &extent in extents {
+    for &launch in candidates {
         let Ok(selected) = resolve_selected_precise_jump(
             PRECISE_JUMP_FIXED_TICK,
             &ctx.snapshot.capabilities,
             ctx.physical_definition,
             ctx.heading,
             ctx.displacement,
-            extent,
+            launch,
         ) else {
             return Ok(Some(TargetedJumpSolution {
                 reachable: false,
-                power: None,
+                launch: None,
                 landed_position: None,
                 apex_z: None,
                 flight_duration_ms: None,
@@ -827,7 +956,7 @@ fn run_jump_pass(
                     };
                     return Ok(Some(TargetedJumpSolution {
                         reachable: true,
-                        power: Some(extent),
+                        launch: Some(launch),
                         landed_position: Some(landed_pos),
                         apex_z,
                         flight_duration_ms: Some(duration_ms),
@@ -839,7 +968,7 @@ fn run_jump_pass(
                 let miss_distance = contact_point.distance(&ctx.validated_target.view().point);
                 let candidate_miss = BestJumpMiss {
                     miss_distance,
-                    extent,
+                    launch,
                     anchor: flight.anchor,
                     contact_point,
                     committed_cell,
@@ -904,7 +1033,7 @@ fn run_jump_pass(
                     }
                     return Ok(Some(TargetedJumpSolution {
                         reachable: false,
-                        power: Some(extent),
+                        launch: Some(launch),
                         landed_position: state.best_miss.as_ref().map(|m| m.landed_pos),
                         apex_z: state.best_miss.as_ref().and_then(|m| m.apex_z),
                         flight_duration_ms: state.best_miss.as_ref().map(|m| m.duration_ms),
@@ -928,7 +1057,7 @@ fn run_jump_pass(
 struct ActiveTargetedJump {
     correlation_id: u64,
     origin: ControlSource,
-    extent: JumpExtent,
+    launch: PreciseJumpLaunchParams,
     target: PreciseJumpTargetView,
     target_position: WorldPosition,
     /// Player Z elevation at launch, used to identify downward drops on touchdown.
@@ -974,7 +1103,7 @@ impl TargetedJumpTracker {
         self.active().map(|jump| TargetedJumpStatus {
             correlation_id: jump.correlation_id,
             target: jump.target_position,
-            power: jump.extent.get(),
+            power: jump.launch.extent().get(),
         })
     }
 
@@ -985,7 +1114,7 @@ impl TargetedJumpTracker {
             origin: jump.origin,
             target: jump.target_position,
             normal: jump.target.normal,
-            power: jump.extent.get(),
+            power: jump.launch.extent().get(),
         })
     }
 
@@ -994,7 +1123,7 @@ impl TargetedJumpTracker {
         &mut self,
         correlation_id: u64,
         origin: ControlSource,
-        extent: JumpExtent,
+        launch: PreciseJumpLaunchParams,
         target: PreciseJumpTargetView,
         target_position: WorldPosition,
         current_position: Option<WorldPosition>,
@@ -1011,7 +1140,7 @@ impl TargetedJumpTracker {
         self.state = TargetedJumpState::Queued(ActiveTargetedJump {
             correlation_id,
             origin,
-            extent,
+            launch,
             target,
             target_position,
             launch_z: current_position.map(|p| p.coords.z),
@@ -1026,7 +1155,7 @@ impl TargetedJumpTracker {
         match self.state {
             TargetedJumpState::Queued(queued) => Some(PreparedPreciseJumpCommit::from_targeted(
                 PreciseJumpActionSequence(queued.correlation_id),
-                queued.extent,
+                queued.launch,
                 queued.target,
             )),
             TargetedJumpState::Idle | TargetedJumpState::InFlight { .. } => None,
@@ -1159,7 +1288,7 @@ impl TargetedJumpTracker {
                 jump.correlation_id,
                 jump.origin,
                 TargetedJumpOutcome::TimedOut,
-                Some(jump.extent.get()),
+                Some(jump.launch.extent().get()),
                 body.map(|b| b.pose),
             ));
         }
@@ -1175,7 +1304,7 @@ impl TargetedJumpTracker {
         let (jump, committed_power) = match std::mem::take(&mut self.state) {
             TargetedJumpState::Idle => return None,
             TargetedJumpState::Queued(jump) => (jump, None),
-            TargetedJumpState::InFlight { jump, .. } => (jump, Some(jump.extent.get())),
+            TargetedJumpState::InFlight { jump, .. } => (jump, Some(jump.launch.extent().get())),
         };
         Some(Self::finish(
             jump.correlation_id,
@@ -1287,7 +1416,7 @@ impl TargetedJumpTracker {
             correlation_id: Some(jump.correlation_id),
             origin: jump.origin,
             outcome: TargetedJumpOutcome::Landed,
-            power: Some(jump.extent.get()),
+            power: Some(jump.launch.extent().get()),
             position: Some(body.pose),
             predicted_landing: None,
             matched_target: exact_match || drop_match,
@@ -1297,23 +1426,30 @@ impl TargetedJumpTracker {
 }
 
 /// Checks whether a landing at `contact` from `launch_z` falls within the downward-drop envelope
-/// for `target`: >= 1.2m descent, target elevation match (<= 0.6m), and horizontal proximity
-/// (<= 1.5m). Returns `Some(horiz_miss)` when satisfied.
+/// for `target`: >= 1.2m descent, target elevation match (<= 0.6m), and descent-scaled horizontal
+/// proximity (`1.5m` at 1.2m drop up to `4.0m` on deep 6-9m pit drops). Returns `Some(horiz_miss)`
+/// when satisfied.
 fn within_downward_drop_envelope(launch_z: f32, contact: Vector3, target: Vector3) -> Option<f32> {
-    if (launch_z - target.z) < DOWNWARD_DROP_MIN_DESCENT_M {
+    let descent = launch_z - target.z;
+    if descent < DOWNWARD_DROP_MIN_DESCENT_M {
         return None;
     }
     if (contact.z - target.z).abs() > DOWNWARD_DROP_MAX_Z_DELTA_M {
         return None;
     }
+    let max_horiz_miss = (DOWNWARD_DROP_MAX_HORIZ_MISS_M
+        + (descent - DOWNWARD_DROP_MIN_DESCENT_M) * DOWNWARD_DROP_HORIZ_MISS_PER_DESCENT_M)
+        .min(DOWNWARD_DROP_MAX_DEEP_HORIZ_MISS_M);
     let horiz_miss = (contact.x - target.x).hypot(contact.y - target.y);
-    (horiz_miss <= DOWNWARD_DROP_MAX_HORIZ_MISS_M).then_some(horiz_miss)
+    (horiz_miss <= max_horiz_miss).then_some(horiz_miss)
 }
 
 /// Evaluates whether a non-exact landing qualifies as a safe downward drop (e.g. into a dungeon
-/// pit 1m short of a lower doorway): satisfies [`within_downward_drop_envelope`] plus an
-/// unobstructed waist-height static sweep from touchdown to target whenever a collision scene is
-/// present.
+/// pit short of a lower doorway): satisfies [`within_downward_drop_envelope`], passes an
+/// unobstructed waist-height static sweep from touchdown to target, and (for wider `> 1.0m`
+/// fallback landings) passes interpolated downward walkable-floor continuity probes so chasms or
+/// trenches between separated ledges at the same elevation are rejected while gentle walkable
+/// slopes still pass.
 fn qualifies_as_downward_drop(
     collision_scene: Option<&CollisionScene>,
     anchor: Guid,
@@ -1343,9 +1479,53 @@ fn qualifies_as_downward_drop(
         radius: DOWNWARD_DROP_SWEEP_RADIUS_M,
         filter: PhysicalCollisionFilter::ALL,
     };
-    collision_scene
+    let air_clear = collision_scene
         .sweep_static_sphere_with_policy(sweep, CollisionQueryPolicy::AllowUncoveredQuery)
-        .is_ok_and(|query| query.value.is_none())
+        .is_ok_and(|query| query.value.is_none());
+    if !air_clear {
+        return false;
+    }
+    if horiz_miss <= DOWNWARD_DROP_FLOOR_PROBE_MIN_HORIZ_M {
+        return true;
+    }
+
+    // Verify walkable floor continuity along the interpolated chord between touchdown and target.
+    let steps = ((horiz_miss / DOWNWARD_DROP_FLOOR_PROBE_STEP_M).ceil() as usize).max(2);
+    let probe_down = DOWNWARD_DROP_SWEEP_LIFT_M + DOWNWARD_DROP_FLOOR_PROBE_DEPTH_M;
+    let mut prev_floor_z = contact.z;
+    for step in 1..steps {
+        let t = (step as f32) / (steps as f32);
+        let chord_pt = contact + (target_in_contact_frame - contact) * t;
+        let probe_start = chord_pt + Vector3::new(0.0, 0.0, DOWNWARD_DROP_SWEEP_LIFT_M);
+        let probe = StaticSphereSweepRequest {
+            anchor,
+            start: probe_start,
+            displacement: Vector3::new(0.0, 0.0, -probe_down),
+            previous_cell: committed_cell,
+            radius: DOWNWARD_DROP_FLOOR_PROBE_RADIUS_M,
+            filter: PhysicalCollisionFilter::ALL,
+        };
+        let Ok(query) = collision_scene
+            .sweep_static_sphere_with_policy(probe, CollisionQueryPolicy::AllowUncoveredQuery)
+        else {
+            return false;
+        };
+        let Some(hit) = query.value else {
+            return false;
+        };
+        if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
+            return false;
+        }
+        let center_z = probe_start.z - hit.time_of_impact * probe_down;
+        let floor_z = center_z - DOWNWARD_DROP_FLOOR_PROBE_RADIUS_M * hit.normal.z;
+        if (floor_z - chord_pt.z).abs() > DOWNWARD_DROP_MAX_Z_DELTA_M
+            || (floor_z - prev_floor_z).abs() > RETAIL_GROUNDED_STEP_UP_M
+        {
+            return false;
+        }
+        prev_floor_z = floor_z;
+    }
+    (target_in_contact_frame.z - prev_floor_z).abs() <= RETAIL_GROUNDED_STEP_UP_M
 }
 
 fn best_miss_qualifies_as_downward_drop(
@@ -1417,7 +1597,7 @@ mod tests {
             solution.reachable,
             "expected flat target to be reachable: {solution:?}"
         );
-        assert!(solution.power.unwrap().get() < 0.8);
+        assert!(solution.power().unwrap().get() < 0.8);
         assert!(solution.landed_position.is_some());
         assert!(solution.flight_duration_ms.unwrap() > 0);
         assert_eq!(solution.reason, None);
@@ -1456,7 +1636,7 @@ mod tests {
         .unwrap();
         assert_eq!(solution.attempts, 1);
         assert!(solution.reachable);
-        assert_eq!(solution.power, Some(JumpExtent::new(0.8).unwrap()));
+        assert_eq!(solution.power(), Some(JumpExtent::new(0.8).unwrap()));
         assert!(solution.apex_z.unwrap() > 1.0);
 
         // Explicit under-powered jump reports InsufficientPower rather than Blocked.
@@ -1512,7 +1692,7 @@ mod tests {
             solution.reachable,
             "expected low arc under ceiling: {solution:?}"
         );
-        assert!(solution.power.unwrap().get() < 0.6);
+        assert!(solution.power().unwrap().get() < 0.6);
 
         // Confirm full power actually hits the ceiling and misses the target.
         let full_power = solve_targeted_jump(
@@ -1561,7 +1741,7 @@ mod tests {
             solution.reachable,
             "expected solver to find intermediate arc clearing lip under overhang: {solution:?}"
         );
-        let chosen = solution.power.unwrap().get();
+        let chosen = solution.power().unwrap().get();
         assert!(
             chosen > 0.31 && chosen < 0.48,
             "expected refined intermediate power, got {chosen} in {} attempts",
@@ -1673,7 +1853,7 @@ mod tests {
                 .enqueue(
                     1,
                     ControlSource::Automation,
-                    JumpExtent::new(0.8).unwrap(),
+                    PreciseJumpLaunchParams::new(JumpExtent::new(0.8).unwrap()),
                     target,
                     target_pos,
                     Some(body.pose),
@@ -1719,7 +1899,7 @@ mod tests {
         tracker.enqueue(
             2,
             ControlSource::Automation,
-            JumpExtent::MAXIMUM,
+            PreciseJumpLaunchParams::new(JumpExtent::MAXIMUM),
             target,
             target_pos,
             Some(body.pose),
@@ -1744,7 +1924,7 @@ mod tests {
         tracker.enqueue(
             3,
             ControlSource::Automation,
-            JumpExtent::MAXIMUM,
+            PreciseJumpLaunchParams::new(JumpExtent::MAXIMUM),
             target,
             target_pos,
             Some(body.pose),
@@ -1758,7 +1938,7 @@ mod tests {
         tracker.enqueue(
             4,
             ControlSource::Automation,
-            JumpExtent::MAXIMUM,
+            PreciseJumpLaunchParams::new(JumpExtent::MAXIMUM),
             target,
             target_pos,
             Some(body.pose),
@@ -1827,7 +2007,7 @@ mod tests {
         .unwrap();
         let miss = BestJumpMiss {
             miss_distance: 1.0,
-            extent: JumpExtent::new(0.15).unwrap(),
+            launch: PreciseJumpLaunchParams::new(JumpExtent::new(0.15).unwrap()),
             anchor: owner,
             contact_point: Vector3::new(13.0, 10.0, -6.0),
             committed_cell: None,
@@ -1881,6 +2061,125 @@ mod tests {
             &miss
         ));
 
+        // 3b. Wide (> 1.0m) deep drop across a pit/chasm where two separated ledges share z=-6.0
+        //     must be rejected by intermediate floor probes, while a continuous gentle ramp passes.
+        let make_ledge_scene = |colliders: Vec<holtburger_content::PlacedCollider>| {
+            let deep_pit = holtburger_content::TerrainCollisionSurface::from_terrain(
+                &holtburger_content::LandblockTerrain {
+                    grid_size: side,
+                    tile_size: 24.0,
+                    height_indices: vec![0; side * side],
+                    heights: vec![-20.0; side * side],
+                    terrain_samples: vec![0; side * side],
+                    cell_diagonals: holtburger_content::TerrainCellDiagonals::for_landblock(
+                        owner.0,
+                    ),
+                },
+            )
+            .unwrap();
+            let mut scene = CollisionScene::new();
+            scene
+                .insert(holtburger_content::LandblockCollisionAsset {
+                    landblock_id: owner.0,
+                    terrain: deep_pit,
+                    static_geometry: holtburger_content::LandblockColliders::new(
+                        colliders,
+                        Vec::new(),
+                    ),
+                })
+                .unwrap();
+            let mut base = snapshot_from_fixture(flat_prediction_fixture());
+            base.body.pose.landblock_id = Guid(0x0101_0001);
+            base.body.pose.coords = Vector3::new(10.0, 10.0, 2.0);
+            base.collision_scene = Arc::new(scene);
+            base
+        };
+        let make_pad = |x0: f32, x1: f32, z0: f32, z1: f32, source_index: usize| {
+            let verts = vec![
+                Vector3::new(x0, 8.0, z0),
+                Vector3::new(x1, 8.0, z1),
+                Vector3::new(x1, 12.0, z1),
+                Vector3::new(x0, 12.0, z0),
+            ];
+            let n = Vector3::new(-(z1 - z0), 0.0, x1 - x0).normalize();
+            let box_bounds =
+                holtburger_content::CollisionBox::from_points(verts.iter().copied()).unwrap();
+            let center = (box_bounds.minimum() + box_bounds.maximum()) * 0.5;
+            let radius = verts
+                .iter()
+                .map(|v| v.distance(&center))
+                .fold(0.5_f32, f32::max);
+            let sphere = holtburger_common::Sphere { center, radius };
+            let mut polygons = std::collections::HashMap::new();
+            polygons.insert(
+                0,
+                holtburger_content::CollisionPolygon {
+                    d: -n.dot(&verts[0]),
+                    vertices: verts,
+                    normal: n,
+                },
+            );
+            holtburger_content::PlacedCollider::new(
+                Arc::new(holtburger_content::CollisionShape::Bsp(
+                    holtburger_content::BspSolid {
+                        bsp: holtburger_dat::physics::BspNode::Leaf(
+                            holtburger_dat::physics::BspLeaf {
+                                index: 0,
+                                solid: 0,
+                                sphere: Some(sphere),
+                                poly_ids: vec![0],
+                            },
+                        ),
+                        bounds: sphere,
+                        box_bounds,
+                        polygons,
+                    },
+                )),
+                holtburger_content::LandblockPlacement {
+                    origin: Vector3::zero(),
+                    orientation: Quaternion::identity(),
+                },
+                holtburger_content::ColliderScale::uniform(1.0).unwrap(),
+                holtburger_content::StaticColliderPlacement::OutdoorExplicit { source_index },
+            )
+            .unwrap()
+        };
+        let wide_target = PreciseJumpTarget::from_view(PreciseJumpTargetView {
+            anchor: owner,
+            point: Vector3::new(16.0, 10.0, -5.6),
+            normal: Vector3::new(0.0, 0.0, 1.0),
+            committed_cell: None,
+        })
+        .unwrap();
+        let wide_miss = BestJumpMiss {
+            miss_distance: 3.0,
+            launch: miss.launch,
+            anchor: owner,
+            contact_point: Vector3::new(13.0, 10.0, -6.0),
+            committed_cell: None,
+            landed_pos: WorldPosition {
+                landblock_id: Guid(0x0101_0001),
+                coords: Vector3::new(13.0, 10.0, -6.0),
+                rotation: Quaternion::identity(),
+            },
+            apex_z: miss.apex_z,
+            duration_ms: miss.duration_ms,
+            trajectory: Vec::new(),
+        };
+        let chasm_snapshot = make_ledge_scene(vec![
+            make_pad(12.0, 13.4, -6.0, -6.0, 0),
+            make_pad(15.6, 17.0, -5.6, -5.6, 1),
+        ]);
+        assert!(
+            !best_miss_qualifies_as_downward_drop(&chasm_snapshot, &wide_target, &wide_miss),
+            "separated ledges across a chasm at matching Z must fail floor probes"
+        );
+        let ramp_snapshot = make_ledge_scene(vec![make_pad(12.0, 17.0, -6.13, -5.47, 0)]);
+        assert!(
+            best_miss_qualifies_as_downward_drop(&ramp_snapshot, &wide_target, &wide_miss),
+            "continuous gentle walkable ramp between touchdown and target must pass floor probes"
+        );
+
         // 4. Live touchdown evaluation applies the same static waist-height sweep as preflight.
         let run_touchdown = |scene: &CollisionScene| {
             let now = Instant::now();
@@ -1889,7 +2188,7 @@ mod tests {
             tracker.enqueue(
                 10,
                 ControlSource::Automation,
-                miss.extent,
+                miss.launch,
                 *target.view(),
                 WorldPosition {
                     landblock_id: Guid(0x0101_0001),
@@ -2215,6 +2514,174 @@ mod tests {
             solution.landed_position.unwrap().landblock_id,
             upper,
             "landing should commit to the upper shaft cell: {solution:?}"
+        );
+    }
+
+    #[test]
+    fn downward_drop_under_low_lintel_solves_with_decoupled_horizontal_speed() {
+        // Synthetic Tusker-Pits-style drop: player stands at x=10, y=10, z=6.0 on an upper ledge
+        // extending to x=11.2m under a low doorway lintel at z=8.4m (2.4m headroom), dropping
+        // to a lower floor at z=0.0m, target at x=12.0m.
+        // At minimum jump height (0.35m), analytic v_xy = 2.0 / 1.39 = 1.44 m/s barely moves
+        // ~0.75m during the 0.52s spent above z=6.0 -> lands back on the takeoff ledge (x<=11.2m).
+        // Meanwhile, higher powers climb into the z=8.4m lintel.
+        // Decoupled horizontal-speed search at minimum jump height clears the 1.2m lip cleanly
+        // while keeping apex below z=8.4m.
+        use holtburger_common::Sphere;
+        use holtburger_content::{
+            BspSolid, ColliderScale, CollisionBox, CollisionPolygon, CollisionShape,
+            LandblockColliders, LandblockCollisionAsset, LandblockPlacement, LandblockTerrain,
+            PlacedCollider, StaticColliderPlacement, TERRAIN_CELL_METERS, TERRAIN_GRID_CELLS,
+            TerrainCellDiagonals, TerrainCollisionSurface,
+        };
+        use holtburger_dat::physics::{BspLeaf, BspNode};
+        use holtburger_world::{SpatialBodyId, SpatialScene};
+
+        let owner = Guid(0x0101_ffff);
+        let outdoor_cell = Guid(0x0101_0001);
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let down = Vector3::new(0.0, 0.0, -1.0);
+        let make_quad = |verts: Vec<Vector3>, normal: Vector3, id: u32| -> PlacedCollider {
+            let box_bounds = CollisionBox::from_points(verts.iter().copied()).unwrap();
+            let center = (box_bounds.minimum() + box_bounds.maximum()) * 0.5;
+            let radius = verts
+                .iter()
+                .map(|v| v.distance(&center))
+                .fold(0.5_f32, f32::max);
+            let sphere = Sphere { center, radius };
+            let mut polygons = std::collections::HashMap::new();
+            polygons.insert(
+                0,
+                CollisionPolygon {
+                    d: -normal.dot(&verts[0]),
+                    vertices: verts,
+                    normal,
+                },
+            );
+            PlacedCollider::new(
+                Arc::new(CollisionShape::Bsp(BspSolid {
+                    bsp: BspNode::Leaf(BspLeaf {
+                        index: 0,
+                        solid: 0,
+                        sphere: Some(sphere),
+                        poly_ids: vec![0],
+                    }),
+                    bounds: sphere,
+                    box_bounds,
+                    polygons,
+                })),
+                LandblockPlacement {
+                    origin: Vector3::zero(),
+                    orientation: Quaternion::identity(),
+                },
+                ColliderScale::uniform(1.0).unwrap(),
+                StaticColliderPlacement::OutdoorExplicit {
+                    source_index: id as usize,
+                },
+            )
+            .unwrap()
+        };
+
+        let side = TERRAIN_GRID_CELLS + 1;
+        let terrain = TerrainCollisionSurface::from_terrain(&LandblockTerrain {
+            grid_size: side,
+            tile_size: TERRAIN_CELL_METERS,
+            height_indices: vec![0; side * side],
+            heights: vec![0.0; side * side],
+            terrain_samples: vec![0; side * side],
+            cell_diagonals: TerrainCellDiagonals::for_landblock(owner.0),
+        })
+        .unwrap();
+
+        let asset = LandblockCollisionAsset {
+            landblock_id: owner.0,
+            terrain,
+            static_geometry: LandblockColliders::new(
+                vec![
+                    // Upper ledge: x in [6, 11.2], y in [6, 14], z = 6.0
+                    make_quad(
+                        vec![
+                            Vector3::new(6.0, 6.0, 6.0),
+                            Vector3::new(11.2, 6.0, 6.0),
+                            Vector3::new(11.2, 14.0, 6.0),
+                            Vector3::new(6.0, 14.0, 6.0),
+                        ],
+                        up,
+                        1,
+                    ),
+                    // Low doorway lintel above the ledge lip: x in [8, 13], y in [6, 14], z = 8.4
+                    make_quad(
+                        vec![
+                            Vector3::new(8.0, 6.0, 8.4),
+                            Vector3::new(8.0, 14.0, 8.4),
+                            Vector3::new(13.0, 14.0, 8.4),
+                            Vector3::new(13.0, 6.0, 8.4),
+                        ],
+                        down,
+                        2,
+                    ),
+                ],
+                Vec::new(),
+            ),
+        };
+        let mut collision_scene = CollisionScene::new();
+        collision_scene.insert(asset).unwrap();
+        let collision_scene = Arc::new(collision_scene);
+
+        let now = Instant::now();
+        let mut spatial_scene = SpatialScene::new();
+        let player_id = SpatialBodyId::LocalPlayer(Guid(0x5000_0001));
+        let takeoff_pose = WorldPosition {
+            landblock_id: outdoor_cell,
+            coords: Vector3::new(10.0, 10.0, 6.005),
+            rotation: Quaternion::identity(),
+        };
+        let mut player_body = SpatialBody::new(player_id, takeoff_pose, now);
+        player_body.contact = ContactState::Grounded;
+        spatial_scene.register_body(player_body);
+        spatial_scene
+            .set_dynamic_physical_body(
+                player_id,
+                Some(crate::client::tests::stable_dynamic_body_definition()),
+                PhysicalCollisionFilter::ALL,
+                None,
+            )
+            .unwrap();
+
+        let snapshot = TargetedJumpSnapshot {
+            world_generation: 1,
+            body: spatial_scene.body(player_id).unwrap().clone(),
+            capabilities: SelfJumpCapabilities {
+                run_rate_scalar: 1.5,
+                full_extent_jump_height: 6.5,
+                burden: 0.0,
+            },
+            collision_scene,
+            entity_collision: spatial_scene.entity_collision_snapshot().unwrap(),
+        };
+        let target = TargetedJumpTarget::new(
+            WorldPosition {
+                landblock_id: outdoor_cell,
+                coords: Vector3::new(12.0, 10.0, 0.0),
+                rotation: Quaternion::identity(),
+            },
+            Some(up),
+        )
+        .unwrap();
+
+        let cancelled = AtomicBool::new(false);
+        let solution = solve_targeted_jump(&snapshot, target, None, false, &cancelled).unwrap();
+        assert!(
+            solution.reachable,
+            "low-lintel deep drop should solve via decoupled horizontal speed: {solution:?}"
+        );
+        assert!(
+            solution.landed_position.unwrap().coords.z < 0.5,
+            "jumper must reach the lower floor, not land back on the z=6.0 ledge: {solution:?}"
+        );
+        assert!(
+            solution.apex_z.unwrap() < 8.4,
+            "arc must stay underneath the z=8.4m doorway lintel: {solution:?}"
         );
     }
 }

@@ -179,19 +179,14 @@ impl WorldState {
         partition
     }
 
-    /// Collects currently visible/retained solid closed doors matching `predicate` into
-    /// [`PathDoorObstacle`] records, attaching exact posed collision AABBs from
-    /// [`EntityCollisionSnapshot`] when available.
-    pub fn collect_path_door_obstacles(
-        &self,
-        predicate: impl Fn(WorldPosition) -> bool,
-    ) -> Vec<PathDoorObstacle> {
+    /// Collects currently visible/retained solid closed doors into [`PathDoorObstacle`] records,
+    /// attaching exact posed collision AABBs from [`EntityCollisionSnapshot`] when available.
+    pub fn collect_path_door_obstacles(&self) -> Vec<PathDoorObstacle> {
         let entity_snapshot = self.scene.entity_collision_snapshot().ok();
         let partition = self.collect_solid_doors(None);
         partition
             .fallback
             .into_iter()
-            .filter(|door| predicate(door.position))
             .map(|door| {
                 let bounds = entity_snapshot
                     .as_deref()
@@ -207,7 +202,7 @@ impl WorldState {
             .collect()
     }
 
-    /// Collects currently visible/retained solid non-door world entities matching `predicate` into
+    /// Collects currently visible/retained solid non-door world entities into
     /// [`PathSolidObstacle`] records, attaching exact posed collision AABBs from
     /// [`EntityCollisionSnapshot`] when available.
     ///
@@ -215,17 +210,11 @@ impl WorldState {
     /// pedestals) and stationary town creatures (`Npc`, `Vendor`), while excluding closed doors
     /// (handled by [`Self::collect_path_door_obstacles`]) and mobile creatures (`Monster`,
     /// `Player`).
-    pub fn collect_path_solid_obstacles(
-        &self,
-        predicate: impl Fn(WorldPosition) -> bool,
-    ) -> Vec<PathSolidObstacle> {
+    pub fn collect_path_solid_obstacles(&self) -> Vec<PathSolidObstacle> {
         let entity_snapshot = self.scene.entity_collision_snapshot().ok();
         let mut obstacles = Vec::new();
         for entity in self.entities.iter() {
-            if entity.guid == self.player.guid
-                || !self.entity_blocks_movement(entity)
-                || !predicate(entity.position)
-            {
+            if entity.guid == self.player.guid || !self.entity_blocks_movement(entity) {
                 continue;
             }
             if matches!(
@@ -248,19 +237,15 @@ impl WorldState {
         obstacles
     }
 
-    /// Collects world-placed collision-reporting portals matching `predicate` as `(position, radius)`
-    /// avoidance hazards for pathfinding so hallway routes stay clear of adjacent portal triggers.
-    pub fn collect_path_portal_hazards(
-        &self,
-        predicate: impl Fn(WorldPosition) -> bool,
-    ) -> Vec<(WorldPosition, f32)> {
+    /// Collects world-placed collision-reporting portals as `(position, radius)` avoidance
+    /// hazards for pathfinding so routes stay clear of adjacent portal triggers.
+    pub fn collect_path_portal_hazards(&self) -> Vec<(WorldPosition, f32)> {
         let entity_snapshot = self.scene.entity_collision_snapshot().ok();
         let mut hazards = Vec::new();
         for entity in self.entities.iter() {
             if !self.entity_is_world_placed(entity)
                 || classify_entity(entity) != EntityClass::Portal
                 || !entity.physics.effective().reporting.enabled
-                || !predicate(entity.position)
             {
                 continue;
             }
@@ -520,38 +505,55 @@ pub fn diagnose_forward_obstruction(
         }
     }
 
-    // 2. Short waist-height static sphere sweep along the attempted heading.
+    // 2. Dual-sphere static sweeps matching retail's lower (waist) and upper (head/shoulder)
+    //    player collision spheres (covering z in ~0.04..1.77m at 0.44m radius) so low lintels,
+    //    tent roofs, and lateral wall grazes are diagnosed instead of falling through to `Unknown`.
     const SWEEP_LENGTH_M: f32 = 1.6;
-    const SWEEP_RADIUS_M: f32 = 0.35;
-    const SWEEP_LIFT_M: f32 = 0.55;
-    let sweep_req = StaticSphereSweepRequest {
-        anchor,
-        start: pose.coords + Vector3::new(0.0, 0.0, SWEEP_LIFT_M),
-        displacement: forward * SWEEP_LENGTH_M,
-        previous_cell,
-        radius: SWEEP_RADIUS_M,
-        filter: PhysicalCollisionFilter::ALL,
-    };
-    let static_hit = scene
-        .sweep_static_sphere_with_policy(sweep_req, CollisionQueryPolicy::AllowUncoveredQuery)
-        .ok()
-        .and_then(|query| query.value)
-        .map(|hit| {
-            let hit_dist = hit.time_of_impact * SWEEP_LENGTH_M;
-            let past_hit = pose.coords + forward * (hit_dist + 0.5);
-            let kind = if previous_cell.is_none()
-                && scene
-                    .sample_outdoor_terrain_point(anchor, past_hit)
-                    .is_some_and(|sample| sample.entirely_water_landblock)
-            {
-                ForwardObstructionKind::Water
-            } else if hit.normal.z > 0.05 && hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
-                ForwardObstructionKind::SteepSlope
-            } else {
-                ForwardObstructionKind::StaticObstacle
-            };
-            (hit_dist, kind, hit.normal)
-        });
+    const SWEEP_RADIUS_M: f32 = 0.44;
+    const LOWER_SWEEP_LIFT_M: f32 = 0.48;
+    const UPPER_SWEEP_LIFT_M: f32 = 1.32;
+    let mut static_hit: Option<(f32, ForwardObstructionKind, Vector3)> = None;
+    for (lift_m, ignore_walkable_floor) in [(LOWER_SWEEP_LIFT_M, true), (UPPER_SWEEP_LIFT_M, false)]
+    {
+        let sweep_req = StaticSphereSweepRequest {
+            anchor,
+            start: pose.coords + Vector3::new(0.0, 0.0, lift_m),
+            displacement: forward * SWEEP_LENGTH_M,
+            previous_cell,
+            radius: SWEEP_RADIUS_M,
+            filter: PhysicalCollisionFilter::ALL,
+        };
+        let candidate = scene
+            .sweep_static_sphere_with_policy(sweep_req, CollisionQueryPolicy::AllowUncoveredQuery)
+            .ok()
+            .and_then(|query| query.value)
+            .and_then(|hit| {
+                // On the lower body sphere, a walkable upward floor/ramp ahead is ground contact,
+                // not a blocking obstacle.
+                if ignore_walkable_floor && hit.normal.z >= RETAIL_WALKABLE_NORMAL_Z {
+                    return None;
+                }
+                let hit_dist = hit.time_of_impact * SWEEP_LENGTH_M;
+                let past_hit = pose.coords + forward * (hit_dist + 0.5);
+                let kind = if previous_cell.is_none()
+                    && scene
+                        .sample_outdoor_terrain_point(anchor, past_hit)
+                        .is_some_and(|sample| sample.entirely_water_landblock)
+                {
+                    ForwardObstructionKind::Water
+                } else if hit.normal.z > 0.05 && hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
+                    ForwardObstructionKind::SteepSlope
+                } else {
+                    ForwardObstructionKind::StaticObstacle
+                };
+                Some((hit_dist, kind, hit.normal))
+            });
+        if let Some(hit) = candidate
+            && static_hit.is_none_or(|best| hit.0 < best.0)
+        {
+            static_hit = Some(hit);
+        }
+    }
 
     // Prefer a closed door sitting flush inside a static doorway arch, or any nearer solid entity.
     if let Some((entity_dist, guid, is_door, outward)) = best_entity {
@@ -586,68 +588,89 @@ pub fn diagnose_forward_obstruction(
         };
     }
 
-    // 3. Forward waist sweep was clear: check for grounded edge-protection snags (steep downhill/
-    //    uphill face, >= 1.2m drop-off, or whole-water landblock boundary right ahead). Cast the
+    // 3. Forward body sweeps were clear: probe a small forward fan (straight ahead at 0.9m and
+    //    0.45m, plus +/-30 deg diagonals at 0.85m) for grounded edge-protection snags (steep
+    //    downhill/uphill face, >= 1.2m drop-off, or whole-water landblock boundary). Cast the
     //    downward static ray first so elevated outdoor decks/piers over water or steep banks are
     //    diagnosed against the deck/edge drop rather than raw terrain underneath.
-    const STEP_AHEAD_M: f32 = 0.9;
     const EDGE_DROP_THRESHOLD_M: f32 = 1.2;
-    let ahead = pose.coords + forward * STEP_AHEAD_M;
-    let ahead_terrain = previous_cell
-        .is_none()
-        .then(|| scene.sample_outdoor_terrain_point(anchor, ahead))
-        .flatten();
+    const FAN_COS: f32 = 0.866_025_4; // cos(30 deg)
+    const FAN_SIN: f32 = 0.5; // sin(30 deg)
+    let left_dir = Vector3::new(
+        forward.x * FAN_COS - forward.y * FAN_SIN,
+        forward.x * FAN_SIN + forward.y * FAN_COS,
+        0.0,
+    );
+    let right_dir = Vector3::new(
+        forward.x * FAN_COS + forward.y * FAN_SIN,
+        -forward.x * FAN_SIN + forward.y * FAN_COS,
+        0.0,
+    );
+    let probe_offsets = [
+        forward * 0.9,
+        forward * 0.45,
+        left_dir * 0.85,
+        right_dir * 0.85,
+    ];
+    for offset in probe_offsets {
+        let ahead = pose.coords + offset;
+        let ahead_terrain = previous_cell
+            .is_none()
+            .then(|| scene.sample_outdoor_terrain_point(anchor, ahead))
+            .flatten();
 
-    let ground_ray = StaticSurfaceRayRequest {
-        anchor,
-        start: ahead + Vector3::new(0.0, 0.0, 1.0),
-        direction: Vector3::new(0.0, 0.0, -1.0),
-        maximum_distance: 6.0,
-        previous_cell,
-        filter: PhysicalCollisionFilter::ALL,
-    };
-    if let Ok(query) = scene
-        .cast_static_surface_ray_with_policy(ground_ray, CollisionQueryPolicy::AllowUncoveredQuery)
-    {
-        if let Some(hit) = query.value {
-            if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
-                return ForwardObstruction {
-                    kind: ForwardObstructionKind::SteepSlope,
-                    normal: Some(hit.normal),
-                    blocking_entity: None,
-                };
-            }
-            if pose.coords.z - hit.point.z >= EDGE_DROP_THRESHOLD_M {
-                return ForwardObstruction {
-                    kind: ForwardObstructionKind::EdgeDrop,
-                    normal: Some(hit.normal),
-                    blocking_entity: None,
-                };
-            }
-            if let Some(sample) = ahead_terrain
-                && hit.point.z <= sample.z + 0.25
-            {
-                if sample.entirely_water_landblock {
-                    return ForwardObstruction {
-                        kind: ForwardObstructionKind::Water,
-                        normal: Some(Vector3::new(-forward.x, -forward.y, 0.0)),
-                        blocking_entity: None,
-                    };
-                }
-                if sample.normal.z < RETAIL_WALKABLE_NORMAL_Z {
+        let ground_ray = StaticSurfaceRayRequest {
+            anchor,
+            start: ahead + Vector3::new(0.0, 0.0, 1.0),
+            direction: Vector3::new(0.0, 0.0, -1.0),
+            maximum_distance: 6.0,
+            previous_cell,
+            filter: PhysicalCollisionFilter::ALL,
+        };
+        if let Ok(query) = scene.cast_static_surface_ray_with_policy(
+            ground_ray,
+            CollisionQueryPolicy::AllowUncoveredQuery,
+        ) {
+            if let Some(hit) = query.value {
+                if hit.normal.z < RETAIL_WALKABLE_NORMAL_Z {
                     return ForwardObstruction {
                         kind: ForwardObstructionKind::SteepSlope,
-                        normal: Some(sample.normal),
+                        normal: Some(hit.normal),
                         blocking_entity: None,
                     };
                 }
+                if pose.coords.z - hit.point.z >= EDGE_DROP_THRESHOLD_M {
+                    return ForwardObstruction {
+                        kind: ForwardObstructionKind::EdgeDrop,
+                        normal: Some(hit.normal),
+                        blocking_entity: None,
+                    };
+                }
+                if let Some(sample) = ahead_terrain
+                    && hit.point.z <= sample.z + 0.25
+                {
+                    if sample.entirely_water_landblock {
+                        return ForwardObstruction {
+                            kind: ForwardObstructionKind::Water,
+                            normal: Some(Vector3::new(-forward.x, -forward.y, 0.0)),
+                            blocking_entity: None,
+                        };
+                    }
+                    if sample.normal.z < RETAIL_WALKABLE_NORMAL_Z {
+                        return ForwardObstruction {
+                            kind: ForwardObstructionKind::SteepSlope,
+                            normal: Some(sample.normal),
+                            blocking_entity: None,
+                        };
+                    }
+                }
+            } else if query.unavailable_owner.is_none() {
+                return ForwardObstruction {
+                    kind: ForwardObstructionKind::EdgeDrop,
+                    normal: None,
+                    blocking_entity: None,
+                };
             }
-        } else if query.unavailable_owner.is_none() {
-            return ForwardObstruction {
-                kind: ForwardObstructionKind::EdgeDrop,
-                normal: None,
-                blocking_entity: None,
-            };
         }
     }
 
@@ -971,7 +994,7 @@ mod tests {
         );
         world.add_entity(hidden_portal);
 
-        let hazards = world.collect_path_portal_hazards(|p| (p.landblock_id.0 >> 16) == 0x0007);
+        let hazards = world.collect_path_portal_hazards();
         assert_eq!(hazards.len(), 1);
         assert_eq!(hazards[0].0.coords, portal_pos.coords);
         assert!((hazards[0].1 - PORTAL_HAZARD_DEFAULT_RADIUS_M).abs() < 1e-4);
@@ -1028,7 +1051,7 @@ mod tests {
         ethereal.physics = ethereal_physics;
         world.add_entity(ethereal);
 
-        let obstacles = world.collect_path_solid_obstacles(|p| p.is_outdoor_frame());
+        let obstacles = world.collect_path_solid_obstacles();
         assert_eq!(obstacles.len(), 2);
         assert!(
             obstacles
@@ -1094,6 +1117,99 @@ mod tests {
             world
                 .find_blocking_door_on_segment(at(0.0, 3.3), at(0.0, 10.0), 1.8)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn diagnose_forward_obstruction_detects_upper_body_lintel_and_diagonal_edge_drop() {
+        use holtburger_content::{LandblockColliders, PlacedCollider, StaticColliderPlacement};
+
+        let owner = Guid(0x0101_ffff);
+        let flat_terrain =
+            || crate::spatial::differential_fixtures::flat_terrain_at_z(owner.0, 0.0);
+        let make_quad = |verts: Vec<Vector3>, normal: Vector3| -> PlacedCollider {
+            crate::spatial::differential_fixtures::make_quad_collider(
+                verts,
+                normal,
+                StaticColliderPlacement::OutdoorExplicit { source_index: 0 },
+            )
+        };
+
+        let mut world = WorldState::synthetic();
+        let player_guid = Guid(0x5000_0001);
+        world.player.guid = player_guid;
+        let player_pose = WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(10.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        world.add_entity(Entity::new(player_guid, "Runner".into(), player_pose));
+
+        // 1. Low doorway lintel floating at z in [1.35, 2.2] ahead (North, heading 0 -> +Y):
+        //    clears the old 0.55 +/- 0.35m waist sweep completely, but blocks the upper sphere!
+        let lintel_wall = make_quad(
+            vec![
+                Vector3::new(8.0, 10.9, 1.35),
+                Vector3::new(12.0, 10.9, 1.35),
+                Vector3::new(12.0, 10.9, 2.2),
+                Vector3::new(8.0, 10.9, 2.2),
+            ],
+            Vector3::new(0.0, -1.0, 0.0),
+        );
+        let mut lintel_scene = CollisionScene::new();
+        lintel_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain(),
+                static_geometry: LandblockColliders::new(vec![lintel_wall], Vec::new()),
+            })
+            .unwrap();
+        let diag = diagnose_forward_obstruction(
+            &world,
+            &lintel_scene,
+            player_pose,
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert_eq!(
+            diag.kind,
+            ForwardObstructionKind::StaticObstacle,
+            "upper-body doorway lintel must classify as StaticObstacle, not Unknown: {diag:?}"
+        );
+
+        // 2. Elevated ledge with a drop immediately off the +30 deg diagonal ahead:
+        //    straight ahead (+Y) stays on the ledge, while left-forward drops off the cliff.
+        let elevated_deck = make_quad(
+            vec![
+                Vector3::new(9.8, 8.0, 5.0),
+                Vector3::new(14.0, 8.0, 5.0),
+                Vector3::new(14.0, 14.0, 5.0),
+                Vector3::new(9.8, 14.0, 5.0),
+            ],
+            Vector3::new(0.0, 0.0, 1.0),
+        );
+        let mut drop_scene = CollisionScene::new();
+        drop_scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner.0,
+                terrain: flat_terrain(),
+                static_geometry: LandblockColliders::new(vec![elevated_deck], Vec::new()),
+            })
+            .unwrap();
+        let ledge_pose = WorldPosition {
+            landblock_id: Guid(0x0101_0001),
+            coords: Vector3::new(10.0, 10.0, 5.0),
+            rotation: Quaternion::identity(),
+        };
+        let drop_diag = diagnose_forward_obstruction(
+            &world,
+            &drop_scene,
+            ledge_pose,
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert_eq!(
+            drop_diag.kind,
+            ForwardObstructionKind::EdgeDrop,
+            "diagonal grazing ledge drop must classify as EdgeDrop, not Unknown: {drop_diag:?}"
         );
     }
 }

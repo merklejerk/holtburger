@@ -31,34 +31,37 @@ impl ClientRuntime {
         let MovementTypeData::TurnToObject(turn) = &data.data else {
             return false;
         };
-        let casting_target = self
+        let active_op = self
             .character
             .active_busy_operation
             .as_ref()
-            .and_then(|pending| {
-                if pending.deadline <= std::time::Instant::now() {
-                    return None;
-                }
-                match pending.operation {
-                    crate::client::PendingOperation::SpellCast {
-                        target: Some(target),
-                    } => Some(target),
-                    _ => None,
-                }
-            });
-        let missile_target = self
-            .combat_engagement
-            .sent_engagement()
-            .filter(|engagement| matches!(engagement.profile, ClientAttackProfile::Missile { .. }))
-            .map(|engagement| engagement.target);
+            .filter(|pending| pending.deadline > std::time::Instant::now())
+            .map(|pending| &pending.operation);
+        let casting_target = match active_op {
+            Some(crate::client::PendingOperation::SpellCast {
+                target: Some(target),
+            }) => Some(*target),
+            _ => None,
+        };
+        let intentional_item_use = matches!(
+            active_op,
+            Some(
+                crate::client::PendingOperation::Use { .. }
+                    | crate::client::PendingOperation::UseWithTarget { .. }
+                    | crate::client::PendingOperation::GuardedUse { .. }
+            )
+        );
         // Stationary, grounded spell casts retain retail animated TurnToObject so the caster turns
         // smoothly toward the target; suppress when turning would interrupt active/queued local
-        // steering, manual drive, targeted jump, airborne motion, or mobile missile fire.
+        // steering, manual drive, targeted jump, airborne motion, or active missile fire on its
+        // target (without blocking intentional item/door/portal use while holding a bow).
         let suppress_cast_turn = casting_target == Some(turn.target)
             && (self.movement.has_local_movement_or_pending()
                 || self.targeted_jump.active_snapshot().is_some()
                 || self.player_is_airborne());
-        suppress_cast_turn || missile_target == Some(turn.target)
+        let suppress_missile_turn = !intentional_item_use
+            && self.combat_engagement.active_missile_target() == Some(turn.target);
+        suppress_cast_turn || suppress_missile_turn
     }
 
     fn apply_local_position_authority(
@@ -750,9 +753,8 @@ impl ClientRuntime {
                     Ok(())
                 }
                 GameEvent::AttackDone(data) => {
-                    let feedback =
-                        crate::client::types::CombatFeedback::AttackDone { error: data.error };
-                    self.observe_combat_feedback(&feedback, Instant::now());
+                    let outcome = self.observe_attack_done(data.error, Instant::now());
+                    let feedback = crate::client::types::CombatFeedback::AttackDone { outcome };
                     let _ = self
                         .client_view_event_tx
                         .send(ClientViewEvent::CombatFeedback(feedback));
@@ -824,11 +826,12 @@ impl ClientRuntime {
                     Ok(())
                 }
                 GameEvent::CombatCommenceAttack => {
-                    let feedback = crate::client::types::CombatFeedback::AttackCommenced;
-                    self.observe_combat_feedback(&feedback, Instant::now());
+                    self.observe_attack_commenced();
                     let _ = self
                         .client_view_event_tx
-                        .send(ClientViewEvent::CombatFeedback(feedback));
+                        .send(ClientViewEvent::CombatFeedback(
+                            crate::client::types::CombatFeedback::AttackCommenced,
+                        ));
                     Ok(())
                 }
                 GameEvent::VictimNotification(data) => {
@@ -869,28 +872,46 @@ impl ClientRuntime {
                 }
                 GameEvent::InventoryPutObjInContainer(data) => {
                     self.observe_vendor_transfer(data.item_guid, data.container_guid);
+                    self.portal.confirm_inventory_request_item(data.item_guid);
                     self.portal.equipment_set.confirmed_removal(data.item_guid);
                     Ok(())
                 }
                 GameEvent::WieldObject(data) => {
+                    self.portal.confirm_inventory_request_item(data.object_guid);
                     self.portal.equipment_set.confirmed_wield(data.object_guid);
                     Ok(())
                 }
                 GameEvent::InventoryServerSaveFailed(data) => {
-                    self.observe_vendor_failure(data.item_guid, data.error);
-                    let equipment_owned = self.reject_equipment_item(data.item_guid, data.error);
-                    let inventory_owned =
-                        self.reject_inventory_operation_item(data.item_guid, data.error);
-                    let equipment_set_owned =
-                        self.reject_equipment_set_item(data.item_guid, data.error);
-                    if !equipment_owned && !inventory_owned && !equipment_set_owned {
-                        self.emit_action_result(
-                            ActionResultSource::Wire,
-                            ActionResultReason::InventoryServerSaveFailed {
-                                item_guid: data.item_guid,
-                                error: data.error,
-                            },
-                        );
+                    // Retail substitutes the previous pending inventory request item when the
+                    // server sends `Guid::NULL` (e.g. quest-timer pickup rejections).
+                    let item_guid = if data.item_guid.is_null() {
+                        self.portal
+                            .take_fallback_inventory_request_item(Instant::now())
+                            .unwrap_or(Guid::NULL)
+                    } else {
+                        self.portal.confirm_inventory_request_item(data.item_guid);
+                        data.item_guid
+                    };
+                    if data.error == WeenieError::TradeAiRefuseEmote {
+                        let _ = self
+                            .client_view_event_tx
+                            .send(ClientViewEvent::InventoryItemExamined { item_guid });
+                    } else {
+                        self.observe_vendor_failure(item_guid, data.error);
+                        let equipment_owned = self.reject_equipment_item(item_guid, data.error);
+                        let inventory_owned =
+                            self.reject_inventory_operation_item(item_guid, data.error);
+                        let equipment_set_owned =
+                            self.reject_equipment_set_item(item_guid, data.error);
+                        if !equipment_owned && !inventory_owned && !equipment_set_owned {
+                            self.emit_action_result(
+                                ActionResultSource::Wire,
+                                ActionResultReason::InventoryServerSaveFailed {
+                                    item_guid,
+                                    error: data.error,
+                                },
+                            );
+                        }
                     }
                     Ok(())
                 }
@@ -1311,6 +1332,9 @@ impl ClientRuntime {
             _ => Ok(()),
         }?;
 
+        if self.portal.equipment_operation.is_some() {
+            self.advance_equipment_change(Instant::now()).await?;
+        }
         self.publish_entity_facts();
         Ok(world_events)
     }
@@ -1999,6 +2023,7 @@ mod tests {
             Skill {
                 skill_type: SkillType::Run,
                 ranks: 0,
+                max_ranks: 0,
                 init: 300,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -3309,23 +3334,26 @@ mod tests {
             .unwrap();
         while events.try_recv().is_ok() {}
 
-        client.character.progression.guard(ProgressionQuote {
-            character,
-            intent: ProgressionIntent::Raise {
-                target: StatTarget::Attribute(AttributeType::StrengthAttr),
-                ranks: 1,
+        client.character.progression.guard(
+            ProgressionQuote {
+                character,
+                intent: ProgressionIntent::Raise {
+                    target: StatTarget::Attribute(AttributeType::StrengthAttr),
+                    ranks: 1,
+                },
+                target_state: ProgressionTargetState {
+                    training: None,
+                    ranks: 1,
+                    spent_xp: 100,
+                },
+                resulting_ranks: 2,
+                xp_spent: 1,
+                credits_spent: 0,
+                available_xp: 0,
+                available_credits: 0,
             },
-            target_state: ProgressionTargetState {
-                training: None,
-                ranks: 1,
-                spent_xp: 100,
-            },
-            resulting_ranks: 2,
-            xp_spent: 1,
-            credits_spent: 0,
-            available_xp: 0,
-            available_credits: 0,
-        });
+            Instant::now(),
+        );
         client
             .handle_message(&encode_message(&attribute(190, 4_019_438_644)))
             .await

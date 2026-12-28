@@ -38,7 +38,7 @@ describe("PluginStore & contracts", () => {
 				name: "Oracle Mini",
 				version: "0.1.0",
 				pluginApi: HOST_PLUGIN_API,
-				liveApi: "^2.1.0",
+				liveApi: "^3.0.0",
 				network: ["raw.githubusercontent.com"],
 			}),
 		);
@@ -79,20 +79,20 @@ describe("PluginStore & contracts", () => {
 	it("fails loudly on pluginApi and liveApi version mismatches", () => {
 		expect(
 			evaluatePluginCompatibility(
-				{ pluginApi: HOST_PLUGIN_API, liveApi: "^2.1.0" },
-				"2.1.0",
+				{ pluginApi: HOST_PLUGIN_API, liveApi: "^3.0.0" },
+				"3.0.0",
 			).kind,
 		).toBe("compatible");
 
 		const apiMismatch = evaluatePluginCompatibility(
-			{ pluginApi: HOST_PLUGIN_API + 1, liveApi: "^2.1.0" },
-			"2.1.0",
+			{ pluginApi: HOST_PLUGIN_API + 1, liveApi: "^3.0.0" },
+			"3.0.0",
 		);
 		expect(apiMismatch.kind).toBe("incompatible");
 
 		const liveMismatch = evaluatePluginCompatibility(
-			{ pluginApi: HOST_PLUGIN_API, liveApi: "^2.2.0" },
-			"2.1.0",
+			{ pluginApi: HOST_PLUGIN_API, liveApi: "^3.1.0" },
+			"3.0.0",
 		);
 		expect(liveMismatch.kind).toBe("incompatible");
 	});
@@ -161,7 +161,7 @@ describe("PluginStore & contracts", () => {
 			name: "Primary Check",
 			version: "1.0.0",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 		};
 		expect(
 			pluginManifestSchema.parse({
@@ -246,7 +246,7 @@ describe("PluginStore & contracts", () => {
 				icon: "icon.svg",
 				icons: { portal: "icons/portal.svg" },
 				pluginApi: HOST_PLUGIN_API,
-				liveApi: "^2.1.0",
+				liveApi: "^3.0.0",
 			}),
 		);
 		await writeFile(join(devDir, "plugin.js"), "h3d.log('ok');");

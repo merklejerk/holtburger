@@ -260,7 +260,7 @@ export const pluginManifestSchema = z
 			.string()
 			.trim()
 			.refine((value) => semver.validRange(value) !== null, {
-				message: "liveApi must be a valid SemVer range (e.g. '^2.1.0')",
+				message: "liveApi must be a valid SemVer range (e.g. '^3.0.0')",
 			}),
 		network: z
 			.array(pluginNetworkDomainSchema)

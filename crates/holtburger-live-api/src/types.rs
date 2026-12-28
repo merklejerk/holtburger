@@ -50,7 +50,7 @@ use crate::sheet_views::{
 ///
 /// Whenever the wire contract or `agent_guide.md` changes, run `npm run generate:live-api-docs`
 /// to regenerate `openapi.json`, `API_REFERENCE.md`, `live-api.d.ts`, and the site reference.
-pub const LIVE_API_VERSION: &str = "2.1.0";
+pub const LIVE_API_VERSION: &str = "3.0.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
@@ -864,7 +864,7 @@ pub struct CellTopologyView {
     pub cell_id: Guid,
     pub origin: Vector3,
     /// Verified walkable interior floor point inside this cell (`null` for floorless air/shaft
-    /// cells). Prefer this over `origin` when targeting `indoor-path`, since `origin` can sit
+    /// cells). Prefer this over `origin` when targeting `path`, since `origin` can sit
     /// inside solid rock on curved cave elbows, mid-air over pits, or outside thin archways.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_point: Option<Vector3>,
@@ -951,16 +951,16 @@ pub struct RaycastSpec {
 pub const MAX_RAYCAST_BATCH: usize = 64;
 /// Default player-body sphere radius (meters) used by `sphere-sweep` previews when omitted.
 pub const DEFAULT_SPHERE_SWEEP_RADIUS: f32 = 0.35;
-/// Maximum explicit `corridorCellIds` or `avoidCellIds` count accepted by `indoor-path` previews.
-pub const MAX_INDOOR_PATH_CELL_FILTER_IDS: usize = 256;
+/// Maximum explicit `corridorCellIds` or `avoidCellIds` count accepted by `path` previews.
+pub const MAX_PATH_CELL_FILTER_IDS: usize = 256;
 
-/// One circular outdoor hazard/avoidance zone accepted by `POST /v1/preview` (`kind: "outdoor-path"`).
+/// One circular hazard/avoidance zone accepted by `POST /v1/preview` (`kind: "path"`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct OutdoorAvoidZoneSpec {
-    /// Center outdoor position of the avoidance circle.
+pub struct PathAvoidZoneSpec {
+    /// Center of the avoid zone (indoor or outdoor `WorldPosition`).
     pub position: WorldPosition,
-    /// Horizontal exclusion radius in meters (default `4.0`; finite in `[0.5, 128.0]`).
+    /// Horizontal exclusion radius in meters (default `3.0`; finite in `[0.5, 25.0]`).
     #[serde(default)]
     pub radius: Option<f32>,
 }
@@ -1385,110 +1385,48 @@ pub enum ApiPreviewRequest {
         #[serde(default)]
         height_offset: Option<f32>,
     },
-    /// Computes a collision-free, receding-horizon outdoor route from `from` to any outdoor
-    /// destination `to` (10m to 8.2km away), returning `WorldPosition[]` waypoints ready for
-    /// `steer` (`kind: "follow-path"`).
+    /// Computes a unified, portal-stitched 3D route between any indoor or outdoor `from` and `to`
+    /// positions over lazily cached multi-span navigation tiles (and 24m macro terrain routing
+    /// when an outdoor target lies outside resident landblocks, up to `8192m`).
     ///
-    /// - **Near field (resident `CollisionScene`)**: runs 3D sphere-swept A* and string-pulling
-    ///   over exact terrain, bridges/ramps, and static colliders (trees, rocks, fences, walls) so
-    ///   narrow tree trunks and gates can never slip between samples.
-    /// - **Far field (beyond resident landblocks, or peninsula detours leaving the window)**: when
-    ///   capability `"content.macro-terrain"` is available, runs native-24m A* directly over static
-    ///   `cell.dat` / navigation heightmaps (zero downsampling aliasing) to pick a verified
-    ///   collision-free carrot near the resident frontier, returning `reachedGoal: false` and
-    ///   `macroRemainingDistance` so the caller simply re-queries as new landblocks stream in.
+    /// Handles indoor dungeons, outdoor terrain/buildings, seamless indoor <-> outdoor transitions
+    /// (including cross-landblock buildings and low doorways), non-Euclidean underground tunnels,
+    /// multi-story stairwells, and query-time dynamic closed doors with zero tile rebuild.
     #[serde(rename_all = "camelCase")]
-    OutdoorPath {
-        /// Start outdoor position (defaults to the local player's position). Must be outdoor.
+    Path {
+        /// Start position (defaults to the local player's position). May be indoor or outdoor.
         #[serde(default)]
         from: Option<WorldPosition>,
-        /// Target outdoor position anywhere on Dereth within `8192m`. Must be outdoor.
+        /// Target position anywhere in the resident scene or outdoors within `8192m`.
         to: WorldPosition,
-        /// Optional circular hazard/mob avoidance zones (`0..=64`) honored by the resident solver.
-        #[serde(default)]
-        avoid_positions: Option<Vec<OutdoorAvoidZoneSpec>>,
-        /// Horizontal capsule clearance radius in meters from tree trunks, rocks, fences, and
-        /// walls (default `0.55`; finite in `[0.25, 1.5]`).
-        #[serde(default)]
-        clearance_radius: Option<f32>,
-        /// Optional planar arrival tolerance in meters around `to` inside the resident collision
-        /// window (default `0.0`; finite in `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching
-        /// any walkable non-avoid point within `arrivalRadius` of `to` without a closed door
-        /// between that point and `to` — useful for solid outdoor props/POIs.
-        #[serde(default)]
-        arrival_radius: Option<f32>,
-        /// Planar A* lattice spacing in meters inside the resident window (default `2.0`; finite
-        /// in `[1.0, 4.0]`). Every step and chord runs 3D sphere sweeps regardless of spacing.
-        #[serde(default)]
-        spacing: Option<f32>,
-        /// Minimum upward terrain/deck normal Z considered walkable (default retail `0.66417414`;
-        /// finite in `(0.0, 1.0]`). Use a stricter margin such as `0.72` to stay clear of cliff rims.
-        #[serde(default)]
-        min_slope_normal_z: Option<f32>,
-        /// When `true` (default), treats currently visible/retained solid closed dynamic outdoor
-        /// doors/gates in `WorldState` as obstacles (routing around them when open detours exist,
-        /// or returning `blockedByDoor` + ~1.5m approach prefix for walled keeps/fortresses).
-        #[serde(default = "default_true")]
-        include_dynamic_doors: bool,
-        /// When `true` (default), avoids currently visible/retained non-target outdoor world
-        /// portal trigger zones (portals containing `to` are automatically exempted so routing
-        /// into an intended outdoor portal still succeeds).
-        #[serde(default = "default_true")]
-        avoid_portals: bool,
-    },
-    /// Computes a collision-free, drop-preserving, string-pulled indoor route between two indoor
-    /// positions in the same dungeon landblock over the resident BSP collision scene.
-    ///
-    /// Handles multi-cell indoor geometry (T-staircases, curved spiral stairwells, central
-    /// pillars, stacked bridges over pits, and thin doorway vestibules) without 2.5D heightmap
-    /// overlap. Returns `WorldPosition[]` waypoints ready for `steer` (`kind: "follow-path"`).
-    ///
-    /// When `includeDynamicDoors` is `true` (default), blocks on currently visible/retained solid
-    /// closed door entities in `WorldState` (unseen doors beyond PVS are discovered on approach):
-    /// if all routes are blocked by a known closed door, returns `reachable: false`,
-    /// `blockedByDoor`, and prefix `waypoints` stopping ~1.5m in front of that door.
-    #[serde(rename_all = "camelCase")]
-    IndoorPath {
-        /// Start indoor position (defaults to the local player's position). Must be indoor.
-        #[serde(default)]
-        from: Option<WorldPosition>,
-        /// Target indoor position in the same dungeon landblock. Must be indoor.
-        to: WorldPosition,
-        /// Optional indoor EnvCell GUID corridor (`1..=256`, same landblock) constraining search.
-        /// Auto-expanded by 1 portal hop so multi-cell staircase wings are not clipped.
-        /// When omitted, expands lazily across the resident dungeon landblock.
+        /// Optional indoor EnvCell GUID corridor (`1..=256`) constraining indoor search.
         #[serde(default)]
         corridor_cell_ids: Option<Vec<Guid>>,
-        /// Optional indoor EnvCell GUIDs (`0..=256`, same landblock) to exclude from routing.
+        /// Optional indoor EnvCell GUIDs (`0..=256`) to exclude from indoor routing.
         #[serde(default)]
         avoid_cell_ids: Option<Vec<Guid>>,
-        /// Maximum downward step/drop height in meters admitted per step (default `1.5`, retail
-        /// grounded step-down; finite in `[0.5, 48.0]`). Drops `> 1.5m` are never string-pulled
-        /// across open air and emit explicit lip -> landing waypoint pairs.
+        /// Optional circular hazard/mob avoidance zones (`0..=64`) applied at query time.
+        #[serde(default)]
+        avoid_positions: Option<Vec<PathAvoidZoneSpec>>,
+        /// Maximum vertical drop (meters) allowed across authored indoor drop portals (default
+        /// `0.0`, walkable-only; finite in `[0.0, 12.0]`).
         #[serde(default)]
         max_drop_height: Option<f32>,
-        /// Horizontal grid sample spacing in meters (default `0.75`; finite in `[0.4, 1.5]`).
-        #[serde(default)]
-        spacing: Option<f32>,
-        /// Horizontal capsule clearance radius in meters from walls, pillars, and balustrades
-        /// (default `0.45`; finite in `[0.25, 1.0]`).
-        #[serde(default)]
-        clearance_radius: Option<f32>,
-        /// Optional planar arrival tolerance in meters around `to` (default `0.0`; finite in
-        /// `[0.0, 16.0]`). When `> 0.0`, succeeds upon reaching any walkable, non-avoid floor
-        /// node on the same level within `arrivalRadius` of `to` without a closed door between
-        /// that node and `to` — useful for targeting solid indoor props, chests, pedestals, or
-        /// NPCs.
+        /// Optional horizontal arrival tolerance in meters around `to` (default `1.0`; finite in
+        /// `[0.0, 8.0]`) — useful for behind-counter vendors or solid props/chests.
         #[serde(default)]
         arrival_radius: Option<f32>,
-        /// When `true` (default), treats currently visible/retained solid closed dynamic door
-        /// entities in `WorldState` as obstacles (unseen doors beyond PVS are discovered on
-        /// approach).
+        /// Minimum upward walkable surface normal Z (default retail `0.66417414`; finite in
+        /// `(0.0, 1.0]`).
+        #[serde(default)]
+        min_slope_normal_z: Option<f32>,
+        /// When `true` (default), treats currently visible/retained solid closed dynamic doors as
+        /// obstacles (routing around open detours first, or reporting `blockedByDoor` when all
+        /// routes pass through a closed door).
         #[serde(default = "default_true")]
         include_dynamic_doors: bool,
         /// When `true` (default), avoids currently visible/retained non-target world portal
-        /// trigger zones in the same dungeon landblock (portals containing `to` are automatically
-        /// exempted so routing into an intended portal alcove still succeeds).
+        /// trigger zones (portals covering `to` are automatically exempted).
         #[serde(default = "default_true")]
         avoid_portals: bool,
     },
@@ -1805,6 +1743,11 @@ pub struct JumpToPreview {
     pub reachable: bool,
     /// Selected or auto-solved jump power (`null` if pre-flight validation failed).
     pub power: Option<f32>,
+    /// Optional decoupled horizontal launch speed in m/s selected by auto-solve on deep downward
+    /// drops (e.g. under low doorway lintels). Pass back alongside `power` on `jump-to` to replay
+    /// the exact previewed trajectory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizontal_speed_override: Option<f32>,
     /// Predicted first-impact touchdown surface position (not the final post-slide resting
     /// position; the character may coast slightly forward on touchdown under ground friction),
     /// or the closest diagnostic landing when `reachable == false`.
@@ -1817,7 +1760,7 @@ pub struct JumpToPreview {
     /// Structured reason when `reachable == false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<TargetedJumpUnreachableReason>,
-    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=10` for auto-solve).
+    /// Number of collision rollouts performed (`0` on pre-flight rejection, `1` for explicit power, `1..=17` for auto-solve).
     pub attempts: u8,
     /// Sampled `WorldPosition` points along the collision-simulated physics trajectory, present
     /// when `includeTrajectory: true` was requested.
@@ -1825,68 +1768,39 @@ pub struct JumpToPreview {
     pub trajectory: Option<Vec<WorldPosition>>,
 }
 
-pub use holtburger_world::OutdoorPathFailureReason;
+pub use holtburger_world::PathFailureReason;
 
-/// Result of `ApiPreviewRequest::OutdoorPath`.
+/// Result of unified `ApiPreviewRequest::Path`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct OutdoorPathPreview {
-    /// `true` when a collision-free route (full to `to`, or receding-horizon leg toward `to`) exists.
+pub struct PathPreview {
+    /// `true` when a traversable route (full to `to`, or receding-horizon leg toward a far-field
+    /// outdoor target) exists without hitting a currently visible/retained solid closed door.
     pub reachable: bool,
-    /// `true` when `waypoints` reach the requested `to` destination (or within `arrivalRadius`);
-    /// `false` when `to` lies outside the resident collision window (or requires an out-of-window
-    /// detour) and `waypoints` advance to a receding-horizon carrot near the resident frontier,
-    /// or when `reachable` is `false`.
+    /// `true` when `waypoints` reach `to` (or within `arrivalRadius`); `false` when returning a
+    /// receding-horizon resident frontier prefix toward a non-resident outdoor target, or when
+    /// `reachable` is `false`.
     pub reached_goal: bool,
-    /// Ordered, string-pulled outdoor `WorldPosition` waypoints ready for `steer`
-    /// (`kind: "follow-path"`), capped at `128`. When `blockedByDoor` is set, contains the
-    /// walkable approach prefix stopping ~1.5m in front of that door. When `reachable` is `false`
-    /// due to `goal-unreachable` or `node-budget-exceeded` for a resident target, contains the
-    /// closest reachable frontier prefix if near-field search progressed toward `to`.
+    /// Ordered, funnel-smoothed 3D `WorldPosition` waypoints ready for `steer`
+    /// (`kind: "follow-path"`), capped at `128`. Each waypoint carries its exact owning
+    /// `landblockId` (indoor `EnvCell` ID indoors, normalized outdoor cell ID outdoors).
     pub waypoints: Vec<WorldPosition>,
+    /// Indices into `waypoints` where the path steps across a directed vertical drop portal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_waypoint_indices: Vec<usize>,
     /// Total 3D polyline length of `waypoints` from `from` in meters.
     pub total_distance: f32,
-    /// Remaining estimated macro corridor distance (meters) from the final waypoint to `to` when
+    /// Remaining estimated macro distance (meters) from the final waypoint to `to` when
     /// `reachedGoal` is `false` and macro terrain routing ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macro_remaining_distance: Option<f32>,
     /// Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/
-    /// retained solid closed outdoor door or fortress gate.
+    /// retained solid closed dynamic door.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_by_door: Option<Guid>,
     /// Present when `reachable` is `false`, identifying why no route was returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_reason: Option<OutdoorPathFailureReason>,
-}
-
-pub use holtburger_world::IndoorPathFailureReason;
-
-/// Result of `ApiPreviewRequest::IndoorPath`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct IndoorPathPreview {
-    /// `true` when a complete collision-free route from `from` to `to` exists without hitting a
-    /// currently visible/retained solid closed door.
-    pub reachable: bool,
-    /// Ordered, string-pulled `WorldPosition` waypoints ready for `steer` (`kind: "follow-path"`),
-    /// capped at `128`. When `blockedByDoor` is set, contains the walkable prefix stopping ~1.5m
-    /// in front of that door (empty if already within ~1.5m).
-    pub waypoints: Vec<WorldPosition>,
-    /// Distinct indoor EnvCell GUIDs traversed by `waypoints` in travel order.
-    pub visited_cell_ids: Vec<Guid>,
-    /// Total 3D polyline length of `waypoints` from `from` in meters.
-    pub total_distance: f32,
-    /// Present when `includeDynamicDoors: true` and all routes are blocked by a currently visible/
-    /// retained solid closed door.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked_by_door: Option<Guid>,
-    /// Present when `waypoints` includes one or more drop edges (`> 1.5m`), listing 0-based
-    /// indices of each pre-drop lip waypoint (whose immediate successor is the post-drop landing).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub drop_waypoint_indices: Vec<usize>,
-    /// Present when `reachable` is `false`, identifying why no route was returned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_reason: Option<IndoorPathFailureReason>,
+    pub failure_reason: Option<PathFailureReason>,
 }
 
 /// Jump-reachability summary attached to a `WalkableSurfaceView` when `checkJumpReachable: true`.
@@ -1994,8 +1908,7 @@ pub enum ApiPreviewResponse {
     HousingPayment { outcome: HousingPaymentPreviewView },
     Raycast(RaycastPreview),
     SphereSweep(SphereSweepPreview),
-    OutdoorPath(OutdoorPathPreview),
-    IndoorPath(IndoorPathPreview),
+    Path(PathPreview),
     OutdoorCoords(OutdoorCoordsPreview),
     JumpTo(JumpToPreview),
     WalkableSurfaces(WalkableSurfacesPreview),
@@ -2277,6 +2190,10 @@ pub enum ApiCommand {
         /// Optional explicit jump power in `[0.001, 1.0]`; auto-solved when omitted.
         #[serde(default)]
         power: Option<f32>,
+        /// Optional decoupled horizontal launch speed in m/s (from `JumpToPreview.horizontalSpeedOverride`).
+        /// Requires explicit `power` to be set.
+        #[serde(default)]
+        horizontal_speed_override: Option<f32>,
     },
 
     // --- Frontend Hooks (`ui.*` / `h3d.hud`) ---
@@ -2452,6 +2369,8 @@ pub enum ItemUseCompletionView {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_message: Option<String>,
     },
+    /// Rejected synchronously by local client admission before wire dispatch.
+    Rejected { reason: String },
     /// Timed out waiting for `UseDone`; server outcome remains unknown.
     TimedOut,
     /// Local operation ownership was retired without a completion.
@@ -2581,7 +2500,7 @@ pub struct CombatModeOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct InventoryOutcome {
     pub item: Guid,
-    /// `"updated"`, `"despawned"`, `"already-in-target"`, or `"rejected"`.
+    /// `"updated"`, `"despawned"`, `"already-in-target"`, `"examined"`, or `"rejected"`.
     pub settled_by: String,
     /// Remaining stack count on `item` after a `split`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2779,6 +2698,20 @@ pub struct EventSpeaker {
     pub reply_target: Option<ChatTellTarget>,
 }
 
+/// Resolved semantic classification of a server `AttackDone` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AttackDoneOutcomeView {
+    /// Normal shot completed; server auto-repeat continues.
+    RepeatReady,
+    /// Attack sequence ended cleanly (stop/retire, target died/unavailable, or idle).
+    SequenceEnded,
+    /// Recoverable interruption while still desiring an available target; retry scheduled.
+    Interrupted,
+    /// Terminal rejection or retry budget exhausted; engagement returned to idle.
+    Failed,
+}
+
 /// Typed combat feedback payload emitted by `ApiEvent::CombatFeedback`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -2788,7 +2721,11 @@ pub struct EventSpeaker {
 )]
 pub enum CombatFeedbackDetail {
     AttackDone {
-        error: String,
+        /// Semantic outcome normalized by core from ACE's wire `AttackDone` + preceding errors.
+        outcome: AttackDoneOutcomeView,
+        /// Resolved `WeenieError` name when `outcome` is `interrupted` or `failed`; `null` on clean completions.
+        error: Option<String>,
+        /// True for `repeat-ready` and `sequence-ended`; false only for genuine interruptions/failures.
         ok: bool,
     },
     AttackCommenced,
@@ -2879,10 +2816,19 @@ pub enum ApiEvent {
     },
     #[serde(rename_all = "camelCase")]
     ErrorNotice {
+        /// Origin of the error notice: `"wire"`, `"weenie"`, `"client"`, `"container"`, or `"chat"`.
         source: String,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         weenie_error: Option<String>,
+        /// Associated item GUID when the error originated from `InventoryServerSaveFailed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_guid: Option<Guid>,
+    },
+    /// NPC examined an item given via `Give` (`TradeAiRefuseEmote`); item consumption may follow.
+    #[serde(rename_all = "camelCase")]
+    InventoryItemExamined {
+        item: Guid,
     },
     #[serde(rename_all = "camelCase")]
     WorldContainerClosed {

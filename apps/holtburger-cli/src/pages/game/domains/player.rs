@@ -26,6 +26,11 @@ fn quote_basis_changed(state: &GameState, sheet: &ClientCharacterSheet) -> bool 
                     || old.training != row.stat.training
             })
         })
+        || data.progression.guarded_targets.len() != sheet.guarded_targets.len()
+        || sheet
+            .guarded_targets
+            .iter()
+            .any(|target| !data.progression.guarded_targets.contains(target))
 }
 
 fn apply_character_sheet(

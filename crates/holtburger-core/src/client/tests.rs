@@ -781,6 +781,7 @@ fn seed_test_jump_authority(client: &mut ClientRuntime) {
         Attribute {
             attr_type: AttributeType::StrengthAttr,
             ranks: 0,
+            max_ranks: 0,
             start: 100,
             spent_xp: 0,
             next_rank_xp: None,
@@ -792,6 +793,7 @@ fn seed_test_jump_authority(client: &mut ClientRuntime) {
     let skill = |skill_type, value| Skill {
         skill_type,
         ranks: 0,
+        max_ranks: 0,
         init: value,
         spent_xp: 0,
         next_rank_xp: None,
@@ -817,6 +819,7 @@ fn seed_test_jump_authority(client: &mut ClientRuntime) {
         Vital {
             vital_type: VitalType::Stamina,
             ranks: 0,
+            max_ranks: 0,
             start: 100,
             spent_xp: 0,
             next_rank_xp: None,

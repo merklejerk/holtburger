@@ -29,7 +29,7 @@ export function makePluginSummary(
 			icons: {},
 			entry: "plugin.js",
 			pluginApi: HOST_PLUGIN_API,
-			liveApi: "^2.1.0",
+			liveApi: "^3.0.0",
 			network: [],
 			commands: [...(overrides?.commands ?? [])],
 			actions: [...(overrides?.actions ?? [])],
@@ -60,7 +60,7 @@ export function makePluginsSnapshot(
 	return {
 		revision: 1,
 		hostPluginApi: HOST_PLUGIN_API,
-		hostLiveApi: "2.1.0",
+		hostLiveApi: "3.0.0",
 		currentServerScope,
 		plugins: [...plugins],
 	};

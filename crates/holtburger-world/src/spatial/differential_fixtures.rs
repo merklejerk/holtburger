@@ -61,14 +61,70 @@ pub(crate) fn retail_creature_pair() -> GroundedBodySpheres {
 
 /// A full flat 8x8 synthetic terrain surface at z = 0 for one landblock.
 pub(crate) fn flat_terrain(landblock_id: u32) -> TerrainCollisionSurface {
+    flat_terrain_at_z(landblock_id, 0.0)
+}
+
+/// A full flat 8x8 synthetic terrain surface at elevation `z` for one landblock.
+pub(crate) fn flat_terrain_at_z(landblock_id: u32, z: f32) -> TerrainCollisionSurface {
     TerrainCollisionSurface::from_terrain(&LandblockTerrain {
         grid_size: 9,
         tile_size: 24.0,
         height_indices: vec![0; 81],
-        heights: vec![0.0; 81],
+        heights: vec![z; 81],
         terrain_samples: vec![0; 81],
         cell_diagonals: holtburger_content::TerrainCellDiagonals::for_landblock(landblock_id),
     })
+    .unwrap()
+}
+
+/// Builds a single-polygon BSP quad [`holtburger_content::PlacedCollider`] for spatial tests.
+pub(crate) fn make_quad_collider(
+    verts: Vec<Vector3>,
+    normal: Vector3,
+    placement: holtburger_content::StaticColliderPlacement,
+) -> holtburger_content::PlacedCollider {
+    use holtburger_common::{Quaternion, Sphere};
+    use holtburger_content::{
+        BspSolid, CollisionBox, CollisionPolygon, CollisionShape, LandblockPlacement,
+        PlacedCollider,
+    };
+    use holtburger_dat::physics::{BspLeaf, BspNode};
+
+    let box_bounds = CollisionBox::from_points(verts.iter().copied()).unwrap();
+    let center = (box_bounds.minimum() + box_bounds.maximum()) * 0.5;
+    let radius = verts
+        .iter()
+        .map(|v| v.distance(&center))
+        .fold(0.5_f32, f32::max);
+    let sphere = Sphere { center, radius };
+    let mut polygons = std::collections::HashMap::new();
+    polygons.insert(
+        0,
+        CollisionPolygon {
+            d: -normal.dot(&verts[0]),
+            vertices: verts,
+            normal,
+        },
+    );
+    PlacedCollider::new(
+        Arc::new(CollisionShape::Bsp(BspSolid {
+            bsp: BspNode::Leaf(BspLeaf {
+                index: 0,
+                solid: 0,
+                sphere: Some(sphere),
+                poly_ids: vec![0],
+            }),
+            bounds: sphere,
+            box_bounds,
+            polygons,
+        })),
+        LandblockPlacement {
+            origin: Vector3::zero(),
+            orientation: Quaternion::identity(),
+        },
+        ColliderScale::uniform(1.0).unwrap(),
+        placement,
+    )
     .unwrap()
 }
 

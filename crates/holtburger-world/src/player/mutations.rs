@@ -8,6 +8,51 @@ use holtburger_common::sequence::is_newer_u16;
 use holtburger_protocol::messages::magic::Enchantment;
 use holtburger_protocol::messages::*;
 
+#[allow(clippy::too_many_arguments)]
+fn build_skill(
+    skill_type: stats::SkillType,
+    ranks: u32,
+    init: u32,
+    spent_xp: u32,
+    base: u32,
+    current: u32,
+    training: stats::TrainingLevel,
+    breakdown: crate::stat_breakdown::SkillBreakdown,
+    skill_table: &holtburger_dat::file_type::SkillTable,
+    xp_table: &holtburger_dat::file_type::XpTable,
+) -> stats::Skill {
+    let (trained_cost, specialized_cost) = skill_table
+        .skill_base_hash
+        .get(&(skill_type as u32))
+        .map(|b| (b.trained_cost as u32, b.specialized_cost as u32))
+        .unwrap_or((0, 0));
+    let can_raise = matches!(
+        training,
+        stats::TrainingLevel::Trained | stats::TrainingLevel::Specialized
+    );
+    let is_specialized = training == stats::TrainingLevel::Specialized;
+    stats::Skill {
+        skill_type,
+        ranks,
+        max_ranks: if can_raise {
+            xp_table.max_skill_ranks(is_specialized)
+        } else {
+            0
+        },
+        init,
+        spent_xp,
+        next_rank_xp: can_raise
+            .then(|| xp_table.get_next_skill_rank_xp(ranks, is_specialized))
+            .flatten(),
+        base,
+        current,
+        training,
+        trained_cost,
+        specialized_cost,
+        breakdown,
+    }
+}
+
 pub struct SkillUpdateParams<'a> {
     pub skill_id: u32,
     pub ranks: u32,
@@ -52,6 +97,7 @@ impl PlayerState {
             let attr_obj = stats::Attribute {
                 attr_type,
                 ranks,
+                max_ranks: xp_table.max_attribute_ranks(),
                 start,
                 spent_xp: xp,
                 next_rank_xp: xp_table.get_next_attribute_rank_xp(ranks),
@@ -90,27 +136,18 @@ impl PlayerState {
             let (base_val, current_val, breakdown) =
                 self.evaluate_skill(skill_type, ranks, init, training, calculation);
 
-            let (trained_cost, specialized_cost) = calculation
-                .table
-                .skill_base_hash
-                .get(&(skill_type as u32))
-                .map(|b| (b.trained_cost as u32, b.specialized_cost as u32))
-                .unwrap_or((0, 0));
-
-            let skill_obj = stats::Skill {
+            let skill_obj = build_skill(
                 skill_type,
                 ranks,
                 init,
-                spent_xp: xp,
-                next_rank_xp: xp_table
-                    .get_next_skill_rank_xp(ranks, training == stats::TrainingLevel::Specialized),
-                base: base_val,
-                current: current_val,
+                xp,
+                base_val,
+                current_val,
                 training,
-                trained_cost,
-                specialized_cost,
                 breakdown,
-            };
+                calculation.table,
+                xp_table,
+            );
 
             self.skills.insert(skill_type, skill_obj);
         }
@@ -139,6 +176,7 @@ impl PlayerState {
             let vital_obj = stats::Vital {
                 vital_type,
                 ranks,
+                max_ranks: xp_table.max_vital_ranks(),
                 start,
                 spent_xp: xp,
                 next_rank_xp: xp_table.get_next_vital_rank_xp(ranks),
@@ -356,6 +394,7 @@ impl PlayerState {
                     let attr_obj = stats::Attribute {
                         attr_type,
                         ranks,
+                        max_ranks: xp_table.max_attribute_ranks(),
                         start,
                         spent_xp: attr.xp,
                         next_rank_xp: xp_table.get_next_attribute_rank_xp(ranks),
@@ -383,6 +422,7 @@ impl PlayerState {
                 let vital = stats::Vital {
                     vital_type,
                     ranks,
+                    max_ranks: xp_table.max_vital_ranks(),
                     start,
                     spent_xp: attr.xp,
                     next_rank_xp: xp_table.get_next_vital_rank_xp(ranks),
@@ -423,28 +463,18 @@ impl PlayerState {
                     },
                 );
 
-                let (trained_cost, specialized_cost) = skill_table
-                    .skill_base_hash
-                    .get(&(skill_type as u32))
-                    .map(|b| (b.trained_cost as u32, b.specialized_cost as u32))
-                    .unwrap_or((0, 0));
-
-                let skill_obj = stats::Skill {
+                let skill_obj = build_skill(
                     skill_type,
-                    ranks: skill.ranks,
-                    init: skill.init,
-                    spent_xp: skill.xp,
-                    next_rank_xp: xp_table.get_next_skill_rank_xp(
-                        skill.ranks,
-                        training == stats::TrainingLevel::Specialized,
-                    ),
-                    base: base_val,
-                    current: base_val,
+                    skill.ranks,
+                    skill.init,
+                    skill.xp,
+                    base_val,
+                    base_val,
                     training,
-                    trained_cost,
-                    specialized_cost,
-                    breakdown: Default::default(),
-                };
+                    Default::default(),
+                    skill_table,
+                    xp_table,
+                );
                 self.skills.insert(skill_type, skill_obj);
             }
         }

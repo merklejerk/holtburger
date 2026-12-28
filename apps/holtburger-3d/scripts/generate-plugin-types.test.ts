@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { DEFAULT_HOST_LIVE_API_VERSION } from "../electron/plugins/manager";
 import { validateAndEncodePluginSvgIcon } from "../electron/plugins/store";
 import { buildPluginWorkerSource } from "../electron/plugins/worker-bootstrap";
 import {
@@ -32,6 +33,23 @@ async function discoverSampleNames(): Promise<string[]> {
 
 describe("plugin authoring contract and dev samples", () => {
 	it("validates all committed dev sample plugins and their wrapped worker sources", async () => {
+		const openApiRaw = JSON.parse(
+			await readFile(
+				join(
+					APP_ROOT,
+					"..",
+					"..",
+					"crates",
+					"holtburger-live-api",
+					"openapi.json",
+				),
+				"utf8",
+			),
+		) as { info?: { version?: unknown } };
+		const liveApiVersion = openApiRaw.info?.version;
+		expect(typeof liveApiVersion).toBe("string");
+		expect(DEFAULT_HOST_LIVE_API_VERSION).toBe(liveApiVersion);
+
 		const samples = await discoverSampleNames();
 		expect(samples.length).toBeGreaterThanOrEqual(4);
 		for (const sample of samples) {
@@ -42,6 +60,7 @@ describe("plugin authoring contract and dev samples", () => {
 			const manifest = pluginManifestSchema.parse(manifestRaw);
 			expect(manifest.id).toBe(`org.holtburger.${sample}`);
 			expect(manifest.pluginApi).toBe(HOST_PLUGIN_API);
+			expect(manifest.liveApi).toBe(`^${liveApiVersion}`);
 			expect(manifest.icon).toBe("icon.svg");
 			const svgRaw = await readFile(join(dir, manifest.icon!), "utf8");
 			expect(
@@ -55,7 +74,7 @@ describe("plugin authoring contract and dev samples", () => {
 				pluginId: manifest.id,
 				pluginVersion: manifest.version,
 				pluginApi: HOST_PLUGIN_API,
-				liveApi: "2.1.0",
+				liveApi: "3.0.0",
 				liveApiSchemaHash: null,
 				pluginUiSchemaHash: PLUGIN_UI_SCHEMA_HASH,
 			});
@@ -146,7 +165,7 @@ describe("plugin authoring contract and dev samples", () => {
 	version: "1.0.0",
 	icons: { portal: "icons/portal.svg" },
 	pluginApi: ${HOST_PLUGIN_API},
-	liveApi: "^2.1.0",
+	liveApi: "^3.0.0",
 	primary: { kind: "surface", surfaceId: "main" },
 };
 void manifestCheck;

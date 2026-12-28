@@ -211,7 +211,8 @@ impl ClientRuntime {
             }
             WorldEvent::RuntimeBodiesReset { .. } => {
                 self.character.entity_cue_inbox.clear();
-                self.movement.clear_server_controlled_motion();
+                self.movement
+                    .retire_server_movement_takeover(&mut self.world);
                 self.reset_camera();
                 if let Some(coordinator) = self.collision_coordinator.as_mut() {
                     coordinator.invalidate();
@@ -234,7 +235,8 @@ impl ClientRuntime {
                 }
             }
             WorldEvent::ForcedReposition { guid, .. } if *guid == self.world.player.guid => {
-                self.movement.clear_server_controlled_motion();
+                self.movement
+                    .retire_server_movement_takeover(&mut self.world);
                 self.retire_local_movement_goals(
                     crate::client::steering::LocalNavigationOutcome::InterruptedByServer,
                     crate::client::targeted_jump::TargetedJumpOutcome::Teleported,
@@ -417,6 +419,9 @@ impl ClientRuntime {
         #[cfg(feature = "runtime-fixture")] fixture_content_wait: Option<&mut Duration>,
     ) -> Result<()> {
         self.expire_pending_combat_mode(now);
+        if self.character.progression.poll_expired(now) {
+            self.emit_character_sheet();
+        }
         self.advance_equipment_change(now).await?;
         self.poll_barber();
         self.advance_equipment_set(now).await?;

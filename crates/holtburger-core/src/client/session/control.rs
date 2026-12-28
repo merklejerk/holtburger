@@ -931,7 +931,7 @@ mod tests {
                 ClientCommand::JumpTo(TargetedJumpRequest {
                     target: TargetedJumpTarget::new(jump_pos, Some(Vector3::new(0.0, 0.0, 1.0)))
                         .unwrap(),
-                    power: JumpExtent::new(0.6).unwrap(),
+                    launch: crate::PreciseJumpLaunchParams::new(JumpExtent::new(0.6).unwrap()),
                     expected_world_generation: None,
                 }),
                 Some(jump_tx),

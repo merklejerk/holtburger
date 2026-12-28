@@ -1,14 +1,14 @@
 # Holtburger 3D Plugin API Reference
 
-Generated from the authoritative Zod plugin schemas (**Plugin API v1** · **Live API v2.1.0**). For architecture, sandboxing, TSX setup, and developer workflow, see the [3D plugin development guide](./PLUGINS.md). Machine-readable contract: [Download `holtburger-plugin.d.ts`](./holtburger-plugin.d.ts) · [Download `plugin-api-schema.json`](./plugin-api-schema.json).
+Generated from the authoritative Zod plugin schemas (**Plugin API v1** · **Live API v3.0.0**). For architecture, sandboxing, TSX setup, and developer workflow, see the [3D plugin development guide](./PLUGINS.md). Machine-readable contract: [Download `holtburger-plugin.d.ts`](./holtburger-plugin.d.ts) · [Download `plugin-api-schema.json`](./plugin-api-schema.json).
 
 ## Contract versions and limits
 
 | Parameter | Value |
 | --------- | ----- |
 | `HOST_PLUGIN_API` | `1` (exact integer match required) |
-| Host Live API version | `2.1.0` (SemVer range checked) |
-| `liveApiSchemaHash` | `b42b1e009af39a10` (64-bit FNV-1a over `openapi.json`) |
+| Host Live API version | `3.0.0` (SemVer range checked) |
+| `liveApiSchemaHash` | `77b9bd6590280425` (64-bit FNV-1a over `openapi.json`) |
 | `pluginUiSchemaHash` | `94cdc7304d819f42` (64-bit FNV-1a over UI schema + caps) |
 | Max archive size / entries | 20 MiB uncompressed · 128 files |
 | Max entrypoint / static asset | 8 MiB `plugin.js` · 4 MiB per `data/` asset |
@@ -33,7 +33,7 @@ Validated strictly before any Worker is spawned. Unknown keys are rejected. Plug
 | `icons` | Record&lt;string, `string`&gt; | No | Optional map of up to 32 named custom `.svg` button glyphs (`name -> relative .svg path`, ≤ 32 KiB each, `viewBox` required). — default `{}` |
 | `entry` | `string` | No | Relative path to the bundled ES2022+ entrypoint script. — default `"plugin.js"`; length 1..128 |
 | `pluginApi` | `integer` | Yes | Exact host Plugin API integer required by this plugin (no backwards-compatibility shims). — &gt; 0 |
-| `liveApi` | `string` | Yes | SemVer range satisfied by the host Live API version (e.g. `^2.1.0`). |
+| `liveApi` | `string` | Yes | SemVer range satisfied by the host Live API version (e.g. `^3.0.0`). |
 | `network` | `string`[] | No | Opt-in outbound HTTPS allowlist: exact hostnames (`api.treestats.net`), subdomain wildcards (`*.fandom.com`), or `*` for any public HTTPS host. Localhost and private LAN hosts are always blocked. — default `[]`; items 0..32 |
 | `commands` | `{ name: string; syntax?: string; description: string }`[] | No | Manifest-declared slash commands registered in h3d chat autocomplete (`{ name, syntax?, description }`). — default `[]`; items 0..32 |
 | `actions` | `{ id: string; label: string }`[] | No | Manifest-declared actions exposed in the Command Palette (`Ctrl+K`), `/plugin action`, and optional collapsed-row primary trigger (`{ id, label }`). — default `[]`; items 0..64 |

@@ -9,7 +9,6 @@ use holtburger_core::client::types::{
     ChatChannelInfo, ChatChannelKind, ChatChannelSource, CombatFeedback,
 };
 use holtburger_core::combat_feedback_message;
-use holtburger_protocol::errors::WeenieError;
 use holtburger_protocol::messages::{ChatMessageType, ChatMessageTypeId};
 use holtburger_world::FellowshipActivity;
 use std::fs::File;
@@ -255,13 +254,16 @@ impl ChatState {
         }
 
         match feedback {
-            CombatFeedback::AttackDone { error } => {
-                if *error == WeenieError::None {
-                    log::info!("Attack sequence finished.");
-                } else {
+            CombatFeedback::AttackDone { outcome } => match outcome {
+                holtburger_core::AttackDoneOutcome::RepeatReady
+                | holtburger_core::AttackDoneOutcome::SequenceEnded => {
+                    log::info!("Attack sequence finished ({outcome:?}).");
+                }
+                holtburger_core::AttackDoneOutcome::Interrupted { error }
+                | holtburger_core::AttackDoneOutcome::Failed { error } => {
                     log::warn!("Attack sequence finished with {:?}.", error);
                 }
-            }
+            },
             CombatFeedback::AttackCommenced => {
                 log::info!("Attack sequence started.");
             }

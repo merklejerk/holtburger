@@ -664,6 +664,7 @@ mod lockpick_chance_tests {
             Skill {
                 skill_type: SkillType::Lockpick,
                 ranks: 0,
+                max_ranks: 0,
                 init: 200,
                 spent_xp: 0,
                 next_rank_xp: None,

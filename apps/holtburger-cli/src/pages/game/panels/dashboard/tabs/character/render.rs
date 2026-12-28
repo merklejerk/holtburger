@@ -867,6 +867,7 @@ mod tests {
             Skill {
                 skill_type: SkillType::MeleeDefense,
                 ranks: 0,
+                max_ranks: 0,
                 init: 0,
                 spent_xp: 0,
                 next_rank_xp: None,

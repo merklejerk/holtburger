@@ -307,6 +307,7 @@ pub(in crate::client) fn tick_with_precise_jump(
         .as_ref()
         .and_then(|result| result.as_ref().err().copied());
     let precise_jump_committed = if let Some(Ok(jump)) = precise_jump {
+        movement.retire_server_movement_takeover(world);
         precise_jump_feedback = Some(PreciseJumpTransactionFeedback {
             sequence: jump.sequence,
             outcome: PreciseJumpTransactionOutcome::Committed,

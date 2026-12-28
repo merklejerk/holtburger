@@ -467,6 +467,8 @@ pub enum ActionResultReason {
         /// Captured label used by shared feedback formatting.
         name: String,
     },
+    /// Background container-close confirmation timed out; access remains closed locally.
+    ContainerCloseUnconfirmed,
     General(String),
     Transport(String),
     /// Equipment requests affected by a local or attributed server refusal.
@@ -959,10 +961,27 @@ pub enum ServerTextCombatOutcome {
     },
 }
 
+/// Resolved semantic outcome of a server `AttackDone` wire event.
+///
+/// ACE unconditionally sends `WeenieError::ActionCancelled` on every attack-sequence termination
+/// (including normal target kills and explicit stops) to reset the retail attack power bar.
+/// Core classifies that wire signal once against engagement state and any preceding `WeenieError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttackDoneOutcome {
+    /// Normal attack cycle completed; server auto-repeat continues (`WeenieError::None`).
+    RepeatReady,
+    /// Attack sequence ended cleanly (explicit stop/retire, target died/unavailable, or idle).
+    SequenceEnded,
+    /// Recoverable interruption while still desiring an available target; retry scheduled.
+    Interrupted { error: WeenieError },
+    /// Terminal rejection or retry budget exhausted; engagement returned to `Idle`.
+    Failed { error: WeenieError },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum CombatFeedback {
     AttackDone {
-        error: WeenieError,
+        outcome: AttackDoneOutcome,
     },
     AttackCommenced,
     AttackerNotification {
@@ -1539,6 +1558,11 @@ pub enum ClientViewEvent {
     /// Expected chat refusal, retained by frontends independently of display filters.
     ChatError {
         message: String,
+    },
+    /// Server signaled `TradeAiRefuseEmote` during an NPC `Give` interaction, releasing the local
+    /// drag lock while the NPC's emote script examines (and potentially consumes) the item.
+    InventoryItemExamined {
+        item_guid: Guid,
     },
     WeenieError {
         error: WeenieError,

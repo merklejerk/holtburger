@@ -515,6 +515,13 @@ impl MovementSystem {
         }
     }
 
+    /// Atomically retires both movement-system server-directed motion and world-owned sticky
+    /// target / server directive state so the two owners cannot drift out of sync.
+    pub(crate) fn retire_server_movement_takeover(&mut self, world: &mut WorldState) {
+        self.clear_server_controlled_motion();
+        Self::clear_local_server_movement_takeover(world);
+    }
+
     /// Retires every movement product owned by the current world-placement epoch.
     ///
     /// World activation rejects frontend drive commands while the destination is hidden. Clearing
@@ -1045,6 +1052,36 @@ impl MovementSystem {
         Ok(events)
     }
 
+    /// Flush any deferred local stop-movement publication onto the wire immediately so an
+    /// imminent `UseWithTarget` cannot race ahead of a trailing stop `MoveToState` packet and
+    /// cancel the server's approach chain.
+    pub(crate) async fn flush_pending_stop_publication(
+        &mut self,
+        now: Instant,
+        world: &mut WorldState,
+        session: &mut Session,
+    ) -> Result<Vec<WorldEvent>> {
+        if self.active_movement.is_none()
+            && (self.movement_publication_required || self.pending_manual_playback_stop)
+        {
+            return self
+                .execute_stop_at(
+                    now,
+                    world,
+                    session,
+                    MovementPacketMetadata::default(),
+                    self.pending_manual_playback_stop,
+                )
+                .await;
+        }
+        Ok(Vec::new())
+    }
+
+    fn clear_local_server_movement_takeover(world: &mut WorldState) {
+        world.admit_entity_sticky_target(world.player.guid, None);
+        world.retire_local_player_server_directive();
+    }
+
     /// Continue producer-ordered reduction, carrying the prior stage's stop decision.
     fn process_control_commands(
         &mut self,
@@ -1067,15 +1104,19 @@ impl MovementSystem {
                             .and_then(|rt| rt.sticky_target())
                             .is_some();
                     if supersedes_local_command {
-                        world.admit_entity_sticky_target(world.player.guid, None);
+                        Self::clear_local_server_movement_takeover(world);
                     }
                     explicit_stop_requested |= is_stop;
                     if is_stop {
+                        let had_locomotion = world.has_manual_locomotion(world.player.guid);
                         world.motion_runtimes.clear_locomotion(world.player.guid);
                         if had_sticky_target {
                             self.movement_publication_required = true;
                         }
-                        if had_sticky_target || world.has_local_authored_motion(world.player.guid) {
+                        if had_sticky_target
+                            || had_locomotion
+                            || world.has_local_authored_motion(world.player.guid)
+                        {
                             self.pending_manual_playback_stop = true;
                         }
                     }
@@ -1088,7 +1129,6 @@ impl MovementSystem {
                     self.ingest_drive_intent(origin, command, now);
                 }
                 QueuedControlCommand::Authored(intent) => {
-                    world.admit_entity_sticky_target(world.player.guid, None);
                     self.pending_authored_commands.push(intent);
                 }
                 QueuedControlCommand::CharacterMotion(input) => {
@@ -1104,7 +1144,7 @@ impl MovementSystem {
                     origin,
                     request,
                 } => {
-                    world.admit_entity_sticky_target(world.player.guid, None);
+                    Self::clear_local_server_movement_takeover(world);
                     world
                         .motion_runtimes
                         .release_local_command(world.player.guid);
@@ -1197,7 +1237,7 @@ impl MovementSystem {
             // Retail takes control before attempting the jump. A stale/repeated begin or
             // rejected release cannot independently acquire control.
             self.acquire_manual_control(ControlSource::User, None);
-            world.admit_entity_sticky_target(world.player.guid, None);
+            Self::clear_local_server_movement_takeover(world);
         }
         match result {
             CharacterMotionEventResult::JumpReleased(attempt) => {
@@ -1521,7 +1561,6 @@ impl MovementSystem {
                     world.motion_runtimes.retain_terminal_directive(
                         guid,
                         directive,
-                        current_pose.rotation,
                         terminal_order,
                     ),
                     "server-directed terminal playback runtime is unavailable"
@@ -1740,10 +1779,12 @@ impl MovementSystem {
                 ));
             }
         };
+        // Retire server-directed takeover only after admission succeeds so a refused emote cannot
+        // silently cancel an active server directive.
+        self.retire_server_movement_takeover(world);
         // A newer accepted command supersedes an unsimulated stop of the previous pose.
         self.pending_manual_playback_stop = false;
-        // Resting is retained forward state, which ACE uses for regeneration and defense
-        // (Player_Networking.BroadcastMovement, Creature_Vitals.GetStanceMod).
+        // Resting is retained forward state used by the server for regeneration and defense.
         // Social animations retain their separate sequenced command-list contract.
         let raw_state = if let Some(posture) = rest_posture {
             RawMotionState {

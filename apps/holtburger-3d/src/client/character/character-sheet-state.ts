@@ -133,8 +133,17 @@ export class ClientCharacterSheetState {
 			return gain === null ? [] : [gain];
 		});
 		this.#sheet = sheet;
+		const previousGuarded = new Set(
+			previous.guardedTargets.map(progressionTargetKey),
+		);
+		const currentGuarded = new Set(
+			sheet.guardedTargets.map(progressionTargetKey),
+		);
 		for (const [key, quote] of this.#pending) {
+			const guardReleased =
+				previousGuarded.has(key) && !currentGuarded.has(key);
 			if (
+				guardReleased ||
 				!this.#sameTargetState(
 					sheet,
 					progressionTarget(quote.quote.intent),
@@ -171,9 +180,13 @@ export class ClientCharacterSheetState {
 			);
 			this.#requestQuotes();
 		} else if ("DispatchFailed" in feedback) {
-			this.reportFailure(
-				`Purchase send failed; awaiting a server update: ${feedback.DispatchFailed.message}`,
+			this.#pending.delete(
+				progressionTargetKey(progressionTarget(feedback.DispatchFailed.intent)),
 			);
+			this.reportFailure(
+				`Purchase send failed: ${feedback.DispatchFailed.message}`,
+			);
+			this.#requestQuotes();
 		}
 	}
 
@@ -234,6 +247,7 @@ export class ClientCharacterSheetState {
 			sheet.character,
 			sheet.level.unspentXp,
 			sheet.level.unspentSkillPoints,
+			sheet.guardedTargets.map(progressionTargetKey).sort(),
 			sheet.attributes.map((row) => [row.attr_type, row.ranks, row.spent_xp]),
 			sheet.vitals.map((row) => [row.vital_type, row.ranks, row.spent_xp]),
 			sheet.skills.map((row) => [

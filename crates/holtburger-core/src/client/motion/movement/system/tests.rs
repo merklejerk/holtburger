@@ -81,6 +81,7 @@ fn seed_player_run_rate_scalar(world: &mut WorldState, run_skill: u32) -> f32 {
         Attribute {
             attr_type: AttributeType::StrengthAttr,
             ranks: 0,
+            max_ranks: 0,
             start: 100,
             spent_xp: 0,
             next_rank_xp: None,
@@ -94,6 +95,7 @@ fn seed_player_run_rate_scalar(world: &mut WorldState, run_skill: u32) -> f32 {
         Skill {
             skill_type: SkillType::Run,
             ranks: 0,
+            max_ranks: 0,
             init: run_skill,
             spent_xp: 0,
             next_rank_xp: None,
@@ -2728,5 +2730,166 @@ async fn follow_path_mouselook_yaw_queues_throttled_relative_facing_without_imme
     assert!(
         !facing.immediate_sync,
         "FollowPath mouselook yaw must use PositionPublication throttling rather than 60Hz immediate sync"
+    );
+}
+
+#[tokio::test]
+async fn superseded_server_directive_never_resurrects_after_local_steering_and_idle_stop() {
+    let mut world = WorldState::synthetic();
+    let guid = Guid(0x0102_0304);
+    let door_guid = Guid(0x7000_0010);
+    let lb = Guid(0x1000_0001);
+    let door_pose = WorldPosition {
+        landblock_id: lb,
+        coords: Vector3::new(0.0, 0.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    let start_pose = WorldPosition {
+        landblock_id: lb,
+        coords: Vector3::new(0.0, 2.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    seed_local_player(&mut world, guid, start_pose);
+    seed_authored_manual_motion_world(&mut world, guid);
+    world.add_entity(Entity::new(door_guid, "Portcullis".into(), door_pose));
+    let _ = world
+        .scene
+        .apply_runtime_body_contact(SpatialBodyId::LocalPlayer(guid), ContactState::Grounded);
+
+    let scalar = |value| OrderedMotionScalar::from_f32(value).unwrap();
+    // 1. Server sends a non-autonomous MoveToObject directive (e.g. from Use on a door).
+    let directive = holtburger_world::entity::EntityMotionDirective::MoveToObject {
+        admission: EntityMotionAdmission {
+            object_instance_sequence: 1,
+            movement_sequence: 1,
+            server_control_sequence: 1,
+            is_autonomous: false,
+        },
+        target: door_guid,
+        fallback_target: holtburger_world::entity::OrderedMotionPosition {
+            cell_id: door_pose.landblock_id,
+            x: scalar(door_pose.coords.x),
+            y: scalar(door_pose.coords.y),
+            z: scalar(door_pose.coords.z),
+        },
+        params: holtburger_world::entity::EntityMoveToParameters {
+            flags: 0x0000_0002 | 0x0000_0200, // CAN_RUN | MOVE_TOWARDS
+            distance_to_object: scalar(1.0),
+            min_distance: scalar(0.0),
+            fail_distance: scalar(100.0),
+            speed: scalar(1.0),
+            walk_run_threshold: scalar(1.0),
+            desired_heading_degrees: scalar(0.0),
+        },
+        run_rate: scalar(1.0),
+    };
+    let wire_snapshot = EntityMotionSnapshot {
+        current_style: Some(MotionStance::NonCombat),
+        directive: Some(directive),
+        ..Default::default()
+    };
+    world.player_entity_mut().unwrap().network_motion =
+        EntityNetworkMotion::Initialized(wire_snapshot);
+
+    let mut session = Session::new_test();
+    let mut movement = MovementSystem::new();
+    let now = Instant::now();
+    let dt = Duration::from_millis(50);
+
+    // Seed the server directive into MovementSystem and advance one tick so ordinary is running.
+    movement.admit_server_controlled_motion(
+        Some(begin_server_directed_motion(
+            directive,
+            start_pose,
+            world.server_directed_target(guid, door_guid),
+        )),
+        now,
+        &mut world,
+    );
+    movement
+        .advance_local_authored_motion(&mut world, dt)
+        .unwrap()
+        .unwrap();
+
+    // 2. Local steering (FollowPath) takes over and runs away from the door, then arrives.
+    let dest = WorldPosition {
+        landblock_id: lb,
+        coords: Vector3::new(0.0, 20.0, 0.0),
+        rotation: Quaternion::identity(),
+    };
+    movement.enqueue_start_local_steering(
+        1,
+        ControlSource::Automation,
+        crate::client::motion::steering::LocalSteeringRequest {
+            goal: crate::client::motion::steering::LocalSteeringGoal::FollowPath {
+                waypoints: vec![dest],
+                waypoint_radius: 1.2,
+                arrival_distance: 1.0,
+                gait: crate::client::movement_types::Gait::Run,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 2_000,
+            max_duration_ms: None,
+        },
+    );
+    movement.tick(now, &mut world, &mut session).await.unwrap();
+    movement
+        .advance_local_authored_motion(&mut world, dt)
+        .unwrap()
+        .unwrap();
+    assert!(world.has_manual_locomotion(guid));
+
+    // Arrive at destination (20m away from the door) and advance the arrival tick.
+    let _ = world.set_local_player_runtime_pose(dest);
+    movement
+        .tick(now + dt, &mut world, &mut session)
+        .await
+        .unwrap();
+    assert!(movement.active_movement.is_none());
+    movement
+        .advance_local_authored_motion(&mut world, dt)
+        .unwrap()
+        .unwrap();
+
+    // 3. Idle Stop arrives (e.g. automation detach sending stop-movement after arrival).
+    movement.enqueue_drive_intent(PlayerDriveIntent::Stop, now + dt * 2);
+    movement
+        .tick(now + dt * 2, &mut world, &mut session)
+        .await
+        .unwrap();
+    let stop_tick = movement
+        .advance_local_authored_motion(&mut world, dt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop_tick.offset.translation, Vector3::zero());
+
+    // 4. Even if manual locomotion is cleared (e.g. post-sit/stand or collision toggle) so bulk
+    // remote advancement runs against the unchanged wire snapshot, the old MoveToObject must stay
+    // retired and never resurrect RUN_FORWARD.
+    world.motion_runtimes.clear_locomotion(guid);
+    for _ in 0..5 {
+        let ticks = world.advance_authored_motion_except(dt, None);
+        let runtime = world.motion_runtimes.get(guid).unwrap();
+        assert_eq!(
+            runtime.state().substate,
+            MotionCommand(FIXTURE_STAND_COMMAND),
+            "retired MoveToObject must not resurrect RUN_FORWARD on ordinary playback"
+        );
+        assert!(!runtime.has_manual_locomotion());
+        assert!(
+            runtime
+                .motion_playback()
+                .is_none_or(|playback| !playback.locomotion_command_active)
+        );
+        for produced in &ticks {
+            if produced.guid == guid {
+                assert_eq!(produced.tick.offset.translation, Vector3::zero());
+            }
+        }
+    }
+    // The pure wire snapshot remains intact so a fresh directive with a newer sequence can run.
+    assert_eq!(
+        world.player_entity().unwrap().network_motion.snapshot(),
+        Some(wire_snapshot)
     );
 }

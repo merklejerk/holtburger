@@ -20,7 +20,7 @@ function makeInfo(pluginId: string) {
 		pluginId,
 		pluginVersion: "0.1.0",
 		pluginApi: HOST_PLUGIN_API,
-		liveApi: "2.1.0",
+		liveApi: "3.0.0",
 		liveApiSchemaHash: null,
 		pluginUiSchemaHash: PLUGIN_UI_SCHEMA_HASH,
 	};

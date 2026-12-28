@@ -1,0 +1,1061 @@
+//! Multi-span compact heightfield rasterizer and slope-aware walkable quad mesher.
+
+use std::collections::HashSet;
+
+use holtburger_common::Vector3;
+use holtburger_content::{CollisionShape, PlacedCollider};
+
+use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
+
+/// Horizontal tile extent (meters) for lazy outdoor navigation tiles (`4x4` tiles per `192m` block).
+pub(super) const OUTDOOR_TILE_SIZE_M: f32 = 48.0;
+/// Number of outdoor navmesh tiles along each landblock axis (`48m * 4 = 192m`).
+pub(super) const OUTDOOR_TILES_PER_AXIS: usize = 4;
+/// Horizontal voxel size (meters) for outdoor `48m x 48m` tiles (`80 x 80` columns).
+pub(super) const OUTDOOR_VOXEL_CS: f32 = 0.60;
+/// Horizontal voxel size (meters) for indoor `EnvCell` tiles.
+pub(super) const INDOOR_VOXEL_CS: f32 = 0.40;
+/// Vertical voxel quantum (meters) for solid/open span quantization.
+const VOXEL_CH: f32 = 0.10;
+/// Minimum vertical clearance (meters) required above a walkable surface.
+/// Set slightly below retail's standing sphere top (`1.755m`) to admit authored low doorways such as
+/// Gharu'ndim tents (`1.60-1.75m`) and stone fort archways (`1.79m`) without blocking walkable sills.
+pub(super) const AGENT_HEADROOM_M: f32 = 1.60;
+/// Maximum step elevation difference between adjacent voxels merged into the same sloped quad.
+const MAX_NEIGHBOR_MERGE_DZ_M: f32 = 0.45;
+/// Maximum planar elevation deviation allowed from the bilinear quad plane when expanding a quad.
+const MAX_PLANE_MERGE_ERROR_M: f32 = 0.35;
+/// Maximum horizontal side length (meters) for merged outdoor nav quads so query-time dynamic
+/// obstacles (doors, props, avoid zones) never shadow an entire 48m tile.
+const MAX_OUTDOOR_QUAD_SPAN_M: f32 = 6.0;
+/// Maximum horizontal side length (meters) for merged indoor nav quads so dynamic obstacles and
+/// doorway approaches retain fine local resolution inside large rooms.
+const MAX_INDOOR_QUAD_SPAN_M: f32 = 4.0;
+/// Maximum vertical overshoot (in `VOXEL_CH` = 0.10m quanta) where a non-walkable riser, landing
+/// lip, or ramp seam edge sharing a voxel column with a walkable floor preserves walkability
+/// (analogous to Recast's `flagMergeThr`, safely below `RETAIL_GROUNDED_STEP_UP_M = 0.65m`).
+const WALKABLE_MERGE_THR_VOXELS: i32 = 3;
+
+/// Identifies the owning domain of a cached navigation tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum TileOwner {
+    /// One `48m x 48m` outdoor tile `(tx, ty)` inside landblock `lb` (low word zeroed).
+    Outdoor { lb: u32, tx: u8, ty: u8 },
+    /// One indoor `EnvCell` identified by its full 32-bit cell ID (`(lb & 0xFFFF_0000) | sel`).
+    Indoor { cell_id: u32 },
+}
+
+/// Directed intra-tile adjacency edge between two walkable quads sharing a geometric boundary.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LocalNavEdge {
+    /// Target quad index within the same [`NavTile`].
+    pub(super) target_quad: u16,
+    /// Left endpoint of the shared portal segment (landblock-local coordinates).
+    pub(super) portal_left: Vector3,
+    /// Right endpoint of the shared portal segment (landblock-local coordinates).
+    pub(super) portal_right: Vector3,
+}
+
+/// One axis-aligned walkable quad in landblock-local coordinates with bilinear corner heights.
+#[derive(Debug, Clone)]
+pub(super) struct NavQuad {
+    pub(super) min_x: f32,
+    pub(super) max_x: f32,
+    pub(super) min_y: f32,
+    pub(super) max_y: f32,
+    /// Corner heights `(min_x, min_y)`, `(max_x, min_y)`, `(min_x, max_y)`, `(max_x, max_y)`.
+    pub(super) z00: f32,
+    pub(super) z10: f32,
+    pub(super) z01: f32,
+    pub(super) z11: f32,
+    /// True when the quad lies on wadeable outdoor water (carries a small traversal penalty).
+    pub(super) is_water: bool,
+    /// Minimum upward normal Z among source spans (used to filter stricter caller slope limits).
+    pub(super) min_normal_z: f32,
+    /// Intra-tile walkable neighbors sharing a boundary edge.
+    pub(super) neighbors: Vec<LocalNavEdge>,
+}
+
+impl NavQuad {
+    /// Geometric center of this quad in landblock-local coordinates.
+    pub(super) fn center(&self) -> Vector3 {
+        let cx = 0.5 * (self.min_x + self.max_x);
+        let cy = 0.5 * (self.min_y + self.max_y);
+        Vector3::new(cx, cy, self.sample_z(cx, cy))
+    }
+
+    /// Bilinearly interpolates floor elevation at `(x, y)` clamped to the quad footprint.
+    pub(super) fn sample_z(&self, x: f32, y: f32) -> f32 {
+        let dx = (self.max_x - self.min_x).max(1e-4);
+        let dy = (self.max_y - self.min_y).max(1e-4);
+        let tx = ((x - self.min_x) / dx).clamp(0.0, 1.0);
+        let ty = ((y - self.min_y) / dy).clamp(0.0, 1.0);
+        let z0 = self.z00 + (self.z10 - self.z00) * tx;
+        let z1 = self.z01 + (self.z11 - self.z01) * tx;
+        z0 + (z1 - z0) * ty
+    }
+
+    /// Minimum horizontal distance from `(x, y)` to this quad's XY rectangle.
+    pub(super) fn dist_xy(&self, x: f32, y: f32) -> f32 {
+        let cx = x.clamp(self.min_x, self.max_x);
+        let cy = y.clamp(self.min_y, self.max_y);
+        (x - cx).hypot(y - cy)
+    }
+
+    /// Clamps `(x, y)` inside this quad's footprint and returns the 3D surface point.
+    pub(super) fn closest_point(&self, x: f32, y: f32) -> Vector3 {
+        let cx = x.clamp(self.min_x, self.max_x);
+        let cy = y.clamp(self.min_y, self.max_y);
+        Vector3::new(cx, cy, self.sample_z(cx, cy))
+    }
+}
+
+/// Cached immutable walkable quad mesh for one outdoor `48m x 48m` tile or one indoor `EnvCell`.
+#[derive(Debug, Clone)]
+pub(super) struct NavTile {
+    /// Walkable quads in landblock-local coordinates.
+    pub(super) quads: Vec<NavQuad>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SolidSpan {
+    z_min: i32,
+    z_max: i32,
+    walkable: bool,
+    is_water: bool,
+    normal_z: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OpenSpan {
+    floor_z: f32,
+    ceil_z: f32,
+    is_water: bool,
+    normal_z: f32,
+    eroded: bool,
+    quad_id: i32,
+}
+
+/// Temporary 2D grid of vertical solid-span lists rasterized from static collision geometry.
+pub(super) struct MultiSpanHeightfield {
+    origin_x: f32,
+    origin_y: f32,
+    cs: f32,
+    width: usize,
+    height: usize,
+    solid: Vec<Vec<SolidSpan>>,
+}
+
+impl MultiSpanHeightfield {
+    pub(super) fn new(origin_x: f32, origin_y: f32, width: usize, height: usize, cs: f32) -> Self {
+        Self {
+            origin_x,
+            origin_y,
+            cs,
+            width,
+            height,
+            solid: vec![Vec::new(); width * height],
+        }
+    }
+
+    #[inline]
+    fn quantize_floor(z: f32) -> i32 {
+        (z / VOXEL_CH).floor() as i32
+    }
+
+    #[inline]
+    fn quantize_ceil(z: f32) -> i32 {
+        (z / VOXEL_CH).ceil() as i32
+    }
+
+    fn add_span(&mut self, ix: usize, iy: usize, incoming: SolidSpan) {
+        let z_max = incoming.z_max.max(incoming.z_min + 1);
+        let col = &mut self.solid[iy * self.width + ix];
+        let mut new_min = incoming.z_min;
+        let mut new_max = z_max;
+        let mut new_walkable = incoming.walkable;
+        let mut new_water = incoming.is_water;
+        let mut new_nz = incoming.normal_z;
+        let mut i = 0;
+        while i < col.len() {
+            let s = col[i];
+            if s.z_max < new_min {
+                i += 1;
+                continue;
+            }
+            if s.z_min > new_max {
+                break;
+            }
+            if s.z_max > new_max {
+                if !s.walkable && new_walkable && (s.z_max - new_max) <= WALKABLE_MERGE_THR_VOXELS {
+                    // Preserve walkability across low risers/landing lips sharing this voxel column.
+                } else {
+                    new_walkable = s.walkable;
+                    new_water = s.is_water;
+                    new_nz = s.normal_z;
+                }
+            } else if new_max > s.z_max {
+                if !new_walkable && s.walkable && (new_max - s.z_max) <= WALKABLE_MERGE_THR_VOXELS {
+                    new_walkable = true;
+                    new_water = s.is_water;
+                    new_nz = s.normal_z;
+                }
+            } else if s.walkable && !new_walkable {
+                new_walkable = true;
+                new_water = s.is_water;
+                new_nz = s.normal_z;
+            } else if s.walkable && new_walkable {
+                new_water = new_water && s.is_water;
+                new_nz = new_nz.max(s.normal_z);
+            }
+            new_min = new_min.min(s.z_min);
+            new_max = new_max.max(s.z_max);
+            col.remove(i);
+        }
+        col.insert(
+            i,
+            SolidSpan {
+                z_min: new_min,
+                z_max: new_max,
+                walkable: new_walkable,
+                is_water: new_water,
+                normal_z: new_nz,
+            },
+        );
+    }
+
+    /// Rasterizes one 3D triangle into the heightfield columns it overlaps.
+    pub(super) fn rasterize_triangle(
+        &mut self,
+        a: Vector3,
+        b: Vector3,
+        c: Vector3,
+        walkable: bool,
+        is_water: bool,
+        normal_z: f32,
+    ) {
+        let min_x = a.x.min(b.x).min(c.x);
+        let max_x = a.x.max(b.x).max(c.x);
+        let min_y = a.y.min(b.y).min(c.y);
+        let max_y = a.y.max(b.y).max(c.y);
+
+        let ix0 = (((min_x - self.origin_x) / self.cs).floor() as isize).max(0) as usize;
+        let ix1 =
+            (((max_x - self.origin_x) / self.cs).floor() as isize).min(self.width as isize - 1);
+        let iy0 = (((min_y - self.origin_y) / self.cs).floor() as isize).max(0) as usize;
+        let iy1 =
+            (((max_y - self.origin_y) / self.cs).floor() as isize).min(self.height as isize - 1);
+        if ix1 < ix0 as isize || iy1 < iy0 as isize {
+            return;
+        }
+        let ix1 = ix1 as usize;
+        let iy1 = iy1 as usize;
+
+        let e0x = b.x - a.x;
+        let e0y = b.y - a.y;
+        let e1x = c.x - a.x;
+        let e1y = c.y - a.y;
+        let denom = e0x * e1y - e0y * e1x;
+
+        if denom.abs() < 1e-5 {
+            // Vertical or near-vertical wall polygon: project onto its 1D horizontal segment and
+            // evaluate the exact local `[z_lo, z_hi]` at each sample so sloped stair/ramp side
+            // skirts never smear their upper vertex Z over the lower end of the ramp.
+            let verts = [a, b, c];
+            let edges = [(a, b), (b, c), (c, a)];
+            let longest = edges
+                .iter()
+                .max_by(|(p0, p1), (q0, q1)| {
+                    (p1.x - p0.x)
+                        .hypot(p1.y - p0.y)
+                        .total_cmp(&(q1.x - q0.x).hypot(q1.y - q0.y))
+                })
+                .copied()
+                .unwrap();
+            let hdx = longest.1.x - longest.0.x;
+            let hdy = longest.1.y - longest.0.y;
+            let hlen = hdx.hypot(hdy);
+            if hlen < 1e-4 {
+                let ix = ((a.x - self.origin_x) / self.cs).floor() as isize;
+                let iy = ((a.y - self.origin_y) / self.cs).floor() as isize;
+                if ix >= 0 && ix < self.width as isize && iy >= 0 && iy < self.height as isize {
+                    self.add_span(
+                        ix as usize,
+                        iy as usize,
+                        SolidSpan {
+                            z_min: Self::quantize_floor(a.z.min(b.z).min(c.z)),
+                            z_max: Self::quantize_ceil(a.z.max(b.z).max(c.z)),
+                            walkable: false,
+                            is_water: false,
+                            normal_z: 0.0,
+                        },
+                    );
+                }
+                return;
+            }
+            let ux = hdx / hlen;
+            let uy = hdy / hlen;
+            let proj = |v: Vector3| (v.x - longest.0.x) * ux + (v.y - longest.0.y) * uy;
+            let us = [proj(verts[0]), proj(verts[1]), proj(verts[2])];
+            let u_min = us[0].min(us[1]).min(us[2]);
+            let u_max = us[0].max(us[1]).max(us[2]);
+            let steps = (((u_max - u_min) / (self.cs * 0.5)).ceil() as usize).max(1);
+            for s in 0..=steps {
+                let u = u_min + (u_max - u_min) * (s as f32 / steps as f32);
+                let px = longest.0.x + ux * u;
+                let py = longest.0.y + uy * u;
+                let ix = ((px - self.origin_x) / self.cs).floor() as isize;
+                let iy = ((py - self.origin_y) / self.cs).floor() as isize;
+                if ix < 0 || ix >= self.width as isize || iy < 0 || iy >= self.height as isize {
+                    continue;
+                }
+                let mut local_lo = f32::INFINITY;
+                let mut local_hi = f32::NEG_INFINITY;
+                for (e_idx, (p0, p1)) in edges.iter().enumerate() {
+                    let u0 = us[e_idx];
+                    let u1 = us[(e_idx + 1) % 3];
+                    let lo_u = u0.min(u1);
+                    let hi_u = u0.max(u1);
+                    if u < lo_u - 1e-4 || u > hi_u + 1e-4 {
+                        continue;
+                    }
+                    let span_u = u1 - u0;
+                    if span_u.abs() < 1e-5 {
+                        local_lo = local_lo.min(p0.z.min(p1.z));
+                        local_hi = local_hi.max(p0.z.max(p1.z));
+                    } else {
+                        let frac = ((u - u0) / span_u).clamp(0.0, 1.0);
+                        let z = p0.z + (p1.z - p0.z) * frac;
+                        local_lo = local_lo.min(z);
+                        local_hi = local_hi.max(z);
+                    }
+                }
+                if local_lo.is_finite() && local_hi.is_finite() {
+                    self.add_span(
+                        ix as usize,
+                        iy as usize,
+                        SolidSpan {
+                            z_min: Self::quantize_floor(local_lo),
+                            z_max: Self::quantize_ceil(local_hi),
+                            walkable: false,
+                            is_water: false,
+                            normal_z: 0.0,
+                        },
+                    );
+                }
+            }
+            return;
+        }
+
+        let inv_denom = 1.0 / denom;
+        let tri_z_min = a.z.min(b.z).min(c.z);
+        let tri_z_max = a.z.max(b.z).max(c.z);
+        let dz0 = b.z - a.z;
+        let dz1 = c.z - a.z;
+        let dz_dx = dz0 * (e1y * inv_denom) + dz1 * (-e0y * inv_denom);
+        let dz_dy = dz0 * (-e1x * inv_denom) + dz1 * (e0x * inv_denom);
+        // Conservative vertical half-extent of this triangle across one voxel cell `[cx +- cs/2]`.
+        // Walkable floors use exact center elevation (`0.05m`) for pinpoint floor heights, while
+        // non-walkable steep walls (e.g. 75-88 deg ziggurat or tunnel-hood sides) span their full
+        // vertical range across the voxel so they never float above terrain as a thin ceiling wafer.
+        let half_dz = if walkable {
+            0.05
+        } else {
+            (0.5 * self.cs * (dz_dx.abs() + dz_dy.abs())).max(0.05)
+        };
+        let eps = if walkable { -0.02 } else { -0.15 };
+        let corner_off = 0.45 * self.cs;
+
+        for iy in iy0..=iy1 {
+            let cy = self.origin_y + (iy as f32 + 0.5) * self.cs;
+            for ix in ix0..=ix1 {
+                let cx = self.origin_x + (ix as f32 + 0.5) * self.cs;
+                let px = cx - a.x;
+                let py = cy - a.y;
+                let u = (px * e1y - py * e1x) * inv_denom;
+                let v = (e0x * py - e0y * px) * inv_denom;
+                if u >= eps && v >= eps && (u + v) <= 1.0 - eps {
+                    let z = (a.z + u * dz0 + v * dz1).clamp(tri_z_min, tri_z_max);
+                    let z_lo = (z - half_dz).max(tri_z_min - 0.05);
+                    let z_hi = (z + half_dz).min(tri_z_max + 0.05);
+                    self.add_span(
+                        ix,
+                        iy,
+                        SolidSpan {
+                            z_min: Self::quantize_floor(z_lo),
+                            z_max: Self::quantize_ceil(z_hi),
+                            walkable,
+                            is_water,
+                            normal_z,
+                        },
+                    );
+                } else if !walkable {
+                    // Steep thin walls narrower than one voxel can pass through a corner without
+                    // covering the voxel center; check the 4 cell corners conservatively.
+                    let mut hit_lo = f32::INFINITY;
+                    let mut hit_hi = f32::NEG_INFINITY;
+                    for (ox, oy) in [
+                        (-corner_off, -corner_off),
+                        (corner_off, -corner_off),
+                        (-corner_off, corner_off),
+                        (corner_off, corner_off),
+                    ] {
+                        let qx = cx + ox - a.x;
+                        let qy = cy + oy - a.y;
+                        let cu = (qx * e1y - qy * e1x) * inv_denom;
+                        let cv = (e0x * qy - e0y * qx) * inv_denom;
+                        if cu >= -0.02 && cv >= -0.02 && (cu + cv) <= 1.02 {
+                            let cz = (a.z + cu * dz0 + cv * dz1).clamp(tri_z_min, tri_z_max);
+                            hit_lo = hit_lo.min((cz - 0.5 * half_dz).max(tri_z_min));
+                            hit_hi = hit_hi.max((cz + 0.5 * half_dz).min(tri_z_max));
+                        }
+                    }
+                    if hit_lo.is_finite() && hit_hi.is_finite() {
+                        self.add_span(
+                            ix,
+                            iy,
+                            SolidSpan {
+                                z_min: Self::quantize_floor(hit_lo),
+                                z_max: Self::quantize_ceil(hit_hi),
+                                walkable: false,
+                                is_water: false,
+                                normal_z: 0.0,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rasterizes one placed static collider (BSP solid, upright cylinder, or ball) into the tile.
+    pub(super) fn rasterize_collider(
+        &mut self,
+        collider: &PlacedCollider,
+        tile_min: Vector3,
+        tile_max: Vector3,
+    ) {
+        let b = collider.geometry.bounds;
+        if b.maximum().x < tile_min.x
+            || b.minimum().x > tile_max.x
+            || b.maximum().y < tile_min.y
+            || b.minimum().y > tile_max.y
+            || b.maximum().z < tile_min.z
+            || b.minimum().z > tile_max.z
+        {
+            return;
+        }
+        match &*collider.geometry.shape {
+            CollisionShape::Bsp(solid) => {
+                for poly in solid.polygons.values() {
+                    if poly.vertices.len() < 3 {
+                        continue;
+                    }
+                    let normal = collider.geometry.normal_to_landblock_space(poly.normal);
+                    let walkable = normal.z >= RETAIL_WALKABLE_NORMAL_Z;
+                    let v0 = collider.geometry.point_to_landblock_space(poly.vertices[0]);
+                    for i in 1..(poly.vertices.len() - 1) {
+                        let v1 = collider.geometry.point_to_landblock_space(poly.vertices[i]);
+                        let v2 = collider
+                            .geometry
+                            .point_to_landblock_space(poly.vertices[i + 1]);
+                        self.rasterize_triangle(v0, v1, v2, walkable, false, normal.z);
+                    }
+                }
+            }
+            CollisionShape::Cylinder(cyl) => {
+                let Some(uniform) = collider.geometry.scale.as_uniform() else {
+                    return;
+                };
+                let low = collider.geometry.point_to_landblock_space(cyl.low_point);
+                let r = cyl.radius * uniform;
+                let h = cyl.height * uniform;
+                self.rasterize_disc_volume(low.x, low.y, r, low.z, low.z + h);
+            }
+            CollisionShape::Ball(ball) => {
+                let Some(uniform) = collider.geometry.scale.as_uniform() else {
+                    return;
+                };
+                let center = collider.geometry.point_to_landblock_space(ball.center);
+                let r = ball.radius * uniform;
+                self.rasterize_disc_volume(center.x, center.y, r, center.z - r, center.z + r);
+            }
+        }
+    }
+
+    fn rasterize_disc_volume(&mut self, cx: f32, cy: f32, r: f32, z_min: f32, z_max: f32) {
+        let z_lo = Self::quantize_floor(z_min);
+        let z_hi = Self::quantize_ceil(z_max);
+        let ix0 = (((cx - r - self.origin_x) / self.cs).floor() as isize).max(0) as usize;
+        let ix1 =
+            (((cx + r - self.origin_x) / self.cs).floor() as isize).min(self.width as isize - 1);
+        let iy0 = (((cy - r - self.origin_y) / self.cs).floor() as isize).max(0) as usize;
+        let iy1 =
+            (((cy + r - self.origin_y) / self.cs).floor() as isize).min(self.height as isize - 1);
+        if ix1 < ix0 as isize || iy1 < iy0 as isize {
+            return;
+        }
+        let r_sq = (r + self.cs * 0.35).powi(2);
+        for iy in iy0..=(iy1 as usize) {
+            let py = self.origin_y + (iy as f32 + 0.5) * self.cs;
+            for ix in ix0..=(ix1 as usize) {
+                let px = self.origin_x + (ix as f32 + 0.5) * self.cs;
+                if (px - cx).powi(2) + (py - cy).powi(2) <= r_sq {
+                    self.add_span(
+                        ix,
+                        iy,
+                        SolidSpan {
+                            z_min: z_lo,
+                            z_max: z_hi,
+                            walkable: false,
+                            is_water: false,
+                            normal_z: 0.0,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Compacts walkable solid spans into eroded open spans, merges contiguous slope-consistent
+    /// regions into bilinear walkable quads, and computes intra-tile portal edges.
+    pub(super) fn build_nav_tile(&self) -> NavTile {
+        let mut open = self.compact_open_spans();
+        self.erode_open_spans(&mut open);
+        let mut quads = self.merge_open_spans_to_quads(&mut open);
+        self.connect_intra_tile_edges(&open, &mut quads);
+        NavTile { quads }
+    }
+
+    fn compact_open_spans(&self) -> Vec<Vec<OpenSpan>> {
+        let mut open: Vec<Vec<OpenSpan>> = vec![Vec::new(); self.width * self.height];
+        for (col, open_col) in self.solid.iter().zip(open.iter_mut()) {
+            for (i, s) in col.iter().enumerate() {
+                if !s.walkable {
+                    continue;
+                }
+                let floor_z = s.z_max as f32 * VOXEL_CH;
+                let ceil_z = col
+                    .get(i + 1)
+                    .map(|next| next.z_min as f32 * VOXEL_CH)
+                    .unwrap_or(floor_z + 100.0);
+                if ceil_z - floor_z >= AGENT_HEADROOM_M {
+                    open_col.push(OpenSpan {
+                        floor_z,
+                        ceil_z,
+                        is_water: s.is_water,
+                        normal_z: s.normal_z,
+                        eroded: false,
+                        quad_id: -1,
+                    });
+                }
+            }
+        }
+        open
+    }
+
+    /// Erodes 1 voxel from interior walls and steep drop-offs while preserving tile boundary
+    /// columns so cross-tile and portal seams stitch cleanly.
+    fn erode_open_spans(&self, open: &mut [Vec<OpenSpan>]) {
+        const DIRS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let mut to_erode: Vec<(usize, usize)> = Vec::new();
+        for iy in 0..self.height {
+            for ix in 0..self.width {
+                let idx = iy * self.width + ix;
+                for (si, sp) in open[idx].iter().enumerate() {
+                    let mut blocked = false;
+                    for (dx, dy) in DIRS {
+                        let nx = ix as isize + dx;
+                        let ny = iy as isize + dy;
+                        if nx < 0
+                            || nx >= self.width as isize
+                            || ny < 0
+                            || ny >= self.height as isize
+                        {
+                            continue;
+                        }
+                        let nidx = ny as usize * self.width + nx as usize;
+                        // Empty columns outside an indoor cell's portal footprint are open seams
+                        // into the neighboring EnvCell, not walls or cliffs — do not erode them.
+                        if self.solid[nidx].is_empty() {
+                            continue;
+                        }
+                        if !open[nidx].iter().any(|nsp| sp.connects_to(nsp)) {
+                            blocked = true;
+                            break;
+                        }
+                    }
+                    if blocked {
+                        to_erode.push((idx, si));
+                    }
+                }
+            }
+        }
+        for (idx, si) in to_erode {
+            open[idx][si].eroded = true;
+        }
+        // Preserve narrow corridors/sills where full 1-voxel erosion would leave zero walkable spans.
+        let surviving = open
+            .iter()
+            .flat_map(|c| c.iter())
+            .filter(|s| !s.eroded)
+            .count();
+        if surviving == 0 {
+            for col in open {
+                for s in col {
+                    s.eroded = false;
+                }
+            }
+        }
+    }
+
+    /// Slope-aware greedy maximal-rectangle merging over non-eroded open spans, capped to bounded
+    /// quad spans so query-time dynamic obstacle filters stay spatially localized.
+    fn merge_open_spans_to_quads(&self, open: &mut [Vec<OpenSpan>]) -> Vec<NavQuad> {
+        let mut quads: Vec<NavQuad> = Vec::new();
+        let max_quads = u16::MAX as usize;
+        let max_span_m = if self.cs >= 0.5 {
+            MAX_OUTDOOR_QUAD_SPAN_M
+        } else {
+            MAX_INDOOR_QUAD_SPAN_M
+        };
+        let max_span_cells = ((max_span_m / self.cs).round() as usize).max(1);
+        for iy in 0..self.height {
+            for ix in 0..self.width {
+                let idx = iy * self.width + ix;
+                let span_count = open[idx].len();
+                for si in 0..span_count {
+                    if open[idx][si].eroded || open[idx][si].quad_id >= 0 {
+                        continue;
+                    }
+                    if quads.len() >= max_quads {
+                        break;
+                    }
+                    let seed = open[idx][si];
+                    let qid = quads.len() as i32;
+
+                    // Expand +X while step continuity, bounded span, & planar slope fit hold.
+                    let mut max_x = ix;
+                    let mut prev_z_x = seed.floor_z;
+                    let mut slope_x: Option<f32> = None;
+                    let mut row0_zs = vec![seed.floor_z];
+                    while max_x + 1 < self.width && (max_x - ix + 1) < max_span_cells {
+                        let nidx = iy * self.width + (max_x + 1);
+                        let matched = open[nidx].iter().find(|s| {
+                            !s.eroded
+                                && s.quad_id < 0
+                                && s.is_water == seed.is_water
+                                && (s.floor_z - prev_z_x).abs() <= MAX_NEIGHBOR_MERGE_DZ_M
+                                && slope_x.is_none_or(|sx| {
+                                    let pred = seed.floor_z + sx * ((max_x + 1 - ix) as f32);
+                                    (s.floor_z - pred).abs() <= MAX_PLANE_MERGE_ERROR_M
+                                })
+                        });
+                        if let Some(m) = matched {
+                            if slope_x.is_none() {
+                                slope_x = Some(m.floor_z - seed.floor_z);
+                            }
+                            prev_z_x = m.floor_z;
+                            row0_zs.push(m.floor_z);
+                            max_x += 1;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    // Expand +Y while every column in [ix..=max_x] maintains step continuity,
+                    // bounded span, and linear planar elevation consistency.
+                    let mut max_y = iy;
+                    let mut prev_row_zs = row0_zs;
+                    let mut slope_y: Option<f32> = None;
+                    let sx_est = slope_x.unwrap_or(0.0);
+                    'expand_y: while max_y + 1 < self.height && (max_y - iy + 1) < max_span_cells {
+                        let mut next_row_zs = Vec::with_capacity(max_x - ix + 1);
+                        let dy_steps = (max_y + 1 - iy) as f32;
+                        for (col_off, rx) in (ix..=max_x).enumerate() {
+                            let nidx = (max_y + 1) * self.width + rx;
+                            let prev_z = prev_row_zs[col_off];
+                            let matched = open[nidx].iter().find(|s| {
+                                !s.eroded
+                                    && s.quad_id < 0
+                                    && s.is_water == seed.is_water
+                                    && (s.floor_z - prev_z).abs() <= MAX_NEIGHBOR_MERGE_DZ_M
+                                    && slope_y.is_none_or(|sy| {
+                                        let pred = seed.floor_z
+                                            + sx_est * (col_off as f32)
+                                            + sy * dy_steps;
+                                        (s.floor_z - pred).abs() <= MAX_PLANE_MERGE_ERROR_M
+                                    })
+                            });
+                            if let Some(m) = matched {
+                                next_row_zs.push(m.floor_z);
+                            } else {
+                                break 'expand_y;
+                            }
+                        }
+                        if slope_y.is_none() {
+                            slope_y = Some(next_row_zs[0] - seed.floor_z);
+                        }
+                        prev_row_zs = next_row_zs;
+                        max_y += 1;
+                    }
+
+                    // Claim rectangle spans and capture bilinear corner elevations.
+                    let mut min_nz = 1.0_f32;
+                    let mut z00 = seed.floor_z;
+                    let mut z10 = seed.floor_z;
+                    let mut z01 = seed.floor_z;
+                    let mut z11 = seed.floor_z;
+                    for ry in iy..=max_y {
+                        for rx in ix..=max_x {
+                            let nidx = ry * self.width + rx;
+                            let expected = seed.floor_z
+                                + sx_est * ((rx - ix) as f32)
+                                + slope_y.unwrap_or(0.0) * ((ry - iy) as f32);
+                            if let Some(pos) = open[nidx]
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, s)| !s.eroded && s.quad_id < 0)
+                                .min_by(|(_, a), (_, b)| {
+                                    (a.floor_z - expected)
+                                        .abs()
+                                        .total_cmp(&(b.floor_z - expected).abs())
+                                })
+                                .map(|(p, _)| p)
+                            {
+                                open[nidx][pos].quad_id = qid;
+                                let fz = open[nidx][pos].floor_z;
+                                min_nz = min_nz.min(open[nidx][pos].normal_z);
+                                if rx == ix && ry == iy {
+                                    z00 = fz;
+                                }
+                                if rx == max_x && ry == iy {
+                                    z10 = fz;
+                                }
+                                if rx == ix && ry == max_y {
+                                    z01 = fz;
+                                }
+                                if rx == max_x && ry == max_y {
+                                    z11 = fz;
+                                }
+                            }
+                        }
+                    }
+
+                    quads.push(NavQuad {
+                        min_x: self.origin_x + ix as f32 * self.cs,
+                        max_x: self.origin_x + (max_x + 1) as f32 * self.cs,
+                        min_y: self.origin_y + iy as f32 * self.cs,
+                        max_y: self.origin_y + (max_y + 1) as f32 * self.cs,
+                        z00,
+                        z10,
+                        z01,
+                        z11,
+                        is_water: seed.is_water,
+                        min_normal_z: min_nz,
+                        neighbors: Vec::new(),
+                    });
+                }
+            }
+        }
+        quads
+    }
+
+    /// Builds directed intra-tile quad adjacency along shared edges with walkable step & headroom
+    /// checks. Step-up edges (`<= 0.65m`) are symmetric; step-down ledges (`0.65m..=1.5m`) emit
+    /// only the downward directed edge regardless of compass orientation.
+    fn connect_intra_tile_edges(&self, open: &[Vec<OpenSpan>], quads: &mut [NavQuad]) {
+        let mut edge_seen: HashSet<(u16, u16)> = HashSet::new();
+        for iy in 0..self.height {
+            for ix in 0..self.width {
+                let idx = iy * self.width + ix;
+                for sp in &open[idx] {
+                    if sp.quad_id < 0 {
+                        continue;
+                    }
+                    let qa = sp.quad_id as u16;
+                    for (dx, dy) in [(1isize, 0isize), (0, 1)] {
+                        let nx = ix as isize + dx;
+                        let ny = iy as isize + dy;
+                        if nx >= self.width as isize || ny >= self.height as isize {
+                            continue;
+                        }
+                        let nidx = ny as usize * self.width + nx as usize;
+                        for nsp in &open[nidx] {
+                            if nsp.quad_id < 0 || nsp.quad_id == sp.quad_id {
+                                continue;
+                            }
+                            let ab = sp.connects_to(nsp);
+                            let ba = nsp.connects_to(sp);
+                            if !ab && !ba {
+                                continue;
+                            }
+                            let qb = nsp.quad_id as u16;
+                            let need_ab = ab && !edge_seen.contains(&(qa, qb));
+                            let need_ba = ba && !edge_seen.contains(&(qb, qa));
+                            if !need_ab && !need_ba {
+                                continue;
+                            }
+                            let (pl, pr) =
+                                shared_quad_edge(&quads[qa as usize], &quads[qb as usize]);
+                            if need_ab && edge_seen.insert((qa, qb)) {
+                                quads[qa as usize].neighbors.push(LocalNavEdge {
+                                    target_quad: qb,
+                                    portal_left: pl,
+                                    portal_right: pr,
+                                });
+                            }
+                            if need_ba && edge_seen.insert((qb, qa)) {
+                                quads[qb as usize].neighbors.push(LocalNavEdge {
+                                    target_quad: qa,
+                                    portal_left: pr,
+                                    portal_right: pl,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl OpenSpan {
+    fn connects_to(&self, other: &Self) -> bool {
+        let dz = other.floor_z - self.floor_z;
+        (-RETAIL_GROUNDED_STEP_DOWN_M..=RETAIL_GROUNDED_STEP_UP_M).contains(&dz)
+            && self.ceil_z.min(other.ceil_z) - self.floor_z.max(other.floor_z) >= AGENT_HEADROOM_M
+    }
+}
+
+/// Computes the shared boundary segment between two adjacent axis-aligned quads in the same frame.
+pub(super) fn shared_quad_edge(a: &NavQuad, b: &NavQuad) -> (Vector3, Vector3) {
+    shared_quad_edge_offset(a, (0.0, 0.0), b, (0.0, 0.0))
+}
+
+/// Computes the shared boundary segment between two adjacent axis-aligned quads shifted into a
+/// common XY frame by `a_off` and `b_off` (zero `NavQuad` cloning).
+pub(super) fn shared_quad_edge_offset(
+    a: &NavQuad,
+    a_off: (f32, f32),
+    b: &NavQuad,
+    b_off: (f32, f32),
+) -> (Vector3, Vector3) {
+    let (ax0, ax1) = (a.min_x + a_off.0, a.max_x + a_off.0);
+    let (ay0, ay1) = (a.min_y + a_off.1, a.max_y + a_off.1);
+    let (bx0, bx1) = (b.min_x + b_off.0, b.max_x + b_off.0);
+    let (by0, by1) = (b.min_y + b_off.1, b.max_y + b_off.1);
+    if (ax1 - bx0).abs() < 0.08 || (bx1 - ax0).abs() < 0.08 {
+        let x = if (ax1 - bx0).abs() < 0.08 { ax1 } else { ax0 };
+        let y0 = ay0.max(by0);
+        let y1 = ay1.min(by1);
+        let z0 =
+            0.5 * (a.sample_z(x - a_off.0, y0 - a_off.1) + b.sample_z(x - b_off.0, y0 - b_off.1));
+        let z1 =
+            0.5 * (a.sample_z(x - a_off.0, y1 - a_off.1) + b.sample_z(x - b_off.0, y1 - b_off.1));
+        (Vector3::new(x, y0, z0), Vector3::new(x, y1, z1))
+    } else {
+        let y = if (ay1 - by0).abs() < 0.08 { ay1 } else { ay0 };
+        let x0 = ax0.max(bx0);
+        let x1 = ax1.min(bx1);
+        let z0 =
+            0.5 * (a.sample_z(x0 - a_off.0, y - a_off.1) + b.sample_z(x0 - b_off.0, y - b_off.1));
+        let z1 =
+            0.5 * (a.sample_z(x1 - a_off.0, y - a_off.1) + b.sample_z(x1 - b_off.0, y - b_off.1));
+        (Vector3::new(x0, y, z0), Vector3::new(x1, y, z1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiled_ramp_with_vertical_riser_lip_and_sloped_side_skirts_stays_walkable() {
+        // Synthetic reproduction of AC's tiled spiral staircase geometry: a 1.7m-wide ramp
+        // (`x in [2.15, 3.85]`) rising along +Y to a flat landing at `y in [4.0, 6.0], z = 2.60`,
+        // with vertical 0.15m riser/seam end-caps and sloped vertical side-skirt triangles.
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, 16, 18, INDOOR_VOXEL_CS);
+
+        // Flat approach floor y in [1.0, 2.5], z = 1.60
+        let f0 = Vector3::new(2.0, 1.0, 1.60);
+        let f1 = Vector3::new(4.0, 1.0, 1.60);
+        let f2 = Vector3::new(4.0, 2.5, 1.60);
+        let f3 = Vector3::new(2.0, 2.5, 1.60);
+        hf.rasterize_triangle(f0, f1, f2, true, false, 1.0);
+        hf.rasterize_triangle(f0, f2, f3, true, false, 1.0);
+
+        // Two tiled ramp slabs: y in [2.5, 3.25] (z 1.60->2.10) and [3.25, 4.0] (z 2.10->2.60)
+        for (y0, y1, z0, z1) in [(2.5_f32, 3.25, 1.60, 2.10), (3.25, 4.0, 2.10, 2.60)] {
+            let r0 = Vector3::new(2.15, y0, z0);
+            let r1 = Vector3::new(3.85, y0, z0);
+            let r2 = Vector3::new(3.85, y1, z1);
+            let r3 = Vector3::new(2.15, y1, z1);
+            hf.rasterize_triangle(r0, r1, r2, true, false, 0.83);
+            hf.rasterize_triangle(r0, r2, r3, true, false, 0.83);
+
+            // Vertical end-cap lip at y1 (z1 - 0.20 .. z1)
+            let c0 = Vector3::new(2.15, y1, z1 - 0.20);
+            let c1 = Vector3::new(3.85, y1, z1 - 0.20);
+            let c2 = Vector3::new(3.85, y1, z1);
+            let c3 = Vector3::new(2.15, y1, z1);
+            hf.rasterize_triangle(c0, c1, c2, false, false, 0.0);
+            hf.rasterize_triangle(c0, c2, c3, false, false, 0.0);
+
+            // Sloped vertical side skirts along x = 2.15 and x = 3.85
+            for x in [2.15_f32, 3.85] {
+                let s0 = Vector3::new(x, y0, z0 - 0.20);
+                let s1 = Vector3::new(x, y1, z1 - 0.20);
+                let s2 = Vector3::new(x, y1, z1);
+                let s3 = Vector3::new(x, y0, z0);
+                hf.rasterize_triangle(s0, s1, s2, false, false, 0.0);
+                hf.rasterize_triangle(s0, s2, s3, false, false, 0.0);
+            }
+        }
+
+        // Flat upper landing y in [4.0, 6.0], z = 2.60
+        let u0 = Vector3::new(2.0, 4.0, 2.60);
+        let u1 = Vector3::new(4.0, 4.0, 2.60);
+        let u2 = Vector3::new(4.0, 6.0, 2.60);
+        let u3 = Vector3::new(2.0, 6.0, 2.60);
+        hf.rasterize_triangle(u0, u1, u2, true, false, 1.0);
+        hf.rasterize_triangle(u0, u2, u3, true, false, 1.0);
+
+        let tile = hf.build_nav_tile();
+        let start = tile
+            .quads
+            .iter()
+            .position(|q| q.dist_xy(3.0, 1.8) < 0.5 && (q.sample_z(3.0, 1.8) - 1.60).abs() < 0.4)
+            .expect("lower approach quad");
+        let goal = tile
+            .quads
+            .iter()
+            .position(|q| q.dist_xy(3.0, 5.0) < 0.5 && (q.sample_z(3.0, 5.0) - 2.60).abs() < 0.4)
+            .expect("upper landing quad");
+
+        // BFS over intra-tile neighbors must connect lower floor -> ramp -> upper landing.
+        let mut visited = HashSet::from([start as u16]);
+        let mut queue = std::collections::VecDeque::from([start as u16]);
+        while let Some(cur) = queue.pop_front() {
+            if cur as usize == goal {
+                return;
+            }
+            for edge in &tile.quads[cur as usize].neighbors {
+                if visited.insert(edge.target_quad) {
+                    queue.push_back(edge.target_quad);
+                }
+            }
+        }
+        panic!("tiled ramp with vertical landing lips disconnected lower and upper landings");
+    }
+
+    #[test]
+    fn steep_sloped_wall_blocks_headroom_below_it_without_floating_wafer() {
+        // Reproduces a 77-degree sloped ziggurat/tunnel-hood wall (`normal.z = 0.228`, rising 4.0m
+        // over 0.94m horizontally) sitting on flat outdoor terrain at z=0.0. Under `OUTDOOR_VOXEL_CS`
+        // (0.60m), naive point-sampled rasterization turned the wall into a floating 10cm wafer at
+        // z=2.0m leaving 1.9m of fake walkable headroom underneath it!
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, 20, 20, OUTDOOR_VOXEL_CS);
+
+        // Flat terrain across x in [0, 12], y in [0, 12], z = 0.0
+        let t0 = Vector3::new(0.0, 0.0, 0.0);
+        let t1 = Vector3::new(12.0, 0.0, 0.0);
+        let t2 = Vector3::new(12.0, 12.0, 0.0);
+        let t3 = Vector3::new(0.0, 12.0, 0.0);
+        hf.rasterize_triangle(t0, t1, t2, true, false, 1.0);
+        hf.rasterize_triangle(t0, t2, t3, true, false, 1.0);
+
+        // Full-span 77-deg sloped wall crossing the entire tile along x in [5.65, 6.59], y in [0, 12]
+        let w0 = Vector3::new(5.65, 0.0, 0.0);
+        let w1 = Vector3::new(5.65, 12.0, 0.0);
+        let w2 = Vector3::new(6.59, 12.0, 4.0);
+        let w3 = Vector3::new(6.59, 0.0, 4.0);
+        hf.rasterize_triangle(w0, w1, w2, false, false, 0.228);
+        hf.rasterize_triangle(w0, w2, w3, false, false, 0.228);
+
+        let tile = hf.build_nav_tile();
+        let west = tile
+            .quads
+            .iter()
+            .position(|q| q.dist_xy(2.0, 6.0) < 0.5)
+            .expect("west terrain quad");
+        let east = tile
+            .quads
+            .iter()
+            .position(|q| q.dist_xy(10.0, 6.0) < 0.5)
+            .expect("east terrain quad");
+
+        // BFS must NOT cross through the solid 77-degree wall.
+        let mut visited = HashSet::from([west as u16]);
+        let mut queue = std::collections::VecDeque::from([west as u16]);
+        while let Some(cur) = queue.pop_front() {
+            assert_ne!(
+                cur as usize, east,
+                "walkable navmesh leaked underneath a solid 77-degree sloped wall!"
+            );
+            for edge in &tile.quads[cur as usize].neighbors {
+                if visited.insert(edge.target_quad) {
+                    queue.push_back(edge.target_quad);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intra_tile_step_down_is_directed_and_compass_invariant() {
+        // A 1.1m drop (> 0.65m step-up, <= 1.5m step-down) must emit ONLY upper -> lower edges
+        // regardless of whether the drop faces East (+X) or West (-X).
+        for drop_east in [true, false] {
+            let mut hf = MultiSpanHeightfield::new(0.0, 0.0, 16, 8, INDOOR_VOXEL_CS);
+            let (z_west, z_east) = if drop_east { (1.1, 0.0) } else { (0.0, 1.1) };
+            let w0 = Vector3::new(0.0, 0.0, z_west);
+            let w1 = Vector3::new(3.2, 0.0, z_west);
+            let w2 = Vector3::new(3.2, 3.2, z_west);
+            let w3 = Vector3::new(0.0, 3.2, z_west);
+            hf.rasterize_triangle(w0, w1, w2, true, false, 1.0);
+            hf.rasterize_triangle(w0, w2, w3, true, false, 1.0);
+
+            let e0 = Vector3::new(3.2, 0.0, z_east);
+            let e1 = Vector3::new(6.4, 0.0, z_east);
+            let e2 = Vector3::new(6.4, 3.2, z_east);
+            let e3 = Vector3::new(3.2, 3.2, z_east);
+            hf.rasterize_triangle(e0, e1, e2, true, false, 1.0);
+            hf.rasterize_triangle(e0, e2, e3, true, false, 1.0);
+
+            let tile = hf.build_nav_tile();
+            let west = tile
+                .quads
+                .iter()
+                .position(|q| {
+                    q.dist_xy(1.6, 1.6) < 0.2 && (q.sample_z(1.6, 1.6) - z_west).abs() < 0.2
+                })
+                .expect("west quad") as u16;
+            let east = tile
+                .quads
+                .iter()
+                .position(|q| {
+                    q.dist_xy(4.8, 1.6) < 0.2 && (q.sample_z(4.8, 1.6) - z_east).abs() < 0.2
+                })
+                .expect("east quad") as u16;
+            let (upper, lower) = if drop_east {
+                (west, east)
+            } else {
+                (east, west)
+            };
+            assert!(
+                tile.quads[upper as usize]
+                    .neighbors
+                    .iter()
+                    .any(|e| e.target_quad == lower),
+                "upper -> lower drop must connect (drop_east={drop_east})"
+            );
+            assert!(
+                !tile.quads[lower as usize]
+                    .neighbors
+                    .iter()
+                    .any(|e| e.target_quad == upper),
+                "lower -> upper 1.1m cliff must NOT connect (drop_east={drop_east})"
+            );
+        }
+    }
+}

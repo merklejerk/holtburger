@@ -48,7 +48,7 @@ my-plugin/
   "icons": { "portal": "icons/portal.svg" },
   "entry": "plugin.js",
   "pluginApi": 1,
-  "liveApi": "^2.1.0",
+  "liveApi": "^3.0.0",
   "network": ["raw.githubusercontent.com"],
   "commands": [
     {
@@ -62,7 +62,7 @@ my-plugin/
 }
 ```
 
-Use reverse-DNS plugin IDs (such as `com.author.my-plugin`) to prevent collisions across authors. Version admission fails loud before execution: `pluginApi` must exactly equal the host integer (`1`), and `liveApi` must satisfy the host Live API SemVer (`2.1.0`). Optional `devSchemaHashes` warns in Diagnostics when either the Live API or declarative UI schema drifts.
+Use reverse-DNS plugin IDs (such as `com.author.my-plugin`) to prevent collisions across authors. Version admission fails loud before execution: `pluginApi` must exactly equal the host integer (`1`), and `liveApi` must satisfy the host Live API SemVer (`3.0.0`). Optional `devSchemaHashes` warns in Diagnostics when either the Live API or declarative UI schema drifts.
 
 ## Zero-dependency TypeScript and TSX setup
 

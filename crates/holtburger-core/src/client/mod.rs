@@ -7,7 +7,7 @@ use holtburger_protocol::errors::WeenieError;
 use holtburger_session::Session;
 use holtburger_world::player::PlayerCharacterOptions;
 use holtburger_world::{SpatialBodyId, WorldEvent, WorldState};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 
@@ -346,6 +346,55 @@ pub(in crate::client) struct PortalResyncState {
     pub(in crate::client) queued_spell_cast: Option<combat::combat_runtime::QueuedSpellCast>,
     /// Single owner of dependent inventory requests and their local admission.
     pub(in crate::client) inventory_operation: Option<inventory_runtime::InventoryOperation>,
+    /// Bounded FIFO of recent in-flight inventory item GUIDs sent in this portal epoch, used as
+    /// the fallback when `InventoryServerSaveFailed` arrives with `Guid::NULL`. Confirmed item
+    /// receipts remove their entry and entries expire after a short TTL.
+    pub(in crate::client) pending_inventory_request_items: VecDeque<(Guid, Instant)>,
+}
+
+impl PortalResyncState {
+    const PENDING_INVENTORY_ITEM_LIMIT: usize = 16;
+    const PENDING_INVENTORY_ITEM_TTL: Duration = Duration::from_secs(10);
+
+    pub(in crate::client) fn record_inventory_request_item(&mut self, item: Guid, now: Instant) {
+        self.prune_expired_inventory_request_items(now);
+        while self.pending_inventory_request_items.len() >= Self::PENDING_INVENTORY_ITEM_LIMIT {
+            self.pending_inventory_request_items.pop_front();
+        }
+        self.pending_inventory_request_items.push_back((item, now));
+    }
+
+    pub(in crate::client) fn confirm_inventory_request_item(&mut self, item: Guid) {
+        if let Some(pos) = self
+            .pending_inventory_request_items
+            .iter()
+            .position(|(guid, _)| *guid == item)
+        {
+            self.pending_inventory_request_items.remove(pos);
+        }
+    }
+
+    pub(in crate::client) fn take_fallback_inventory_request_item(
+        &mut self,
+        now: Instant,
+    ) -> Option<Guid> {
+        self.prune_expired_inventory_request_items(now);
+        self.pending_inventory_request_items
+            .pop_front()
+            .map(|(guid, _)| guid)
+    }
+
+    fn prune_expired_inventory_request_items(&mut self, now: Instant) {
+        while self
+            .pending_inventory_request_items
+            .front()
+            .is_some_and(|(_, sent_at)| {
+                now.duration_since(*sent_at) >= Self::PENDING_INVENTORY_ITEM_TTL
+            })
+        {
+            self.pending_inventory_request_items.pop_front();
+        }
+    }
 }
 
 pub struct ClientRuntime {
@@ -456,17 +505,9 @@ impl ClientRuntime {
         {
             return Err(ClientProgressionUnavailable::CharacterNotReady);
         }
-        if self
-            .character
+        self.character
             .progression
-            .guarded_targets(&self.world)
-            .contains(&intent.target())
-        {
-            return Err(ClientProgressionUnavailable::AwaitingTargetUpdate);
-        }
-        self.world
-            .evaluate_progression(intent)
-            .map_err(ClientProgressionUnavailable::World)
+            .evaluate_readonly_at(&self.world, intent, Instant::now())
     }
 
     /// Evaluate a semantic advancement against current world facts.
@@ -480,10 +521,13 @@ impl ClientRuntime {
         {
             return Err(ClientProgressionUnavailable::CharacterNotReady);
         }
-        if self.character.progression.reconcile(&self.world) {
+        let now = Instant::now();
+        if self.character.progression.reconcile_at(&self.world, now) {
             self.emit_character_sheet();
         }
-        self.character.progression.quote(&self.world, intent)
+        self.character
+            .progression
+            .quote_at(&self.world, intent, now)
     }
 
     /// Targets whose unchanged authoritative state already had one send attempt.

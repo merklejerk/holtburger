@@ -392,6 +392,7 @@ mod jump_tests {
             Attribute {
                 attr_type: AttributeType::StrengthAttr,
                 ranks: 0,
+                max_ranks: 0,
                 start: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -406,6 +407,7 @@ mod jump_tests {
                 Skill {
                     skill_type,
                     ranks: 0,
+                    max_ranks: 0,
                     init: value,
                     spent_xp: 0,
                     next_rank_xp: None,
@@ -423,6 +425,7 @@ mod jump_tests {
             Vital {
                 vital_type: VitalType::Stamina,
                 ranks: 0,
+                max_ranks: 0,
                 start: 100,
                 spent_xp: 0,
                 next_rank_xp: None,

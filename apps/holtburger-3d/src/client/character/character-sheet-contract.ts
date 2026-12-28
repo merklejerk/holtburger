@@ -74,6 +74,7 @@ const attribute = z
 	.object({
 		attr_type: statId,
 		ranks: u32,
+		max_ranks: u32,
 		start: u32,
 		spent_xp: u32,
 		next_rank_xp: u32.nullable(),
@@ -88,6 +89,7 @@ const vital = z
 	.object({
 		vital_type: statId,
 		ranks: u32,
+		max_ranks: u32,
 		start: u32,
 		spent_xp: u32,
 		next_rank_xp: u32.nullable(),
@@ -107,6 +109,7 @@ const skill = z
 	.object({
 		skill_type: statId,
 		ranks: u32,
+		max_ranks: u32,
 		init: u32,
 		spent_xp: u32,
 		next_rank_xp: u32.nullable(),

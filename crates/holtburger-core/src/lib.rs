@@ -60,8 +60,9 @@ pub use client::dynamic_script::{
 };
 pub use client::entity_facts::{ClientEntityDelta, ClientEntitySnapshot};
 pub use client::precise_jump::{
-    PreciseJumpCandidateRejection, PreciseJumpLaunchCandidate, PreciseJumpWorldDisplacement,
-    PreciseJumpWorldDisplacementError, SelectedPreciseJumpLaunch, resolve_selected_precise_jump,
+    PreciseJumpCandidateRejection, PreciseJumpLaunchCandidate, PreciseJumpLaunchParams,
+    PreciseJumpWorldDisplacement, PreciseJumpWorldDisplacementError, SelectedPreciseJumpLaunch,
+    resolve_selected_precise_jump,
 };
 pub use client::precise_jump_prediction::{
     PRECISE_JUMP_FIXED_TICK, PreciseJumpFlight, PreciseJumpFlightOutcome, PreciseJumpFlightRequest,
@@ -88,8 +89,8 @@ pub use client::targeted_jump::{
     WalkableSurfaceJumpEvaluation, evaluate_walkable_surface_jumps, solve_targeted_jump,
 };
 pub use client::types::{
-    ActionResultReason, ActionResultSource, ActiveCharacterConfirmation, BusyOperationKind,
-    BusyOperationResult, ClientApplicationSnapshot, ClientAttackProfile,
+    ActionResultReason, ActionResultSource, ActiveCharacterConfirmation, AttackDoneOutcome,
+    BusyOperationKind, BusyOperationResult, ClientApplicationSnapshot, ClientAttackProfile,
     ClientCharacterMotionCapabilities, ClientCharacterMotionFeedback, ClientCharacterMotionOutcome,
     ClientCharacterMotionRejection, ClientCharacterSummary, ClientCombatControlState,
     ClientCombatEngagement, ClientCombatRefillEstimate, ClientCombatStatus, ClientCommand,

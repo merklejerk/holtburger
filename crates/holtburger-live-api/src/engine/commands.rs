@@ -26,8 +26,8 @@ use holtburger_core::client::movement_types::{CharacterDrive, PlayerDriveIntent}
 use holtburger_core::client::types::SpellCastAim;
 use holtburger_core::client::vendor_transaction::VendorTradeRequest;
 use holtburger_core::{
-    ClientCommand, ClientLifecycleState, CommandRejection, ControlSource, JumpExtent,
-    TargetedJumpFinished, TargetedJumpOutcome, TargetedJumpRequest, TargetedJumpTarget,
+    ClientCommand, ClientLifecycleState, CommandRejection, ControlSource, TargetedJumpFinished,
+    TargetedJumpOutcome, TargetedJumpRequest, TargetedJumpTarget,
 };
 use holtburger_protocol::messages::combat::CombatMode;
 use holtburger_world::context::WorldContext as _;
@@ -227,7 +227,12 @@ impl LiveApiEngine {
                 target,
                 normal,
                 power,
-            } => return self.execute_jump_to(target, normal, power, wait).await,
+                horizontal_speed_override,
+            } => {
+                return self
+                    .execute_jump_to(target, normal, power, horizontal_speed_override, wait)
+                    .await;
+            }
             ApiCommand::SnapFacing {
                 heading,
                 target,
@@ -373,31 +378,34 @@ impl LiveApiEngine {
             }
             ApiCommand::SetCombatMode { mode } => {
                 let requested = combat_mode_spec_to_core(mode);
-                if wait.until == WaitUntil::Settled {
-                    if self.inner.handle.is_automation_paused() {
-                        return Err(map_rejection(CommandRejection::AutomationPaused));
-                    }
-                    let (in_world, current) = self
-                        .read_runtime(|ctx| {
-                            (
-                                matches!(ctx.lifecycle(), ClientLifecycleState::InWorld),
-                                ctx.world().player_combat_mode(),
-                            )
-                        })
-                        .await?;
-                    if !in_world {
-                        return Err(map_rejection(CommandRejection::NotInWorld));
-                    }
-                    if current == requested {
-                        return Ok(settled_response(
+                if self.inner.handle.is_automation_paused() {
+                    return Err(map_rejection(CommandRejection::AutomationPaused));
+                }
+                let (in_world, current) = self
+                    .read_runtime(|ctx| {
+                        (
+                            matches!(ctx.lifecycle(), ClientLifecycleState::InWorld),
+                            ctx.world().player_combat_mode(),
+                        )
+                    })
+                    .await?;
+                if !in_world {
+                    return Err(map_rejection(CommandRejection::NotInWorld));
+                }
+                if current == requested {
+                    let seq = self.inner.event_log.latest_seq();
+                    return Ok(if wait.until == WaitUntil::Settled {
+                        settled_response(
                             None,
                             CommandOutcome::CombatMode(CombatModeOutcome {
                                 mode: format_combat_mode(current).into(),
                                 matched: true,
                             }),
-                            self.inner.event_log.latest_seq(),
-                        ));
-                    }
+                            seq,
+                        )
+                    } else {
+                        super::accepted_unsettled(None, seq)
+                    });
                 }
                 ClientCommand::SetCombatMode(requested)
             }
@@ -778,16 +786,34 @@ impl LiveApiEngine {
         target: WorldPosition,
         normal: Option<Vector3>,
         power: Option<f32>,
+        horizontal_speed_override: Option<f32>,
         wait: WaitPolicy,
     ) -> ApiResult<CommandResponse> {
         enum JumpPrep {
             Airborne(Option<WorldPosition>),
-            Explicit(JumpExtent),
+            Explicit(holtburger_core::PreciseJumpLaunchParams),
             AutoSolve(Box<holtburger_core::TargetedJumpSnapshot>),
         }
 
         let jump_target = TargetedJumpTarget::new(target, normal).map_err(ApiError::invalid)?;
         let explicit_power = validate_optional_jump_power(power)?;
+        let explicit_launch = match (explicit_power, horizontal_speed_override) {
+            (Some(p), None) => Some(holtburger_core::PreciseJumpLaunchParams::new(p)),
+            (Some(p), Some(speed)) => Some(
+                holtburger_core::PreciseJumpLaunchParams::with_planar_speed_override(p, speed)
+                    .ok_or_else(|| {
+                        ApiError::invalid(
+                            "jump-to `horizontalSpeedOverride` must be finite and greater than 0",
+                        )
+                    })?,
+            ),
+            (None, Some(_)) => {
+                return Err(ApiError::invalid(
+                    "jump-to `horizontalSpeedOverride` requires explicit `power`",
+                ));
+            }
+            (None, None) => None,
+        };
 
         // Single runtime read: enforce pause/lifecycle/airborne preconditions and, when power is
         // omitted, capture the immutable collision snapshot without a second round-trip.
@@ -802,8 +828,8 @@ impl LiveApiEngine {
                 if ctx.player_is_airborne() || ctx.active_targeted_jump().is_some() {
                     return Ok(JumpPrep::Airborne(local_player_pose(ctx.world())));
                 }
-                match explicit_power {
-                    Some(p) => Ok(JumpPrep::Explicit(p)),
+                match explicit_launch {
+                    Some(launch) => Ok(JumpPrep::Explicit(launch)),
                     None => {
                         if ctx.collision_scene().is_none() {
                             return Err(ApiError::unsupported("world.spatial"));
@@ -816,7 +842,7 @@ impl LiveApiEngine {
             })
             .await??;
 
-        let (resolved_power, expected_world_generation) = match prep {
+        let (launch, expected_world_generation) = match prep {
             JumpPrep::Airborne(position) => {
                 return Ok(self.rejected_jump_response(
                     TargetedJumpOutcome::RejectedAirborne,
@@ -825,7 +851,7 @@ impl LiveApiEngine {
                     None,
                 ));
             }
-            JumpPrep::Explicit(p) => (p, None),
+            JumpPrep::Explicit(launch) => (launch, None),
             JumpPrep::AutoSolve(snapshot) => {
                 let world_generation = snapshot.world_generation;
                 let start_pose = snapshot.body.pose;
@@ -839,8 +865,8 @@ impl LiveApiEngine {
                         solution.reason,
                     ));
                 }
-                let solved = solution.power.ok_or_else(|| {
-                    ApiError::runtime("reachable targeted jump solution missing power")
+                let solved = solution.launch.ok_or_else(|| {
+                    ApiError::runtime("reachable targeted jump solution missing launch parameters")
                 })?;
                 (solved, Some(world_generation))
             }
@@ -848,7 +874,7 @@ impl LiveApiEngine {
 
         let core_cmd = ClientCommand::JumpTo(TargetedJumpRequest {
             target: jump_target,
-            power: resolved_power,
+            launch,
             expected_world_generation,
         });
         self.submit_and_wait_core_command(core_cmd, Some(SettlementMatcher::Jump), wait)

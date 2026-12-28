@@ -503,7 +503,9 @@ fn classify_pre_world_action_result(reason: &ActionResultReason) -> Option<Boots
                 message,
             }))
         }
-        ActionResultReason::Weenie(_, _) | ActionResultReason::EquipmentSet { .. } => None,
+        ActionResultReason::Weenie(_, _)
+        | ActionResultReason::EquipmentSet { .. }
+        | ActionResultReason::ContainerCloseUnconfirmed => None,
         ActionResultReason::Transport(_) => Some(BootstrapEventOutcome::Failed(BootstrapFailure {
             retry: false,
             message,

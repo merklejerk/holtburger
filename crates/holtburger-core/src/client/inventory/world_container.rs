@@ -124,11 +124,11 @@ impl ClientRuntime {
             return Ok(());
         }
         self.world.close_world_container();
-        self.send_container_close(root).await
+        self.send_container_close(root, true).await
     }
 
     /// World may already have revoked access during an authoritative lifetime transition.
-    async fn send_container_close(&mut self, root: Guid) -> Result<()> {
+    async fn send_container_close(&mut self, root: Guid, track_timeout: bool) -> Result<()> {
         if matches!(
             self.conn.state,
             ClientState::Disconnected | ClientState::CharacterSelection
@@ -137,9 +137,13 @@ impl ClientRuntime {
             self.emit_world_container_closed(root);
             return Ok(());
         }
-        self.character
-            .closing_containers
-            .insert(root, Instant::now() + CONTAINER_CLOSE_TIMEOUT);
+        if track_timeout {
+            self.character
+                .closing_containers
+                .insert(root, Instant::now() + CONTAINER_CLOSE_TIMEOUT);
+        } else {
+            self.character.closing_containers.remove(&root);
+        }
         let result = self
             .send_game_action(GameAction::NoLongerViewingContents(Box::new(
                 NoLongerViewingContentsActionData {
@@ -147,7 +151,7 @@ impl ClientRuntime {
                 },
             )))
             .await;
-        if result.is_err() {
+        if !track_timeout || result.is_err() {
             self.character.closing_containers.remove(&root);
             self.emit_world_container_closed(root);
         }
@@ -194,10 +198,7 @@ impl ClientRuntime {
         }
         self.emit_action_result(
             ActionResultSource::Client,
-            ActionResultReason::General(
-                "Container close was not confirmed. Access remains closed; you may try using the container again."
-                    .into(),
-            ),
+            ActionResultReason::ContainerCloseUnconfirmed,
         );
         for guid in expired {
             self.emit_world_container_closed(guid);
@@ -226,7 +227,11 @@ impl ClientRuntime {
                 || (self.world.get_visible_entity(root).is_some()
                     && self.world.storage_location(root).is_some()))
         {
-            self.send_container_close(root).await?;
+            // ACE silently drops `NoLongerViewingContents` after a teleport or after a ground
+            // container is picked up into inventory (it is no longer on `CurrentLandblock`).
+            // Send the close notification fire-and-forget without arming the 10-second
+            // `closing_containers` timeout that would otherwise emit a stray client warning later.
+            let _ = self.send_container_close(root, false).await;
         }
         if let GameMessage::GameEvent(event) = message {
             match &event.event {
@@ -446,6 +451,7 @@ mod tests {
         assert_eq!(client.world.world_container().root(), None);
         assert!(!client.world.is_world_container_content(PACK));
         assert!(client.character.active_busy_operation.is_none());
+        assert!(client.character.closing_containers.is_empty());
         assert_eq!(client.session.game_action_sequence, actions + 1);
         receive(&mut client, roster(ROOT, &[PACK])).await;
         assert_eq!(client.world.world_container().root(), None);

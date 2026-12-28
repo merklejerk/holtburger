@@ -656,6 +656,7 @@ async fn spell_browsing_resolves_effective_ingredients_for_target_edits() {
             Skill {
                 skill_type: SkillType::WarMagic,
                 ranks: 0,
+                max_ranks: 0,
                 init: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -2918,14 +2919,11 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
         DamageType, InventoryEntryKind, PropertyInstanceId, Usable,
         WorldObjectPropertyAccessorsMut as _,
     };
-    use holtburger_core::client::container_auto_merge::{
-        AutoMergeOutcome as CoreAutoMergeOutcome, AutoMergeResult,
-    };
     use holtburger_core::client::inventory_plan::{InventoryIntent, InventoryTarget};
     use holtburger_core::client::item_use::{ItemUseCompletion, ItemUseFinished};
     use holtburger_live_api::types::{
-        AppraisalStatus, AutoMergeStatus, CommandOutcome, InspectionSubjectKind,
-        ItemUseCapabilityView, ItemUseCompletionView,
+        AppraisalStatus, CommandOutcome, InspectionSubjectKind, ItemUseCapabilityView,
+        ItemUseCompletionView,
     };
     use holtburger_protocol::errors::WeenieError;
     use holtburger_protocol::messages::object::types::WeaponProfile;
@@ -3316,49 +3314,7 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
     assert_eq!(created.container, player_guid);
     assert_eq!(created.stack_count, Some(5));
 
-    // 6. auto-merge-container settles with AutoMergeOutcome and emits on ApiEventTopic::Inventory.
-    let seq_before_merge = engine.event_log().latest_seq();
-    let tx_merge = event_tx.clone();
-    let merge_handle = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let _ = tx_merge.send(ClientViewEvent::AutoMergeFinished(AutoMergeResult {
-            slots_freed: 1,
-            outcome: CoreAutoMergeOutcome::Completed { changed: true },
-        }));
-    });
-    let merge_resp = engine
-        .execute(
-            ApiCommand::AutoMergeContainer {
-                container: player_guid,
-            },
-            WaitPolicy {
-                until: WaitUntil::Settled,
-                timeout_ms: Some(2_000),
-            },
-        )
-        .await
-        .unwrap();
-    merge_handle.await.unwrap();
-    assert!(merge_resp.settled);
-    let Some(CommandOutcome::AutoMerge(ref merge_outcome)) = merge_resp.outcome else {
-        panic!("expected AutoMerge outcome, got {:?}", merge_resp.outcome);
-    };
-    assert_eq!(
-        serde_json::to_value(merge_resp.outcome.as_ref().unwrap()).unwrap()["kind"],
-        "auto-merge"
-    );
-    assert_eq!(merge_outcome.status, AutoMergeStatus::Completed);
-    assert_eq!(merge_outcome.slots_freed, 1);
-    assert_eq!(merge_outcome.changed, Some(true));
-    assert_eq!(merge_outcome.reason, None);
-
-    let merge_page = engine.event_log().read_since(seq_before_merge, None, 10);
-    assert!(merge_page.events.iter().any(|env| {
-        env.topic == ApiEventTopic::Inventory
-            && matches!(env.event, ApiEvent::AutoMergeFinished { .. })
-    }));
-
-    // 7. ChatMessageType::Craft maps to channel "craft", use-item settles with discriminated
+    // 6. ChatMessageType::Craft maps to channel "craft", use-item settles with discriminated
     //    `kind: "item-use"` + null weenieError on None + craft messages, and does not emit
     //    spurious SpellCastTargetUpdated events.
     let tx_use = event_tx.clone();
@@ -3426,6 +3382,29 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
         "non-spell crafting use-item must not emit spurious SpellCastTargetUpdated events"
     );
 
+    // 7. A second `use-item` submitted while the synthetic client's first guarded use is still
+    //    holding `active_busy_operation` fails fast with `ItemUseCompletionView::Rejected` instead
+    //    of timing out.
+    let rejected_use = engine
+        .execute(
+            ApiCommand::UseItem {
+                source: alembic_guid,
+                target: Some(turpeth_guid),
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(rejected_use.settled);
+    assert!(matches!(
+        rejected_use.outcome,
+        Some(CommandOutcome::ItemUse(ref outcome))
+            if matches!(outcome.completion, ItemUseCompletionView::Rejected { .. })
+    ));
+
     // Non-None WeenieError projects cleanly without stringifying None.
     let seq_before_err = engine.event_log().latest_seq();
     let _ = event_tx.send(ClientViewEvent::ItemUseFinished(ItemUseFinished {
@@ -3446,6 +3425,137 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
             },
         } if err == "YoureTooBusy" && msg == "You're too busy!"
     )));
+
+    let _ = shutdown_tx.send(());
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn auto_merge_container_settles_and_emits_inventory_event() {
+    use holtburger_common::properties::{
+        InventoryEntryKind, ItemType, ObjectDescriptionFlag, PropertyInstanceId, PropertyInt,
+        WorldObjectPropertyAccessorsMut as _,
+    };
+    use holtburger_core::client::container_auto_merge::{
+        AutoMergeOutcome as CoreAutoMergeOutcome, AutoMergeResult,
+    };
+    use holtburger_live_api::types::{AutoMergeStatus, CommandOutcome};
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, InventoryPutObjInContainerEventData,
+        ViewContentsEventData,
+    };
+
+    let mut client = ClientRuntime::synthetic_in_world("merge_account", Some("ACEmulator".into()));
+    let player_guid = Guid(0x5000_0001);
+    {
+        let world = client.world_mut();
+        world.player.guid = player_guid;
+        let mut player = holtburger_world::entity::Entity::new(
+            player_guid,
+            "Merger".into(),
+            holtburger_common::position::WorldPosition::default(),
+        );
+        player.flags = ObjectDescriptionFlag::PLAYER;
+        player.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        player.set_int_prop(PropertyInt::ItemsCapacity, 102);
+        world.entities.insert(player);
+        let _ = world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+            target: player_guid,
+            sequence: 0,
+            event: GameEvent::ViewContents(Box::new(ViewContentsEventData {
+                container: player_guid,
+                items: Vec::new(),
+            })),
+        })));
+        for (slot, guid) in [(0u32, Guid(0x8000_2001)), (1u32, Guid(0x8000_2002))] {
+            let mut stack = holtburger_world::entity::Entity::new(
+                guid,
+                "Bundle of Arrowheads".into(),
+                holtburger_common::position::WorldPosition::default(),
+            );
+            stack.wcid = Some(4586);
+            stack.set_int_prop(
+                PropertyInt::ItemType,
+                ItemType::CRAFT_FLETCHING_INTERMEDIATE.bits() as i32,
+            );
+            stack.set_int_prop(PropertyInt::StackSize, 5);
+            stack.set_int_prop(PropertyInt::MaxStackSize, 100);
+            stack.set_iid_prop(PropertyInstanceId::Container, player_guid);
+            world.entities.insert(stack);
+            let _ = world.handle_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
+                target: player_guid,
+                sequence: slot + 1,
+                event: GameEvent::InventoryPutObjInContainer(Box::new(
+                    InventoryPutObjInContainerEventData {
+                        item_guid: guid,
+                        container_guid: player_guid,
+                        slot,
+                        container_type: InventoryEntryKind::Item,
+                    },
+                )),
+            })));
+        }
+    }
+    let handle = client.create_handle();
+    let event_tx = client.view_event_sender();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let task = tokio::spawn(client.run_synthetic(shutdown_rx));
+
+    handle
+        .send_user_acknowledged(holtburger_core::ClientCommand::RequestCurrentApplicationState)
+        .await
+        .unwrap();
+
+    let engine = LiveApiEngine::start(
+        handle,
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+
+    let seq_before_merge = engine.event_log().latest_seq();
+    let tx_merge = event_tx.clone();
+    let merge_handle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let _ = tx_merge.send(ClientViewEvent::AutoMergeFinished(AutoMergeResult {
+            slots_freed: 1,
+            outcome: CoreAutoMergeOutcome::Completed { changed: true },
+        }));
+    });
+    let merge_resp = engine
+        .execute(
+            ApiCommand::AutoMergeContainer {
+                container: player_guid,
+            },
+            WaitPolicy {
+                until: WaitUntil::Settled,
+                timeout_ms: Some(2_000),
+            },
+        )
+        .await
+        .unwrap();
+    merge_handle.await.unwrap();
+    assert!(merge_resp.settled);
+    let Some(CommandOutcome::AutoMerge(ref merge_outcome)) = merge_resp.outcome else {
+        panic!("expected AutoMerge outcome, got {:?}", merge_resp.outcome);
+    };
+    assert_eq!(
+        serde_json::to_value(merge_resp.outcome.as_ref().unwrap()).unwrap()["kind"],
+        "auto-merge"
+    );
+    assert_eq!(merge_outcome.status, AutoMergeStatus::Completed);
+    assert_eq!(merge_outcome.slots_freed, 1);
+    assert_eq!(merge_outcome.changed, Some(true));
+    assert_eq!(merge_outcome.reason, None);
+
+    let merge_page = engine.event_log().read_since(seq_before_merge, None, 10);
+    assert!(merge_page.events.iter().any(|env| {
+        env.topic == ApiEventTopic::Inventory
+            && matches!(env.event, ApiEvent::AutoMergeFinished { .. })
+    }));
 
     let _ = shutdown_tx.send(());
     let _ = task.await;
@@ -3833,6 +3943,7 @@ async fn spell_inspection_and_content_spells_report_component_readiness() {
             Skill {
                 skill_type: SkillType::WarMagic,
                 ranks: 0,
+                max_ranks: 0,
                 init: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -3853,6 +3964,7 @@ async fn spell_inspection_and_content_spells_report_component_readiness() {
             Skill {
                 skill_type: SkillType::WarMagic,
                 ranks: 0,
+                max_ranks: 0,
                 init: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -4046,6 +4158,7 @@ async fn spell_inspection_and_content_spells_report_component_readiness() {
             Skill {
                 skill_type: SkillType::WarMagic,
                 ranks: 0,
+                max_ranks: 0,
                 init: 100,
                 spent_xp: 0,
                 next_rank_xp: None,
@@ -4144,7 +4257,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
     use holtburger_content::{
         LandblockTerrain, StaticTerrainSource, TerrainCellDiagonals, TerrainCollisionSurface,
     };
-    use holtburger_live_api::{OutdoorAvoidZoneSpec, StaticReferenceCatalogs};
+    use holtburger_live_api::StaticReferenceCatalogs;
 
     struct FixedTerrainSource(std::collections::HashMap<u32, TerrainCollisionSurface>);
     impl StaticTerrainSource for FixedTerrainSource {
@@ -4222,24 +4335,25 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
     let http = reqwest::Client::new();
     let preview_url = format!("{}/v1/preview", server.base_url());
 
-    // outdoor-path rejects indoor target, out-of-range clearanceRadius, and invalid avoid radius.
+    // Unified `path` rejects null target, invalid arrivalRadius, invalid maxDropHeight, invalid
+    // avoid radius, and non-indoor corridor/avoid cell filters.
     for payload in [
         json!({
-            "kind": "outdoor-path",
+            "kind": "path",
             "to": {
-                "landblockId": 0x019a_0100u32,
+                "landblockId": 0u32,
                 "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             }
         }),
         json!({
-            "kind": "outdoor-path",
+            "kind": "path",
             "to": {
                 "landblockId": 0x0101_0001u32,
                 "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             },
-            "clearanceRadius": 5.0
+            "maxDropHeight": 50.0
         }),
         json!({
             "kind": "sphere-sweep",
@@ -4251,64 +4365,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             "heightOffset": 25.0
         }),
         json!({
-            "kind": "indoor-path",
-            "to": {
-                "landblockId": 0x0101_0001u32,
-                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
-                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
-            }
-        }),
-    ] {
-        let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");
-    }
-
-    let bad_avoid = server
-        .engine()
-        .preview(ApiPreviewRequest::OutdoorPath {
-            from: None,
-            to: WorldPosition::from_outdoor_frame(
-                Guid(center_lb),
-                Vector3::new(120.0, 96.0, 24.5),
-                Default::default(),
-            ),
-            avoid_positions: Some(vec![OutdoorAvoidZoneSpec {
-                position: WorldPosition::from_outdoor_frame(
-                    Guid(center_lb),
-                    Vector3::new(108.0, 96.0, 24.5),
-                    Default::default(),
-                ),
-                radius: Some(0.1),
-            }]),
-            clearance_radius: None,
-            arrival_radius: None,
-            spacing: None,
-            min_slope_normal_z: None,
-            include_dynamic_doors: true,
-            avoid_portals: true,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(bad_avoid.code, ApiErrorCode::InvalidRequest);
-
-    // Outdoor landblock owner frames (`0xXXYY_FFFF`) must be rejected by `indoor-path` (both as
-    // endpoints and as corridor/avoid cell filters) and accepted by `outdoor-path`.
-    for bad_indoor in [
-        json!({
-            "kind": "indoor-path",
-            "from": {
-                "landblockId": 0x0116_0100u32,
-                "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
-                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
-            },
-            "to": {
-                "landblockId": 0x0116_ffffu32,
-                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
-                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
-            }
-        }),
-        json!({
-            "kind": "indoor-path",
+            "kind": "path",
             "from": {
                 "landblockId": 0x0116_0100u32,
                 "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
@@ -4322,22 +4379,42 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             "corridorCellIds": [0x0116_ffffu32]
         }),
     ] {
-        let resp = http
-            .post(&preview_url)
-            .json(&bad_indoor)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::BAD_REQUEST,
-            "owner frame 0xFFFF must be rejected by indoor-path: payload={bad_indoor}"
-        );
+        let resp = http.post(&preview_url).json(&payload).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");
     }
+
+    let bad_avoid = server
+        .engine()
+        .preview(ApiPreviewRequest::Path {
+            from: None,
+            to: WorldPosition::from_outdoor_frame(
+                Guid(center_lb),
+                Vector3::new(120.0, 96.0, 24.5),
+                Default::default(),
+            ),
+            corridor_cell_ids: None,
+            avoid_cell_ids: None,
+            avoid_positions: Some(vec![holtburger_live_api::PathAvoidZoneSpec {
+                position: WorldPosition::from_outdoor_frame(
+                    Guid(center_lb),
+                    Vector3::new(108.0, 96.0, 24.5),
+                    Default::default(),
+                ),
+                radius: Some(0.1),
+            }]),
+            max_drop_height: None,
+            arrival_radius: None,
+            min_slope_normal_z: None,
+            include_dynamic_doors: true,
+            avoid_portals: true,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_avoid.code, ApiErrorCode::InvalidRequest);
 
     for payload in [
         json!({
-            "kind": "outdoor-path",
+            "kind": "path",
             "to": {
                 "landblockId": 0x0101_ffffu32,
                 "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
@@ -4346,28 +4423,10 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             "arrivalRadius": -0.5
         }),
         json!({
-            "kind": "outdoor-path",
+            "kind": "path",
             "to": {
                 "landblockId": 0x0101_ffffu32,
                 "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
-                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
-            },
-            "arrivalRadius": 32.0
-        }),
-        json!({
-            "kind": "indoor-path",
-            "to": {
-                "landblockId": 0x0116_0101u32,
-                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
-                "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
-            },
-            "arrivalRadius": -0.5
-        }),
-        json!({
-            "kind": "indoor-path",
-            "to": {
-                "landblockId": 0x0116_0101u32,
-                "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             },
             "arrivalRadius": 32.0
@@ -4402,17 +4461,16 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "payload={payload}");
     }
 
-    // Valid outdoor-path (including 0xFFFF owner frame) and indoor-path pass validation and reach
-    // 501 `world.spatial` without a scene.
+    // Valid unified `path` requests (outdoor, indoor, and cross-domain outdoor->indoor) pass
+    // validation and reach 501 `world.spatial` without a scene.
     for payload in [
         json!({
-            "kind": "outdoor-path",
+            "kind": "path",
             "to": {
                 "landblockId": 0x0101_ffffu32,
                 "coords": { "x": 20.0, "y": 20.0, "z": 0.0 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             },
-            "clearanceRadius": 0.6,
             "arrivalRadius": 2.5,
             "avoidPortals": false,
             "avoidPositions": [
@@ -4427,9 +4485,9 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             ]
         }),
         json!({
-            "kind": "indoor-path",
+            "kind": "path",
             "from": {
-                "landblockId": 0x0116_0100u32,
+                "landblockId": 0x0116_0001u32,
                 "coords": { "x": 10.0, "y": 10.0, "z": 0.0 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             },
@@ -6810,6 +6868,7 @@ async fn progression_preview_and_settled_raise_and_train_work_end_to_end() {
             Attribute {
                 attr_type: AttributeType::StrengthAttr,
                 ranks: 1,
+                max_ranks: 3,
                 start: 10,
                 spent_xp: 100,
                 next_rank_xp: Some(300),
@@ -6823,6 +6882,7 @@ async fn progression_preview_and_settled_raise_and_train_work_end_to_end() {
             Skill {
                 skill_type: SkillType::MeleeDefense,
                 ranks: 0,
+                max_ranks: 0,
                 init: 0,
                 spent_xp: 0,
                 next_rank_xp: Some(50),

@@ -926,6 +926,53 @@ impl WorldState {
             && before != self.motion_runtimes.motion_playback(guid)
     }
 
+    /// Marks the local player's current wire movement directive as terminally retired so later
+    /// remote-playback ticks cannot resurrect a superseded `MoveTo` / `TurnTo` against the
+    /// unchanged `network_motion` snapshot.
+    ///
+    /// Preserves the wire `network_motion` snapshot itself (so a fresh directive with a newer
+    /// admission sequence still executes) as well as active gestures, actions, and death.
+    pub fn retire_local_player_server_directive(&mut self) {
+        let guid = self.player.guid;
+        if guid.is_null() {
+            return;
+        }
+        let Some(snapshot) = self
+            .player_entity()
+            .and_then(|entity| entity.network_motion.snapshot())
+        else {
+            return;
+        };
+        let Some(directive) = snapshot.directive else {
+            return;
+        };
+        let steady_order = MotionOrder::from_snapshot(snapshot);
+        let forward = steady_order
+            .forward
+            .filter(|(command, _)| !command.is_locomotion_command());
+        let terminal_order = MotionOrder {
+            style: steady_order.style,
+            forward,
+            sidestep: None,
+            turn: None,
+        };
+        if let Some(table) = self.motion_table_source_for_guid(guid).and_then(|source| {
+            self.motion_sequences
+                .table(motion_table_id_for_source(source))
+        }) {
+            self.motion_runtimes.retire_superseded_directive(
+                table,
+                guid,
+                directive,
+                terminal_order,
+            );
+            return;
+        }
+        let _ = self
+            .motion_runtimes
+            .retain_terminal_directive(guid, directive, terminal_order);
+    }
+
     /// Captures source facts consistently for packet admission and continuous resolution.
     fn remote_motion_input(
         &self,

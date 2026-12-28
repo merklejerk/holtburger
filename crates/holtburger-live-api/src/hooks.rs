@@ -1105,7 +1105,7 @@ pub struct StaticReferenceCatalogs {
     pub skills: Arc<SkillTable>,
     /// Retail component definitions for vendor restocking.
     pub spell_components: Arc<SpellComponentCatalog>,
-    /// Optional static outdoor terrain source backing receding-horizon `outdoor-path` macro
+    /// Optional static outdoor terrain source backing receding-horizon `path` macro
     /// routing beyond the resident 3x3 collision scene.
     pub terrain: Option<Arc<dyn holtburger_content::StaticTerrainSource>>,
 }

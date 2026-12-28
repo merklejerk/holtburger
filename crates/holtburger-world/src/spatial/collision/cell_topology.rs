@@ -17,7 +17,10 @@ use super::{
 use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
 /// Minimum portal aperture height (meters) to classify as a vertical doorway.
-const WALKABLE_PORTAL_MIN_HEIGHT: f32 = 1.8;
+/// Set half a heightfield voxel (`0.05m`) below `navmesh`'s `AGENT_HEADROOM_M` (`1.60m`) to admit
+/// authored low doorways such as Gharu'ndim tents (`1.60-1.75m`) and stone fort archways (`1.79m`)
+/// without rejecting borderline apertures due to vertex rounding.
+const WALKABLE_PORTAL_MIN_HEIGHT: f32 = 1.55;
 /// Maximum portal aperture height (meters) to classify as a horizontal floor/ceiling opening.
 const HORIZONTAL_PORTAL_MAX_HEIGHT: f32 = 0.05;
 /// Maximum Z offset (meters) above the owning cell origin for a horizontal floor opening.
@@ -30,9 +33,8 @@ const PORTAL_FLOOR_PROBE_OFFSET: f32 = 0.4;
 /// thin doorway vestibule (for example, a 0.4m-deep archway cell).
 const THIN_PORTAL_FLOOR_PROBE_OFFSETS: [f32; 2] = [0.15, 0.05];
 /// Maximum downward floor probe distance (meters) when classifying vertical/horizontal portals
-/// (shared with `IndoorPathRequest::MAX_DROP_HEIGHT_M` so topology and pathfinding stay aligned).
-const MAX_PORTAL_DROP_PROBE_DISTANCE: f32 =
-    super::indoor_path::IndoorPathRequest::MAX_DROP_HEIGHT_M;
+/// (shared with `PathRequest::MAX_DROP_HEIGHT_M` so topology and pathfinding stay aligned).
+const MAX_PORTAL_DROP_PROBE_DISTANCE: f32 = super::navmesh::PathRequest::MAX_DROP_HEIGHT_M;
 /// Minimum upward normal Z component required for a probed surface to count as a floor/ramp.
 const MIN_FLOOR_PROBE_NORMAL_Z: f32 = 0.1;
 /// Minimum upward normal Z component for a walkable retail ramp/staircase surface (~53 deg).

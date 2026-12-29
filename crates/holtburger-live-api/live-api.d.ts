@@ -556,6 +556,8 @@ export type ApiPreviewRequest = {
 	/** Sweep target position. */
 	to: WorldPosition;
 } | {
+	/** When `true` (default `false`), an outdoor caller targeting an indoor entity may stop at an exterior walkable point within `arrivalRadius` when the target cell (or a 1–2 hop portal neighbor) exposes an exterior service window with clear chest-height static LOS. */
+	allowWindowReach?: boolean;
 	/** Optional horizontal arrival tolerance in meters around `to` (default `1.0`; finite in `[0.0, 8.0]`) — useful for behind-counter vendors or solid props/chests. */
 	arrivalRadius?: number | null;
 	/** Optional indoor EnvCell GUIDs (`0..=256`) to exclude from indoor routing. */

@@ -1416,6 +1416,11 @@ pub enum ApiPreviewRequest {
         /// `[0.0, 8.0]`) — useful for behind-counter vendors or solid props/chests.
         #[serde(default)]
         arrival_radius: Option<f32>,
+        /// When `true` (default `false`), an outdoor caller targeting an indoor entity may stop at
+        /// an exterior walkable point within `arrivalRadius` when the target cell (or a 1–2 hop
+        /// portal neighbor) exposes an exterior service window with clear chest-height static LOS.
+        #[serde(default)]
+        allow_window_reach: bool,
         /// Minimum upward walkable surface normal Z (default retail `0.66417414`; finite in
         /// `(0.0, 1.0]`).
         #[serde(default)]

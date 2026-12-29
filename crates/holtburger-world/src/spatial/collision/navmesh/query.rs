@@ -83,6 +83,11 @@ pub struct PathRequest<'a> {
     pub max_drop_height: f32,
     /// Horizontal arrival tolerance (meters) around `to` (useful for behind-counter vendors or props).
     pub arrival_radius: f32,
+    /// When `true` and `arrival_radius > 0`, an outdoor caller targeting an indoor entity may
+    /// arrive at an exterior walkable point within `arrival_radius` when the target cell (or a
+    /// 1–2 hop portal neighbor) exposes an exterior service window with clear chest-height static
+    /// LOS and no closed door blocking the line.
+    pub allow_window_reach: bool,
     /// Minimum walkable slope normal Z (defaults to [`RETAIL_WALKABLE_NORMAL_Z`]).
     pub min_slope_normal_z: f32,
     /// Currently visible/retained solid closed doors evaluated at query time with zero tile rebuild.
@@ -272,6 +277,7 @@ struct LazyNavSolver<'a> {
     scene: &'a CollisionScene,
     max_drop_height: f32,
     arrival_radius: f32,
+    allow_window_reach: bool,
     min_slope_normal_z: f32,
     doors: Vec<GlobalDoor>,
     solids: Vec<GlobalSolid>,
@@ -285,6 +291,9 @@ struct LazyNavSolver<'a> {
     /// may satisfy `arrival_radius` across open doorways or shop counters when chest-height LOS
     /// is unobstructed.
     goal_arrival_cells: Vec<u32>,
+    /// True when `allow_outdoor_window_arrival` is enabled and the indoor goal (or one of its
+    /// `goal_arrival_cells`) exposes an authored `Outdoor` portal (e.g. exterior service window).
+    goal_has_outdoor_window: bool,
     /// Per-query cache of lazily fetched `Arc<NavTile>` handles to avoid repeated lock acquisitions.
     tiles: HashMap<TileOwner, Arc<NavTile>>,
 }
@@ -333,6 +342,7 @@ impl<'a> LazyNavSolver<'a> {
             arrival_radius: req
                 .arrival_radius
                 .clamp(0.0, PathRequest::MAX_ARRIVAL_RADIUS_M),
+            allow_window_reach: req.allow_window_reach,
             min_slope_normal_z: req.min_slope_normal_z,
             doors,
             solids,
@@ -341,6 +351,7 @@ impl<'a> LazyNavSolver<'a> {
             corridor_cells,
             allow_outdoor_spillover: true,
             goal_arrival_cells: Vec::new(),
+            goal_has_outdoor_window: false,
             tiles: HashMap::new(),
         }
     }
@@ -625,7 +636,12 @@ impl<'a> LazyNavSolver<'a> {
                     };
                     if require_los
                         && let TileOwner::Indoor { cell_id } = owner
-                        && !self.has_clear_counter_los(cell_id, pt_global, to_global)
+                        && !self.has_clear_counter_los(
+                            cell_id & 0xffff_0000,
+                            Some(Guid(cell_id)),
+                            pt_global,
+                            to_global,
+                        )
                     {
                         continue;
                     }
@@ -807,6 +823,21 @@ impl<'a> LazyNavSolver<'a> {
             }
             match target {
                 CellCollisionPortalTarget::Outdoor => {
+                    // Reject off-axis indoor quads whose approach into a ground-level exterior
+                    // doorway is blocked by a flanking wall corner or prop (skip overhead
+                    // skylights and portals outside step-up Z range so we never run wasted sweeps).
+                    if !ap.is_horizontal()
+                        && (ap.min.z - q_edge_z).abs() <= RETAIL_GROUNDED_STEP_UP_M + 1.0
+                    {
+                        let (ax, ay) = clamp_inside_portal_aperture(&ap, px, py);
+                        let src_anchor = quad.closest_point(ax - gx, ay - gy);
+                        let src_global =
+                            Vector3::new(src_anchor.x + gx, src_anchor.y + gy, src_anchor.z);
+                        let ap_global = Vector3::new(ax, ay, q_edge_z.max(ap.min.z));
+                        if !self.indoor_portal_leg_clear(cell_id, src_global, ap_global) {
+                            continue;
+                        }
+                    }
                     if !visitor(
                         self,
                         IndoorPortalVisit::Outdoor {
@@ -899,14 +930,15 @@ impl<'a> LazyNavSolver<'a> {
                             } else {
                                 (cell_id, other_cell_id, src_global, dst_global)
                             };
-                            if !self.indoor_portal_approach_clear(
-                                from_cell,
-                                to_cell,
-                                from_global,
-                                Vector3::new(cx, cy, portal_z),
-                                to_global,
-                                drop_height > 0.0,
-                            ) {
+                            let portal_global = Vector3::new(cx, cy, portal_z);
+                            if !self.indoor_portal_leg_clear(from_cell, from_global, portal_global)
+                                || (drop_height <= 0.0
+                                    && !self.indoor_portal_leg_clear(
+                                        to_cell,
+                                        portal_global,
+                                        to_global,
+                                    ))
+                            {
                                 continue;
                             }
                             if !visitor(
@@ -1064,14 +1096,19 @@ impl<'a> LazyNavSolver<'a> {
         let Some((goal_node, goal_pt)) = self.snap_position(to, goal_snap_r) else {
             return empty_failure(PathFailureReason::GoalOffMesh, None);
         };
+        let to_global = to.global_coords();
         if !to.is_outdoor_frame() {
             if self.arrival_radius > 0.0
                 && let TileOwner::Indoor { cell_id } = goal_node.owner
             {
                 self.goal_arrival_cells = self.collect_indoor_arrival_cells(cell_id);
+                if from.is_outdoor_frame() && self.allow_window_reach {
+                    self.goal_has_outdoor_window =
+                        self.indoor_goal_has_reachable_outdoor_window(cell_id, to_global);
+                }
             }
             let goal_reaches_outdoor = self.indoor_goal_reaches_outdoor(goal_node, to);
-            if from.is_outdoor_frame() && !goal_reaches_outdoor {
+            if from.is_outdoor_frame() && !goal_reaches_outdoor && !self.goal_has_outdoor_window {
                 return empty_failure(PathFailureReason::GoalUnreachable, None);
             }
             if !from.is_outdoor_frame() && !goal_reaches_outdoor {
@@ -1081,7 +1118,6 @@ impl<'a> LazyNavSolver<'a> {
         let Some((start_node, start_pt)) = self.snap_position(from, 3.0) else {
             return empty_failure(PathFailureReason::StartOffMesh, None);
         };
-        let to_global = to.global_coords();
 
         // Pass 1: strictly avoid all currently solid closed doors so alternate open doorways win.
         let pass1 = self.run_astar(start_node, start_pt, goal_node, goal_pt, to_global, false);
@@ -1135,7 +1171,7 @@ impl<'a> LazyNavSolver<'a> {
                             nodes[door_idx],
                             anchor_pt,
                             door_guid,
-                            cross_pt,
+                            Some(cross_pt),
                         );
                         let approach = self.build_result(PathBuildInput {
                             from,
@@ -1167,7 +1203,7 @@ impl<'a> LazyNavSolver<'a> {
                         self.quad_global_center(approach_node).unwrap_or(start_pt)
                     };
                     let approach_pt =
-                        self.door_approach_point(approach_node, anchor_pt, door_guid, goal_pt);
+                        self.door_approach_point(approach_node, anchor_pt, door_guid, None);
                     let approach = self.build_result(PathBuildInput {
                         from,
                         start_pt,
@@ -1194,40 +1230,71 @@ impl<'a> LazyNavSolver<'a> {
         }
     }
 
-    /// Computes a walkable approach point `DOOR_APPROACH_PULLBACK_M` back from `door_guid` (or
-    /// `fallback_sill`) along the approach ray from `anchor_pt`, clamped to `approach_node`'s quad.
+    /// Computes a walkable approach point `DOOR_APPROACH_PULLBACK_M` back from `door_guid` inside
+    /// `approach_node`'s quad. When `portal_sill` is present (a doorway transition), aligns the
+    /// pullback squarely with the doorway axis instead of aiming diagonally toward an off-axis
+    /// room quad center; for same-quad direct blocks (`portal_sill == None`), pulls back toward
+    /// `anchor_pt` (`start_pt`).
     fn door_approach_point(
         &mut self,
         approach_node: NodeId,
         anchor_pt: Vector3,
         door_guid: Guid,
-        fallback_sill: Vector3,
+        portal_sill: Option<Vector3>,
     ) -> Vector3 {
         let door_pt = self
             .doors
             .iter()
             .find(|d| d.guid == door_guid)
             .map(|d| d.volume.pos)
-            .unwrap_or(fallback_sill);
-        let dx = anchor_pt.x - door_pt.x;
-        let dy = anchor_pt.y - door_pt.y;
-        let dist = dx.hypot(dy);
-        let desired = if dist <= DOOR_APPROACH_PULLBACK_M || dist < 1e-4 {
-            anchor_pt
-        } else {
-            let scale = DOOR_APPROACH_PULLBACK_M / dist;
-            Vector3::new(door_pt.x + dx * scale, door_pt.y + dy * scale, anchor_pt.z)
-        };
+            .or(portal_sill)
+            .unwrap_or(anchor_pt);
         let Some(tile) = self.get_tile(approach_node.owner) else {
-            return desired;
+            return anchor_pt;
         };
         let Some(q) = tile.quads.get(usize::from(approach_node.quad)) else {
-            return desired;
+            return anchor_pt;
         };
         let (gx, gy) = owner_global_offset(approach_node.owner);
-        let cx = (desired.x - gx).clamp(q.min_x, q.max_x);
-        let cy = (desired.y - gy).clamp(q.min_y, q.max_y);
-        Vector3::new(cx + gx, cy + gy, q.sample_z(cx, cy))
+        let anchor_dx = anchor_pt.x - door_pt.x;
+        let anchor_dy = anchor_pt.y - door_pt.y;
+        let anchor_dist = anchor_dx.hypot(anchor_dy);
+
+        let (desired_x, desired_y) = if let Some(sill) = portal_sill {
+            // Project the doorway sill onto `q` so the pullback stays on the doorway centerline
+            // whenever `q` lies on the approach side of `door_pt`.
+            let local_face = q.closest_point(sill.x - gx, sill.y - gy);
+            let face_dx = (local_face.x + gx) - door_pt.x;
+            let face_dy = (local_face.y + gy) - door_pt.y;
+            let face_dist = face_dx.hypot(face_dy);
+            if face_dist > 0.20 && (face_dx * anchor_dx + face_dy * anchor_dy) > 0.0 {
+                let scale = DOOR_APPROACH_PULLBACK_M / face_dist;
+                (door_pt.x + face_dx * scale, door_pt.y + face_dy * scale)
+            } else {
+                // `q` touches `door_pt` directly: pull back perpendicular to whichever edge of `q`
+                // the sill sits closest to (independent of `q`'s aspect ratio).
+                let local_sill_x = sill.x - gx;
+                let local_sill_y = sill.y - gy;
+                let dist_min_x = (local_sill_x - q.min_x).abs();
+                let dist_max_x = (q.max_x - local_sill_x).abs();
+                let dist_min_y = (local_sill_y - q.min_y).abs();
+                let dist_max_y = (q.max_y - local_sill_y).abs();
+                if dist_min_x.min(dist_max_x) <= dist_min_y.min(dist_max_y) {
+                    let sign = if dist_min_x <= dist_max_x { 1.0 } else { -1.0 };
+                    (door_pt.x + sign * DOOR_APPROACH_PULLBACK_M, sill.y)
+                } else {
+                    let sign = if dist_min_y <= dist_max_y { 1.0 } else { -1.0 };
+                    (sill.x, door_pt.y + sign * DOOR_APPROACH_PULLBACK_M)
+                }
+            }
+        } else if anchor_dist <= DOOR_APPROACH_PULLBACK_M {
+            (anchor_pt.x, anchor_pt.y)
+        } else {
+            let scale = DOOR_APPROACH_PULLBACK_M / anchor_dist;
+            (door_pt.x + anchor_dx * scale, door_pt.y + anchor_dy * scale)
+        };
+        let clamped = q.closest_point(desired_x - gx, desired_y - gy);
+        Vector3::new(clamped.x + gx, clamped.y + gy, clamped.z)
     }
 
     fn run_astar(
@@ -1418,8 +1485,15 @@ impl<'a> LazyNavSolver<'a> {
                 if tr.drop_height > 0.0 {
                     step_cost += DROP_PENALTY_M;
                 }
-                if step_door.is_some() {
-                    step_cost += DOOR_PASS_PENALTY_M;
+                if let Some(door_guid) = step_door {
+                    // Thin doorway vestibule cells (e.g. 0.20m thick) can overlap the same closed
+                    // door on both entry and exit transitions; charge the penalty once per door.
+                    let already_paid = parent
+                        .get(&node)
+                        .is_some_and(|(_, prev_tr)| prev_tr.blocked_door == Some(door_guid));
+                    if !already_paid {
+                        step_cost += DOOR_PASS_PENALTY_M;
+                    }
                 }
                 let ng = g + step_cost;
                 if g_score.get(&tr.to).is_some_and(|&best| ng >= best - 1e-3) {
@@ -1717,64 +1791,44 @@ impl<'a> LazyNavSolver<'a> {
         }
     }
 
-    /// Verifies that the indoor approach into and out of a portal aperture is not blocked by a
-    /// solid wall corner, stair banister, barrel, or shelf using a dual-sphere static sweep
-    /// (`radius = 0.38m`, covering `z in +0.10..+1.56m` so every valid `>= 0.80m x 1.60m` doorway
-    /// passes while lateral props and banisters are rejected).
-    fn indoor_portal_approach_clear(
-        &self,
-        src_cell_id: u32,
-        dst_cell_id: u32,
-        src_global: Vector3,
-        portal_global: Vector3,
-        dst_global: Vector3,
-        is_drop: bool,
-    ) -> bool {
+    /// Verifies that a single indoor portal approach leg inside `cell_id` is clear of solid wall
+    /// corners, stair banisters, and props using a dual-sphere static sweep (`radius = 0.38m`).
+    fn indoor_portal_leg_clear(&self, cell_id: u32, a: Vector3, b: Vector3) -> bool {
         const PROBE_RADIUS_M: f32 = 0.38;
-        let probe_clear = |cell_id: u32, a: Vector3, b: Vector3| -> bool {
-            let lb = cell_id & 0xffff_0000;
-            let (gx, gy) = lb_global_offset(lb);
-            for (lift, ignore_walkable) in [(0.48_f32, true), (1.18_f32, false)] {
-                let start = Vector3::new(a.x - gx, a.y - gy, a.z + lift);
-                let end = Vector3::new(b.x - gx, b.y - gy, b.z + lift);
-                let displacement = end - start;
-                let seg_len = displacement.length();
-                if !seg_len.is_finite() || seg_len <= MIN_STATIC_PROBE_LEN_M {
-                    continue;
-                }
-                let req = StaticSphereSweepRequest {
-                    anchor: Guid(lb | 0xffff),
-                    start,
-                    displacement,
-                    previous_cell: Some(Guid(cell_id)),
-                    radius: PROBE_RADIUS_M,
-                    filter: PhysicalCollisionFilter::ALL,
-                };
-                let hit = match self
-                    .scene
-                    .sweep_static_sphere_with_policy(req, CollisionQueryPolicy::AllowUncoveredQuery)
-                {
-                    Ok(q) => q.value,
-                    Err(err) => {
-                        debug_assert!(false, "indoor portal sphere sweep failed: {err:?}");
-                        return false;
-                    }
-                };
-                if hit.is_some_and(|h| {
-                    (!ignore_walkable || h.normal.z < RETAIL_WALKABLE_NORMAL_Z)
-                        && h.time_of_impact * seg_len < seg_len - 0.08
-                }) {
+        let lb = cell_id & 0xffff_0000;
+        let (gx, gy) = lb_global_offset(lb);
+        for (lift, ignore_walkable) in [(0.48_f32, true), (1.18_f32, false)] {
+            let start = Vector3::new(a.x - gx, a.y - gy, a.z + lift);
+            let end = Vector3::new(b.x - gx, b.y - gy, b.z + lift);
+            let displacement = end - start;
+            let seg_len = displacement.length();
+            if !seg_len.is_finite() || seg_len <= MIN_STATIC_PROBE_LEN_M {
+                continue;
+            }
+            let req = StaticSphereSweepRequest {
+                anchor: Guid(lb | 0xffff),
+                start,
+                displacement,
+                previous_cell: Some(Guid(cell_id)),
+                radius: PROBE_RADIUS_M,
+                filter: PhysicalCollisionFilter::ALL,
+            };
+            let hit = match self
+                .scene
+                .sweep_static_sphere_with_policy(req, CollisionQueryPolicy::AllowUncoveredQuery)
+            {
+                Ok(q) => q.value,
+                Err(err) => {
+                    debug_assert!(false, "indoor portal sphere sweep failed: {err:?}");
                     return false;
                 }
+            };
+            if hit.is_some_and(|h| {
+                (!ignore_walkable || h.normal.z < RETAIL_WALKABLE_NORMAL_Z)
+                    && h.time_of_impact * seg_len < seg_len - 0.08
+            }) {
+                return false;
             }
-            true
-        };
-
-        if !probe_clear(src_cell_id, src_global, portal_global) {
-            return false;
-        }
-        if !is_drop && !probe_clear(dst_cell_id, portal_global, dst_global) {
-            return false;
         }
         true
     }
@@ -1846,31 +1900,89 @@ impl<'a> LazyNavSolver<'a> {
         out
     }
 
+    /// Returns `true` when `goal_cell_id` or a 1–2 hop neighbor exposes a vertical `Outdoor`
+    /// window aperture near `to_global` AND at least one nearby outdoor nav quad satisfies
+    /// `quad_arrival_point(to_global, arrival_radius)`, preserving fast-fail on unreachable upper
+    /// floors with elevated windows or skylights.
+    fn indoor_goal_has_reachable_outdoor_window(
+        &mut self,
+        goal_cell_id: u32,
+        to_global: Vector3,
+    ) -> bool {
+        let lb = goal_cell_id & 0xffff_0000;
+        let (gx, gy) = lb_global_offset(lb);
+        let has_window_portal = self
+            .scene
+            .landblocks
+            .get(&Guid(lb | 0xffff))
+            .is_some_and(|res| {
+                std::iter::once(goal_cell_id)
+                    .chain(self.goal_arrival_cells.iter().copied())
+                    .any(|cid| {
+                        let sel = (cid & 0xffff) as u16;
+                        res.asset
+                            .static_geometry
+                            .cell_volume(sel)
+                            .is_some_and(|vol| {
+                                vol.portals.iter().any(|p| {
+                                    if !matches!(p.target, CellCollisionPortalTarget::Outdoor)
+                                        || p.aperture_vertices.len() < 3
+                                    {
+                                        return false;
+                                    }
+                                    let ap = portal_global_aperture(vol, p, gx, gy);
+                                    if ap.is_horizontal() {
+                                        return false;
+                                    }
+                                    let ap_cx = 0.5 * (ap.min.x + ap.max.x);
+                                    let ap_cy = 0.5 * (ap.min.y + ap.max.y);
+                                    (ap_cx - to_global.x).hypot(ap_cy - to_global.y)
+                                        <= self.arrival_radius + 1.0
+                                        && ap.min.z <= to_global.z + ARRIVAL_RADIUS_MAX_DZ_M
+                                        && ap.max.z >= to_global.z
+                                })
+                            })
+                    })
+            });
+        if !has_window_portal {
+            return false;
+        }
+        nearby_outdoor_tiles(to_global.x, to_global.y).any(|owner| {
+            let Some(tile) = self.get_tile(owner) else {
+                return false;
+            };
+            let (ogx, ogy) = owner_global_offset(owner);
+            tile.quads
+                .iter()
+                .any(|q| quad_arrival_point(q, ogx, ogy, to_global, self.arrival_radius).is_some())
+        })
+    }
+
     /// Checks unobstructed chest/counter-height static line-of-sight (`+1.25m` above the lower
     /// floor, at least `+0.45m` above the higher surface) so `arrival_radius` stops cleanly in
-    /// front of a `1.0m` shop counter window but never through a solid wall or high transom.
+    /// front of a `1.0m` shop counter or exterior service window, never through a solid wall.
     fn has_clear_counter_los(
         &self,
-        from_cell_id: u32,
+        lb: u32,
+        from_cell: Option<Guid>,
         from_global: Vector3,
         to_global: Vector3,
     ) -> bool {
-        let lb = from_cell_id & 0xffff_0000;
         let (gx, gy) = lb_global_offset(lb);
         let probe_z =
             (from_global.z.min(to_global.z) + 1.25).max(from_global.z.max(to_global.z) + 0.45);
         let start = Vector3::new(from_global.x - gx, from_global.y - gy, probe_z);
         let end = Vector3::new(to_global.x - gx, to_global.y - gy, probe_z);
-        match self.cast_static_ray_segment(lb, Some(Guid(from_cell_id)), start, end) {
+        match self.cast_static_ray_segment(lb, from_cell, start, end) {
             Ok(Some((hit, seg_len))) => hit.distance >= seg_len - 0.10,
             Ok(None) => true,
             Err(()) => false,
         }
     }
 
-    /// Checks whether `node` satisfies `arrival_radius` for `raw_goal` (either in the same
-    /// domain/cell, or in an adjacent portal-connected indoor cell with clear counter-height LOS
-    /// and respecting closed-door blocking policy).
+    /// Checks whether `node` satisfies `arrival_radius` for `raw_goal` (same domain/cell, adjacent
+    /// portal-connected indoor cell with clear counter-height LOS, or an outdoor quad outside an
+    /// exterior service window when `allow_outdoor_window_arrival` is enabled).
     fn check_node_arrival(
         &mut self,
         node: NodeId,
@@ -1879,12 +1991,17 @@ impl<'a> LazyNavSolver<'a> {
         allow_closed_doors: bool,
     ) -> ArrivalCheck {
         let same_domain = same_domain_compatible(node.owner, goal_node.owner);
-        let portal_adjacent_cell = if same_domain {
+        let los_probe: Option<(u32, Option<Guid>)> = if same_domain {
             None
         } else if let TileOwner::Indoor { cell_id } = node.owner
             && self.goal_arrival_cells.contains(&cell_id)
         {
-            Some(cell_id)
+            Some((cell_id & 0xffff_0000, Some(Guid(cell_id))))
+        } else if self.goal_has_outdoor_window
+            && let TileOwner::Outdoor { lb, .. } = node.owner
+            && matches!(goal_node.owner, TileOwner::Indoor { .. })
+        {
+            Some((lb, None))
         } else {
             return ArrivalCheck::NotArrived;
         };
@@ -1899,8 +2016,8 @@ impl<'a> LazyNavSolver<'a> {
             return ArrivalCheck::NotArrived;
         };
         let mut blocked_door = None;
-        if let Some(cell_id) = portal_adjacent_cell {
-            if !self.has_clear_counter_los(cell_id, pt, raw_goal) {
+        if let Some((los_lb, from_cell)) = los_probe {
+            if !self.has_clear_counter_los(los_lb, from_cell, pt, raw_goal) {
                 return ArrivalCheck::NotArrived;
             }
             let seg = StepSegment {
@@ -2702,6 +2819,7 @@ mod tests {
             to,
             max_drop_height: 0.0,
             arrival_radius: 1.0,
+            allow_window_reach: false,
             min_slope_normal_z: RETAIL_WALKABLE_NORMAL_Z,
             blocking_doors: &[],
             solid_obstacles: &[],
@@ -2848,6 +2966,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -2888,6 +3007,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -2956,6 +3076,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -2988,6 +3109,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -3120,6 +3242,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -3138,6 +3261,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -3259,6 +3383,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -3352,6 +3477,7 @@ mod tests {
                 avoid_zones: &[avoid_portal],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -3452,6 +3578,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -3530,6 +3657,7 @@ mod tests {
                 avoid_zones: &[],
                 avoid_cells: &[],
                 corridor_cells: None,
+                allow_window_reach: false,
                 macro_terrain: None,
             })
             .unwrap();
@@ -4035,13 +4163,16 @@ mod tests {
         );
 
         let to_2f = test_pos(floor2_id, 23.0, 23.0, 3.0);
-        for from in [
-            test_pos(lb | 0x0001, 15.0, 23.0, 0.0),
-            test_pos(floor1_id, 23.0, 23.0, 0.0),
+        for (from, allow_window_reach, arrival_radius) in [
+            (test_pos(lb | 0x0001, 15.0, 23.0, 0.0), false, 1.0),
+            (test_pos(lb | 0x0001, 15.0, 23.0, 0.0), true, 5.5),
+            (test_pos(floor1_id, 23.0, 23.0, 0.0), false, 1.0),
         ] {
             let res = scene
                 .find_path(&PathRequest {
                     max_drop_height: 1.5,
+                    arrival_radius,
+                    allow_window_reach,
                     ..default_request(from, to_2f)
                 })
                 .unwrap();
@@ -4049,7 +4180,7 @@ mod tests {
             assert_eq!(
                 res.failure_reason,
                 Some(PathFailureReason::GoalUnreachable),
-                "unreachable 2F with exterior window must fail fast as GoalUnreachable (not NodeBudgetExceeded): {res:?}"
+                "unreachable 2F with exterior window must fail fast as GoalUnreachable (allow_window_reach={allow_window_reach}): {res:?}"
             );
         }
     }
@@ -4633,6 +4764,458 @@ mod tests {
             res.failure_reason,
             Some(PathFailureReason::GoalUnreachable),
             "walled-off exterior doorway must fail fast as GoalUnreachable (not NodeBudgetExceeded): {res:?}"
+        );
+    }
+
+    #[test]
+    fn thin_vestibule_door_is_not_double_penalized_in_pass_two() {
+        // Two exterior doorways into a room: a nearby east doorway through a 0.20m-thick vestibule
+        // (`0x0102`) blocked by `near_door`, and a farther south doorway (`0x0103`) 8m away blocked
+        // by `far_door`. Both transitions into/out of `0x0102` overlap `near_door`'s padded volume,
+        // so Pass 2 must charge `DOOR_PASS_PENALTY_M` once per door GUID and pick `near_door`.
+        let lb = 0x5563_0000_u32;
+        let room_id = lb | 0x0101;
+        let east_vestibule_id = lb | 0x0102;
+        let south_vestibule_id = lb | 0x0103;
+
+        let east_in = vec![
+            Vector3::new(26.0, 22.0, 0.0),
+            Vector3::new(26.0, 24.0, 0.0),
+            Vector3::new(26.0, 24.0, 2.5),
+            Vector3::new(26.0, 22.0, 2.5),
+        ];
+        let east_out = vec![
+            Vector3::new(26.2, 22.0, 0.0),
+            Vector3::new(26.2, 24.0, 0.0),
+            Vector3::new(26.2, 24.0, 2.5),
+            Vector3::new(26.2, 22.0, 2.5),
+        ];
+        let south_in = vec![
+            Vector3::new(22.0, 20.0, 0.0),
+            Vector3::new(24.0, 20.0, 0.0),
+            Vector3::new(24.0, 20.0, 2.5),
+            Vector3::new(22.0, 20.0, 2.5),
+        ];
+        let south_out = vec![
+            Vector3::new(22.0, 19.0, 0.0),
+            Vector3::new(24.0, 19.0, 0.0),
+            Vector3::new(24.0, 19.0, 2.5),
+            Vector3::new(22.0, 19.0, 2.5),
+        ];
+
+        let scene = insert_flat_scene(
+            lb,
+            vec![
+                floor_quad(20.0, 20.0, 26.0, 26.0, 0.0, room_id),
+                floor_quad(26.0, 22.0, 26.2, 24.0, 0.0, east_vestibule_id),
+                floor_quad(22.0, 19.0, 24.0, 20.0, 0.0, south_vestibule_id),
+            ],
+            vec![
+                cell_box_volume(
+                    0x0101,
+                    Vector3::new(20.0, 20.0, 0.0),
+                    Vector3::new(26.0, 26.0, 3.0),
+                    vec![
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0102),
+                            Vector3::new(-1.0, 0.0, 0.0),
+                            26.0,
+                            east_in.clone(),
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0103),
+                            Vector3::new(0.0, 1.0, 0.0),
+                            -20.0,
+                            south_in.clone(),
+                        ),
+                    ],
+                ),
+                cell_box_volume(
+                    0x0102,
+                    Vector3::new(26.0, 22.0, 0.0),
+                    Vector3::new(26.2, 24.0, 2.5),
+                    vec![
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0101),
+                            Vector3::new(1.0, 0.0, 0.0),
+                            -26.0,
+                            east_in,
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::Outdoor,
+                            Vector3::new(-1.0, 0.0, 0.0),
+                            26.2,
+                            east_out,
+                        ),
+                    ],
+                ),
+                cell_box_volume(
+                    0x0103,
+                    Vector3::new(22.0, 19.0, 0.0),
+                    Vector3::new(24.0, 20.0, 2.5),
+                    vec![
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0101),
+                            Vector3::new(0.0, -1.0, 0.0),
+                            20.0,
+                            south_in,
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::Outdoor,
+                            Vector3::new(0.0, 1.0, 0.0),
+                            -19.0,
+                            south_out,
+                        ),
+                    ],
+                ),
+            ],
+        );
+
+        let near_door = PathDoorObstacle {
+            guid: Guid(0x7000_0001),
+            position: test_pos(lb | 0x0001, 26.2, 23.0, 0.0),
+            radius: 0.9,
+            height: 2.5,
+            bounds: None,
+        };
+        let far_door = PathDoorObstacle {
+            guid: Guid(0x7000_0002),
+            position: test_pos(lb | 0x0001, 23.0, 19.0, 0.0),
+            radius: 0.9,
+            height: 2.5,
+            bounds: None,
+        };
+
+        let res = scene
+            .find_path(&PathRequest {
+                blocking_doors: &[near_door, far_door],
+                ..default_request(
+                    test_pos(lb | 0x0001, 27.5, 23.0, 0.0),
+                    test_pos(room_id, 23.0, 23.0, 0.0),
+                )
+            })
+            .unwrap();
+        assert_eq!(res.failure_reason, Some(PathFailureReason::BlockedByDoor));
+        assert_eq!(
+            res.blocked_by_door,
+            Some(near_door.guid),
+            "thin vestibule door 1.3m away must beat far door 8m away: {res:?}"
+        );
+    }
+
+    #[test]
+    fn door_approach_point_aligns_squarely_with_off_axis_room_quad() {
+        // Large indoor room `x in [20, 28], y in [20, 28]` whose doorway sits off-axis along the
+        // west wall at `y in [25, 27]` (center `y = 26.0`, while room quad center is `y = 24.0`).
+        // The Pass-2 approach waypoint must pull back along `y ≈ 26.0` instead of drifting south
+        // toward `y = 24.0` against the south doorjamb wall.
+        let lb = 0x5564_0000_u32;
+        let room_id = lb | 0x0101;
+        let door_portal = make_portal(
+            CellCollisionPortalTarget::Outdoor,
+            Vector3::new(1.0, 0.0, 0.0),
+            -20.0,
+            vec![
+                Vector3::new(20.0, 25.0, 0.0),
+                Vector3::new(20.0, 27.0, 0.0),
+                Vector3::new(20.0, 27.0, 2.5),
+                Vector3::new(20.0, 25.0, 2.5),
+            ],
+        );
+        let scene = insert_flat_scene(
+            lb,
+            vec![
+                floor_quad(20.0, 20.0, 28.0, 28.0, 0.0, room_id),
+                // West interior wall flanking the doorway (`y in [20, 25]` and `[27, 28]`) so
+                // south-side quads cannot stitch laterally through the solid wall into the door.
+                make_quad(
+                    vec![
+                        Vector3::new(20.0, 20.0, 0.0),
+                        Vector3::new(20.0, 25.0, 0.0),
+                        Vector3::new(20.0, 25.0, 3.0),
+                        Vector3::new(20.0, 20.0, 3.0),
+                    ],
+                    Vector3::new(1.0, 0.0, 0.0),
+                    StaticColliderPlacement::EnvCellShell { cell_id: room_id },
+                ),
+            ],
+            vec![cell_box_volume(
+                0x0101,
+                Vector3::new(20.0, 20.0, 0.0),
+                Vector3::new(28.0, 28.0, 3.0),
+                vec![door_portal],
+            )],
+        );
+        let west_door = PathDoorObstacle {
+            guid: Guid(0x7000_0003),
+            position: test_pos(lb | 0x0001, 20.0, 26.0, 0.0),
+            radius: 0.9,
+            height: 2.5,
+            bounds: None,
+        };
+        let res = scene
+            .find_path(&PathRequest {
+                blocking_doors: &[west_door],
+                ..default_request(
+                    test_pos(room_id, 26.0, 22.0, 0.0),
+                    test_pos(lb | 0x0001, 15.0, 26.0, 0.0),
+                )
+            })
+            .unwrap();
+        assert_eq!(res.failure_reason, Some(PathFailureReason::BlockedByDoor));
+        assert_eq!(res.blocked_by_door, Some(west_door.guid));
+        let approach = res.waypoints.last().expect("approach waypoint");
+        assert!(
+            (approach.coords.y - 26.0).abs() <= 0.35 && approach.coords.x >= 20.8,
+            "approach waypoint must pull back along doorway center (x>=20.8, y≈26.0), got {approach:?}"
+        );
+
+        // Shallow-along-X, wide-along-Y single quad touching the doorway (`q.min_x == 20.0`, no
+        // west wall erosion) so `face_dist <= 0.20` and `|anchor_dy| > |anchor_dx|` (0.8 < 1.0):
+        // pullback must still step perpendicular (+X) into the room instead of sliding along the
+        // west wall.
+        let lb2 = 0x5567_0000_u32;
+        let shallow_room = lb2 | 0x0101;
+        let shallow_scene = insert_flat_scene(
+            lb2,
+            vec![floor_quad(20.0, 22.0, 21.6, 26.0, 0.0, shallow_room)],
+            vec![cell_box_volume(
+                0x0101,
+                Vector3::new(20.0, 22.0, 0.0),
+                Vector3::new(21.6, 26.0, 3.0),
+                vec![make_portal(
+                    CellCollisionPortalTarget::Outdoor,
+                    Vector3::new(1.0, 0.0, 0.0),
+                    -20.0,
+                    vec![
+                        Vector3::new(20.0, 24.0, 0.0),
+                        Vector3::new(20.0, 26.0, 0.0),
+                        Vector3::new(20.0, 26.0, 2.5),
+                        Vector3::new(20.0, 24.0, 2.5),
+                    ],
+                )],
+            )],
+        );
+        let shallow_door = PathDoorObstacle {
+            guid: Guid(0x7000_0004),
+            position: test_pos(lb2 | 0x0001, 20.0, 25.0, 0.0),
+            radius: 0.9,
+            height: 2.5,
+            bounds: None,
+        };
+        let shallow_res = shallow_scene
+            .find_path(&PathRequest {
+                blocking_doors: &[shallow_door],
+                ..default_request(
+                    test_pos(shallow_room, 20.8, 22.6, 0.0),
+                    test_pos(lb2 | 0x0001, 15.0, 25.0, 0.0),
+                )
+            })
+            .unwrap();
+        assert_eq!(shallow_res.failure_reason, Some(PathFailureReason::BlockedByDoor));
+        let shallow_approach = shallow_res.waypoints.last().expect("shallow approach");
+        assert!(
+            (shallow_approach.coords.y - 25.0).abs() <= 0.35 && shallow_approach.coords.x >= 20.8,
+            "touching shallow quad must pull back +X into room rather than sliding along wall: {shallow_approach:?}"
+        );
+    }
+
+    #[test]
+    fn allow_window_reach_stops_outside_open_service_window() {
+        // Outdoor caller at `(23, 15)` targeting an indoor vendor at `(23, 23)` inside a shop
+        // whose south wall (`y = 20`) has a 1.0m-tall lower apron (`z = [0, 1.0]`), an open
+        // service window (`z = [1.0, 2.5]`), and an upper wall (`z = [2.5, 3.5]`), while the real
+        // doorway sits on the far west wall (`x = 18`).
+        let lb = 0x5565_0000_u32;
+        let room_id = lb | 0x0101;
+        let shell_x = |x: f32, y0: f32, y1: f32, z0: f32, z1: f32, nx: f32| {
+            make_quad(
+                vec![
+                    Vector3::new(x, y0, z0),
+                    Vector3::new(x, y1, z0),
+                    Vector3::new(x, y1, z1),
+                    Vector3::new(x, y0, z1),
+                ],
+                Vector3::new(nx, 0.0, 0.0),
+                StaticColliderPlacement::BuildingShell { source_index: 0 },
+            )
+        };
+        let shell_y = |y: f32, x0: f32, x1: f32, z0: f32, z1: f32, ny: f32| {
+            make_quad(
+                vec![
+                    Vector3::new(x0, y, z0),
+                    Vector3::new(x1, y, z0),
+                    Vector3::new(x1, y, z1),
+                    Vector3::new(x0, y, z1),
+                ],
+                Vector3::new(0.0, ny, 0.0),
+                StaticColliderPlacement::BuildingShell { source_index: 0 },
+            )
+        };
+        // Foundation ceiling cap suppressing hollow outdoor terrain inside the building footprint
+        // while keeping the exterior doorways/windows outside `x = 18` and `y = 20` open.
+        let interior_cap = make_quad(
+            vec![
+                Vector3::new(18.6, 20.6, 1.0),
+                Vector3::new(27.4, 20.6, 1.0),
+                Vector3::new(27.4, 25.4, 1.0),
+                Vector3::new(18.6, 25.4, 1.0),
+            ],
+            Vector3::new(0.0, 0.0, -1.0),
+            StaticColliderPlacement::BuildingShell { source_index: 0 },
+        );
+        let south_window_portal = make_portal(
+            CellCollisionPortalTarget::Outdoor,
+            Vector3::new(0.0, 1.0, 0.0),
+            -20.0,
+            vec![
+                Vector3::new(21.0, 20.0, 1.0),
+                Vector3::new(25.0, 20.0, 1.0),
+                Vector3::new(25.0, 20.0, 2.5),
+                Vector3::new(21.0, 20.0, 2.5),
+            ],
+        );
+        let west_door_portal = make_portal(
+            CellCollisionPortalTarget::Outdoor,
+            Vector3::new(1.0, 0.0, 0.0),
+            -18.0,
+            vec![
+                Vector3::new(18.0, 22.0, 0.0),
+                Vector3::new(18.0, 24.0, 0.0),
+                Vector3::new(18.0, 24.0, 2.5),
+                Vector3::new(18.0, 22.0, 2.5),
+            ],
+        );
+
+        let scene = insert_flat_scene(
+            lb,
+            vec![
+                floor_quad(18.0, 20.0, 28.0, 26.0, 0.0, room_id),
+                shell_y(20.0, 18.0, 28.0, 0.0, 1.0, -1.0),
+                shell_y(20.0, 18.0, 28.0, 2.5, 3.5, -1.0),
+                shell_y(26.0, 18.0, 28.0, 0.0, 3.5, 1.0),
+                shell_x(28.0, 20.0, 26.0, 0.0, 3.5, 1.0),
+                shell_x(18.0, 20.0, 22.0, 0.0, 3.5, -1.0),
+                shell_x(18.0, 24.0, 26.0, 0.0, 3.5, -1.0),
+                interior_cap,
+            ],
+            vec![cell_box_volume(
+                0x0101,
+                Vector3::new(18.0, 20.0, 0.0),
+                Vector3::new(28.0, 26.0, 3.5),
+                vec![south_window_portal, west_door_portal],
+            )],
+        );
+
+        let from = test_pos(lb | 0x0001, 23.0, 15.0, 0.0);
+        let to = test_pos(room_id, 23.0, 23.0, 0.0);
+
+        // With `allow_window_reach: false`, path must enter through the west doorway.
+        let enter_res = scene
+            .find_path(&PathRequest {
+                arrival_radius: 5.0,
+                allow_window_reach: false,
+                ..default_request(from, to)
+            })
+            .unwrap();
+        assert!(enter_res.reachable && enter_res.reached_goal);
+        assert_eq!(
+            enter_res.waypoints.last().unwrap().landblock_id,
+            Guid(room_id),
+            "default pathing without window reach must enter the indoor room: {enter_res:?}"
+        );
+
+        // With `allow_window_reach: true`, path stops outside the south service window.
+        let window_res = scene
+            .find_path(&PathRequest {
+                arrival_radius: 5.0,
+                allow_window_reach: true,
+                ..default_request(from, to)
+            })
+            .unwrap();
+        assert!(window_res.reachable && window_res.reached_goal);
+        let end = window_res.waypoints.last().unwrap();
+        assert!(
+            end.is_outdoor_frame() && end.coords.y < 20.0,
+            "window-reach path must stop outdoors south of the service window: {window_res:?}"
+        );
+        assert!(
+            window_res.total_distance < enter_res.total_distance,
+            "window-reach path should be shorter than wrapping around to the west door"
+        );
+
+        // From the solid north side (`y = 29`), chest-height LOS is blocked by the north wall, so
+        // `allow_window_reach: true` must NOT falsely arrive behind the solid wall.
+        let north_from = test_pos(lb | 0x0001, 23.0, 29.0, 0.0);
+        let north_res = scene
+            .find_path(&PathRequest {
+                arrival_radius: 5.0,
+                allow_window_reach: true,
+                ..default_request(north_from, to)
+            })
+            .unwrap();
+        assert!(north_res.reachable && north_res.reached_goal);
+        let north_end = north_res.waypoints.last().unwrap();
+        assert!(
+            !north_end.is_outdoor_frame() || north_end.coords.y < 20.0,
+            "solid north wall must block window arrival: {north_res:?}"
+        );
+    }
+
+    #[test]
+    fn building_shell_outdoor_tile_preserves_narrow_diagonal_ramp() {
+        // A 2.0m-wide diagonal exterior staircase attached to a `BuildingShell` must stay walkable
+        // end-to-end under the adaptive `OUTDOOR_BUILDING_VOXEL_CS` (`0.30m`) tile resolution.
+        let lb = 0x5566_0000_u32;
+        let ramp_len = 8.0_f32;
+        let half_w = 1.0_f32;
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        // Axis along (+d, +d), perpendicular (-d, +d), rising from z = 0.0 to z = 4.0.
+        let ox = 20.0_f32;
+        let oy = 20.0_f32;
+        let v0 = Vector3::new(ox - half_w * d, oy + half_w * d, 0.0);
+        let v1 = Vector3::new(ox + half_w * d, oy - half_w * d, 0.0);
+        let v2 = Vector3::new(
+            ox + ramp_len * d + half_w * d,
+            oy + ramp_len * d - half_w * d,
+            4.0,
+        );
+        let v3 = Vector3::new(
+            ox + ramp_len * d - half_w * d,
+            oy + ramp_len * d + half_w * d,
+            4.0,
+        );
+        let ramp_normal = Vector3::new(-0.5 * d, -0.5 * d, 1.0).normalize();
+        let ramp = make_quad(
+            vec![v0, v1, v2, v3],
+            ramp_normal,
+            StaticColliderPlacement::BuildingShell { source_index: 0 },
+        );
+        let top_x = ox + ramp_len * d;
+        let top_y = oy + ramp_len * d;
+        // Landing starts right beyond the top lip of the ramp so it never overhangs the climb
+        // and blocks `AGENT_HEADROOM_M`.
+        let landing = make_quad(
+            vec![
+                Vector3::new(top_x - half_w * d, top_y + half_w * d, 4.0),
+                Vector3::new(top_x + half_w * d, top_y - half_w * d, 4.0),
+                Vector3::new(top_x + 3.0 * d + half_w * d, top_y + 3.0 * d - half_w * d, 4.0),
+                Vector3::new(top_x + 3.0 * d - half_w * d, top_y + 3.0 * d + half_w * d, 4.0),
+            ],
+            Vector3::new(0.0, 0.0, 1.0),
+            StaticColliderPlacement::BuildingShell { source_index: 0 },
+        );
+        let scene = insert_flat_scene(lb, vec![ramp, landing], Vec::new());
+
+        let res = scene
+            .find_path(&default_request(
+                test_pos(lb | 0x0001, 18.0, 18.0, 0.0),
+                test_pos(lb | 0x0001, top_x + 1.5 * d, top_y + 1.5 * d, 4.0),
+            ))
+            .unwrap();
+        assert!(
+            res.reachable && res.reached_goal,
+            "2.0m diagonal exterior BuildingShell staircase must remain walkable: {res:?}"
         );
     }
 }

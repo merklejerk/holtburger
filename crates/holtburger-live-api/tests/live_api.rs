@@ -4404,6 +4404,7 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
             }]),
             max_drop_height: None,
             arrival_radius: None,
+            allow_window_reach: false,
             min_slope_normal_z: None,
             include_dynamic_doors: true,
             avoid_portals: true,
@@ -4496,7 +4497,8 @@ async fn spatial_path_and_sweep_previews_advertise_macro_terrain_and_validate_in
                 "coords": { "x": 20.0, "y": 10.0, "z": 0.0 },
                 "rotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 }
             },
-            "arrivalRadius": 2.5
+            "arrivalRadius": 2.5,
+            "allowWindowReach": true
         }),
         json!({
             "kind": "walkable-surfaces",

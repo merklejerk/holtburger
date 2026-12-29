@@ -13,6 +13,10 @@ pub(super) const OUTDOOR_TILE_SIZE_M: f32 = 48.0;
 pub(super) const OUTDOOR_TILES_PER_AXIS: usize = 4;
 /// Horizontal voxel size (meters) for outdoor `48m x 48m` tiles (`80 x 80` columns).
 pub(super) const OUTDOOR_VOXEL_CS: f32 = 0.60;
+/// Finer horizontal voxel size (meters) for outdoor `48m x 48m` tiles overlapping at least one
+/// `BuildingShell` (`160 x 160` columns), preserving narrow 1.6-2.0m exterior spiral staircases,
+/// tower ramps, and balcony doorways without paying the cost on open wilderness terrain.
+pub(super) const OUTDOOR_BUILDING_VOXEL_CS: f32 = 0.30;
 /// Horizontal voxel size (meters) for indoor `EnvCell` tiles (`0.40m` 1-voxel interior wall/prop
 /// erosion closely matches retail's `~0.44m` player collision sphere radius while keeping `1.60m`
 /// staircases and doorways cleanly open).
@@ -265,9 +269,23 @@ impl MultiSpanHeightfield {
         let e0y = b.y - a.y;
         let e1x = c.x - a.x;
         let e1y = c.y - a.y;
+        let e2x = c.x - b.x;
+        let e2y = c.y - b.y;
         let denom = e0x * e1y - e0y * e1x;
+        let max_edge_xy = e0x.hypot(e0y).max(e1x.hypot(e1y)).max(e2x.hypot(e2y));
 
-        if denom.abs() < 1e-5 {
+        // Dispatch vertical walls and sub-voxel-thin non-walkable slivers to the 1D horizontal
+        // segment rasterizer. The scale-invariant XY altitude threshold (`|denom| / max_edge_xy`)
+        // is tied to the 5-point wall probe spacing (`0.65 * cs` for steep walls where corners are
+        // probed at `+-0.45 * cs`, `0.10 * cs` otherwise) so single-ULP vertical walls and thin
+        // battered walls never slip between sample points while wide steep cliffs stay 2D.
+        let sliver_k = if normal_z.abs() < 0.7 { 0.65 } else { 0.10 };
+        let is_vertical_or_sliver = denom.abs() < 1e-5
+            || (!walkable
+                && max_edge_xy > 1e-4
+                && denom.abs() < max_edge_xy * (sliver_k * self.cs));
+
+        if is_vertical_or_sliver {
             // Vertical or near-vertical wall polygon: project onto its 1D horizontal segment and
             // evaluate the exact local `[z_lo, z_hi]` at each sample so sloped stair/ramp side
             // skirts never smear their upper vertex Z over the lower end of the ramp.
@@ -1178,6 +1196,73 @@ mod tests {
                     && floor_quad.z11 <= MAX_FLAT_MERGE_DZ_M,
                 "flat floor quad must not absorb adjacent elevated furniture (stool_on_west={stool_on_west}): {floor_quad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn rotated_vertical_and_battered_thin_walls_block_walkability() {
+        // Reproduces both:
+        // 1. A 10m-wide vertical lower window wall (`normal.z = 0.0`) with a single f32 ULP Y
+        //    rounding delta (`|denom| = 3.81e-5 > 1e-5`).
+        // 2. An 83-degree battered thin wall (`normal.z = 0.12`, horizontal thickness `~0.20 * cs`)
+        //    that would fall in the blind spot between voxel center and corner probes.
+        let width = (16.0_f32 / OUTDOOR_VOXEL_CS).ceil() as usize;
+        let height = (14.0_f32 / OUTDOOR_VOXEL_CS).ceil() as usize;
+        for (y_top_offset, nz) in [(f32::from_bits(126.542_f32.to_bits() + 1) - 126.542_f32, 0.0_f32), (0.12_f32, 0.12_f32)] {
+            let mut hf = MultiSpanHeightfield::new(80.0, 120.0, width, height, OUTDOOR_VOXEL_CS);
+
+            // Flat outdoor terrain `x in [80, 96], y in [120, 134], z = 66.0`.
+            let t0 = Vector3::new(80.0, 120.0, 66.0);
+            let t1 = Vector3::new(96.0, 120.0, 66.0);
+            let t2 = Vector3::new(96.0, 134.0, 66.0);
+            let t3 = Vector3::new(80.0, 134.0, 66.0);
+            hf.rasterize_triangle(t0, t1, t2, true, false, 1.0);
+            hf.rasterize_triangle(t0, t2, t3, true, false, 1.0);
+
+            // Full-span lower wall across `x in [80, 96]` at `y = 126.542`, `z = 66..67m`.
+            let y0 = 126.542_f32;
+            let y1 = y0 + y_top_offset;
+            let w0 = Vector3::new(91.59, y0, 67.0);
+            let w1 = Vector3::new(86.59, y0, 67.0);
+            let w2 = Vector3::new(84.09, y1, 66.0);
+            let w3 = Vector3::new(94.09, y0, 66.0);
+            hf.rasterize_triangle(w0, w1, w2, false, false, nz);
+            hf.rasterize_triangle(w0, w2, w3, false, false, nz);
+
+            for (x0, x1) in [(80.0_f32, 84.09_f32), (94.09_f32, 96.0_f32)] {
+                let s0 = Vector3::new(x0, y0, 66.0);
+                let s1 = Vector3::new(x1, y0, 66.0);
+                let s2 = Vector3::new(x1, y0, 69.0);
+                let s3 = Vector3::new(x0, y0, 69.0);
+                hf.rasterize_triangle(s0, s1, s2, false, false, 0.0);
+                hf.rasterize_triangle(s0, s2, s3, false, false, 0.0);
+            }
+
+            let tile = hf.build_nav_tile();
+            let south = tile
+                .quads
+                .iter()
+                .position(|q| q.dist_xy(88.8, 123.0) < 0.5)
+                .expect("south terrain quad");
+            let north = tile
+                .quads
+                .iter()
+                .position(|q| q.dist_xy(88.8, 130.0) < 0.5)
+                .expect("north terrain quad");
+
+            let mut visited = HashSet::from([south as u16]);
+            let mut queue = std::collections::VecDeque::from([south as u16]);
+            while let Some(cur) = queue.pop_front() {
+                assert_ne!(
+                    cur as usize, north,
+                    "walkable navmesh leaked through thin wall (y_top_offset={y_top_offset}, nz={nz})"
+                );
+                for edge in &tile.quads[cur as usize].neighbors {
+                    if visited.insert(edge.target_quad) {
+                        queue.push_back(edge.target_quad);
+                    }
+                }
+            }
         }
     }
 }

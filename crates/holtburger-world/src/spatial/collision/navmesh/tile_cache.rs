@@ -17,8 +17,8 @@ use crate::{RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
 use super::HORIZONTAL_PORTAL_MAX_HEIGHT_M;
 use super::heightfield::{
-    INDOOR_VOXEL_CS, MultiSpanHeightfield, NavTile, OUTDOOR_TILE_SIZE_M, OUTDOOR_TILES_PER_AXIS,
-    OUTDOOR_VOXEL_CS,
+    INDOOR_VOXEL_CS, MultiSpanHeightfield, NavTile, OUTDOOR_BUILDING_VOXEL_CS, OUTDOOR_TILE_SIZE_M,
+    OUTDOOR_TILES_PER_AXIS, OUTDOOR_VOXEL_CS,
 };
 
 /// Lazily populated outdoor and indoor navigation tiles for one resident landblock.
@@ -143,14 +143,31 @@ fn build_outdoor_tile(asset: &LandblockCollisionAsset, tx: u8, ty: u8) -> NavTil
 
     let ox = f32::from(tx) * OUTDOOR_TILE_SIZE_M;
     let oy = f32::from(ty) * OUTDOOR_TILE_SIZE_M;
-    let dim = (OUTDOOR_TILE_SIZE_M / OUTDOOR_VOXEL_CS).round() as usize;
-    let mut hf = MultiSpanHeightfield::new(ox, oy, dim, dim, OUTDOOR_VOXEL_CS);
     let tile_min = Vector3::new(ox, oy, f32::NEG_INFINITY);
     let tile_max = Vector3::new(
         ox + OUTDOOR_TILE_SIZE_M,
         oy + OUTDOOR_TILE_SIZE_M,
         f32::INFINITY,
     );
+    let has_building_shell = asset.static_geometry.colliders.iter().any(|collider| {
+        matches!(
+            collider.source_placement,
+            StaticColliderPlacement::BuildingShell { .. }
+        ) && {
+            let b = collider.geometry.bounds;
+            b.maximum().x >= tile_min.x
+                && b.minimum().x <= tile_max.x
+                && b.maximum().y >= tile_min.y
+                && b.minimum().y <= tile_max.y
+        }
+    });
+    let cs = if has_building_shell {
+        OUTDOOR_BUILDING_VOXEL_CS
+    } else {
+        OUTDOOR_VOXEL_CS
+    };
+    let dim = (OUTDOOR_TILE_SIZE_M / cs).round() as usize;
+    let mut hf = MultiSpanHeightfield::new(ox, oy, dim, dim, cs);
 
     // Rasterize the 2x2 authored terrain cells (each 24m x 24m) covering this 48m x 48m tile.
     let cx0 = usize::from(tx) * 2;

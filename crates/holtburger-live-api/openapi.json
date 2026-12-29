@@ -3072,6 +3072,11 @@
           {
             "description": "Computes a unified, portal-stitched 3D route between any indoor or outdoor `from` and `to`\n positions over lazily cached multi-span navigation tiles (and 24m macro terrain routing\n when an outdoor target lies outside resident landblocks, up to `8192m`).\n\n Handles indoor dungeons, outdoor terrain/buildings, seamless indoor <-> outdoor transitions\n (including cross-landblock buildings and low doorways), non-Euclidean underground tunnels,\n multi-story stairwells, and query-time dynamic closed doors with zero tile rebuild.",
             "properties": {
+              "allowWindowReach": {
+                "default": false,
+                "description": "When `true` (default `false`), an outdoor caller targeting an indoor entity may stop at\n an exterior walkable point within `arrivalRadius` when the target cell (or a 1–2 hop\n portal neighbor) exposes an exterior service window with clear chest-height static LOS.",
+                "type": "boolean"
+              },
               "arrivalRadius": {
                 "default": null,
                 "description": "Optional horizontal arrival tolerance in meters around `to` (default `1.0`; finite in\n `[0.0, 8.0]`) — useful for behind-counter vendors or solid props/chests.",

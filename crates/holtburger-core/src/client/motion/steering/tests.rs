@@ -539,6 +539,7 @@ fn follow_path_advances_across_passthrough_plane_and_repivots_instead_of_orbitin
         indoor_pos(0.2, 10.2, 0.0),
         indoor_pos(0.0, 10.0, 3.0),
         0.7,
+        true,
     ));
 }
 
@@ -880,6 +881,7 @@ fn indoor_follow_path_tightens_sharp_corners_and_passthrough_corridor() {
         pos(5.1, 1.5),
         pos(5.0, 0.0),
         DEFAULT_PATH_WAYPOINT_RADIUS_M,
+        true,
     ));
 }
 
@@ -1560,15 +1562,16 @@ fn indoor_staircase_entry_tightens_waypoint_clearance_even_on_gentle_bend() {
         coords: Vector3::new(2.0, 0.4, 1.5),
         rotation: Quaternion::identity(),
     };
-    let (_, stair_radius) = intermediate_waypoint_clearance(
+    let stair_clearance = intermediate_waypoint_clearance(
         leg_start,
         &[stair_entry, stair_mid],
         0,
         DEFAULT_PATH_WAYPOINT_RADIUS_M,
     );
     assert!(
-        (stair_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4,
-        "sloping indoor stair waypoint must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {stair_radius}"
+        (stair_clearance.effective_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4,
+        "sloping indoor stair waypoint must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {}",
+        stair_clearance.effective_radius
     );
 
     // Flat approach into a sloping stair leg (only outgoing dz >= INDOOR_STAIR_CLAMP_MIN_DZ_M)
@@ -1577,15 +1580,16 @@ fn indoor_staircase_entry_tightens_waypoint_clearance_even_on_gentle_bend() {
         coords: Vector3::new(1.0, 0.0, 0.0),
         ..stair_entry
     };
-    let (_, entry_radius) = intermediate_waypoint_clearance(
+    let entry_clearance = intermediate_waypoint_clearance(
         leg_start,
         &[flat_to_stair_entry, stair_mid],
         0,
         DEFAULT_PATH_WAYPOINT_RADIUS_M,
     );
     assert!(
-        (entry_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4,
-        "flat approach into sloping indoor stair leg must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {entry_radius}"
+        (entry_clearance.effective_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4,
+        "flat approach into sloping indoor stair leg must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {}",
+        entry_clearance.effective_radius
     );
 
     // Same gentle ~22-deg bend on a flat indoor floor keeps the wider sagitta clearance.
@@ -1597,14 +1601,134 @@ fn indoor_staircase_entry_tightens_waypoint_clearance_even_on_gentle_bend() {
         coords: Vector3::new(2.0, 0.4, 0.0),
         ..stair_mid
     };
-    let (_, flat_radius) = intermediate_waypoint_clearance(
+    let flat_clearance = intermediate_waypoint_clearance(
         leg_start,
         &[flat_entry, flat_mid],
         0,
         DEFAULT_PATH_WAYPOINT_RADIUS_M,
     );
     assert!(
-        (flat_radius - DEFAULT_PATH_WAYPOINT_RADIUS_M).abs() < 1e-4,
-        "flat indoor gentle bend should keep requested waypoint radius, got {flat_radius}"
+        (flat_clearance.effective_radius - DEFAULT_PATH_WAYPOINT_RADIUS_M).abs() < 1e-4,
+        "flat indoor gentle bend should keep requested waypoint radius, got {}",
+        flat_clearance.effective_radius
+    );
+}
+
+#[test]
+fn follow_path_start_preserves_nearby_doorway_threshold_waypoint() {
+    // Reproduces Holtburg Scroll Shop doorway entry: runner stands 1.06m outside an open
+    // exterior doorway (`wp[0]`, outdoor) followed by vestibule (`wp[1]`, indoor) and room
+    // (`wp[2]`, indoor). `FollowPath::start` must NOT skip `wp[0]` even though it lies inside
+    // `DEFAULT_PATH_WAYPOINT_RADIUS_M` (1.2m), and doorway clearance must clamp to
+    // `INDOOR_SHARP_CORNER_RADIUS_M` (0.45m).
+    let outdoor = Guid(0xa9b3_003c);
+    let vestibule = Guid(0xa9b3_0104);
+    let room = Guid(0xa9b3_0100);
+    let start_pose = WorldPosition {
+        landblock_id: outdoor,
+        coords: Vector3::new(185.47, 83.26, 116.01),
+        rotation: Quaternion::identity(),
+    };
+    let wp0 = WorldPosition {
+        landblock_id: outdoor,
+        coords: Vector3::new(184.68, 82.55, 116.0),
+        rotation: Quaternion::identity(),
+    };
+    let wp1 = WorldPosition {
+        landblock_id: vestibule,
+        coords: Vector3::new(184.48, 82.95, 116.1),
+        rotation: Quaternion::identity(),
+    };
+    let wp2 = WorldPosition {
+        landblock_id: room,
+        coords: Vector3::new(181.80, 84.92, 116.1),
+        rotation: Quaternion::identity(),
+    };
+
+    let door_clearance = intermediate_waypoint_clearance(
+        start_pose,
+        &[wp0, wp1, wp2],
+        0,
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    );
+    assert!(
+        (door_clearance.effective_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4
+            && door_clearance.tight_indoor,
+        "outdoor -> indoor doorway threshold must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {door_clearance:?}"
+    );
+    // Wide 1.2m lateral slip beside an outdoor doorway threshold must NOT trigger plane skip.
+    assert!(!crossed_waypoint_plane(
+        start_pose,
+        WorldPosition {
+            landblock_id: outdoor,
+            coords: Vector3::new(184.5, 83.75, 116.0),
+            rotation: Quaternion::identity(),
+        },
+        wp0,
+        door_clearance.effective_radius,
+        door_clearance.tight_indoor,
+    ));
+
+    let (mut world, _target) = world_with_player_and_target(0.0, 10.0);
+    let _ = world.set_local_player_runtime_pose(start_pose);
+
+    let request = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![wp0, wp1, wp2],
+            waypoint_radius: DEFAULT_PATH_WAYPOINT_RADIUS_M,
+            arrival_distance: 1.0,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: DEFAULT_STUCK_TIMEOUT_MS,
+        max_duration_ms: None,
+    };
+    let runtime = LocalSteeringRuntime::start(
+        1,
+        ControlSource::Automation,
+        request,
+        Instant::now(),
+        &world,
+    )
+    .expect("FollowPath start");
+    assert_eq!(
+        runtime.status().waypoint_index,
+        Some(0),
+        "FollowPath::start must preserve doorway threshold waypoint wp[0] rather than cutting into the jamb"
+    );
+}
+
+#[test]
+fn outdoor_hairpin_staircase_tightens_clearance_without_affecting_gentle_hills() {
+    let outdoor = Guid(0xd599_0040);
+    let at = |x: f32, y: f32, z: f32| WorldPosition {
+        landblock_id: outdoor,
+        coords: Vector3::new(x, y, z),
+        rotation: Quaternion::identity(),
+    };
+    // Asheron's Castle exterior staircase hairpin: approach west to (169.8, 168.9, 374.45),
+    // then hairpin ~150 deg east up the stairs to (171.0, 169.2, 375.7).
+    let hairpin = intermediate_waypoint_clearance(
+        at(170.7, 168.6, 374.1),
+        &[at(169.8, 168.9, 374.45), at(171.0, 169.2, 375.7)],
+        0,
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    );
+    assert!(
+        (hairpin.effective_radius - INDOOR_SHARP_CORNER_RADIUS_M).abs() < 1e-4
+            && hairpin.tight_indoor,
+        "outdoor hairpin onto rising staircase must tighten to INDOOR_SHARP_CORNER_RADIUS_M, got {hairpin:?}"
+    );
+
+    // Gentle straight-ish climb on an outdoor hillside keeps the full requested radius.
+    let hill = intermediate_waypoint_clearance(
+        at(10.0, 10.0, 0.0),
+        &[at(15.0, 10.0, 1.5), at(20.0, 10.5, 3.0)],
+        0,
+        DEFAULT_PATH_WAYPOINT_RADIUS_M,
+    );
+    assert!(
+        (hill.effective_radius - DEFAULT_PATH_WAYPOINT_RADIUS_M).abs() < 1e-4 && !hill.tight_indoor,
+        "gentle outdoor hill climb should preserve full waypoint radius, got {hill:?}"
     );
 }

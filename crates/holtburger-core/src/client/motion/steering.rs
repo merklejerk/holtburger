@@ -544,13 +544,15 @@ impl LocalSteeringRuntime {
         } = &request.goal
         {
             while waypoint_index + 1 < waypoints.len() {
-                let (_, effective_radius) = intermediate_waypoint_clearance(
+                let clearance = intermediate_waypoint_clearance(
                     current_pose,
                     waypoints,
                     waypoint_index,
                     *waypoint_radius,
                 );
-                if position_distance(current_pose, waypoints[waypoint_index]) <= effective_radius {
+                if position_distance(current_pose, waypoints[waypoint_index])
+                    <= clearance.effective_radius
+                {
                     waypoint_index += 1;
                 } else {
                     break;
@@ -692,7 +694,7 @@ impl LocalSteeringRuntime {
                         waypoint_index,
                         *waypoint_radius,
                     )
-                    .1
+                    .effective_radius
                 } else {
                     *arrival_distance
                 }
@@ -865,21 +867,23 @@ impl LocalSteeringRuntime {
         while self.waypoint_index + 1 < waypoints.len() {
             let waypoint = waypoints[self.waypoint_index];
             let next_waypoint = waypoints[self.waypoint_index + 1];
-            let (bend_rad, effective_radius) = intermediate_waypoint_clearance(
+            let clearance = intermediate_waypoint_clearance(
                 self.leg_start_pose,
                 waypoints,
                 self.waypoint_index,
                 *waypoint_radius,
             );
-            let within_radius = position_distance(current_pose, waypoint) <= effective_radius;
+            let within_radius =
+                position_distance(current_pose, waypoint) <= clearance.effective_radius;
             let crossed_plane = !advanced
                 && crossed_waypoint_plane(
                     self.leg_start_pose,
                     current_pose,
                     waypoint,
-                    effective_radius,
+                    clearance.effective_radius,
+                    clearance.tight_indoor,
                 )
-                && (bend_rad <= FOLLOW_PATH_GENTLE_BEND_MAX_RAD
+                && (clearance.bend_rad <= FOLLOW_PATH_GENTLE_BEND_MAX_RAD
                     || (advancing_along_outgoing_leg(current_pose, waypoint, next_waypoint)
                         && world
                             .find_blocking_door_on_segment(
@@ -1280,6 +1284,7 @@ impl LocalSteeringRuntime {
     ) -> MotionOrder {
         let LocalSteeringGoal::FollowPath {
             waypoints,
+            waypoint_radius,
             gait: Gait::Run,
             ..
         } = &self.goal
@@ -1294,21 +1299,27 @@ impl LocalSteeringRuntime {
         };
         let desired_heading = current_pose.heading_to(&travel.target);
         let heading_error = heading_delta_rad(current_pose.rotation.to_heading(), desired_heading);
-        let (min_corner_rad, apex_dist) = if travel.target.is_outdoor_frame() {
-            (OUTDOOR_WALK_CORNER_MIN_RAD, OUTDOOR_WALK_APEX_DIST_M)
-        } else {
+        let upcoming_clearance = (self.waypoint_index + 1 < waypoints.len()).then(|| {
+            intermediate_waypoint_clearance(
+                self.leg_start_pose,
+                waypoints,
+                self.waypoint_index,
+                *waypoint_radius,
+            )
+        });
+        let tight_indoor = upcoming_clearance.map_or_else(
+            || !travel.target.is_outdoor_frame(),
+            |clearance| clearance.tight_indoor,
+        );
+        let (min_corner_rad, apex_dist) = if tight_indoor {
             (INDOOR_WALK_CORNER_MIN_RAD, INDOOR_WALK_APEX_DIST_M)
+        } else {
+            (OUTDOOR_WALK_CORNER_MIN_RAD, OUTDOOR_WALK_APEX_DIST_M)
         };
         let carving_tight_turn = heading_error > min_corner_rad;
-        let approaching_tight_apex = self.waypoint_index + 1 < waypoints.len()
-            && distance.is_some_and(|dist| {
-                dist <= apex_dist
-                    && waypoint_bend_angle_rad(
-                        self.leg_start_pose,
-                        waypoints[self.waypoint_index],
-                        waypoints[self.waypoint_index + 1],
-                    ) > min_corner_rad
-            });
+        let approaching_tight_apex = upcoming_clearance.is_some_and(|clearance| {
+            distance.is_some_and(|dist| dist <= apex_dist) && clearance.bend_rad > min_corner_rad
+        });
         if carving_tight_turn || approaching_tight_apex {
             order.forward = Some((MotionCommand::WALK_FORWARD, 1.0));
         }
@@ -1347,32 +1358,68 @@ fn waypoint_bend_angle_rad(
     cos_theta.acos()
 }
 
-/// Computes `(bend_rad, effective_radius)` for intermediate waypoint `waypoints[waypoint_index]`.
+/// Returns `true` when transitioning between `a` and `b` crosses a doorway or cell-portal
+/// boundary (outdoor <-> indoor, or two distinct indoor `EnvCell`s).
+fn crosses_cell_boundary(a: WorldPosition, b: WorldPosition) -> bool {
+    a.is_outdoor_frame() != b.is_outdoor_frame()
+        || (!a.is_outdoor_frame() && a.landblock_id != b.landblock_id)
+}
+
+/// Returns `true` when `waypoint` sits on a staircase/ramp transition requiring tight corner
+/// clearance: any vertical transition indoors (`|dz| >= INDOOR_STAIR_CLAMP_MIN_DZ_M`), or a sharp
+/// bend (`>= CORNER_SHARP_BEND_RAD`) onto an exterior staircase/ramp outdoors so hairpin turns
+/// never cut underneath the stairs on ground-level terrain.
+fn is_tight_stair_waypoint(
+    leg_start: WorldPosition,
+    waypoint: WorldPosition,
+    next_waypoint: WorldPosition,
+    bend_rad: f32,
+) -> bool {
+    let has_stair_dz = (waypoint.coords.z - leg_start.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M
+        || (next_waypoint.coords.z - waypoint.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M;
+    has_stair_dz && (!waypoint.is_outdoor_frame() || bend_rad >= CORNER_SHARP_BEND_RAD)
+}
+
+/// Derived geometry and tightness policy for one intermediate `FollowPath` waypoint.
+#[derive(Debug, Clone, Copy)]
+struct WaypointClearance {
+    bend_rad: f32,
+    effective_radius: f32,
+    /// True indoors, across any outdoor <-> indoor doorway / cell boundary, or on sharp outdoor
+    /// bends onto rising staircases (tightens corner cut, pass-through corridor, pre-turn lead,
+    /// and walk-apex braking uniformly).
+    tight_indoor: bool,
+}
+
+/// Computes derived clearance and tightness policy for intermediate `waypoints[waypoint_index]`.
 ///
-/// Outdoors, gentle bends (`<= 20 deg`) keep the caller's full `requested_radius`, while sharper
-/// bends tighten smoothly down to `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`). Indoors, vertical
-/// staircase/ramp transitions (`|dz| >= INDOOR_STAIR_CLAMP_MIN_DZ_M`) clamp directly to
-/// `INDOOR_SHARP_CORNER_RADIUS_M` (`0.45m`) so gentle stairwell entries stay centered away from
-/// side banisters; flat indoor bends derive their cap from bounded chord sagitta
-/// (`INDOOR_MAX_CORNER_CUT_M / sin(bend / 2)`), honoring `requested_radius` on straight hallways.
+/// Doorway/cell-portal threshold crossings and tight staircase transitions clamp directly to
+/// `INDOOR_SHARP_CORNER_RADIUS_M` (`0.45m`) so runners square up through doorframes and onto
+/// indoor or exterior building staircases instead of clipping jambs or cutting underneath stairs.
+/// Otherwise, outdoors, gentle bends (`<= 20 deg`) keep the caller's full `requested_radius`,
+/// while sharper bends tighten smoothly down to `OUTDOOR_SHARP_CORNER_RADIUS_M` (`0.75m`). Flat
+/// indoor bends derive their cap from bounded chord sagitta (`INDOOR_MAX_CORNER_CUT_M / sin(bend / 2)`),
+/// honoring `requested_radius` on straight hallways.
 fn intermediate_waypoint_clearance(
     leg_start: WorldPosition,
     waypoints: &[WorldPosition],
     waypoint_index: usize,
     requested_radius: f32,
-) -> (f32, f32) {
+) -> WaypointClearance {
     let waypoint = waypoints[waypoint_index];
     let next_waypoint = waypoints[waypoint_index + 1];
     let bend_rad = waypoint_bend_angle_rad(leg_start, waypoint, next_waypoint);
-    let cap = if waypoint.is_outdoor_frame() {
+    let doorway_or_stair = crosses_cell_boundary(leg_start, waypoint)
+        || crosses_cell_boundary(waypoint, next_waypoint)
+        || is_tight_stair_waypoint(leg_start, waypoint, next_waypoint, bend_rad);
+    let tight_indoor = !waypoint.is_outdoor_frame() || doorway_or_stair;
+    let cap = if doorway_or_stair {
+        INDOOR_SHARP_CORNER_RADIUS_M
+    } else if waypoint.is_outdoor_frame() {
         let t = ((bend_rad - CORNER_GENTLE_BEND_RAD)
             / (CORNER_SHARP_BEND_RAD - CORNER_GENTLE_BEND_RAD))
             .clamp(0.0, 1.0);
         requested_radius + (OUTDOOR_SHARP_CORNER_RADIUS_M - requested_radius) * t
-    } else if (waypoint.coords.z - leg_start.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M
-        || (next_waypoint.coords.z - waypoint.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M
-    {
-        INDOOR_SHARP_CORNER_RADIUS_M
     } else {
         let half_sin = (bend_rad * 0.5).sin();
         if half_sin <= 1e-4 {
@@ -1381,7 +1428,11 @@ fn intermediate_waypoint_clearance(
             (INDOOR_MAX_CORNER_CUT_M / half_sin).max(INDOOR_SHARP_CORNER_RADIUS_M)
         }
     };
-    (bend_rad, requested_radius.min(cap))
+    WaypointClearance {
+        bend_rad,
+        effective_radius: requested_radius.min(cap),
+        tight_indoor,
+    }
 }
 
 /// Computes the desired heading for an actively translating `FollowPath` leg, smoothly blending
@@ -1402,21 +1453,22 @@ fn follow_path_aim_heading(
     }
     let wp = waypoints[waypoint_index];
     let next_wp = waypoints[waypoint_index + 1];
-    let (bend_rad, effective_radius) =
+    let clearance =
         intermediate_waypoint_clearance(leg_start, waypoints, waypoint_index, requested_radius);
-    if bend_rad <= FOLLOW_PATH_PRETURN_MIN_BEND_RAD || bend_rad > FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD
+    if clearance.bend_rad <= FOLLOW_PATH_PRETURN_MIN_BEND_RAD
+        || clearance.bend_rad > FOLLOW_PATH_HAIRPIN_PIVOT_MIN_RAD
     {
         return base_heading;
     }
     let leg_len = position_distance(leg_start, wp);
-    let max_lead = if wp.is_outdoor_frame() {
-        OUTDOOR_PRETURN_LEAD_M
-    } else {
+    let max_lead = if clearance.tight_indoor {
         INDOOR_PRETURN_LEAD_M
+    } else {
+        OUTDOOR_PRETURN_LEAD_M
     };
     let lead_dist = max_lead.min(leg_len * 0.45);
     let dist = position_distance(current_pose, wp);
-    if dist >= lead_dist || lead_dist <= effective_radius + 0.05 {
+    if dist >= lead_dist || lead_dist <= clearance.effective_radius + 0.05 {
         return base_heading;
     }
     // Never pre-turn into a leg blocked by a closed door — approach the doorway apex squarely.
@@ -1430,7 +1482,7 @@ fn follow_path_aim_heading(
     {
         return base_heading;
     }
-    let t = ((lead_dist - dist) / (lead_dist - effective_radius)).clamp(0.0, 1.0);
+    let t = ((lead_dist - dist) / (lead_dist - clearance.effective_radius)).clamp(0.0, 1.0);
     let next_heading = current_pose.heading_to(&next_wp);
     let bend_delta = signed_heading_delta(base_heading, next_heading);
     base_heading + bend_delta * (t * FOLLOW_PATH_MAX_PRETURN_BLEND)
@@ -1457,6 +1509,7 @@ fn crossed_waypoint_plane(
     current: WorldPosition,
     waypoint: WorldPosition,
     waypoint_radius: f32,
+    tight_indoor: bool,
 ) -> bool {
     let seg = leg_start.delta_to(&waypoint);
     let seg_xy_sq = seg.x * seg.x + seg.y * seg.y;
@@ -1464,15 +1517,15 @@ fn crossed_waypoint_plane(
         return false;
     }
     let offset = waypoint.delta_to(&current);
-    if !waypoint.is_outdoor_frame() && offset.z.abs() > FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M {
+    if tight_indoor && offset.z.abs() > FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M {
         return false;
     }
-    let corridor = if waypoint.is_outdoor_frame() {
-        (waypoint_radius * FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER)
-            .max(FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M)
-    } else {
+    let corridor = if tight_indoor {
         (waypoint_radius * INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER)
             .min(INDOOR_PASSTHROUGH_MAX_CORRIDOR_M)
+    } else {
+        (waypoint_radius * FOLLOW_PATH_PASSTHROUGH_CORRIDOR_MULTIPLIER)
+            .max(FOLLOW_PATH_PASSTHROUGH_MIN_CORRIDOR_M)
     };
     if offset.x.hypot(offset.y) > corridor {
         return false;

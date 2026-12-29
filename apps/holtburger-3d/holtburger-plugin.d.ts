@@ -5,7 +5,7 @@
  * Host contract stamps:
  *   pluginApi:           1
  *   liveApi:             3.0.0
- *   liveApiSchemaHash:   d822f118fcb6954a
+ *   liveApiSchemaHash:   d8beeb42458b4ba6
  *   pluginUiSchemaHash:  94cdc7304d819f42
  *
  * Drop this single file into a TypeScript plugin folder with:
@@ -570,6 +570,8 @@ type ApiPreviewRequest = {
 	/** Sweep target position. */
 	to: WorldPosition;
 } | {
+	/** When `true` (default `false`), an outdoor caller targeting an indoor entity may stop at an exterior walkable point within `arrivalRadius` when the target cell (or a 1–2 hop portal neighbor) exposes an exterior service window with clear chest-height static LOS. */
+	allowWindowReach?: boolean;
 	/** Optional horizontal arrival tolerance in meters around `to` (default `1.0`; finite in `[0.0, 8.0]`) — useful for behind-counter vendors or solid props/chests. */
 	arrivalRadius?: number | null;
 	/** Optional indoor EnvCell GUIDs (`0..=256`) to exclude from indoor routing. */

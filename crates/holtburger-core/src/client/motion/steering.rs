@@ -1375,7 +1375,8 @@ fn is_tight_stair_waypoint(
     next_waypoint: WorldPosition,
     bend_rad: f32,
 ) -> bool {
-    let has_stair_dz = (waypoint.coords.z - leg_start.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M
+    let has_stair_dz = (waypoint.coords.z - leg_start.coords.z).abs()
+        >= INDOOR_STAIR_CLAMP_MIN_DZ_M
         || (next_waypoint.coords.z - waypoint.coords.z).abs() >= INDOOR_STAIR_CLAMP_MIN_DZ_M;
     has_stair_dz && (!waypoint.is_outdoor_frame() || bend_rad >= CORNER_SHARP_BEND_RAD)
 }

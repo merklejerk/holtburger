@@ -5012,7 +5012,10 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(shallow_res.failure_reason, Some(PathFailureReason::BlockedByDoor));
+        assert_eq!(
+            shallow_res.failure_reason,
+            Some(PathFailureReason::BlockedByDoor)
+        );
         let shallow_approach = shallow_res.waypoints.last().expect("shallow approach");
         assert!(
             (shallow_approach.coords.y - 25.0).abs() <= 0.35 && shallow_approach.coords.x >= 20.8,
@@ -5199,8 +5202,16 @@ mod tests {
             vec![
                 Vector3::new(top_x - half_w * d, top_y + half_w * d, 4.0),
                 Vector3::new(top_x + half_w * d, top_y - half_w * d, 4.0),
-                Vector3::new(top_x + 3.0 * d + half_w * d, top_y + 3.0 * d - half_w * d, 4.0),
-                Vector3::new(top_x + 3.0 * d - half_w * d, top_y + 3.0 * d + half_w * d, 4.0),
+                Vector3::new(
+                    top_x + 3.0 * d + half_w * d,
+                    top_y + 3.0 * d - half_w * d,
+                    4.0,
+                ),
+                Vector3::new(
+                    top_x + 3.0 * d - half_w * d,
+                    top_y + 3.0 * d + half_w * d,
+                    4.0,
+                ),
             ],
             Vector3::new(0.0, 0.0, 1.0),
             StaticColliderPlacement::BuildingShell { source_index: 0 },

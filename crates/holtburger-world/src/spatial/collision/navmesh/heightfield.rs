@@ -1208,7 +1208,13 @@ mod tests {
         //    that would fall in the blind spot between voxel center and corner probes.
         let width = (16.0_f32 / OUTDOOR_VOXEL_CS).ceil() as usize;
         let height = (14.0_f32 / OUTDOOR_VOXEL_CS).ceil() as usize;
-        for (y_top_offset, nz) in [(f32::from_bits(126.542_f32.to_bits() + 1) - 126.542_f32, 0.0_f32), (0.12_f32, 0.12_f32)] {
+        for (y_top_offset, nz) in [
+            (
+                f32::from_bits(126.542_f32.to_bits() + 1) - 126.542_f32,
+                0.0_f32,
+            ),
+            (0.12_f32, 0.12_f32),
+        ] {
             let mut hf = MultiSpanHeightfield::new(80.0, 120.0, width, height, OUTDOOR_VOXEL_CS);
 
             // Flat outdoor terrain `x in [80, 96], y in [120, 134], z = 66.0`.

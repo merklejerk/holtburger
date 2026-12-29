@@ -149,18 +149,59 @@ fn build_outdoor_tile(asset: &LandblockCollisionAsset, tx: u8, ty: u8) -> NavTil
         oy + OUTDOOR_TILE_SIZE_M,
         f32::INFINITY,
     );
-    let has_building_shell = asset.static_geometry.colliders.iter().any(|collider| {
-        matches!(
-            collider.source_placement,
-            StaticColliderPlacement::BuildingShell { .. }
-        ) && {
-            let b = collider.geometry.bounds;
-            b.maximum().x >= tile_min.x
-                && b.minimum().x <= tile_max.x
-                && b.maximum().y >= tile_min.y
-                && b.minimum().y <= tile_max.y
+    // Collect vertical `Outdoor` portal polygons overlapping this tile so we both select fine
+    // building voxel resolution and seal open doorway holes against hollow BuildingShell leaks.
+    let mut outdoor_portal_seals: Vec<Vec<Vector3>> = Vec::new();
+    for vol in asset.static_geometry.cell_volumes() {
+        for portal in &vol.portals {
+            if !matches!(portal.target, CellCollisionPortalTarget::Outdoor)
+                || portal.aperture_vertices.len() < 3
+            {
+                continue;
+            }
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            let mut min_z = f32::INFINITY;
+            let mut max_z = f32::NEG_INFINITY;
+            let mut verts = Vec::with_capacity(portal.aperture_vertices.len());
+            for &raw_v in &portal.aperture_vertices {
+                let v = vol.placement.origin + vol.placement.orientation.rotate_vector(raw_v);
+                min_x = min_x.min(v.x);
+                max_x = max_x.max(v.x);
+                min_y = min_y.min(v.y);
+                max_y = max_y.max(v.y);
+                min_z = min_z.min(v.z);
+                max_z = max_z.max(v.z);
+                verts.push(v);
+            }
+            if (max_z - min_z) < HORIZONTAL_PORTAL_MAX_HEIGHT_M {
+                continue;
+            }
+            if max_x >= tile_min.x - 1e-3
+                && min_x <= tile_max.x + 1e-3
+                && max_y >= tile_min.y - 1e-3
+                && min_y <= tile_max.y + 1e-3
+            {
+                outdoor_portal_seals.push(verts);
+            }
         }
-    });
+    }
+
+    let has_building_shell = !outdoor_portal_seals.is_empty()
+        || asset.static_geometry.colliders.iter().any(|collider| {
+            matches!(
+                collider.source_placement,
+                StaticColliderPlacement::BuildingShell { .. }
+            ) && {
+                let b = collider.geometry.bounds;
+                b.maximum().x >= tile_min.x
+                    && b.minimum().x <= tile_max.x
+                    && b.maximum().y >= tile_min.y
+                    && b.minimum().y <= tile_max.y
+            }
+        });
     let cs = if has_building_shell {
         OUTDOOR_BUILDING_VOXEL_CS
     } else {
@@ -204,6 +245,13 @@ fn build_outdoor_tile(asset: &LandblockCollisionAsset, tx: u8, ty: u8) -> NavTil
         if is_outdoor {
             hf.rasterize_collider(collider, tile_min, tile_max);
         }
+    }
+
+    // Seal vertical Outdoor doorway openings AFTER outdoor colliders so real BuildingShell wall
+    // columns at the jambs retain erosion while open doorway columns block outdoor-to-outdoor
+    // leaks into hollow BuildingShell interiors.
+    for verts in &outdoor_portal_seals {
+        hf.rasterize_portal_seal(verts);
     }
 
     hf.build_nav_tile()

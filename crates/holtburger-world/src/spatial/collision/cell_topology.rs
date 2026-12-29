@@ -159,29 +159,9 @@ fn portal_span_and_normal_2d(
     other_origin: Option<Vector3>,
     center: Vector3,
 ) -> Option<(f32, f32, Vector3, Vector3, f32)> {
-    let mut best_a = Vector3::default();
-    let mut best_b = Vector3::default();
-    let mut best_dx = 0.0_f32;
-    let mut best_dy = 0.0_f32;
-    let mut best_len_sq = 0.0_f32;
-    for (i, a) in vertices.iter().enumerate() {
-        for b in &vertices[i + 1..] {
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let len_sq = dx * dx + dy * dy;
-            if len_sq > best_len_sq {
-                best_len_sq = len_sq;
-                best_a = *a;
-                best_b = *b;
-                best_dx = dx;
-                best_dy = dy;
-            }
-        }
-    }
-    let len = best_len_sq.sqrt();
-    if len <= 1e-4 {
-        return None;
-    }
+    let (best_a, best_b, len) = super::widest_horizontal_span(vertices)?;
+    let best_dx = best_b.x - best_a.x;
+    let best_dy = best_b.y - best_a.y;
     let mut nx = -best_dy / len;
     let mut ny = best_dx / len;
     let ref_vec = if outward_normal.x.hypot(outward_normal.y) > 1e-4 {

@@ -7,6 +7,8 @@ use holtburger_content::{CollisionShape, PlacedCollider};
 
 use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
+use super::super::widest_horizontal_span;
+
 /// Horizontal tile extent (meters) for lazy outdoor navigation tiles (`4x4` tiles per `192m` block).
 pub(super) const OUTDOOR_TILE_SIZE_M: f32 = 48.0;
 /// Number of outdoor navmesh tiles along each landblock axis (`48m * 4 = 192m`).
@@ -32,8 +34,9 @@ const MAX_NEIGHBOR_MERGE_DZ_M: f32 = 0.45;
 /// Minimum `normal.z` classifying a span as a flat floor that must not merge with elevated
 /// adjacent furniture (stools, benches, tabletops) into a fake ramp.
 const FLAT_FLOOR_NORMAL_Z: f32 = 0.98;
-/// Minimum `normal.z` required for neighbors merged into a flat floor quad.
-const FLAT_FLOOR_NEIGHBOR_NORMAL_Z: f32 = 0.95;
+/// Minimum `normal.z` required for neighbors merged into a flat floor quad (and threshold
+/// separating flat floors from sloped ramps/staircases).
+pub(super) const FLAT_FLOOR_NEIGHBOR_NORMAL_Z: f32 = 0.95;
 /// Maximum step elevation difference between flat floor voxels merged into the same quad so
 /// floors, stools, and tabletops stay distinct regardless of compass orientation.
 const MAX_FLAT_MERGE_DZ_M: f32 = 0.15;
@@ -132,12 +135,22 @@ pub(super) struct NavTile {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum SolidSpanKind {
+    Walkable {
+        is_water: bool,
+        normal_z: f32,
+    },
+    SolidWall,
+    /// Non-walkable barrier sealing an outdoor building doorway plane against hollow
+    /// `BuildingShell` terrain leaks without eroding exterior doorsteps or deleting balconies.
+    PortalSeal,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct SolidSpan {
     z_min: i32,
     z_max: i32,
-    walkable: bool,
-    is_water: bool,
-    normal_z: f32,
+    kind: SolidSpanKind,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -184,12 +197,14 @@ impl MultiSpanHeightfield {
 
     fn add_span(&mut self, ix: usize, iy: usize, incoming: SolidSpan) {
         let z_max = incoming.z_max.max(incoming.z_min + 1);
+        if matches!(incoming.kind, SolidSpanKind::PortalSeal) {
+            self.add_portal_seal_span(ix, iy, incoming.z_min, z_max);
+            return;
+        }
         let col = &mut self.solid[iy * self.width + ix];
         let mut new_min = incoming.z_min;
         let mut new_max = z_max;
-        let mut new_walkable = incoming.walkable;
-        let mut new_water = incoming.is_water;
-        let mut new_nz = incoming.normal_z;
+        let mut new_kind = incoming.kind;
         let mut i = 0;
         while i < col.len() {
             let s = col[i];
@@ -200,28 +215,55 @@ impl MultiSpanHeightfield {
             if s.z_min > new_max {
                 break;
             }
-            if s.z_max > new_max {
-                if !s.walkable && new_walkable && (s.z_max - new_max) <= WALKABLE_MERGE_THR_VOXELS {
-                    // Preserve walkability across low risers/landing lips sharing this voxel column.
-                } else {
-                    new_walkable = s.walkable;
-                    new_water = s.is_water;
-                    new_nz = s.normal_z;
-                }
-            } else if new_max > s.z_max {
-                if !new_walkable && s.walkable && (new_max - s.z_max) <= WALKABLE_MERGE_THR_VOXELS {
-                    new_walkable = true;
-                    new_water = s.is_water;
-                    new_nz = s.normal_z;
-                }
-            } else if s.walkable && !new_walkable {
-                new_walkable = true;
-                new_water = s.is_water;
-                new_nz = s.normal_z;
-            } else if s.walkable && new_walkable {
-                new_water = new_water && s.is_water;
-                new_nz = new_nz.max(s.normal_z);
+            if matches!(s.kind, SolidSpanKind::PortalSeal) {
+                i += 1;
+                continue;
             }
+            new_kind = match (s.kind, new_kind) {
+                (
+                    SolidSpanKind::Walkable {
+                        is_water: sw,
+                        normal_z: snz,
+                    },
+                    SolidSpanKind::Walkable {
+                        is_water: nw,
+                        normal_z: nnz,
+                    },
+                ) => {
+                    if s.z_max > new_max {
+                        SolidSpanKind::Walkable {
+                            is_water: sw,
+                            normal_z: snz,
+                        }
+                    } else if new_max > s.z_max {
+                        SolidSpanKind::Walkable {
+                            is_water: nw,
+                            normal_z: nnz,
+                        }
+                    } else {
+                        SolidSpanKind::Walkable {
+                            is_water: nw && sw,
+                            normal_z: nnz.max(snz),
+                        }
+                    }
+                }
+                (SolidSpanKind::SolidWall, SolidSpanKind::Walkable { is_water, normal_z }) => {
+                    if s.z_max > new_max && (s.z_max - new_max) > WALKABLE_MERGE_THR_VOXELS {
+                        SolidSpanKind::SolidWall
+                    } else {
+                        SolidSpanKind::Walkable { is_water, normal_z }
+                    }
+                }
+                (SolidSpanKind::Walkable { is_water, normal_z }, SolidSpanKind::SolidWall) => {
+                    if new_max > s.z_max && (new_max - s.z_max) > WALKABLE_MERGE_THR_VOXELS {
+                        SolidSpanKind::SolidWall
+                    } else {
+                        SolidSpanKind::Walkable { is_water, normal_z }
+                    }
+                }
+                (SolidSpanKind::SolidWall, SolidSpanKind::SolidWall) => SolidSpanKind::SolidWall,
+                _ => unreachable!("PortalSeal handled before merge"),
+            };
             new_min = new_min.min(s.z_min);
             new_max = new_max.max(s.z_max);
             col.remove(i);
@@ -231,11 +273,78 @@ impl MultiSpanHeightfield {
             SolidSpan {
                 z_min: new_min,
                 z_max: new_max,
-                walkable: new_walkable,
-                is_water: new_water,
-                normal_z: new_nz,
+                kind: new_kind,
             },
         );
+    }
+
+    /// Inserts a `PortalSeal` over `[p_lo, p_hi]` without overwriting real `SolidWall` spans
+    /// (preserving doorframe jambs, window sills, and overhead lintels) and without deleting
+    /// higher `Walkable` surfaces (e.g. a 2nd-floor balcony directly atop a 1st-floor doorway).
+    fn add_portal_seal_span(&mut self, ix: usize, iy: usize, p_lo: i32, p_hi: i32) {
+        let col = &mut self.solid[iy * self.width + ix];
+        // Demote any walkable floor whose top sits at or inside the doorway opening `[p_lo, p_hi]`
+        // (e.g. flat outdoor terrain at the doorway threshold) while preserving balconies above it.
+        for s in col.iter_mut() {
+            if matches!(s.kind, SolidSpanKind::Walkable { .. })
+                && s.z_max >= p_lo
+                && s.z_max <= p_hi
+            {
+                s.kind = SolidSpanKind::PortalSeal;
+            }
+        }
+        // Carve `[p_lo, p_hi]` around all non-portal-seal spans so real walls and overhead
+        // balconies stay intact, inserting `PortalSeal` only into uncovered sub-intervals.
+        let mut uncovered: Vec<(i32, i32)> = Vec::new();
+        let mut cursor = p_lo;
+        for s in col.iter() {
+            if matches!(s.kind, SolidSpanKind::PortalSeal) {
+                continue;
+            }
+            if s.z_max <= cursor {
+                continue;
+            }
+            if s.z_min >= p_hi {
+                break;
+            }
+            if s.z_min > cursor {
+                uncovered.push((cursor, s.z_min.min(p_hi)));
+            }
+            cursor = cursor.max(s.z_max);
+            if cursor >= p_hi {
+                break;
+            }
+        }
+        if cursor < p_hi {
+            uncovered.push((cursor, p_hi));
+        }
+        for (a, b) in uncovered {
+            let pos = col.partition_point(|s| s.z_min < a);
+            col.insert(
+                pos,
+                SolidSpan {
+                    z_min: a,
+                    z_max: b,
+                    kind: SolidSpanKind::PortalSeal,
+                },
+            );
+        }
+        // Coalesce adjacent/overlapping `PortalSeal` spans only.
+        let mut write = 0;
+        for read in 0..col.len() {
+            let cur = col[read];
+            if write > 0
+                && matches!(col[write - 1].kind, SolidSpanKind::PortalSeal)
+                && matches!(cur.kind, SolidSpanKind::PortalSeal)
+                && col[write - 1].z_max >= cur.z_min
+            {
+                col[write - 1].z_max = col[write - 1].z_max.max(cur.z_max);
+            } else {
+                col[write] = cur;
+                write += 1;
+            }
+        }
+        col.truncate(write);
     }
 
     /// Rasterizes one 3D triangle into the heightfield columns it overlaps.
@@ -289,89 +398,7 @@ impl MultiSpanHeightfield {
             // Vertical or near-vertical wall polygon: project onto its 1D horizontal segment and
             // evaluate the exact local `[z_lo, z_hi]` at each sample so sloped stair/ramp side
             // skirts never smear their upper vertex Z over the lower end of the ramp.
-            let verts = [a, b, c];
-            let edges = [(a, b), (b, c), (c, a)];
-            let longest = edges
-                .iter()
-                .max_by(|(p0, p1), (q0, q1)| {
-                    (p1.x - p0.x)
-                        .hypot(p1.y - p0.y)
-                        .total_cmp(&(q1.x - q0.x).hypot(q1.y - q0.y))
-                })
-                .copied()
-                .unwrap();
-            let hdx = longest.1.x - longest.0.x;
-            let hdy = longest.1.y - longest.0.y;
-            let hlen = hdx.hypot(hdy);
-            if hlen < 1e-4 {
-                let ix = ((a.x - self.origin_x) / self.cs).floor() as isize;
-                let iy = ((a.y - self.origin_y) / self.cs).floor() as isize;
-                if ix >= 0 && ix < self.width as isize && iy >= 0 && iy < self.height as isize {
-                    self.add_span(
-                        ix as usize,
-                        iy as usize,
-                        SolidSpan {
-                            z_min: Self::quantize_floor(a.z.min(b.z).min(c.z)),
-                            z_max: Self::quantize_ceil(a.z.max(b.z).max(c.z)),
-                            walkable: false,
-                            is_water: false,
-                            normal_z: 0.0,
-                        },
-                    );
-                }
-                return;
-            }
-            let ux = hdx / hlen;
-            let uy = hdy / hlen;
-            let proj = |v: Vector3| (v.x - longest.0.x) * ux + (v.y - longest.0.y) * uy;
-            let us = [proj(verts[0]), proj(verts[1]), proj(verts[2])];
-            let u_min = us[0].min(us[1]).min(us[2]);
-            let u_max = us[0].max(us[1]).max(us[2]);
-            let steps = (((u_max - u_min) / (self.cs * 0.5)).ceil() as usize).max(1);
-            for s in 0..=steps {
-                let u = u_min + (u_max - u_min) * (s as f32 / steps as f32);
-                let px = longest.0.x + ux * u;
-                let py = longest.0.y + uy * u;
-                let ix = ((px - self.origin_x) / self.cs).floor() as isize;
-                let iy = ((py - self.origin_y) / self.cs).floor() as isize;
-                if ix < 0 || ix >= self.width as isize || iy < 0 || iy >= self.height as isize {
-                    continue;
-                }
-                let mut local_lo = f32::INFINITY;
-                let mut local_hi = f32::NEG_INFINITY;
-                for (e_idx, (p0, p1)) in edges.iter().enumerate() {
-                    let u0 = us[e_idx];
-                    let u1 = us[(e_idx + 1) % 3];
-                    let lo_u = u0.min(u1);
-                    let hi_u = u0.max(u1);
-                    if u < lo_u - 1e-4 || u > hi_u + 1e-4 {
-                        continue;
-                    }
-                    let span_u = u1 - u0;
-                    if span_u.abs() < 1e-5 {
-                        local_lo = local_lo.min(p0.z.min(p1.z));
-                        local_hi = local_hi.max(p0.z.max(p1.z));
-                    } else {
-                        let frac = ((u - u0) / span_u).clamp(0.0, 1.0);
-                        let z = p0.z + (p1.z - p0.z) * frac;
-                        local_lo = local_lo.min(z);
-                        local_hi = local_hi.max(z);
-                    }
-                }
-                if local_lo.is_finite() && local_hi.is_finite() {
-                    self.add_span(
-                        ix as usize,
-                        iy as usize,
-                        SolidSpan {
-                            z_min: Self::quantize_floor(local_lo),
-                            z_max: Self::quantize_ceil(local_hi),
-                            walkable: false,
-                            is_water: false,
-                            normal_z: 0.0,
-                        },
-                    );
-                }
-            }
+            self.rasterize_vertical_polygon(&[a, b, c], SolidSpanKind::SolidWall, false);
             return;
         }
 
@@ -416,9 +443,11 @@ impl MultiSpanHeightfield {
                         SolidSpan {
                             z_min: Self::quantize_floor(z_lo),
                             z_max: Self::quantize_ceil(z_hi),
-                            walkable,
-                            is_water,
-                            normal_z,
+                            kind: if walkable {
+                                SolidSpanKind::Walkable { is_water, normal_z }
+                            } else {
+                                SolidSpanKind::SolidWall
+                            },
                         },
                     );
                 } else if probe_wall_corners {
@@ -449,9 +478,7 @@ impl MultiSpanHeightfield {
                             SolidSpan {
                                 z_min: Self::quantize_floor(hit_lo),
                                 z_max: Self::quantize_ceil(hit_hi),
-                                walkable: false,
-                                is_water: false,
-                                normal_z: 0.0,
+                                kind: SolidSpanKind::SolidWall,
                             },
                         );
                     }
@@ -544,12 +571,125 @@ impl MultiSpanHeightfield {
                         SolidSpan {
                             z_min: z_lo,
                             z_max: z_hi,
-                            walkable: false,
-                            is_water: false,
-                            normal_z: 0.0,
+                            kind: SolidSpanKind::SolidWall,
                         },
                     );
                 }
+            }
+        }
+    }
+
+    /// Seals a vertical `Outdoor` building portal aperture polygon in the outdoor heightfield so
+    /// outdoor-to-outdoor nav edges cannot leak through open `BuildingShell` doorway holes onto
+    /// hollow terrain underneath buildings, while preserving exterior doorsteps and balconies.
+    pub(super) fn rasterize_portal_seal(&mut self, vertices: &[Vector3]) {
+        self.rasterize_vertical_polygon(vertices, SolidSpanKind::PortalSeal, true);
+    }
+
+    /// Projects a vertical or near-vertical polygon onto its widest 1D horizontal segment and
+    /// rasterizes exact local `[z_lo, z_hi]` spans at `0.5 * cs` spacing.
+    fn rasterize_vertical_polygon(
+        &mut self,
+        vertices: &[Vector3],
+        kind: SolidSpanKind,
+        clamp_tile_edge: bool,
+    ) {
+        if vertices.len() < 3 {
+            return;
+        }
+        let Some((best_a, best_b, hlen)) = widest_horizontal_span(vertices) else {
+            if !clamp_tile_edge {
+                let a = vertices[0];
+                let ix = ((a.x - self.origin_x) / self.cs).floor() as isize;
+                let iy = ((a.y - self.origin_y) / self.cs).floor() as isize;
+                if ix >= 0 && ix < self.width as isize && iy >= 0 && iy < self.height as isize {
+                    let z_lo = vertices.iter().map(|v| v.z).fold(f32::INFINITY, f32::min);
+                    let z_hi = vertices
+                        .iter()
+                        .map(|v| v.z)
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    self.add_span(
+                        ix as usize,
+                        iy as usize,
+                        SolidSpan {
+                            z_min: Self::quantize_floor(z_lo),
+                            z_max: Self::quantize_ceil(z_hi),
+                            kind,
+                        },
+                    );
+                }
+            }
+            return;
+        };
+        let ux = (best_b.x - best_a.x) / hlen;
+        let uy = (best_b.y - best_a.y) / hlen;
+        let proj = |v: Vector3| (v.x - best_a.x) * ux + (v.y - best_a.y) * uy;
+        let us: Vec<f32> = vertices.iter().copied().map(proj).collect();
+        let u_min = us.iter().copied().fold(f32::INFINITY, f32::min);
+        let u_max = us.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let tile_max_x = self.origin_x + self.width as f32 * self.cs;
+        let tile_max_y = self.origin_y + self.height as f32 * self.cs;
+        let steps = (((u_max - u_min) / (self.cs * 0.5)).ceil() as usize).max(1);
+        let n = vertices.len();
+        for s in 0..=steps {
+            let u = u_min + (u_max - u_min) * (s as f32 / steps as f32);
+            let px = best_a.x + ux * u;
+            let py = best_a.y + uy * u;
+            let (ix, iy) = if clamp_tile_edge {
+                if px < self.origin_x - 1e-3
+                    || px > tile_max_x + 1e-3
+                    || py < self.origin_y - 1e-3
+                    || py > tile_max_y + 1e-3
+                {
+                    continue;
+                }
+                (
+                    (((px - self.origin_x) / self.cs).floor() as isize)
+                        .clamp(0, self.width as isize - 1) as usize,
+                    (((py - self.origin_y) / self.cs).floor() as isize)
+                        .clamp(0, self.height as isize - 1) as usize,
+                )
+            } else {
+                let ix = ((px - self.origin_x) / self.cs).floor() as isize;
+                let iy = ((py - self.origin_y) / self.cs).floor() as isize;
+                if ix < 0 || ix >= self.width as isize || iy < 0 || iy >= self.height as isize {
+                    continue;
+                }
+                (ix as usize, iy as usize)
+            };
+            let mut local_lo = f32::INFINITY;
+            let mut local_hi = f32::NEG_INFINITY;
+            for i in 0..n {
+                let p0 = vertices[i];
+                let p1 = vertices[(i + 1) % n];
+                let u0 = us[i];
+                let u1 = us[(i + 1) % n];
+                let lo_u = u0.min(u1);
+                let hi_u = u0.max(u1);
+                if u < lo_u - 1e-4 || u > hi_u + 1e-4 {
+                    continue;
+                }
+                let span_u = u1 - u0;
+                if span_u.abs() < 1e-5 {
+                    local_lo = local_lo.min(p0.z.min(p1.z));
+                    local_hi = local_hi.max(p0.z.max(p1.z));
+                } else {
+                    let frac = ((u - u0) / span_u).clamp(0.0, 1.0);
+                    let z = p0.z + (p1.z - p0.z) * frac;
+                    local_lo = local_lo.min(z);
+                    local_hi = local_hi.max(z);
+                }
+            }
+            if local_lo.is_finite() && local_hi.is_finite() {
+                self.add_span(
+                    ix,
+                    iy,
+                    SolidSpan {
+                        z_min: Self::quantize_floor(local_lo),
+                        z_max: Self::quantize_ceil(local_hi),
+                        kind,
+                    },
+                );
             }
         }
     }
@@ -568,9 +708,9 @@ impl MultiSpanHeightfield {
         let mut open: Vec<Vec<OpenSpan>> = vec![Vec::new(); self.width * self.height];
         for (col, open_col) in self.solid.iter().zip(open.iter_mut()) {
             for (i, s) in col.iter().enumerate() {
-                if !s.walkable {
+                let SolidSpanKind::Walkable { is_water, normal_z } = s.kind else {
                     continue;
-                }
+                };
                 let floor_z = s.z_max as f32 * VOXEL_CH;
                 let ceil_z = col
                     .get(i + 1)
@@ -580,8 +720,8 @@ impl MultiSpanHeightfield {
                     open_col.push(OpenSpan {
                         floor_z,
                         ceil_z,
-                        is_water: s.is_water,
-                        normal_z: s.normal_z,
+                        is_water,
+                        normal_z,
                         eroded: false,
                         quad_id: -1,
                     });
@@ -617,12 +757,42 @@ impl MultiSpanHeightfield {
                         if self.solid[nidx].is_empty() {
                             continue;
                         }
-                        // Preserve landing spans at the base of traversable step-down ledges
-                        // (`nsp.connects_to(sp)`) so directed upper -> lower edges remain adjacent.
-                        if !open[nidx]
-                            .iter()
-                            .any(|nsp| sp.connects_to(nsp) || nsp.connects_to(sp))
-                        {
+                        // Preserve landing spans at the base of flat step-down ledges
+                        // (`nsp.connects_to(sp)` with flat upper surface) so directed upper ->
+                        // lower curb edges remain adjacent, while eroding ground spans hugging the
+                        // elevated flank (`> 0.35m` above ground) of a rising sloped staircase/ramp
+                        // so flat-ground paths never graze onto stair treads.
+                        let is_elevated_stair_flank = |nsp: &OpenSpan| {
+                            sp.normal_z >= FLAT_FLOOR_NORMAL_Z
+                                && nsp.normal_z < FLAT_FLOOR_NEIGHBOR_NORMAL_Z
+                                && nsp.floor_z - sp.floor_z > 0.35
+                        };
+                        let flat_step_down = |nsp: &OpenSpan| {
+                            nsp.normal_z >= FLAT_FLOOR_NEIGHBOR_NORMAL_Z && nsp.connects_to(sp)
+                        };
+                        if !open[nidx].iter().any(|nsp| {
+                            !is_elevated_stair_flank(nsp)
+                                && (sp.connects_to(nsp) || flat_step_down(nsp))
+                        }) {
+                            // Do not erode exterior doorsteps next to an open `Outdoor` portal
+                            // seal unless a real wall (e.g. doorframe jamb or window sill) also
+                            // occupies that column within standing body height.
+                            let body_lo = Self::quantize_floor(sp.floor_z + 0.10);
+                            let body_hi = Self::quantize_ceil(sp.floor_z + AGENT_HEADROOM_M);
+                            let mut has_portal_seal = false;
+                            let mut has_real_wall = false;
+                            for s in &self.solid[nidx] {
+                                if s.z_max > body_lo && s.z_min < body_hi {
+                                    match s.kind {
+                                        SolidSpanKind::PortalSeal => has_portal_seal = true,
+                                        SolidSpanKind::SolidWall => has_real_wall = true,
+                                        SolidSpanKind::Walkable { .. } => {}
+                                    }
+                                }
+                            }
+                            if has_portal_seal && !has_real_wall {
+                                continue;
+                            }
                             blocked = true;
                             break;
                         }
@@ -1479,6 +1649,230 @@ mod tests {
         assert!(
             checked_down_edge,
             "expected at least one stair-to-ground edge"
+        );
+    }
+
+    #[test]
+    fn flat_ground_erodes_flank_beside_rising_staircase_while_preserving_bottom_entry() {
+        // Flat outdoor courtyard (`z = 0.0`, `x in [0, 12], y in [0, 10]`) with an exterior wooden
+        // staircase (`x in [4.0, 10.0], y in [4.2, 6.0], z: 0.0 -> 3.6`, slope 0.6m/m, normal_z ~ 0.857).
+        // Ground spans hugging the elevated south flank (`x = 6.0`, stair `z = 1.2m` above ground)
+        // must erode so ground routes stay clear of the stair side, while the bottom entry at
+        // `x = 4.0` remains connected all the way to the upper stair.
+        let cs = OUTDOOR_BUILDING_VOXEL_CS;
+        let width = (12.0_f32 / cs).ceil() as usize;
+        let height = (10.0_f32 / cs).ceil() as usize;
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, cs);
+
+        let g0 = Vector3::new(0.0, 0.0, 0.0);
+        let g1 = Vector3::new(12.0, 0.0, 0.0);
+        let g2 = Vector3::new(12.0, 10.0, 0.0);
+        let g3 = Vector3::new(0.0, 10.0, 0.0);
+        hf.rasterize_triangle(g0, g1, g2, true, false, 1.0);
+        hf.rasterize_triangle(g0, g2, g3, true, false, 1.0);
+
+        let s0 = Vector3::new(4.0, 4.2, 0.0);
+        let s1 = Vector3::new(10.0, 4.2, 3.6);
+        let s2 = Vector3::new(10.0, 6.0, 3.6);
+        let s3 = Vector3::new(4.0, 6.0, 0.0);
+        hf.rasterize_triangle(s0, s1, s2, true, false, 0.857);
+        hf.rasterize_triangle(s0, s2, s3, true, false, 0.857);
+
+        let tile = hf.build_nav_tile();
+        // Ground immediately touching the elevated stair flank at `(5.85, 4.05)` (where the stair
+        // rises `~1.1m` above ground) must be eroded away.
+        assert!(
+            !tile.quads.iter().any(|q| {
+                q.min_x <= 5.85
+                    && q.max_x >= 5.85
+                    && q.min_y <= 4.05
+                    && q.max_y >= 4.05
+                    && q.sample_z(5.85, 4.05) < 0.3
+            }),
+            "ground voxel hugging the elevated stair flank must be eroded"
+        );
+
+        // Bottom entry (`x = 2.0, y = 5.1, z = 0.0`) must still reach the upper stair (`x = 8.5, y = 5.1, z ~ 2.7`).
+        let start = tile
+            .quads
+            .iter()
+            .position(|q| q.dist_xy(2.0, 5.1) < 0.3 && q.sample_z(2.0, 5.1) < 0.3)
+            .expect("ground approach quad") as u16;
+        let goal = tile
+            .quads
+            .iter()
+            .position(|q| q.dist_xy(8.5, 5.1) < 0.4 && q.sample_z(8.5, 5.1) > 2.2)
+            .expect("upper stair quad") as u16;
+        let mut visited = HashSet::from([start]);
+        let mut queue = std::collections::VecDeque::from([start]);
+        let mut reached = false;
+        while let Some(cur) = queue.pop_front() {
+            if cur == goal {
+                reached = true;
+                break;
+            }
+            for e in &tile.quads[cur as usize].neighbors {
+                if visited.insert(e.target_quad) {
+                    queue.push_back(e.target_quad);
+                }
+            }
+        }
+        assert!(
+            reached,
+            "eroding elevated stair flanks must not disconnect bottom-of-stair entry"
+        );
+    }
+
+    #[test]
+    fn portal_seal_preserves_doorstep_under_lintel_and_walkable_balcony_above() {
+        // Flat outdoor terrain `x in [0, 8], y in [0, 8], z = 0.0`, with a `BuildingShell` wall
+        // along `x = 4.0` having a doorway opening `y in [3.0, 5.0], z in [0.0, 3.0]`, capped by:
+        // 1. A `BuildingShell` lintel wall `[3.0, 5.0]` directly atop the doorway at `x = 4.0`, and
+        // 2. A walkable 2nd-floor balcony slab at `z = 3.0` spanning `x in [3.0, 5.0], y in [3.0, 5.0]`.
+        let cs = OUTDOOR_BUILDING_VOXEL_CS;
+        let width = (8.0_f32 / cs).ceil() as usize;
+        let height = (8.0_f32 / cs).ceil() as usize;
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, cs);
+
+        // Ground terrain z = 0.0
+        hf.rasterize_triangle(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(8.0, 0.0, 0.0),
+            Vector3::new(8.0, 8.0, 0.0),
+            true,
+            false,
+            1.0,
+        );
+        hf.rasterize_triangle(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(8.0, 8.0, 0.0),
+            Vector3::new(0.0, 8.0, 0.0),
+            true,
+            false,
+            1.0,
+        );
+        // Side jamb walls y in [0, 3] and [5, 8], z in [0, 5] at x = 4.0
+        for (y0, y1) in [(0.0_f32, 3.0_f32), (5.0_f32, 8.0_f32)] {
+            hf.rasterize_triangle(
+                Vector3::new(4.0, y0, 0.0),
+                Vector3::new(4.0, y1, 0.0),
+                Vector3::new(4.0, y1, 5.0),
+                false,
+                false,
+                0.0,
+            );
+            hf.rasterize_triangle(
+                Vector3::new(4.0, y0, 0.0),
+                Vector3::new(4.0, y1, 5.0),
+                Vector3::new(4.0, y0, 5.0),
+                false,
+                false,
+                0.0,
+            );
+        }
+        // Overhead BuildingShell lintel wall directly atop the doorway at x = 4.0, y in [3, 5], z in [3.0, 5.0]
+        hf.rasterize_triangle(
+            Vector3::new(4.0, 3.0, 3.0),
+            Vector3::new(4.0, 5.0, 3.0),
+            Vector3::new(4.0, 5.0, 5.0),
+            false,
+            false,
+            0.0,
+        );
+        hf.rasterize_triangle(
+            Vector3::new(4.0, 3.0, 3.0),
+            Vector3::new(4.0, 5.0, 5.0),
+            Vector3::new(4.0, 3.0, 5.0),
+            false,
+            false,
+            0.0,
+        );
+        // Walkable 2nd-floor balcony at z = 3.0 directly above a second doorway at y in [6, 7] (wait:
+        // place balcony on x in [3.0, 5.0], y in [3.0, 5.0] slightly higher at z = 3.1 above a 3.0m
+        // portal seal — with lintel above at z = [5.0, 6.0] or test balcony directly touching z = 3.0).
+        // Test the lintel case on the first tile, and the touching walkable balcony on a second tile.
+        hf.rasterize_portal_seal(&[
+            Vector3::new(4.0, 3.0, 0.0),
+            Vector3::new(4.0, 5.0, 0.0),
+            Vector3::new(4.0, 5.0, 3.0),
+            Vector3::new(4.0, 3.0, 3.0),
+        ]);
+        let tile = hf.build_nav_tile();
+        // Exterior doorstep immediately in front of the doorway (`x = 3.75, y = 4.0, z = 0.0`)
+        // must survive even with a BuildingShell lintel wall sitting directly atop the portal seal.
+        assert!(
+            tile.quads.iter().any(|q| {
+                q.min_x <= 3.75
+                    && q.max_x >= 3.75
+                    && q.min_y <= 4.0
+                    && q.max_y >= 4.0
+                    && q.sample_z(3.75, 4.0) < 0.3
+            }),
+            "exterior doorstep under BuildingShell lintel wall must not erode"
+        );
+        // Side wall exterior (`x = 3.75, y = 1.5`) must still erode against the solid jamb wall.
+        assert!(
+            !tile.quads.iter().any(|q| {
+                q.min_x <= 3.75
+                    && q.max_x >= 3.75
+                    && q.min_y <= 1.5
+                    && q.max_y >= 1.5
+                    && q.sample_z(3.75, 1.5) < 0.3
+            }),
+            "exterior ground touching solid side jamb wall must still erode"
+        );
+
+        // Second check: a walkable 2nd-floor balcony at z = 3.0 directly atop a `[0.0, 3.0]`
+        // doorway portal seal must remain walkable.
+        let mut hf2 = MultiSpanHeightfield::new(0.0, 0.0, width, height, cs);
+        hf2.rasterize_triangle(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(8.0, 0.0, 0.0),
+            Vector3::new(8.0, 8.0, 0.0),
+            true,
+            false,
+            1.0,
+        );
+        hf2.rasterize_triangle(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(8.0, 8.0, 0.0),
+            Vector3::new(0.0, 8.0, 0.0),
+            true,
+            false,
+            1.0,
+        );
+        hf2.rasterize_triangle(
+            Vector3::new(2.0, 2.0, 3.0),
+            Vector3::new(6.0, 2.0, 3.0),
+            Vector3::new(6.0, 6.0, 3.0),
+            true,
+            false,
+            1.0,
+        );
+        hf2.rasterize_triangle(
+            Vector3::new(2.0, 2.0, 3.0),
+            Vector3::new(6.0, 6.0, 3.0),
+            Vector3::new(2.0, 6.0, 3.0),
+            true,
+            false,
+            1.0,
+        );
+        hf2.rasterize_portal_seal(&[
+            Vector3::new(4.0, 3.0, 0.0),
+            Vector3::new(4.0, 5.0, 0.0),
+            Vector3::new(4.0, 5.0, 3.0),
+            Vector3::new(4.0, 3.0, 3.0),
+        ]);
+        let tile2 = hf2.build_nav_tile();
+        assert!(
+            tile2.quads.iter().any(|q| {
+                q.min_x <= 4.05
+                    && q.max_x >= 4.05
+                    && q.min_y <= 4.0
+                    && q.max_y >= 4.0
+                    && q.sample_z(4.05, 4.0) >= 2.8
+            }),
+            "walkable 2nd-floor balcony touching the top of a doorway portal seal must stay walkable"
         );
     }
 }

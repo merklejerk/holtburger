@@ -3771,13 +3771,38 @@ fn directed_plane_crossing_fraction(
 }
 
 /// Returns the portal's outward normal toward its `target` domain in landblock/world axes.
-fn portal_target_direction(volume: &CellVolume, portal: &CellCollisionPortal) -> Vector3 {
+pub(in crate::spatial::collision) fn portal_target_direction(
+    volume: &CellVolume,
+    portal: &CellCollisionPortal,
+) -> Vector3 {
     let local = if portal.positive_side {
         portal.plane.normal
     } else {
         portal.plane.normal * -1.0
     };
     volume.placement.orientation.rotate_vector(local)
+}
+
+/// Returns `(a, b, horizontal_length)` for the widest 2D horizontal vertex pair in `vertices`,
+/// or `None` when the polygon has no non-degenerate horizontal span (`<= 1e-4m`).
+pub(in crate::spatial::collision) fn widest_horizontal_span(
+    vertices: &[Vector3],
+) -> Option<(Vector3, Vector3, f32)> {
+    let mut best_a = Vector3::default();
+    let mut best_b = Vector3::default();
+    let mut best_len_sq = 0.0_f32;
+    for (i, &a) in vertices.iter().enumerate() {
+        for &b in &vertices[i + 1..] {
+            let len_sq = (b.x - a.x).powi(2) + (b.y - a.y).powi(2);
+            if len_sq > best_len_sq {
+                best_len_sq = len_sq;
+                best_a = a;
+                best_b = b;
+            }
+        }
+    }
+    let len = best_len_sq.sqrt();
+    (len > 1e-4).then_some((best_a, best_b, len))
 }
 
 /// Returns whether a segment exiting an outdoor portal has already entered `portal` on or before

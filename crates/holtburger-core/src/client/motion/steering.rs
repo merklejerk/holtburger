@@ -101,9 +101,16 @@ const CORNER_SHARP_BEND_RAD: f32 = 45.0_f32.to_radians();
 /// Multiplier and half-width ceiling (meters) for indoor pass-through plane advancement.
 const INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER: f32 = 1.25;
 const INDOOR_PASSTHROUGH_MAX_CORRIDOR_M: f32 = 0.95;
-/// Maximum vertical separation (meters) admitted by indoor pass-through plane advancement so
-/// multi-story waypoints directly above/below the runner are never skipped prematurely.
-const FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M: f32 = 1.5;
+/// Maximum vertical separation (meters) admitted by `FollowPath` intermediate waypoint
+/// advancement (start skip, radius, and pass-through plane) when the path carries real 3D
+/// elevations, so multi-story or exterior-staircase waypoints directly above/below the runner are
+/// never skipped prematurely.
+const FOLLOW_PATH_LEVEL_MATCH_MAX_DZ_M: f32 = 1.1;
+/// Walkable terrain slope allowance (`dz / dxy`, ~49 deg) and vertical pad (meters) applied when
+/// `ServerDirectedMotionResolution::Complete` fires in 2D XY on an outdoor leg, admitting steep
+/// walkable hills at `arrival_distance` while still catching wrong-floor staircases/balconies.
+const FOLLOW_PATH_COMPLETE_MAX_WALKABLE_SLOPE: f32 = 1.15;
+const FOLLOW_PATH_COMPLETE_SLOPE_PAD_M: f32 = 0.50;
 /// Heading deviation (radians, 45 deg) above which an actively translating `MoveTo` leg (or the
 /// final leg of a `FollowPath`) re-enters `InitialTurn` to pivot in place instead of orbiting.
 const STEERING_ANTI_ORBIT_REPIVOT_RAD: f32 = 45.0_f32.to_radians();
@@ -543,7 +550,16 @@ impl LocalSteeringRuntime {
             ..
         } = &request.goal
         {
+            let authoritative_z = path_has_authoritative_z(waypoints);
             while waypoint_index + 1 < waypoints.len() {
+                if waypoint_level_mismatch(
+                    current_pose,
+                    waypoints[waypoint_index],
+                    authoritative_z,
+                    FOLLOW_PATH_LEVEL_MATCH_MAX_DZ_M,
+                ) {
+                    break;
+                }
                 let clearance = intermediate_waypoint_clearance(
                     current_pose,
                     waypoints,
@@ -863,6 +879,7 @@ impl LocalSteeringRuntime {
         else {
             return Ok(());
         };
+        let authoritative_z = path_has_authoritative_z(waypoints);
         let mut advanced = false;
         while self.waypoint_index + 1 < waypoints.len() {
             let waypoint = waypoints[self.waypoint_index];
@@ -873,6 +890,14 @@ impl LocalSteeringRuntime {
                 self.waypoint_index,
                 *waypoint_radius,
             );
+            if waypoint_level_mismatch(
+                current_pose,
+                waypoint,
+                authoritative_z,
+                FOLLOW_PATH_LEVEL_MATCH_MAX_DZ_M,
+            ) {
+                break;
+            }
             let within_radius =
                 position_distance(current_pose, waypoint) <= clearance.effective_radius;
             let crossed_plane = !advanced
@@ -1176,19 +1201,35 @@ impl LocalSteeringRuntime {
                     };
                 }
                 ServerDirectedMotionResolution::Complete { .. } => {
-                    if let LocalSteeringGoal::FollowPath { waypoints, .. } = &self.goal
-                        && self.waypoint_index + 1 < waypoints.len()
-                    {
-                        self.waypoint_index += 1;
-                        self.leg_start_pose = current_pose;
-                        match self.arm_leg(now, current_pose, world, true) {
-                            Ok(d) => {
-                                distance = d;
-                                continue;
-                            }
-                            Err(outcome) => {
+                    if let LocalSteeringGoal::FollowPath { waypoints, .. } = &self.goal {
+                        let authoritative_z = path_has_authoritative_z(waypoints);
+                        if let Some(&wp) = waypoints.get(self.waypoint_index) {
+                            let dxy = current_pose.horizontal_distance_to(&wp);
+                            let complete_max_dz = (dxy * FOLLOW_PATH_COMPLETE_MAX_WALKABLE_SLOPE
+                                + FOLLOW_PATH_COMPLETE_SLOPE_PAD_M)
+                                .max(FOLLOW_PATH_LEVEL_MATCH_MAX_DZ_M);
+                            if waypoint_level_mismatch(
+                                current_pose,
+                                wp,
+                                authoritative_z,
+                                complete_max_dz,
+                            ) {
                                 self.travel = None;
-                                return LocalSteeringTick::finished(outcome);
+                                return LocalSteeringTick::finished(LocalNavigationOutcome::Stuck);
+                            }
+                        }
+                        if self.waypoint_index + 1 < waypoints.len() {
+                            self.waypoint_index += 1;
+                            self.leg_start_pose = current_pose;
+                            match self.arm_leg(now, current_pose, world, true) {
+                                Ok(d) => {
+                                    distance = d;
+                                    continue;
+                                }
+                                Err(outcome) => {
+                                    self.travel = None;
+                                    return LocalSteeringTick::finished(outcome);
+                                }
                             }
                         }
                     }
@@ -1505,6 +1546,26 @@ fn advancing_along_outgoing_leg(
     offset.x * outgoing.x + offset.y * outgoing.y > 0.0
 }
 
+/// Returns `true` when `waypoints` carry real 3D elevations rather than all-zero 2D outdoor
+/// placeholders (`coords.z == 0.0` on every waypoint). Evaluated across the full path so a
+/// legitimate sea-level coastal waypoint (`z == 0.0`) inside a 3D path still enforces level checks.
+fn path_has_authoritative_z(waypoints: &[WorldPosition]) -> bool {
+    waypoints
+        .iter()
+        .any(|wp| !wp.is_outdoor_frame() || wp.coords.z.abs() > 1e-3)
+}
+
+/// Returns `true` when `authoritative_z` is enabled and `current` sits on a different vertical
+/// level from `waypoint` (`|dz| > max_dz`).
+fn waypoint_level_mismatch(
+    current: WorldPosition,
+    waypoint: WorldPosition,
+    authoritative_z: bool,
+    max_dz: f32,
+) -> bool {
+    authoritative_z && (current.coords.z - waypoint.coords.z).abs() > max_dz
+}
+
 fn crossed_waypoint_plane(
     leg_start: WorldPosition,
     current: WorldPosition,
@@ -1517,10 +1578,15 @@ fn crossed_waypoint_plane(
     if seg_xy_sq <= 1e-4 {
         return false;
     }
-    let offset = waypoint.delta_to(&current);
-    if tight_indoor && offset.z.abs() > FOLLOW_PATH_PASSTHROUGH_MAX_DZ_M {
+    if waypoint_level_mismatch(
+        current,
+        waypoint,
+        path_has_authoritative_z(&[waypoint]),
+        FOLLOW_PATH_LEVEL_MATCH_MAX_DZ_M,
+    ) {
         return false;
     }
+    let offset = waypoint.delta_to(&current);
     let corridor = if tight_indoor {
         (waypoint_radius * INDOOR_PASSTHROUGH_CORRIDOR_MULTIPLIER)
             .min(INDOOR_PASSTHROUGH_MAX_CORRIDOR_M)

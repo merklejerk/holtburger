@@ -1732,3 +1732,197 @@ fn outdoor_hairpin_staircase_tightens_clearance_without_affecting_gentle_hills()
         "gentle outdoor hill climb should preserve full waypoint radius, got {hill:?}"
     );
 }
+
+fn start_follow_path(
+    correlation_id: u64,
+    waypoints: Vec<WorldPosition>,
+    arrival_distance: f32,
+    now: Instant,
+    world: &WorldState,
+) -> LocalSteeringRuntime {
+    LocalSteeringRuntime::start(
+        correlation_id,
+        ControlSource::Automation,
+        LocalSteeringRequest {
+            goal: LocalSteeringGoal::FollowPath {
+                waypoints,
+                arrival_distance,
+                waypoint_radius: DEFAULT_PATH_WAYPOINT_RADIUS_M,
+                gait: Gait::Run,
+                final_heading: None,
+            },
+            max_duration_ms: Some(10_000),
+            stuck_timeout_ms: DEFAULT_STUCK_TIMEOUT_MS,
+        },
+        now,
+        world,
+    )
+    .expect("start FollowPath")
+}
+
+#[test]
+fn outdoor_follow_path_does_not_skip_ground_waypoint_from_elevated_staircase() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let outdoor = Guid(0xd599_0040);
+    let at = |x: f32, y: f32, z: f32| WorldPosition {
+        landblock_id: outdoor,
+        coords: Vector3::new(x, y, z),
+        rotation: Quaternion::identity(),
+    };
+    let now = Instant::now();
+    let support = DirectedMotionSupport::PositionOnly;
+
+    let ground_wp = at(170.4, 168.6, 374.1);
+    let under_stairs_door = at(175.6, 171.0, 374.0);
+    let _ = world.set_local_player_runtime_pose(at(168.5, 168.3, 374.1));
+    let mut runtime = start_follow_path(
+        70,
+        vec![ground_wp, under_stairs_door],
+        DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
+        now,
+        &world,
+    );
+    let _ = runtime.advance(now, &world, MotionOrder::default(), support);
+
+    // Runner climbs 1.4m up an exterior staircase (`z = 375.5`) directly beside `ground_wp`
+    // (`z = 374.1`, 0.58m away in XY). Must fail loudly as `Stuck` rather than advancing past
+    // `ground_wp` onto the wrong vertical floor.
+    let _ = world.set_local_player_runtime_pose(at(170.7, 169.1, 375.5));
+    let elevated_tick = runtime.advance(
+        now + Duration::from_millis(100),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(
+            elevated_tick,
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Stuck,
+                ..
+            }
+        ),
+        "elevated runner reaching ground waypoint XY on wrong floor must fail as Stuck: {elevated_tick:?}"
+    );
+    assert_eq!(
+        runtime.status().waypoint_index,
+        Some(0),
+        "elevated runner on exterior stairs must not skip ground-level waypoint underneath"
+    );
+
+    // Starting directly on the elevated stair above `ground_wp` must also keep `waypoint_index == 0`.
+    let start_elevated = start_follow_path(
+        73,
+        vec![ground_wp, under_stairs_door],
+        DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
+        now,
+        &world,
+    );
+    assert_eq!(
+        start_elevated.status().waypoint_index,
+        Some(0),
+        "starting FollowPath above waypoints[0] on a higher level must not skip waypoints[0]"
+    );
+
+    // On the same ground level (`z = 374.05`), the exact same XY position advances normally.
+    let _ = world.set_local_player_runtime_pose(at(168.5, 168.3, 374.1));
+    let mut ground_runtime = start_follow_path(
+        72,
+        vec![ground_wp, under_stairs_door],
+        DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
+        now,
+        &world,
+    );
+    let _ = ground_runtime.advance(now, &world, MotionOrder::default(), support);
+    let _ = world.set_local_player_runtime_pose(at(170.7, 169.1, 374.05));
+    let _ = ground_runtime.advance(
+        now + Duration::from_millis(200),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert_eq!(
+        ground_runtime.status().waypoint_index,
+        Some(1),
+        "ground-level runner within waypoint_radius should advance cleanly"
+    );
+
+    // Placeholder all-zero `coords.z == 0.0` outdoor paths still advance purely in 2D XY even on
+    // high terrain (`z = 120.0`).
+    let _ = world.set_local_player_runtime_pose(at(160.0, 168.6, 120.0));
+    let mut placeholder_runtime = start_follow_path(
+        71,
+        vec![at(170.4, 168.6, 0.0), at(180.0, 168.6, 0.0)],
+        DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
+        now,
+        &world,
+    );
+    let _ = placeholder_runtime.advance(now, &world, MotionOrder::default(), support);
+    let _ = world.set_local_player_runtime_pose(at(170.7, 169.1, 120.0));
+    let _ = placeholder_runtime.advance(
+        now + Duration::from_millis(100),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert_eq!(
+        placeholder_runtime.status().waypoint_index,
+        Some(1),
+        "placeholder z=0.0 outdoor paths should still advance in 2D XY"
+    );
+
+    // A coastal 3D path containing a legitimate sea-level waypoint (`z = 0.0 -> z = 2.0`) must
+    // still guard `z = 0.0` against an elevated runner (`z = 2.0` directly above it).
+    let _ = world.set_local_player_runtime_pose(at(170.4, 168.6, 2.0));
+    let coastal_runtime = start_follow_path(
+        74,
+        vec![at(170.4, 168.6, 0.0), at(180.0, 168.6, 2.0)],
+        DEFAULT_STEERING_ARRIVAL_DISTANCE_M,
+        now,
+        &world,
+    );
+    assert_eq!(
+        coastal_runtime.status().waypoint_index,
+        Some(0),
+        "sea-level z=0.0 waypoint inside a 3D coastal path must still enforce level matching"
+    );
+}
+
+#[test]
+fn outdoor_follow_path_steep_walkable_hill_arrives_within_arrival_distance() {
+    let (mut world, _target) = world_with_player_and_target(0.0, 20.0);
+    let outdoor = Guid(0xd599_0040);
+    let at = |x: f32, y: f32, z: f32| WorldPosition {
+        landblock_id: outdoor,
+        coords: Vector3::new(x, y, z),
+        rotation: Quaternion::identity(),
+    };
+    let now = Instant::now();
+    let support = DirectedMotionSupport::PositionOnly;
+
+    // 42-degree walkable hill (`tan(42 deg) ~ 0.90`): arriving at `dxy = 1.5m` short of the peak
+    // carries `|dz| = 1.35m` (> `FOLLOW_PATH_LEVEL_MATCH_MAX_DZ_M = 1.1m`) and must arrive
+    // cleanly rather than falsely reporting `Stuck`.
+    let hill_peak = at(110.0, 100.0, 109.0);
+    let _ = world.set_local_player_runtime_pose(at(100.0, 100.0, 100.0));
+    let mut runtime = start_follow_path(75, vec![hill_peak], 1.6, now, &world);
+    let _ = runtime.advance(now, &world, MotionOrder::default(), support);
+
+    let _ = world.set_local_player_runtime_pose(at(108.5, 100.0, 107.65));
+    let tick = runtime.advance(
+        now + Duration::from_millis(100),
+        &world,
+        MotionOrder::default(),
+        support,
+    );
+    assert!(
+        matches!(
+            tick,
+            LocalSteeringTick::Finished {
+                outcome: LocalNavigationOutcome::Arrived,
+                ..
+            }
+        ),
+        "steep walkable hill arrival within arrival_distance must succeed: {tick:?}"
+    );
+}

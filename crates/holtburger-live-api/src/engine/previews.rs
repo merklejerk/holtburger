@@ -530,28 +530,10 @@ impl LiveApiEngine {
                 )?;
                 let sample_terrain = position.is_none();
                 self.read_runtime(move |ctx| -> ApiResult<ApiPreviewResponse> {
-                    let mut terrain_resident = false;
-                    if sample_terrain && let Some(scene) = ctx.collision_scene() {
-                        let (anchor, previous_cell) =
-                            spatial_anchor_and_cell(target_pos.landblock_id);
-                        let req = holtburger_world::StaticSurfaceRayRequest {
-                            anchor,
-                            start: Vector3::new(target_pos.coords.x, target_pos.coords.y, 1000.0),
-                            direction: Vector3::new(0.0, 0.0, -1.0),
-                            maximum_distance: 2000.0,
-                            previous_cell,
-                            filter: holtburger_world::PhysicalCollisionFilter::ALL,
-                        };
-                        if let Ok(query) = scene.cast_static_surface_ray_with_policy(
-                            req,
-                            holtburger_world::CollisionQueryPolicy::AllowUncoveredQuery,
-                        ) && query.unavailable_owner.is_none()
-                            && let Some(hit) = query.value
-                        {
-                            terrain_resident = true;
-                            target_pos.coords.z = hit.point.z;
-                        }
-                    }
+                    let terrain_resident = sample_terrain
+                        && ctx.collision_scene().is_some_and(|scene| {
+                            resolve_outdoor_coords_elevation(&scene, &mut target_pos)
+                        });
                     let outdoor_coords = project_outdoor_coords(target_pos).ok_or_else(|| {
                         ApiError::invalid("position could not be converted to outdoor coords")
                     })?;
@@ -1117,6 +1099,41 @@ fn append_portal_avoid_zones(
     }
 }
 
+/// Resolves ground elevation for a resident outdoor coordinate. Prefers dry ground terrain so map
+/// coordinates inside a building footprint or portal mound do not snap onto overhanging rooftops;
+/// falls back to a downward static ray over water (docks/bridges) or terrain-less scenes.
+fn resolve_outdoor_coords_elevation(
+    scene: &holtburger_world::CollisionScene,
+    target_pos: &mut WorldPosition,
+) -> bool {
+    let (anchor, previous_cell) = spatial_anchor_and_cell(target_pos.landblock_id);
+    if let Some(terrain) = scene.sample_outdoor_terrain_point(anchor, target_pos.coords)
+        && !terrain.is_water
+        && !terrain.entirely_water_landblock
+    {
+        target_pos.coords.z = terrain.z;
+        return true;
+    }
+    let req = holtburger_world::StaticSurfaceRayRequest {
+        anchor,
+        start: Vector3::new(target_pos.coords.x, target_pos.coords.y, 1000.0),
+        direction: Vector3::new(0.0, 0.0, -1.0),
+        maximum_distance: 2000.0,
+        previous_cell,
+        filter: holtburger_world::PhysicalCollisionFilter::ALL,
+    };
+    if let Ok(query) = scene.cast_static_surface_ray_with_policy(
+        req,
+        holtburger_world::CollisionQueryPolicy::AllowUncoveredQuery,
+    ) && query.unavailable_owner.is_none()
+        && let Some(hit) = query.value
+    {
+        target_pos.coords.z = hit.point.z;
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,5 +1212,61 @@ mod tests {
         let miss = raycast_miss(false);
         assert!(!miss.hit);
         assert_eq!(miss.position, None);
+    }
+
+    #[test]
+    fn resolve_outdoor_coords_elevation_prefers_dry_terrain_over_overhanging_rooftop() {
+        use holtburger_common::Quaternion;
+        use holtburger_content::{
+            ColliderScale, CollisionBall, CollisionShape, LandblockColliders,
+            LandblockCollisionAsset, LandblockPlacement, LandblockTerrain, PlacedCollider,
+            StaticColliderPlacement, TerrainCellDiagonals, TerrainCollisionSurface,
+        };
+        use holtburger_world::CollisionScene;
+
+        let lb = 0xB687_FFFF_u32;
+        let roof = PlacedCollider::new(
+            Arc::new(CollisionShape::Ball(CollisionBall {
+                center: Vector3::new(84.0, 132.0, 104.0),
+                radius: 8.0,
+            })),
+            LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            ColliderScale::uniform(1.0).unwrap(),
+            StaticColliderPlacement::BuildingShell { source_index: 0 },
+        )
+        .unwrap();
+        let dry_terrain = TerrainCollisionSurface::from_terrain(&LandblockTerrain {
+            grid_size: 9,
+            tile_size: 24.0,
+            height_indices: vec![0; 81],
+            heights: vec![80.0; 81],
+            terrain_samples: vec![0; 81],
+            cell_diagonals: TerrainCellDiagonals::for_landblock(lb),
+        })
+        .unwrap();
+
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: lb,
+                terrain: dry_terrain,
+                static_geometry: LandblockColliders::new(vec![roof], Vec::new()),
+            })
+            .unwrap();
+
+        let mut pos = WorldPosition::from_outdoor_frame(
+            Guid(0xB687_001E),
+            Vector3::new(84.0, 132.0, 0.0),
+            Quaternion::identity(),
+        );
+        assert!(resolve_outdoor_coords_elevation(&scene, &mut pos));
+        assert!(
+            (pos.coords.z - 80.0).abs() < 1e-3,
+            "dry outdoor coord under mansion roof must resolve to ground terrain (80.0), got {}",
+            pos.coords.z
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Multi-span compact heightfield rasterizer and slope-aware walkable quad mesher.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use holtburger_common::Vector3;
 use holtburger_content::{CollisionShape, PlacedCollider};
@@ -804,10 +804,39 @@ impl MultiSpanHeightfield {
     }
 
     /// Builds directed intra-tile quad adjacency along shared edges with walkable step & headroom
-    /// checks. Step-up edges (`<= 0.65m`) are symmetric; step-down ledges (`0.65m..=1.5m`) emit
-    /// only the downward directed edge regardless of compass orientation.
+    /// checks. Step-up edges (`<= NAV_STEP_UP_MAX_M`) are symmetric; step-down ledges
+    /// (`NAV_STEP_UP_MAX_M..=NAV_STEP_DOWN_MAX_M`) emit only the downward directed edge regardless
+    /// of compass orientation. Portals are clipped strictly to the contiguous voxel sub-segment
+    /// where `connects_to` holds so SSFA never pulls corners into unwalkable stair lips or drops.
     fn connect_intra_tile_edges(&self, open: &[Vec<OpenSpan>], quads: &mut [NavQuad]) {
-        let mut edge_seen: HashSet<(u16, u16)> = HashSet::new();
+        #[derive(Clone, Copy)]
+        struct EdgeRun {
+            vertical: bool,
+            fixed: usize,
+            min_run: usize,
+            max_run: usize,
+        }
+
+        let mut edge_runs: HashMap<(u16, u16), EdgeRun> = HashMap::new();
+        let record_run = |runs: &mut HashMap<(u16, u16), EdgeRun>,
+                          src: u16,
+                          dst: u16,
+                          vertical: bool,
+                          fixed: usize,
+                          run_idx: usize| {
+            runs.entry((src, dst))
+                .and_modify(|entry| {
+                    entry.min_run = entry.min_run.min(run_idx);
+                    entry.max_run = entry.max_run.max(run_idx);
+                })
+                .or_insert(EdgeRun {
+                    vertical,
+                    fixed,
+                    min_run: run_idx,
+                    max_run: run_idx,
+                });
+        };
+
         for iy in 0..self.height {
             for ix in 0..self.width {
                 let idx = iy * self.width + ix;
@@ -823,49 +852,123 @@ impl MultiSpanHeightfield {
                             continue;
                         }
                         let nidx = ny as usize * self.width + nx as usize;
+                        let vertical = dx == 1;
+                        let fixed = if vertical { ix + 1 } else { iy + 1 };
+                        let run_idx = if vertical { iy } else { ix };
                         for nsp in &open[nidx] {
                             if nsp.quad_id < 0 || nsp.quad_id == sp.quad_id {
                                 continue;
                             }
-                            let ab = sp.connects_to(nsp);
-                            let ba = nsp.connects_to(sp);
-                            if !ab && !ba {
-                                continue;
-                            }
                             let qb = nsp.quad_id as u16;
-                            let need_ab = ab && !edge_seen.contains(&(qa, qb));
-                            let need_ba = ba && !edge_seen.contains(&(qb, qa));
-                            if !need_ab && !need_ba {
-                                continue;
+                            if sp.connects_to(nsp) {
+                                record_run(&mut edge_runs, qa, qb, vertical, fixed, run_idx);
                             }
-                            let (pl, pr) =
-                                shared_quad_edge(&quads[qa as usize], &quads[qb as usize]);
-                            if need_ab && edge_seen.insert((qa, qb)) {
-                                quads[qa as usize].neighbors.push(LocalNavEdge {
-                                    target_quad: qb,
-                                    portal_left: pl,
-                                    portal_right: pr,
-                                });
-                            }
-                            if need_ba && edge_seen.insert((qb, qa)) {
-                                quads[qb as usize].neighbors.push(LocalNavEdge {
-                                    target_quad: qa,
-                                    portal_left: pr,
-                                    portal_right: pl,
-                                });
+                            if nsp.connects_to(sp) {
+                                record_run(&mut edge_runs, qb, qa, vertical, fixed, run_idx);
                             }
                         }
                     }
                 }
             }
         }
+
+        let mut sorted: Vec<((u16, u16), EdgeRun)> = edge_runs.into_iter().collect();
+        sorted.sort_unstable_by_key(|&(k, _)| k);
+
+        for (
+            (qa, qb),
+            EdgeRun {
+                vertical,
+                fixed,
+                min_run,
+                max_run,
+            },
+        ) in sorted
+        {
+            let edge_portal = {
+                let a = &quads[qa as usize];
+                let b = &quads[qb as usize];
+                let run_width = (max_run - min_run + 1) as f32 * self.cs;
+                if vertical {
+                    let x = self.origin_x + fixed as f32 * self.cs;
+                    let shared_lo = a.min_y.max(b.min_y);
+                    let shared_hi = a.max_y.min(b.max_y);
+                    let raw_lo = self.origin_y + min_run as f32 * self.cs;
+                    let raw_hi = self.origin_y + (max_run + 1) as f32 * self.cs;
+                    let clipped_lo = raw_lo > shared_lo + 0.05;
+                    let clipped_hi = raw_hi < shared_hi - 0.05;
+                    let y0 = if clipped_lo {
+                        (raw_lo + 0.5 * self.cs).min(raw_hi)
+                    } else {
+                        shared_lo
+                    };
+                    let y1 = if clipped_hi {
+                        (raw_hi - 0.5 * self.cs).max(y0)
+                    } else {
+                        shared_hi
+                    };
+                    let mid_y = 0.5 * (y0 + y1);
+                    let step_up = b.sample_z(x, mid_y) - a.sample_z(x, mid_y) > 0.15;
+                    // Reject narrow (< 0.75m) clipped step-up notches flanked by an unsteppable
+                    // vertical landing lip: a ~0.88m-wide player cannot squeeze sideways over the
+                    // corner of a stair landing lip and must exit through the full-width top tread.
+                    if (clipped_lo || clipped_hi) && step_up && run_width < 0.75 {
+                        None
+                    } else {
+                        let z0 = 0.5 * (a.sample_z(x, y0) + b.sample_z(x, y0));
+                        let z1 = 0.5 * (a.sample_z(x, y1) + b.sample_z(x, y1));
+                        Some((Vector3::new(x, y0, z0), Vector3::new(x, y1, z1)))
+                    }
+                } else {
+                    let y = self.origin_y + fixed as f32 * self.cs;
+                    let shared_lo = a.min_x.max(b.min_x);
+                    let shared_hi = a.max_x.min(b.max_x);
+                    let raw_lo = self.origin_x + min_run as f32 * self.cs;
+                    let raw_hi = self.origin_x + (max_run + 1) as f32 * self.cs;
+                    let clipped_lo = raw_lo > shared_lo + 0.05;
+                    let clipped_hi = raw_hi < shared_hi - 0.05;
+                    let x0 = if clipped_lo {
+                        (raw_lo + 0.5 * self.cs).min(raw_hi)
+                    } else {
+                        shared_lo
+                    };
+                    let x1 = if clipped_hi {
+                        (raw_hi - 0.5 * self.cs).max(x0)
+                    } else {
+                        shared_hi
+                    };
+                    let mid_x = 0.5 * (x0 + x1);
+                    let step_up = b.sample_z(mid_x, y) - a.sample_z(mid_x, y) > 0.15;
+                    if (clipped_lo || clipped_hi) && step_up && run_width < 0.75 {
+                        None
+                    } else {
+                        let z0 = 0.5 * (a.sample_z(x0, y) + b.sample_z(x0, y));
+                        let z1 = 0.5 * (a.sample_z(x1, y) + b.sample_z(x1, y));
+                        Some((Vector3::new(x0, y, z0), Vector3::new(x1, y, z1)))
+                    }
+                }
+            };
+            if let Some((pl, pr)) = edge_portal {
+                quads[qa as usize].neighbors.push(LocalNavEdge {
+                    target_quad: qb,
+                    portal_left: pl,
+                    portal_right: pr,
+                });
+            }
+        }
     }
 }
+
+/// Grounded step limits inset from retail's exact physical thresholds to absorb `VOXEL_CH`
+/// (`0.10m`) quantization and bilinear quad interpolation so unflagged nav edges never graze
+/// unsteppable vertical stair lips (`> 0.65m`) or `EdgeProtection` drop-offs (`> 1.50m`).
+const NAV_STEP_UP_MAX_M: f32 = RETAIL_GROUNDED_STEP_UP_M - 0.10;
+const NAV_STEP_DOWN_MAX_M: f32 = RETAIL_GROUNDED_STEP_DOWN_M - 0.30;
 
 impl OpenSpan {
     fn connects_to(&self, other: &Self) -> bool {
         let dz = other.floor_z - self.floor_z;
-        (-RETAIL_GROUNDED_STEP_DOWN_M..=RETAIL_GROUNDED_STEP_UP_M).contains(&dz)
+        (-NAV_STEP_DOWN_MAX_M..=NAV_STEP_UP_MAX_M).contains(&dz)
             && self.ceil_z.min(other.ceil_z) - self.floor_z.max(other.floor_z) >= AGENT_HEADROOM_M
     }
 }
@@ -882,11 +985,6 @@ fn span_merge_step_ok(seed: OpenSpan, prev_z: f32, candidate: OpenSpan) -> bool 
     } else {
         (candidate.floor_z - prev_z).abs() <= MAX_NEIGHBOR_MERGE_DZ_M
     }
-}
-
-/// Computes the shared boundary segment between two adjacent axis-aligned quads in the same frame.
-pub(super) fn shared_quad_edge(a: &NavQuad, b: &NavQuad) -> (Vector3, Vector3) {
-    shared_quad_edge_offset(a, (0.0, 0.0), b, (0.0, 0.0))
 }
 
 /// Computes the shared boundary segment between two adjacent axis-aligned quads shifted into a
@@ -924,6 +1022,8 @@ pub(super) fn shared_quad_edge_offset(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]
@@ -1270,5 +1370,115 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn clipped_stair_edge_restricts_portal_and_rejects_narrow_step_up_notch() {
+        // Stair flight rising along -Y (`x in [2.0, 4.0], y in [2.0, 6.0], z: 0.0 -> 2.0`),
+        // bordered by an elevated upper landing (`z = 2.2`) on BOTH the south top tread (`y < 2.0`)
+        // and the east side (`x > 4.0`). Going up must not emit a narrow clipped step-up notch
+        // sideways over the east landing lip; going down onto ground (`z = 0.0`) must clip its
+        // portal strictly to columns within `NAV_STEP_DOWN_MAX_M` (never emitting > 1.50m drops).
+        let width = (8.0_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+        let height = (8.0_f32 / INDOOR_VOXEL_CS).ceil() as usize;
+
+        // Case 1: Ascending stair next to elevated east + south landing (z = 2.2).
+        let mut up_hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
+        let stair = [
+            Vector3::new(2.0, 6.0, 0.0),
+            Vector3::new(4.0, 6.0, 0.0),
+            Vector3::new(4.0, 2.0, 2.0),
+            Vector3::new(2.0, 2.0, 2.0),
+        ];
+        up_hf.rasterize_triangle(stair[0], stair[1], stair[2], true, false, 0.89);
+        up_hf.rasterize_triangle(stair[0], stair[2], stair[3], true, false, 0.89);
+        // South landing y in [0.0, 2.0], x in [2.0, 6.0], z = 2.2
+        let south_land = [
+            Vector3::new(2.0, 0.0, 2.2),
+            Vector3::new(6.0, 0.0, 2.2),
+            Vector3::new(6.0, 2.0, 2.2),
+            Vector3::new(2.0, 2.0, 2.2),
+        ];
+        up_hf.rasterize_triangle(
+            south_land[0],
+            south_land[1],
+            south_land[2],
+            true,
+            false,
+            1.0,
+        );
+        up_hf.rasterize_triangle(
+            south_land[0],
+            south_land[2],
+            south_land[3],
+            true,
+            false,
+            1.0,
+        );
+        // East landing y in [2.0, 6.0], x in [4.0, 6.0], z = 2.2
+        let east_land = [
+            Vector3::new(4.0, 2.0, 2.2),
+            Vector3::new(6.0, 2.0, 2.2),
+            Vector3::new(6.0, 6.0, 2.2),
+            Vector3::new(4.0, 6.0, 2.2),
+        ];
+        up_hf.rasterize_triangle(east_land[0], east_land[1], east_land[2], true, false, 1.0);
+        up_hf.rasterize_triangle(east_land[0], east_land[2], east_land[3], true, false, 1.0);
+
+        let up_tile = up_hf.build_nav_tile();
+        for (qi, q) in up_tile.quads.iter().enumerate() {
+            if q.max_x <= 4.1 && q.min_y >= 1.9 {
+                for edge in &q.neighbors {
+                    let dst = &up_tile.quads[edge.target_quad as usize];
+                    if dst.min_x >= 3.9 && dst.min_y >= 1.9 {
+                        let portal_max_y = edge.portal_left.y.max(edge.portal_right.y);
+                        let src_z = q.sample_z(4.0, portal_max_y);
+                        let dst_z = dst.sample_z(4.0, portal_max_y);
+                        assert!(
+                            dst_z - src_z <= RETAIL_GROUNDED_STEP_UP_M,
+                            "quad {qi} east edge must never expose an unsteppable landing lip (dz={}): {edge:?}",
+                            dst_z - src_z
+                        );
+                    }
+                }
+            }
+        }
+
+        // Case 2: Descending stair next to flat ground floor (z = 0.0) on the east (`x in [4, 6]`).
+        let mut down_hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
+        down_hf.rasterize_triangle(stair[0], stair[1], stair[2], true, false, 0.89);
+        down_hf.rasterize_triangle(stair[0], stair[2], stair[3], true, false, 0.89);
+        let ground = [
+            Vector3::new(4.0, 2.0, 0.0),
+            Vector3::new(6.0, 2.0, 0.0),
+            Vector3::new(6.0, 6.0, 0.0),
+            Vector3::new(4.0, 6.0, 0.0),
+        ];
+        down_hf.rasterize_triangle(ground[0], ground[1], ground[2], true, false, 1.0);
+        down_hf.rasterize_triangle(ground[0], ground[2], ground[3], true, false, 1.0);
+
+        let down_tile = down_hf.build_nav_tile();
+        let mut checked_down_edge = false;
+        for q in &down_tile.quads {
+            if q.max_x <= 4.1 {
+                for edge in &q.neighbors {
+                    let dst = &down_tile.quads[edge.target_quad as usize];
+                    if dst.min_x >= 3.9 {
+                        checked_down_edge = true;
+                        for pt in [edge.portal_left, edge.portal_right] {
+                            let drop = q.sample_z(pt.x, pt.y) - dst.sample_z(pt.x, pt.y);
+                            assert!(
+                                drop <= RETAIL_GROUNDED_STEP_DOWN_M - 0.15,
+                                "clipped stair-to-ground portal endpoint must stay below EdgeProtection 1.50m drop (got {drop:.2}m): {edge:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            checked_down_edge,
+            "expected at least one stair-to-ground edge"
+        );
     }
 }

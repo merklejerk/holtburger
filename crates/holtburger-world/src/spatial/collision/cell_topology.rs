@@ -381,8 +381,10 @@ where
             let from_cell_min_z = from_summary.map_or(from_origin.z, |s| s.min_z);
             let from_neighbors = from_summary.map_or(&[][..], |s| s.indoor_neighbors.as_slice());
             let mut cell_max_z = from_origin.z + 2.5;
-            let mut raw_inward_xy: Vec<Option<(f32, f32)>> = Vec::with_capacity(cell.portals.len());
-            for p in &cell.portals {
+            let merged_portals = merge_stacked_cell_portals(cell.portals);
+            let mut raw_inward_xy: Vec<Option<(f32, f32)>> =
+                Vec::with_capacity(merged_portals.len());
+            for p in &merged_portals {
                 for v in &p.vertices {
                     cell_max_z = cell_max_z.max(v.z);
                 }
@@ -391,8 +393,7 @@ where
                 let len = nx.hypot(ny);
                 raw_inward_xy.push((len > 0.1).then_some((nx / len, ny / len)));
             }
-            let portals: Vec<ClassifiedCellPortal> = cell
-                .portals
+            let portals: Vec<ClassifiedCellPortal> = merged_portals
                 .into_iter()
                 .map(|portal| {
                     let other_summary = portal.other_cell_id.and_then(|id| summaries.get(&id));
@@ -435,6 +436,98 @@ where
             }
         })
         .collect()
+}
+
+/// Merges vertically stacked coplanar doorway portal polygons sharing the same target cell and XY
+/// footprint (e.g. a 2.8m doorway split horizontally into a 0.8m lower polygon and a 2.0m upper
+/// polygon) so aperture height and sill classification see the full physical opening.
+fn merge_stacked_cell_portals(mut portals: Vec<CellPortalTopology>) -> Vec<CellPortalTopology> {
+    const XY_EPS: f32 = 0.08;
+    const Z_TOUCH_EPS: f32 = 0.08;
+
+    fn portal_bounds(p: &CellPortalTopology) -> Option<(Vector3, Vector3)> {
+        if p.vertices.len() < 3 {
+            return None;
+        }
+        let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for &v in &p.vertices {
+            min.x = min.x.min(v.x);
+            min.y = min.y.min(v.y);
+            min.z = min.z.min(v.z);
+            max.x = max.x.max(v.x);
+            max.y = max.y.max(v.y);
+            max.z = max.z.max(v.z);
+        }
+        Some((min, max))
+    }
+
+    fn widest_xy_pair(vertices: &[Vector3]) -> (Vector3, Vector3) {
+        let mut best_sq = -1.0_f32;
+        let mut best = (vertices[0], vertices[0]);
+        for (i, &a) in vertices.iter().enumerate() {
+            for &b in &vertices[(i + 1)..] {
+                let d_sq = (a.x - b.x).powi(2) + (a.y - b.y).powi(2);
+                if d_sq > best_sq {
+                    best_sq = d_sq;
+                    best = (a, b);
+                }
+            }
+        }
+        best
+    }
+
+    let mut merged_any = true;
+    while merged_any {
+        merged_any = false;
+        let mut i = 0;
+        while i < portals.len() {
+            let mut j = i + 1;
+            while j < portals.len() {
+                let can_merge = if portals[i].other_cell_id == portals[j].other_cell_id
+                    && portals[i].is_outdoor == portals[j].is_outdoor
+                    && portals[i].outward_normal.dot(&portals[j].outward_normal) >= 0.95
+                    && let (Some((amin, amax)), Some((bmin, bmax))) =
+                        (portal_bounds(&portals[i]), portal_bounds(&portals[j]))
+                {
+                    (amax.z - amin.z) > HORIZONTAL_PORTAL_MAX_HEIGHT
+                        && (bmax.z - bmin.z) > HORIZONTAL_PORTAL_MAX_HEIGHT
+                        && (amin.x - bmin.x).abs() <= XY_EPS
+                        && (amax.x - bmax.x).abs() <= XY_EPS
+                        && (amin.y - bmin.y).abs() <= XY_EPS
+                        && (amax.y - bmax.y).abs() <= XY_EPS
+                        && amax.z >= bmin.z - Z_TOUCH_EPS
+                        && bmax.z >= amin.z - Z_TOUCH_EPS
+                } else {
+                    false
+                };
+                if can_merge {
+                    let (amin, amax) = portal_bounds(&portals[i]).unwrap();
+                    let (bmin, bmax) = portal_bounds(&portals[j]).unwrap();
+                    let min_z = amin.z.min(bmin.z);
+                    let max_z = amax.z.max(bmax.z);
+                    let (p0, p1) = widest_xy_pair(&portals[i].vertices);
+                    portals[i].vertices = vec![
+                        Vector3::new(p0.x, p0.y, min_z),
+                        Vector3::new(p1.x, p1.y, min_z),
+                        Vector3::new(p1.x, p1.y, max_z),
+                        Vector3::new(p0.x, p0.y, max_z),
+                    ];
+                    portals[i].center = Vector3::new(
+                        0.5 * (p0.x + p1.x),
+                        0.5 * (p0.y + p1.y),
+                        0.5 * (min_z + max_z),
+                    );
+                    portals.remove(j);
+                    merged_any = true;
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+    portals
 }
 
 fn resolve_cell_floor_point<F, C>(
@@ -2855,5 +2948,86 @@ mod tests {
                 && vestibule_to_slice.traversal == PortalTraversalKind::Walk,
             "vestibule -> slice horizontal cave-mouth aperture must be Walk: {vestibule_to_slice:?}"
         );
+    }
+
+    #[test]
+    fn vertically_split_coplanar_portals_merge_into_walkable_doorway() {
+        let cell_a = Guid(0x8493_0113);
+        let cell_b = Guid(0x8493_011B);
+        let origin = Vector3::new(159.65, 131.12, 224.0);
+        let lower = vec![
+            Vector3::new(159.65, 136.38, 223.2),
+            Vector3::new(159.65, 138.38, 223.2),
+            Vector3::new(159.65, 138.38, 224.0),
+            Vector3::new(159.65, 136.38, 224.0),
+        ];
+        let upper = vec![
+            Vector3::new(159.65, 136.38, 224.0),
+            Vector3::new(159.65, 138.38, 224.0),
+            Vector3::new(159.65, 138.38, 226.0),
+            Vector3::new(159.65, 136.38, 226.0),
+        ];
+        let raw = vec![
+            CellTopology {
+                cell_id: cell_a,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![cell_b],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(cell_b),
+                        is_outdoor: false,
+                        center: Vector3::new(159.65, 137.38, 225.0),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: upper.clone(),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(cell_b),
+                        is_outdoor: false,
+                        center: Vector3::new(159.65, 137.38, 223.6),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: lower.clone(),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: cell_b,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![cell_a],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(cell_a),
+                        is_outdoor: false,
+                        center: Vector3::new(159.65, 137.38, 225.0),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: upper,
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(cell_a),
+                        is_outdoor: false,
+                        center: Vector3::new(159.65, 137.38, 223.6),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: lower,
+                    },
+                ],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |probe_cell, _x, _y, _start_z| {
+            Some(FloorProbeSample {
+                z: 223.2,
+                normal_z: 1.0,
+                cell_id: Some(probe_cell),
+            })
+        });
+        assert_eq!(projected[0].portals.len(), 1);
+        let portal = &projected[0].portals[0];
+        assert!(
+            portal.walkable && portal.traversal == PortalTraversalKind::Walk,
+            "merged split doorway must classify as Walk: {portal:?}"
+        );
+        assert!((portal.min_z - 223.2).abs() < 1e-3);
+        assert!((portal.height - 2.8).abs() < 1e-3);
     }
 }

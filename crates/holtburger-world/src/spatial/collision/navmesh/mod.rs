@@ -23,7 +23,27 @@ pub(super) use tile_cache::LandblockNavTiles;
 pub const MAX_PATH_WAYPOINTS: usize = 128;
 /// Maximum vertical aperture height (meters) classifying a `CellPortal` as a horizontal
 /// floor/ceiling opening (stairwell, atrium, shaft, or skylight) rather than a vertical doorway.
-pub(super) const HORIZONTAL_PORTAL_MAX_HEIGHT_M: f32 = 0.15;
+const HORIZONTAL_PORTAL_MAX_HEIGHT_M: f32 = 0.15;
+/// Minimum absolute world-space Z normal classifying a `CellPortal` as a horizontal or gently
+/// sloped floor/ceiling opening (`0.70` ~ 45 deg from vertical), catching sloped bunker/stairwell
+/// ramp portals whose vertical span exceeds `HORIZONTAL_PORTAL_MAX_HEIGHT_M` across wide apertures
+/// while excluding vertical and battered doorways (`|normal.z| <= ~0.35`).
+const HORIZONTAL_PORTAL_MIN_NORMAL_Z: f32 = 0.70;
+
+/// Returns `true` when `portal` (with vertical extent `height`) is a horizontal or gently sloped
+/// floor/ceiling aperture rather than a vertical doorway.
+pub(super) fn is_horizontal_portal(
+    vol: &holtburger_content::CellVolume,
+    portal: &holtburger_content::CellCollisionPortal,
+    height: f32,
+) -> bool {
+    if height < HORIZONTAL_PORTAL_MAX_HEIGHT_M {
+        return true;
+    }
+    let world_normal = vol.placement.orientation.rotate_vector(portal.plane.normal);
+    let len = world_normal.length();
+    len > 1e-4 && (world_normal.z / len).abs() >= HORIZONTAL_PORTAL_MIN_NORMAL_Z
+}
 
 /// Min-heap priority queue entry ordered by `(f_cost, g_cost, key)` for deterministic tie-breaking.
 #[derive(Debug, Clone, Copy)]

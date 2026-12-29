@@ -15,11 +15,11 @@ use holtburger_content::{
 
 use crate::{RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
-use super::HORIZONTAL_PORTAL_MAX_HEIGHT_M;
 use super::heightfield::{
     INDOOR_VOXEL_CS, MultiSpanHeightfield, NavTile, OUTDOOR_BUILDING_VOXEL_CS, OUTDOOR_TILE_SIZE_M,
     OUTDOOR_TILES_PER_AXIS, OUTDOOR_VOXEL_CS,
 };
+use super::is_horizontal_portal;
 
 /// Lazily populated outdoor and indoor navigation tiles for one resident landblock.
 #[derive(Debug, Default)]
@@ -176,7 +176,7 @@ fn build_outdoor_tile(asset: &LandblockCollisionAsset, tx: u8, ty: u8) -> NavTil
                 max_z = max_z.max(v.z);
                 verts.push(v);
             }
-            if (max_z - min_z) < HORIZONTAL_PORTAL_MAX_HEIGHT_M {
+            if is_horizontal_portal(vol, portal, max_z - min_z) {
                 continue;
             }
             if max_x >= tile_min.x - 1e-3
@@ -303,7 +303,7 @@ fn build_indoor_cell_tile(
             pz_min = pz_min.min(v.z);
             pz_max = pz_max.max(v.z);
         }
-        if portal.aperture_vertices.len() >= 3 && (pz_max - pz_min) < HORIZONTAL_PORTAL_MAX_HEIGHT_M
+        if portal.aperture_vertices.len() >= 3 && is_horizontal_portal(vol, portal, pz_max - pz_min)
         {
             has_horizontal_portal = true;
         }

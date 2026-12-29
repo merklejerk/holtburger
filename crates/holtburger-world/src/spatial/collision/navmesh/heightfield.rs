@@ -19,6 +19,10 @@ pub(super) const OUTDOOR_VOXEL_CS: f32 = 0.60;
 /// `BuildingShell` (`160 x 160` columns), preserving narrow 1.6-2.0m exterior spiral staircases,
 /// tower ramps, and balcony doorways without paying the cost on open wilderness terrain.
 pub(super) const OUTDOOR_BUILDING_VOXEL_CS: f32 = 0.30;
+/// Voxel size ceiling (meters) below which 1-voxel erosion (`~0.15-0.30m`) is narrower than
+/// retail's `~0.44m` player collision sphere and engages the topology-safe second erosion ring
+/// plus 2-voxel directed step-down bridging.
+const FINE_EROSION_MAX_CS_M: f32 = 0.35;
 /// Horizontal voxel size (meters) for indoor `EnvCell` tiles (`0.40m` 1-voxel interior wall/prop
 /// erosion closely matches retail's `~0.44m` player collision sphere radius while keeping `1.60m`
 /// staircases and doorways cleanly open).
@@ -757,23 +761,21 @@ impl MultiSpanHeightfield {
                         if self.solid[nidx].is_empty() {
                             continue;
                         }
-                        // Preserve landing spans at the base of flat step-down ledges
-                        // (`nsp.connects_to(sp)` with flat upper surface) so directed upper ->
-                        // lower curb edges remain adjacent, while eroding ground spans hugging the
-                        // elevated flank (`> 0.35m` above ground) of a rising sloped staircase/ramp
-                        // so flat-ground paths never graze onto stair treads.
+                        // Erode flat ground spans hugging the elevated flank (`> 0.35m` above
+                        // ground) of a rising sloped staircase/ramp so flat-ground paths never
+                        // graze onto stair treads, and erode any lower span adjacent to an
+                        // unclimbable step/railing/post (`!sp.connects_to(nsp)`). Real directed
+                        // `upper -> lower` step-downs bridge the 1-voxel eroded base strip in
+                        // `connect_intra_tile_edges`.
                         let is_elevated_stair_flank = |nsp: &OpenSpan| {
                             sp.normal_z >= FLAT_FLOOR_NORMAL_Z
                                 && nsp.normal_z < FLAT_FLOOR_NEIGHBOR_NORMAL_Z
                                 && nsp.floor_z - sp.floor_z > 0.35
                         };
-                        let flat_step_down = |nsp: &OpenSpan| {
-                            nsp.normal_z >= FLAT_FLOOR_NEIGHBOR_NORMAL_Z && nsp.connects_to(sp)
-                        };
-                        if !open[nidx].iter().any(|nsp| {
-                            !is_elevated_stair_flank(nsp)
-                                && (sp.connects_to(nsp) || flat_step_down(nsp))
-                        }) {
+                        if !open[nidx]
+                            .iter()
+                            .any(|nsp| !is_elevated_stair_flank(nsp) && sp.connects_to(nsp))
+                        {
                             // Do not erode exterior doorsteps next to an open `Outdoor` portal
                             // seal unless a real wall (e.g. doorframe jamb or window sill) also
                             // occupies that column within standing body height.
@@ -806,6 +808,9 @@ impl MultiSpanHeightfield {
         for (idx, si) in to_erode {
             open[idx][si].eroded = true;
         }
+        if self.cs < FINE_EROSION_MAX_CS_M {
+            self.erode_fine_tile_second_ring(open);
+        }
         // Preserve narrow corridors/sills where full 1-voxel erosion would leave zero walkable spans.
         let surviving = open
             .iter()
@@ -818,6 +823,77 @@ impl MultiSpanHeightfield {
                     s.eroded = false;
                 }
             }
+        }
+    }
+
+    fn neighbor_col_index(&self, ix: usize, iy: usize, dx: isize, dy: isize) -> Option<usize> {
+        let nx = ix as isize + dx;
+        let ny = iy as isize + dy;
+        if nx < 0 || nx >= self.width as isize || ny < 0 || ny >= self.height as isize {
+            return None;
+        }
+        Some(ny as usize * self.width + nx as usize)
+    }
+
+    /// On fine `OUTDOOR_BUILDING_VOXEL_CS` (0.30m) tiles, 1 voxel of erosion only provides
+    /// `~0.15-0.30m` of wall clearance (tighter than retail's `~0.44m` player collision sphere),
+    /// causing SSFA corners to clip balcony newel posts and railings. Applies a topology-safe
+    /// second erosion ring (`~0.45-0.60m` total clearance) ONLY to spans adjacent to deeper
+    /// interior ground (`!eroded && !ring2`) so wide decks/stair tops stay body-radius clear of
+    /// posts while narrow 1.2-1.6m spiral ramps keep their centerline intact.
+    fn erode_fine_tile_second_ring(&self, open: &mut [Vec<OpenSpan>]) {
+        const DIRS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        let mut ring2_mask = vec![0u32; open.len()];
+        for iy in 0..self.height {
+            for ix in 0..self.width {
+                let idx = iy * self.width + ix;
+                for (si, sp) in open[idx].iter().enumerate() {
+                    if sp.eroded || si >= 32 {
+                        continue;
+                    }
+                    let touches_eroded = DIRS.iter().any(|&(dx, dy)| {
+                        self.neighbor_col_index(ix, iy, dx, dy).is_some_and(|nidx| {
+                            open[nidx]
+                                .iter()
+                                .any(|nsp| nsp.eroded && sp.connects_to(nsp) && nsp.connects_to(sp))
+                        })
+                    });
+                    if touches_eroded {
+                        ring2_mask[idx] |= 1u32 << si;
+                    }
+                }
+            }
+        }
+        let mut ring2_erode: Vec<(usize, usize)> = Vec::new();
+        for iy in 0..self.height {
+            for ix in 0..self.width {
+                let idx = iy * self.width + ix;
+                let mask = ring2_mask[idx];
+                if mask == 0 {
+                    continue;
+                }
+                for (si, sp) in open[idx].iter().enumerate() {
+                    if si >= 32 || (mask & (1u32 << si)) == 0 {
+                        continue;
+                    }
+                    let has_deep_interior = DIRS.iter().any(|&(dx, dy)| {
+                        self.neighbor_col_index(ix, iy, dx, dy).is_some_and(|nidx| {
+                            let nmask = ring2_mask[nidx];
+                            open[nidx].iter().enumerate().any(|(nsi, nsp)| {
+                                !nsp.eroded
+                                    && (nsi >= 32 || (nmask & (1u32 << nsi)) == 0)
+                                    && sp.connects_to(nsp)
+                            })
+                        })
+                    });
+                    if has_deep_interior {
+                        ring2_erode.push((idx, si));
+                    }
+                }
+            }
+        }
+        for (idx, si) in ring2_erode {
+            open[idx][si].eroded = true;
         }
     }
 
@@ -1035,6 +1111,88 @@ impl MultiSpanHeightfield {
                             }
                             if nsp.connects_to(sp) {
                                 record_run(&mut edge_runs, qb, qa, vertical, fixed, run_idx);
+                            }
+                        }
+                    }
+
+                    // Bridge genuine directed `upper -> lower` step-downs (`NAV_STEP_UP_MAX_M <
+                    // drop <= NAV_STEP_DOWN_MAX_M`) across the 1-voxel (or 2-voxel on fine 0.30m
+                    // building tiles) eroded clearance strip at the base of a vertical step face,
+                    // keeping lower-floor lateral routes clear of walls/railings/posts while
+                    // preserving compass-invariant drops.
+                    let max_bridge: isize = if self.cs < FINE_EROSION_MAX_CS_M {
+                        2
+                    } else {
+                        1
+                    };
+                    for (dx, dy) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
+                        let Some(midx1) = self.neighbor_col_index(ix, iy, dx, dy) else {
+                            continue;
+                        };
+                        if open[midx1]
+                            .iter()
+                            .any(|m| m.quad_id >= 0 && sp.connects_to(m))
+                        {
+                            continue;
+                        }
+                        let vertical = dx != 0;
+                        let run_idx = if vertical { iy } else { ix };
+                        for msp1 in &open[midx1] {
+                            if !msp1.eroded
+                                || sp.floor_z - msp1.floor_z <= NAV_STEP_UP_MAX_M
+                                || !sp.connects_to(msp1)
+                            {
+                                continue;
+                            }
+                            let mut prev_span = *msp1;
+                            for bridge_len in 1..=max_bridge {
+                                let Some(tidx) = self.neighbor_col_index(
+                                    ix,
+                                    iy,
+                                    (bridge_len + 1) * dx,
+                                    (bridge_len + 1) * dy,
+                                ) else {
+                                    break;
+                                };
+                                let fixed = match (dx, dy) {
+                                    (1, 0) => (ix as isize + bridge_len + 1) as usize,
+                                    (-1, 0) => (ix as isize - bridge_len) as usize,
+                                    (0, 1) => (iy as isize + bridge_len + 1) as usize,
+                                    _ => (iy as isize - bridge_len) as usize,
+                                };
+                                let mut landed = false;
+                                for tsp in &open[tidx] {
+                                    if tsp.quad_id < 0
+                                        || tsp.quad_id == sp.quad_id
+                                        || sp.floor_z - tsp.floor_z <= NAV_STEP_UP_MAX_M
+                                        || !sp.connects_to(tsp)
+                                        || !prev_span.connects_to(tsp)
+                                    {
+                                        continue;
+                                    }
+                                    record_run(
+                                        &mut edge_runs,
+                                        qa,
+                                        tsp.quad_id as u16,
+                                        vertical,
+                                        fixed,
+                                        run_idx,
+                                    );
+                                    landed = true;
+                                }
+                                if landed || bridge_len == max_bridge {
+                                    break;
+                                }
+                                // Chain across a contiguous ring-2 eroded landing span if present.
+                                let Some(next_eroded) = open[tidx].iter().copied().find(|m| {
+                                    m.eroded
+                                        && sp.floor_z - m.floor_z > NAV_STEP_UP_MAX_M
+                                        && sp.connects_to(m)
+                                        && prev_span.connects_to(m)
+                                }) else {
+                                    break;
+                                };
+                                prev_span = next_eroded;
                             }
                         }
                     }
@@ -1332,60 +1490,63 @@ mod tests {
     #[test]
     fn intra_tile_step_down_is_directed_and_compass_invariant() {
         // A 1.1m drop (> 0.65m step-up, <= 1.5m step-down) must emit ONLY upper -> lower edges
-        // regardless of whether the drop faces East (+X) or West (-X).
-        let width = (6.4_f32 / INDOOR_VOXEL_CS).ceil() as usize;
-        let height = (3.2_f32 / INDOOR_VOXEL_CS).ceil() as usize;
-        for drop_east in [true, false] {
-            let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, INDOOR_VOXEL_CS);
-            let (z_west, z_east) = if drop_east { (1.1, 0.0) } else { (0.0, 1.1) };
-            let w0 = Vector3::new(0.0, 0.0, z_west);
-            let w1 = Vector3::new(3.2, 0.0, z_west);
-            let w2 = Vector3::new(3.2, 3.2, z_west);
-            let w3 = Vector3::new(0.0, 3.2, z_west);
-            hf.rasterize_triangle(w0, w1, w2, true, false, 1.0);
-            hf.rasterize_triangle(w0, w2, w3, true, false, 1.0);
+        // regardless of whether the drop faces East (+X) or West (-X), across both standard
+        // indoor tiles (1-voxel erosion) and fine 0.30m outdoor building tiles (ring-2 erosion).
+        for cs in [INDOOR_VOXEL_CS, OUTDOOR_BUILDING_VOXEL_CS] {
+            let width = (7.2_f32 / cs).ceil() as usize;
+            let height = (3.6_f32 / cs).ceil() as usize;
+            for drop_east in [true, false] {
+                let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, cs);
+                let (z_west, z_east) = if drop_east { (1.1, 0.0) } else { (0.0, 1.1) };
+                let w0 = Vector3::new(0.0, 0.0, z_west);
+                let w1 = Vector3::new(3.6, 0.0, z_west);
+                let w2 = Vector3::new(3.6, 3.6, z_west);
+                let w3 = Vector3::new(0.0, 3.6, z_west);
+                hf.rasterize_triangle(w0, w1, w2, true, false, 1.0);
+                hf.rasterize_triangle(w0, w2, w3, true, false, 1.0);
 
-            let e0 = Vector3::new(3.2, 0.0, z_east);
-            let e1 = Vector3::new(6.4, 0.0, z_east);
-            let e2 = Vector3::new(6.4, 3.2, z_east);
-            let e3 = Vector3::new(3.2, 3.2, z_east);
-            hf.rasterize_triangle(e0, e1, e2, true, false, 1.0);
-            hf.rasterize_triangle(e0, e2, e3, true, false, 1.0);
+                let e0 = Vector3::new(3.6, 0.0, z_east);
+                let e1 = Vector3::new(7.2, 0.0, z_east);
+                let e2 = Vector3::new(7.2, 3.6, z_east);
+                let e3 = Vector3::new(3.6, 3.6, z_east);
+                hf.rasterize_triangle(e0, e1, e2, true, false, 1.0);
+                hf.rasterize_triangle(e0, e2, e3, true, false, 1.0);
 
-            let tile = hf.build_nav_tile();
-            let west = tile
-                .quads
-                .iter()
-                .position(|q| {
-                    q.dist_xy(1.6, 1.6) < 0.2 && (q.sample_z(1.6, 1.6) - z_west).abs() < 0.2
-                })
-                .expect("west quad") as u16;
-            let east = tile
-                .quads
-                .iter()
-                .position(|q| {
-                    q.dist_xy(4.8, 1.6) < 0.2 && (q.sample_z(4.8, 1.6) - z_east).abs() < 0.2
-                })
-                .expect("east quad") as u16;
-            let (upper, lower) = if drop_east {
-                (west, east)
-            } else {
-                (east, west)
-            };
-            assert!(
-                tile.quads[upper as usize]
-                    .neighbors
+                let tile = hf.build_nav_tile();
+                let west = tile
+                    .quads
                     .iter()
-                    .any(|e| e.target_quad == lower),
-                "upper -> lower drop must connect (drop_east={drop_east})"
-            );
-            assert!(
-                !tile.quads[lower as usize]
-                    .neighbors
+                    .position(|q| {
+                        q.dist_xy(1.8, 1.8) < 0.2 && (q.sample_z(1.8, 1.8) - z_west).abs() < 0.2
+                    })
+                    .expect("west quad") as u16;
+                let east = tile
+                    .quads
                     .iter()
-                    .any(|e| e.target_quad == upper),
-                "lower -> upper 1.1m cliff must NOT connect (drop_east={drop_east})"
-            );
+                    .position(|q| {
+                        q.dist_xy(5.4, 1.8) < 0.2 && (q.sample_z(5.4, 1.8) - z_east).abs() < 0.2
+                    })
+                    .expect("east quad") as u16;
+                let (upper, lower) = if drop_east {
+                    (west, east)
+                } else {
+                    (east, west)
+                };
+                assert!(
+                    tile.quads[upper as usize]
+                        .neighbors
+                        .iter()
+                        .any(|e| e.target_quad == lower),
+                    "upper -> lower drop must connect (cs={cs}, drop_east={drop_east})"
+                );
+                assert!(
+                    !tile.quads[lower as usize]
+                        .neighbors
+                        .iter()
+                        .any(|e| e.target_quad == upper),
+                    "lower -> upper 1.1m cliff must NOT connect (cs={cs}, drop_east={drop_east})"
+                );
+            }
         }
     }
 
@@ -1873,6 +2034,83 @@ mod tests {
                     && q.sample_z(4.05, 4.0) >= 2.8
             }),
             "walkable 2nd-floor balcony touching the top of a doorway portal seal must stay walkable"
+        );
+    }
+
+    #[test]
+    fn waist_high_flat_topped_balcony_railing_and_post_erode_adjacent_floor() {
+        // Reproduces Asheron's Castle 2F balcony (`0xD5990040`, `z = 10.0`): a 1.0m-tall wooden
+        // railing + newel post (`z = 10.0..11.0`, flat `normal.z = 1.0` top cap <= step-down limit)
+        // guards the stairwell edge `y in [2.0, 2.25]` for `x <= 4.1`, leaving a 1.75m open stair
+        // entry at `x in [4.25, 6.0]`. Adjacent balcony floor voxels (`z = 10.0`) must erode 1
+        // voxel clear of the post instead of letting funnel corners scrape the post at 0m.
+        let cs = OUTDOOR_BUILDING_VOXEL_CS;
+        let mut hf = MultiSpanHeightfield::new(0.0, 0.0, 26, 20, cs);
+        let raster_flat =
+            |hf: &mut MultiSpanHeightfield, x0: f32, y0: f32, x1: f32, y1: f32, z: f32| {
+                hf.rasterize_triangle(
+                    Vector3::new(x0, y0, z),
+                    Vector3::new(x1, y0, z),
+                    Vector3::new(x1, y1, z),
+                    true,
+                    false,
+                    1.0,
+                );
+                hf.rasterize_triangle(
+                    Vector3::new(x0, y0, z),
+                    Vector3::new(x1, y1, z),
+                    Vector3::new(x0, y1, z),
+                    true,
+                    false,
+                    1.0,
+                );
+            };
+        // Balcony deck at z = 10.0 spanning [0.0, 7.5] x [0.0, 5.7].
+        raster_flat(&mut hf, 0.0, 0.0, 7.5, 5.7, 10.0);
+        // 1.0m-tall flat-topped railing + end newel post (`x in [0.0, 4.1], y in [2.0, 2.25], z = 11.0`).
+        raster_flat(&mut hf, 0.0, 2.0, 4.1, 2.25, 11.0);
+        hf.rasterize_triangle(
+            Vector3::new(4.1, 2.0, 10.0),
+            Vector3::new(4.1, 2.25, 10.0),
+            Vector3::new(4.1, 2.25, 11.0),
+            false,
+            false,
+            0.0,
+        );
+        hf.rasterize_triangle(
+            Vector3::new(4.1, 2.0, 10.0),
+            Vector3::new(4.1, 2.25, 11.0),
+            Vector3::new(4.1, 2.0, 11.0),
+            false,
+            false,
+            0.0,
+        );
+
+        let tile = hf.build_nav_tile();
+        // Both ring-1 (`x = 4.35`) and ring-2 (`x = 4.60`) floor voxels next to the post must
+        // erode on fine 0.30m building tiles so SSFA corners keep >= 0.45m clearance from the post.
+        for probe_x in [4.35_f32, 4.60] {
+            assert!(
+                !tile.quads.iter().any(|q| {
+                    q.min_x <= probe_x
+                        && q.max_x >= probe_x
+                        && q.min_y <= 2.25
+                        && q.max_y >= 2.25
+                        && (q.sample_z(probe_x, 2.25) - 10.0).abs() < 0.3
+                }),
+                "balcony floor at x={probe_x} next to a 1.0m-tall flat-topped newel post must erode"
+            );
+        }
+        // Open stair entry centerline east of the post (`x = 5.10, y = 2.25, z = 10.0`) stays walkable.
+        assert!(
+            tile.quads.iter().any(|q| {
+                q.min_x <= 5.10
+                    && q.max_x >= 5.10
+                    && q.min_y <= 2.25
+                    && q.max_y >= 2.25
+                    && (q.sample_z(5.10, 2.25) - 10.0).abs() < 0.3
+            }),
+            "open balcony stair entry centerline east of the newel post must stay walkable"
         );
     }
 }

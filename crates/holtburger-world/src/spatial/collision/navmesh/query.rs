@@ -28,7 +28,7 @@ use super::heightfield::{
     OUTDOOR_TILES_PER_AXIS, TileOwner, shared_quad_edge_offset,
 };
 use super::macro_terrain::{MAX_MACRO_RANGE_M, MacroCorridorOutcome, MacroTerrainGraph};
-use super::{HORIZONTAL_PORTAL_MAX_HEIGHT_M, OpenEntry, downsample_waypoints};
+use super::{OpenEntry, downsample_waypoints, is_horizontal_portal};
 
 const MAX_FINE_EXPANSIONS: usize = 24_000;
 const WATER_PENALTY_MULT: f32 = 1.20;
@@ -3117,6 +3117,9 @@ struct PortalAperture {
     min: Vector3,
     max: Vector3,
     height: f32,
+    /// Precomputed classification for horizontal or gently sloped floor/ceiling openings
+    /// (stairwell cutouts, bunker ramp cuts, drop shafts, skylights) vs. vertical doorways.
+    horizontal: bool,
     /// Widest 2D horizontal span endpoints in global XY for vertical portals so diagonal doorways
     /// project crossing points onto the actual portal plane inset from both jambs.
     seg_a: (f32, f32),
@@ -3127,9 +3130,10 @@ struct PortalAperture {
 }
 
 impl PortalAperture {
-    /// Returns `true` for horizontal floor/ceiling apertures (stairwell cutouts, drop shafts).
+    /// Returns `true` for horizontal or gently sloped floor/ceiling apertures (stairwell cutouts,
+    /// bunker ramp cuts, drop shafts).
     fn is_horizontal(self) -> bool {
-        self.height < HORIZONTAL_PORTAL_MAX_HEIGHT_M
+        self.horizontal
     }
 }
 
@@ -3215,10 +3219,13 @@ fn portal_global_aperture(
     let outward = portal_target_direction(vol, portal);
     let horiz = outward.x.hypot(outward.y);
     let outward_xy = (horiz > 1e-4).then_some((outward.x / horiz, outward.y / horiz));
+    let height = (max_z - min_z).max(0.0);
+    let horizontal = is_horizontal_portal(vol, portal, height);
     PortalAperture {
         min: Vector3::new(min_x + gx, min_y + gy, min_z),
         max: Vector3::new(max_x + gx, max_y + gy, max_z),
-        height: (max_z - min_z).max(0.0),
+        height,
+        horizontal,
         seg_a,
         seg_b,
         outward_xy,
@@ -3369,6 +3376,7 @@ fn merge_stacked_vertical_portals(specs: &mut Vec<CollectedPortal>) {
                         min,
                         max,
                         height: (max.z - min.z).max(0.0),
+                        horizontal: false,
                         seg_a: lower.seg_a,
                         seg_b: lower.seg_b,
                         outward_xy: lower.outward_xy.or(a.ap.outward_xy).or(b.ap.outward_xy),
@@ -6832,6 +6840,99 @@ mod tests {
         assert!(
             res.reachable && res.reached_goal,
             "low 1.68m doorway with z=0.10 exterior terrain must remain traversable: {res:?}"
+        );
+    }
+
+    #[test]
+    fn gently_sloped_bunker_stairwell_portal_routes_continuously_between_ramp_cells() {
+        // Reproduces The Pit's exterior bunker ramp (`0x62CF0101 <-> 0x62CF0102`): a 5.1m x 2.0m
+        // nearly-horizontal stairwell cut tilted ~6.7 deg (`|normal.z| = 0.993`, vertical span
+        // `0.60m > HORIZONTAL_PORTAL_MAX_HEIGHT_M = 0.15m`). Must be classified as a horizontal
+        // stairwell aperture rather than rejected as a 0.60m-tall vertical window.
+        let lb = 0x5576_0000_u32;
+        let upper_cell = lb | 0x0101;
+        let lower_cell = lb | 0x0102;
+        let upper_ramp = make_quad(
+            vec![
+                Vector3::new(34.0, 152.0, 10.0),
+                Vector3::new(38.0, 152.0, 10.0),
+                Vector3::new(38.0, 157.0, 9.2),
+                Vector3::new(34.0, 157.0, 9.2),
+            ],
+            Vector3::new(0.0, 0.158, 0.987),
+            StaticColliderPlacement::EnvCellShell {
+                cell_id: upper_cell,
+            },
+        );
+        let lower_ramp = make_quad(
+            vec![
+                Vector3::new(34.0, 156.0, 9.35),
+                Vector3::new(38.0, 156.0, 9.35),
+                Vector3::new(38.0, 162.0, 8.2),
+                Vector3::new(34.0, 162.0, 8.2),
+            ],
+            Vector3::new(0.0, 0.188, 0.982),
+            StaticColliderPlacement::EnvCellShell {
+                cell_id: lower_cell,
+            },
+        );
+        let sloped_cut = vec![
+            Vector3::new(37.0, 159.5, 9.8),
+            Vector3::new(37.0, 154.4, 9.2),
+            Vector3::new(35.0, 154.4, 9.2),
+            Vector3::new(35.0, 159.5, 9.8),
+        ];
+        // Normal tilted ~6.7 deg from vertical (`|nz| ~ 0.993`).
+        let cut_normal_up = Vector3::new(0.0, -0.1166, 0.9932);
+        let cut_normal_down = Vector3::new(0.0, 0.1166, -0.9932);
+        let scene = insert_flat_scene(
+            lb,
+            vec![upper_ramp, lower_ramp],
+            vec![
+                cell_box_volume(
+                    0x0101,
+                    Vector3::new(34.0, 152.0, 8.8),
+                    Vector3::new(38.0, 159.5, 13.0),
+                    vec![make_portal(
+                        CellCollisionPortalTarget::EnvCell(0x0102),
+                        cut_normal_up,
+                        -cut_normal_up.dot(&sloped_cut[0]),
+                        sloped_cut.clone(),
+                    )],
+                ),
+                cell_box_volume(
+                    0x0102,
+                    Vector3::new(34.0, 154.4, 7.8),
+                    Vector3::new(38.0, 162.0, 12.0),
+                    vec![make_portal(
+                        CellCollisionPortalTarget::EnvCell(0x0101),
+                        cut_normal_down,
+                        -cut_normal_down.dot(&sloped_cut[0]),
+                        sloped_cut,
+                    )],
+                ),
+            ],
+        );
+
+        let down_res = scene
+            .find_path(&default_request(
+                test_pos(upper_cell, 36.0, 153.5, 9.75),
+                test_pos(lower_cell, 36.0, 160.5, 8.5),
+            ))
+            .unwrap();
+        assert!(
+            down_res.reachable && down_res.reached_goal,
+            "descending through gently sloped 0.60m stairwell cut must succeed: {down_res:?}"
+        );
+        let up_res = scene
+            .find_path(&default_request(
+                test_pos(lower_cell, 36.0, 160.5, 8.5),
+                test_pos(upper_cell, 36.0, 153.5, 9.75),
+            ))
+            .unwrap();
+        assert!(
+            up_res.reachable && up_res.reached_goal,
+            "ascending through gently sloped 0.60m stairwell cut must succeed: {up_res:?}"
         );
     }
 }

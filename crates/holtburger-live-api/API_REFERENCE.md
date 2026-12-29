@@ -4261,7 +4261,7 @@ Caller intent for a spellbook cast; normal casting resolves spell semantics.
 
 - `normal`: Selection captured at submission; self and naturally untargeted spells ignore it.
   Fields: `selection`: [`Guid`](#guid) \| `null`
-- `untargeted`: Deliberately cast without a recipient, even for normally targeted spells.
+- `untargeted`: Deliberately cast without an external recipient; self-targeted spells still target the caster.
 
 ### SpellCastReadinessView
 

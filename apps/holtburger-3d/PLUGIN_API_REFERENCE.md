@@ -8,7 +8,7 @@ Generated from the authoritative Zod plugin schemas (**Plugin API v1** · **Live
 | --------- | ----- |
 | `HOST_PLUGIN_API` | `1` (exact integer match required) |
 | Host Live API version | `3.0.0` (SemVer range checked) |
-| `liveApiSchemaHash` | `d8beeb42458b4ba6` (64-bit FNV-1a over `openapi.json`) |
+| `liveApiSchemaHash` | `d6f9433a46bbedee` (64-bit FNV-1a over `openapi.json`) |
 | `pluginUiSchemaHash` | `94cdc7304d819f42` (64-bit FNV-1a over UI schema + caps) |
 | Max archive size / entries | 20 MiB uncompressed · 128 files |
 | Max entrypoint / static asset | 8 MiB `plugin.js` · 4 MiB per `data/` asset |

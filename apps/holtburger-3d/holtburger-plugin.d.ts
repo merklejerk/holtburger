@@ -5,7 +5,7 @@
  * Host contract stamps:
  *   pluginApi:           1
  *   liveApi:             3.0.0
- *   liveApiSchemaHash:   d8beeb42458b4ba6
+ *   liveApiSchemaHash:   d6f9433a46bbedee
  *   pluginUiSchemaHash:  94cdc7304d819f42
  *
  * Drop this single file into a TypeScript plugin folder with:

@@ -14390,7 +14390,7 @@
           },
           {
             "additionalProperties": false,
-            "description": "Deliberately cast without a recipient, even for normally targeted spells.",
+            "description": "Deliberately cast without an external recipient; self-targeted spells still target the caster.",
             "properties": {
               "kind": {
                 "const": "untargeted",

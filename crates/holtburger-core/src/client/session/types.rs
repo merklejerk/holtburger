@@ -47,7 +47,7 @@ pub use holtburger_world::WorldEvent;
 pub enum SpellCastAim {
     /// Selection captured at submission; self and naturally untargeted spells ignore it.
     Normal { selection: Option<Guid> },
-    /// Deliberately cast without a recipient, even for normally targeted spells.
+    /// Deliberately cast without an external recipient; self-targeted spells still target the caster.
     Untargeted,
 }
 

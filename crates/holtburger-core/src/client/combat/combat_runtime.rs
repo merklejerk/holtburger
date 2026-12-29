@@ -589,12 +589,15 @@ impl ClientRuntime {
         if !self.magic_stance_allows_cast() {
             return Err("Switch to Magic combat mode before casting spells.");
         }
-        let target = match aim {
-            SpellCastAim::Untargeted => None,
-            SpellCastAim::Normal { selection } => match spell.casting_route() {
-                SpellCastingRoute::SelfTarget => Some(self.world.player.guid),
-                SpellCastingRoute::Untargeted => None,
-                SpellCastingRoute::SelectedTarget => {
+        let target = match spell.casting_route() {
+            // Retail behavior is to always send CastTargetedSpell with the caster's GUID for
+            // self-targeted spells; CastUntargetedSpell omits the target recipient and suppresses
+            // target-bound spell effects and fast-buff recoil on the server.
+            SpellCastingRoute::SelfTarget => Some(self.world.player.guid),
+            SpellCastingRoute::Untargeted => None,
+            SpellCastingRoute::SelectedTarget => match aim {
+                SpellCastAim::Untargeted => None,
+                SpellCastAim::Normal { selection } => {
                     let Some(target) = selection.filter(|id| *id != Guid::NULL) else {
                         return Err("Select a target before casting this spell.");
                     };
@@ -1942,7 +1945,7 @@ mod tests {
                 },
                 Some(Guid(2)),
             ),
-            (8, SpellCastAim::Untargeted, None),
+            (8, SpellCastAim::Untargeted, Some(Guid(1))),
             (0, SpellCastAim::Untargeted, None),
         ] {
             let client = client(flags);

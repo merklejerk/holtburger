@@ -1527,7 +1527,10 @@ fn bootstrap_reference_tables_drive_player_and_spell_lookups() {
 
     assert_eq!(
         (updated_skill.trained_cost, updated_skill.specialized_cost),
-        (TRAINED_COST as u32, SPECIALIZED_COST as u32)
+        (
+            TRAINED_COST as u32,
+            (SPECIALIZED_COST - TRAINED_COST) as u32
+        )
     );
     assert!(updated_skill.trained_cost > 0 || updated_skill.specialized_cost > 0);
 }

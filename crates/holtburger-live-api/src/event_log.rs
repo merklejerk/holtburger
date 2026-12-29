@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use holtburger_common::Guid;
@@ -46,6 +46,26 @@ pub const DEFAULT_EVENT_POLL_LIMIT: usize = 100;
 /// Hard upper bound on events returned per poll page.
 pub const MAX_EVENT_POLL_LIMIT: usize = 500;
 const MOTION_CHANNEL_CAPACITY: usize = 256;
+/// Pairing window between a server inventory `WeenieError`/`WeenieErrorWithString` and an
+/// immediately following reasonless `InventoryServerSaveFailed(item_guid, WeenieError::None)`.
+const INVENTORY_WEENIE_PAIR_TTL: Duration = Duration::from_millis(500);
+
+/// Returns `true` for wire `WeenieError` variants that servers emit immediately before a
+/// reasonless `InventoryServerSaveFailed(item_guid, WeenieError::None)`.
+fn is_inventory_paired_weenie_error(error: holtburger_protocol::errors::WeenieError) -> bool {
+    use holtburger_protocol::errors::WeenieError;
+    matches!(
+        error,
+        WeenieError::YoureTooBusy
+            | WeenieError::IsTooBusyToAcceptGifts
+            | WeenieError::Stuck
+            | WeenieError::IsNotAcceptingGiftsRightNow
+            | WeenieError::InvalidInventoryLocation
+            | WeenieError::NotAllTheItemsAreAvailable
+            | WeenieError::TradeAiDoesntWant
+            | WeenieError::TheIsCurrentlyInUse
+    )
+}
 
 struct RingState {
     next_seq: u64,
@@ -62,6 +82,10 @@ struct RingState {
     /// `ACE_DESTRUCTION_TIMEOUT_SECS` retention-cache eviction does not emit a stale duplicate.
     /// Entries self-evict when the prune timer fires `EntityDespawned` (or on portal/logout reset).
     semantically_removed: HashSet<Guid>,
+    /// Most recent inventory-paired wire `WeenieError` and its formatted message, consumed by an
+    /// immediately following reasonless `InventoryServerSaveFailed(item_guid, WeenieError::None)`
+    /// and cleared on `TransientString`, any `InventoryServerSaveFailed`, or lifecycle reset.
+    recent_inventory_weenie: Option<(holtburger_protocol::errors::WeenieError, String, Instant)>,
 }
 
 /// Zeroes UI container slot indices so sibling slot-0 shifts do not emit spurious Live API fact updates.
@@ -105,6 +129,7 @@ impl EventLog {
                 last_facts: HashMap::new(),
                 live_entities: HashSet::new(),
                 semantically_removed: HashSet::new(),
+                recent_inventory_weenie: None,
             })),
             notify: Arc::new(Notify::new()),
             live_tx,
@@ -233,6 +258,32 @@ impl EventLog {
         guard.last_facts.clear();
         guard.live_entities.clear();
         guard.semantically_removed.clear();
+        guard.recent_inventory_weenie = None;
+    }
+
+    fn record_inventory_weenie(
+        &self,
+        error: holtburger_protocol::errors::WeenieError,
+        message: String,
+    ) {
+        if is_inventory_paired_weenie_error(error) {
+            let mut guard = self.state.lock().expect("event log mutex poisoned");
+            guard.recent_inventory_weenie = Some((error, message, Instant::now()));
+        }
+    }
+
+    fn clear_inventory_weenie(&self) {
+        let mut guard = self.state.lock().expect("event log mutex poisoned");
+        guard.recent_inventory_weenie = None;
+    }
+
+    fn take_recent_inventory_weenie(
+        &self,
+    ) -> Option<(holtburger_protocol::errors::WeenieError, String)> {
+        let mut guard = self.state.lock().expect("event log mutex poisoned");
+        let (error, message, recorded_at) = guard.recent_inventory_weenie.take()?;
+        (Instant::now().duration_since(recorded_at) <= INVENTORY_WEENIE_PAIR_TTL)
+            .then_some((error, message))
     }
 
     pub fn subscribe_motion(&self) -> broadcast::Receiver<MotionEventFrame> {
@@ -849,14 +900,14 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             {
                 return;
             }
+            let message =
+                holtburger_core::errors::format_weenie_error(*error, parameter.as_deref());
+            log.record_inventory_weenie(*error, message.clone());
             log.push(
                 ApiEventTopic::Errors,
                 ApiEvent::ErrorNotice {
                     source: "weenie".into(),
-                    message: holtburger_core::errors::format_weenie_error(
-                        *error,
-                        parameter.as_deref(),
-                    ),
+                    message,
                     weenie_error: (*error != holtburger_protocol::errors::WeenieError::None)
                         .then(|| format!("{error:?}")),
                     item_guid: None,
@@ -877,19 +928,44 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             {
                 return;
             }
-            let weenie_error = protocol_error
-                .filter(|error| *error != holtburger_protocol::errors::WeenieError::None)
-                .map(|error| format!("{error:?}"));
-            let item_guid = match reason {
-                holtburger_core::ActionResultReason::InventoryServerSaveFailed {
-                    item_guid,
-                    ..
-                } if !item_guid.is_null() => Some(*item_guid),
-                _ => None,
-            };
+            if let holtburger_core::ActionResultReason::Weenie(error, parameter) = reason {
+                let formatted =
+                    holtburger_core::errors::format_weenie_error(*error, parameter.as_deref());
+                log.record_inventory_weenie(*error, formatted);
+            }
+            let (mut weenie_error, mut message) = (
+                protocol_error
+                    .filter(|error| *error != holtburger_protocol::errors::WeenieError::None)
+                    .map(|error| format!("{error:?}")),
+                holtburger_core::errors::format_action_result_message(reason),
+            );
+            let mut item_guid = None;
             let error_source = match reason {
                 holtburger_core::ActionResultReason::ContainerCloseUnconfirmed => {
                     "container".into()
+                }
+                holtburger_core::ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: raw_guid,
+                    error,
+                } => {
+                    if *error == holtburger_protocol::errors::WeenieError::None {
+                        if let Some((paired_err, paired_msg)) = log.take_recent_inventory_weenie() {
+                            weenie_error = Some(format!("{paired_err:?}"));
+                            message =
+                                format!("Inventory save failed for {:?}: {paired_msg}", raw_guid);
+                        }
+                    } else {
+                        log.clear_inventory_weenie();
+                    }
+                    if raw_guid.is_null() {
+                        // Distinguish unattributed `InventoryServerSaveFailed(Guid::NULL)` (e.g.
+                        // quest-timer rejection after the fallback FIFO expired) from uncorrelated
+                        // wire `WeenieError` notices so `SettlementMatcher::Inventory` still settles.
+                        "inventory".into()
+                    } else {
+                        item_guid = Some(*raw_guid);
+                        format!("{source:?}").to_lowercase()
+                    }
                 }
                 _ => format!("{source:?}").to_lowercase(),
             };
@@ -897,7 +973,7 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 ApiEventTopic::Errors,
                 ApiEvent::ErrorNotice {
                     source: error_source,
-                    message: holtburger_core::errors::format_action_result_message(reason),
+                    message,
                     weenie_error,
                     item_guid,
                 },
@@ -1271,7 +1347,22 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
                 log.push(ApiEventTopic::Combat, ApiEvent::CombatFeedback { detail });
             }
         }
-        ClientViewEvent::TransientString { message } | ClientViewEvent::PopupString { message } => {
+        ClientViewEvent::TransientString { message } => {
+            // Servers emit `CommunicationTransientString` right before reasonless
+            // `InventoryServerSaveFailed(item, None)` on encumbered/not-found paths; clear any
+            // older paired `WeenieError` so it is never misattributed to the next failure.
+            log.clear_inventory_weenie();
+            log.push(
+                ApiEventTopic::Chat,
+                ApiEvent::Chat {
+                    channel: "system".into(),
+                    speaker: None,
+                    message: message.clone(),
+                    chat_type_id: None,
+                },
+            );
+        }
+        ClientViewEvent::PopupString { message } => {
             log.push(
                 ApiEventTopic::Chat,
                 ApiEvent::Chat {
@@ -1742,6 +1833,157 @@ mod tests {
                     reason: "An inventory change is still pending.".into(),
                 },
             }
+        );
+    }
+
+    #[test]
+    fn inventory_save_failed_pairs_only_inventory_weenie_errors_and_tags_null_guid() {
+        use holtburger_core::{ActionResultReason, ActionResultSource};
+        use holtburger_protocol::errors::WeenieError;
+
+        let log = EventLog::new();
+        let item_a = Guid(0x8000_0001);
+        let item_b = Guid(0x8000_0002);
+        let item_c = Guid(0x8000_0003);
+        let item_d = Guid(0x8000_0004);
+
+        // 1. WeenieError(YoureTooBusy) pairs with immediately following reasonless save failure.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::Weenie(WeenieError::YoureTooBusy, None),
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: item_a,
+                    error: WeenieError::None,
+                },
+            },
+        );
+
+        // 2. Parameterized WeenieErrorWithString (TradeAiDoesntWant) preserves formatted message.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::Weenie(
+                    WeenieError::TradeAiDoesntWant,
+                    Some("Archmage".into()),
+                ),
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: item_b,
+                    error: WeenieError::None,
+                },
+            },
+        );
+
+        // 3. Unrelated WeenieError (YourSpellFizzled) must NOT be stolen by save failure.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::Weenie(WeenieError::YourSpellFizzled, None),
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: item_c,
+                    error: WeenieError::None,
+                },
+            },
+        );
+
+        // 4. TransientString clears any stale busy error before a reasonless save failure.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::Weenie(WeenieError::YoureTooBusy, None),
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::TransientString {
+                message: "Source item not found!".into(),
+            },
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: item_d,
+                    error: WeenieError::None,
+                },
+            },
+        );
+
+        // 5. Guid::NULL save failure tags `source: "inventory"` so SettlementMatcher still settles.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::ActionResult {
+                source: ActionResultSource::Wire,
+                reason: ActionResultReason::InventoryServerSaveFailed {
+                    item_guid: Guid::NULL,
+                    error: WeenieError::YouHaveSolvedThisQuestTooRecently,
+                },
+            },
+        );
+
+        let errors: Vec<_> = log
+            .read_since(0, None, 20)
+            .events
+            .into_iter()
+            .filter_map(|env| match env.event {
+                ApiEvent::ErrorNotice {
+                    source,
+                    message,
+                    weenie_error,
+                    item_guid,
+                } => Some((source, message, weenie_error, item_guid)),
+                _ => None,
+            })
+            .collect();
+
+        // Check item_a paired YoureTooBusy.
+        let err_a = errors.iter().find(|e| e.3 == Some(item_a)).unwrap();
+        assert_eq!(err_a.0, "wire");
+        assert_eq!(err_a.2.as_deref(), Some("YoureTooBusy"));
+        assert!(err_a.1.contains("You're too busy!"));
+
+        // Check item_b paired parameterized TradeAiDoesntWant.
+        let err_b = errors.iter().find(|e| e.3 == Some(item_b)).unwrap();
+        assert_eq!(err_b.2.as_deref(), Some("TradeAiDoesntWant"));
+        assert!(err_b.1.contains("Archmage"), "got: {}", err_b.1);
+
+        // Check item_c did NOT steal YourSpellFizzled.
+        let err_c = errors.iter().find(|e| e.3 == Some(item_c)).unwrap();
+        assert_eq!(err_c.2, None);
+
+        // Check item_d did NOT steal stale YoureTooBusy after TransientString.
+        let err_d = errors.iter().find(|e| e.3 == Some(item_d)).unwrap();
+        assert_eq!(err_d.2, None);
+
+        // Check Guid::NULL save failure uses `source: "inventory"` with `item_guid: None`.
+        let err_null = errors.iter().find(|e| e.0 == "inventory").unwrap();
+        assert_eq!(err_null.3, None);
+        assert_eq!(
+            err_null.2.as_deref(),
+            Some("YouHaveSolvedThisQuestTooRecently")
         );
     }
 }

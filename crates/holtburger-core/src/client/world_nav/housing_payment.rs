@@ -45,7 +45,7 @@ pub struct HousingPaymentDraft {
 /// Draft editing is evaluated against current inventory and requirement facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum HousingPreviewOperation {
     /// Re-evaluate the existing physical selection without adding sources.
     #[default]

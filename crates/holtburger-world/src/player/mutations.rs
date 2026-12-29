@@ -24,7 +24,7 @@ fn build_skill(
     let (trained_cost, specialized_cost) = skill_table
         .skill_base_hash
         .get(&(skill_type as u32))
-        .map(|b| (b.trained_cost as u32, b.specialized_cost as u32))
+        .map(|b| stats::effective_skill_credit_costs(Some(skill_type), b))
         .unwrap_or((0, 0));
     let can_raise = matches!(
         training,

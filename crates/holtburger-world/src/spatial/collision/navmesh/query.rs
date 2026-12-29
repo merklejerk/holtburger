@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
+use super::super::cell_topology::{
+    STACKED_PORTAL_HEADROOM_TRIGGER_M, STACKED_PORTAL_XY_EPS, STACKED_PORTAL_Z_TOUCH_EPS,
+    StackedPortalSummary, resolve_stacked_vertical_portal_max_z,
+};
 use super::super::door_obstacle::{
     AnchoredObstacleVolume, PathDoorObstacle, PathSolidObstacle, segment_enters_circle_2d,
 };
@@ -296,6 +300,9 @@ struct LazyNavSolver<'a> {
     goal_has_outdoor_window: bool,
     /// Per-query cache of lazily fetched `Arc<NavTile>` handles to avoid repeated lock acquisitions.
     tiles: HashMap<TileOwner, Arc<NavTile>>,
+    /// Per-query lazy cache of landblock-local portal summaries for cross-cell stacked doorway
+    /// headroom resolution (populated only for landblocks containing short vertical portals).
+    portal_summaries: HashMap<u32, Vec<StackedPortalSummary>>,
 }
 
 impl<'a> LazyNavSolver<'a> {
@@ -353,6 +360,7 @@ impl<'a> LazyNavSolver<'a> {
             goal_arrival_cells: Vec::new(),
             goal_has_outdoor_window: false,
             tiles: HashMap::new(),
+            portal_summaries: HashMap::new(),
         }
     }
 
@@ -754,19 +762,29 @@ impl<'a> LazyNavSolver<'a> {
     ) {
         let lb = cell_id & 0xffff_0000;
         let sel = (cell_id & 0xffff) as u16;
-        let mut portal_specs: Vec<(CellCollisionPortalTarget, PortalAperture)> = self
+        let mut portal_specs: Vec<CollectedPortal> = self
             .scene
             .landblocks
             .get(&Guid(lb | 0xffff))
-            .and_then(|res| res.asset.static_geometry.cell_volume(sel))
-            .map(|vol| collect_merged_cell_portals(vol, gx, gy))
+            .and_then(|res| {
+                let vol = res.asset.static_geometry.cell_volume(sel)?;
+                Some(collect_merged_cell_portals(
+                    vol,
+                    lb,
+                    false,
+                    gx,
+                    gy,
+                    self.scene,
+                    &mut self.portal_summaries,
+                ))
+            })
             .unwrap_or_default();
 
         if reverse_drops && let Some(res) = self.scene.landblocks.get(&Guid(lb | 0xffff)) {
             let existing_cells: HashSet<u16> = portal_specs
                 .iter()
-                .filter_map(|(t, _)| match t {
-                    CellCollisionPortalTarget::EnvCell(s) => Some(*s),
+                .filter_map(|p| match p.target {
+                    CellCollisionPortalTarget::EnvCell(s) => Some(s),
                     CellCollisionPortalTarget::Outdoor => None,
                 })
                 .collect();
@@ -774,10 +792,25 @@ impl<'a> LazyNavSolver<'a> {
                 if vol.cell_selector == sel || existing_cells.contains(&vol.cell_selector) {
                     continue;
                 }
-                for (target, ap) in collect_merged_cell_portals(vol, gx, gy) {
-                    if target == CellCollisionPortalTarget::EnvCell(sel) {
-                        portal_specs
-                            .push((CellCollisionPortalTarget::EnvCell(vol.cell_selector), ap));
+                if !vol
+                    .portals
+                    .iter()
+                    .any(|p| p.target == CellCollisionPortalTarget::EnvCell(sel))
+                {
+                    continue;
+                }
+                for mut p in collect_merged_cell_portals(
+                    vol,
+                    lb,
+                    false,
+                    gx,
+                    gy,
+                    self.scene,
+                    &mut self.portal_summaries,
+                ) {
+                    if p.target == CellCollisionPortalTarget::EnvCell(sel) {
+                        p.target = CellCollisionPortalTarget::EnvCell(vol.cell_selector);
+                        portal_specs.push(p);
                     }
                 }
             }
@@ -786,7 +819,7 @@ impl<'a> LazyNavSolver<'a> {
 
         let q_rect = Rect2::from_quad(quad, gx, gy);
 
-        for (target, ap) in portal_specs {
+        for CollectedPortal { target, ap, .. } in portal_specs {
             let ap_rect = Rect2::from_aperture(&ap);
             let max_ap_dist = if ap.is_horizontal() { 2.2 } else { 1.2 };
             if q_rect.dist_xy(ap_rect) > max_ap_dist {
@@ -1250,10 +1283,22 @@ impl<'a> LazyNavSolver<'a> {
                     };
                     let (ngx, ngy) = lb_global_offset(nlb);
                     for vol in res.asset.static_geometry.cell_volumes() {
-                        for (target, ap) in collect_merged_cell_portals(vol, ngx, ngy) {
-                            if !matches!(target, CellCollisionPortalTarget::Outdoor) {
-                                continue;
-                            }
+                        if !vol
+                            .portals
+                            .iter()
+                            .any(|p| matches!(p.target, CellCollisionPortalTarget::Outdoor))
+                        {
+                            continue;
+                        }
+                        for CollectedPortal { ap, .. } in collect_merged_cell_portals(
+                            vol,
+                            nlb,
+                            true,
+                            ngx,
+                            ngy,
+                            self.scene,
+                            &mut self.portal_summaries,
+                        ) {
                             if self
                                 .outdoor_quad_portal_contact(lb, &quad, gx, gy, &ap)
                                 .is_some()
@@ -1881,10 +1926,22 @@ impl<'a> LazyNavSolver<'a> {
                         };
                         let (ngx, ngy) = lb_global_offset(nlb);
                         for vol in res.asset.static_geometry.cell_volumes() {
-                            for (target, ap) in collect_merged_cell_portals(vol, ngx, ngy) {
-                                if !matches!(target, CellCollisionPortalTarget::Outdoor) {
-                                    continue;
-                                }
+                            if !vol
+                                .portals
+                                .iter()
+                                .any(|p| matches!(p.target, CellCollisionPortalTarget::Outdoor))
+                            {
+                                continue;
+                            }
+                            for CollectedPortal { ap, .. } in collect_merged_cell_portals(
+                                vol,
+                                nlb,
+                                true,
+                                ngx,
+                                ngy,
+                                self.scene,
+                                &mut self.portal_summaries,
+                            ) {
                                 if let Some((ap_pt, src_z)) =
                                     self.outdoor_quad_portal_contact(lb, quad, gx, gy, &ap)
                                 {
@@ -2891,28 +2948,116 @@ fn portal_global_aperture(
     }
 }
 
-/// Collects a cell's authored portals as global [`PortalAperture`]s and merges vertically stacked
-/// coplanar splits targeting the same neighbor (e.g. a 2.8m doorway authored as a lower 0.8m
-/// polygon and an upper 2.0m polygon sharing the same XY footprint).
+/// One collected cell portal pairing its global aperture with its landblock-local seam summary
+/// so slanted top/bottom edges survive same-cell merging without re-scanning cell geometry.
+#[derive(Debug, Clone, Copy)]
+struct CollectedPortal {
+    target: CellCollisionPortalTarget,
+    ap: PortalAperture,
+    summary: StackedPortalSummary,
+}
+
+fn ensure_landblock_portal_summaries<'a>(
+    scene: &CollisionScene,
+    cache: &'a mut HashMap<u32, Vec<StackedPortalSummary>>,
+    lb: u32,
+) -> &'a [StackedPortalSummary] {
+    cache.entry(lb).or_insert_with(|| {
+        let Some(res) = scene.landblocks.get(&Guid(lb | 0xffff)) else {
+            return Vec::new();
+        };
+        res.asset
+            .static_geometry
+            .cell_volumes()
+            .iter()
+            .flat_map(|cell_vol| {
+                let from_sel = cell_vol.cell_selector;
+                let origin = cell_vol.placement.origin;
+                let orientation = cell_vol.placement.orientation;
+                cell_vol.portals.iter().filter_map(move |p| {
+                    let target_sel = match p.target {
+                        CellCollisionPortalTarget::EnvCell(other) => Some(other),
+                        CellCollisionPortalTarget::Outdoor => None,
+                    };
+                    StackedPortalSummary::from_points(
+                        from_sel,
+                        target_sel,
+                        p.aperture_vertices
+                            .iter()
+                            .map(move |&raw_v| origin + orientation.rotate_vector(raw_v)),
+                    )
+                })
+            })
+            .collect()
+    })
+}
+
+/// Collects a cell's authored portals as global [`PortalAperture`]s, merges vertically stacked
+/// coplanar splits targeting the same neighbor, and extends any remaining short vertical slices
+/// (`< STACKED_PORTAL_HEADROOM_TRIGGER_M`) using the landblock's lazily cached portal summaries
+/// so multi-cell vertically split doorways expose their full physical headroom.
 fn collect_merged_cell_portals(
     vol: &holtburger_content::CellVolume,
+    lb: u32,
+    outdoor_only: bool,
     gx: f32,
     gy: f32,
-) -> Vec<(CellCollisionPortalTarget, PortalAperture)> {
-    let mut specs: Vec<(CellCollisionPortalTarget, PortalAperture)> = vol
+    scene: &CollisionScene,
+    summary_cache: &mut HashMap<u32, Vec<StackedPortalSummary>>,
+) -> Vec<CollectedPortal> {
+    let origin = vol.placement.origin;
+    let orientation = vol.placement.orientation;
+    let mut specs: Vec<CollectedPortal> = vol
         .portals
         .iter()
-        .filter(|p| p.aperture_vertices.len() >= 3)
-        .map(|p| (p.target, portal_global_aperture(vol, p, gx, gy)))
+        .filter(|p| {
+            p.aperture_vertices.len() >= 3
+                && (!outdoor_only || matches!(p.target, CellCollisionPortalTarget::Outdoor))
+        })
+        .filter_map(|p| {
+            let target_sel = match p.target {
+                CellCollisionPortalTarget::EnvCell(other) => Some(other),
+                CellCollisionPortalTarget::Outdoor => None,
+            };
+            let summary = StackedPortalSummary::from_points(
+                vol.cell_selector,
+                target_sel,
+                p.aperture_vertices
+                    .iter()
+                    .map(|&raw_v| origin + orientation.rotate_vector(raw_v)),
+            )?;
+            Some(CollectedPortal {
+                target: p.target,
+                ap: portal_global_aperture(vol, p, gx, gy),
+                summary,
+            })
+        })
         .collect();
     merge_stacked_vertical_portals(&mut specs);
+
+    let needs_cross_cell_headroom = specs
+        .iter()
+        .any(|p| !p.ap.is_horizontal() && p.ap.height < STACKED_PORTAL_HEADROOM_TRIGGER_M);
+    if !needs_cross_cell_headroom {
+        return specs;
+    }
+
+    let summaries = ensure_landblock_portal_summaries(scene, summary_cache, lb);
+    for p in &mut specs {
+        if p.ap.is_horizontal() || p.ap.height >= STACKED_PORTAL_HEADROOM_TRIGGER_M {
+            continue;
+        }
+        let extended_max_z = resolve_stacked_vertical_portal_max_z(&p.summary, summaries);
+        if extended_max_z > p.ap.max.z {
+            p.ap.max.z = extended_max_z;
+            p.ap.height = (p.ap.max.z - p.ap.min.z).max(0.0);
+        }
+    }
+
     specs
 }
 
-fn merge_stacked_vertical_portals(specs: &mut Vec<(CellCollisionPortalTarget, PortalAperture)>) {
-    const XY_EPS: f32 = 0.08;
-    const Z_TOUCH_EPS: f32 = 0.08;
-
+fn merge_stacked_vertical_portals(specs: &mut Vec<CollectedPortal>) {
     let mut merged_any = true;
     while merged_any {
         merged_any = false;
@@ -2920,33 +3065,34 @@ fn merge_stacked_vertical_portals(specs: &mut Vec<(CellCollisionPortalTarget, Po
         while i < specs.len() {
             let mut j = i + 1;
             while j < specs.len() {
-                let (t1, a) = specs[i];
-                let (t2, b) = specs[j];
-                let can_merge = t1 == t2
-                    && !a.is_horizontal()
-                    && !b.is_horizontal()
-                    && (a.min.x - b.min.x).abs() <= XY_EPS
-                    && (a.max.x - b.max.x).abs() <= XY_EPS
-                    && (a.min.y - b.min.y).abs() <= XY_EPS
-                    && (a.max.y - b.max.y).abs() <= XY_EPS
-                    && a.max.z >= b.min.z - Z_TOUCH_EPS
-                    && b.max.z >= a.min.z - Z_TOUCH_EPS;
+                let a = specs[i];
+                let b = specs[j];
+                let can_merge = a.target == b.target
+                    && !a.ap.is_horizontal()
+                    && !b.ap.is_horizontal()
+                    && (a.ap.min.x - b.ap.min.x).abs() <= STACKED_PORTAL_XY_EPS
+                    && (a.ap.max.x - b.ap.max.x).abs() <= STACKED_PORTAL_XY_EPS
+                    && (a.ap.min.y - b.ap.min.y).abs() <= STACKED_PORTAL_XY_EPS
+                    && (a.ap.max.y - b.ap.max.y).abs() <= STACKED_PORTAL_XY_EPS
+                    && a.ap.max.z >= b.ap.min.z - STACKED_PORTAL_Z_TOUCH_EPS
+                    && b.ap.max.z >= a.ap.min.z - STACKED_PORTAL_Z_TOUCH_EPS;
                 if can_merge {
                     let min = Vector3::new(
-                        a.min.x.min(b.min.x),
-                        a.min.y.min(b.min.y),
-                        a.min.z.min(b.min.z),
+                        a.ap.min.x.min(b.ap.min.x),
+                        a.ap.min.y.min(b.ap.min.y),
+                        a.ap.min.z.min(b.ap.min.z),
                     );
                     let max = Vector3::new(
-                        a.max.x.max(b.max.x),
-                        a.max.y.max(b.max.y),
-                        a.max.z.max(b.max.z),
+                        a.ap.max.x.max(b.ap.max.x),
+                        a.ap.max.y.max(b.ap.max.y),
+                        a.ap.max.z.max(b.ap.max.z),
                     );
-                    specs[i].1 = PortalAperture {
+                    specs[i].ap = PortalAperture {
                         min,
                         max,
                         height: (max.z - min.z).max(0.0),
                     };
+                    specs[i].summary.merge_with(b.summary);
                     specs.swap_remove(j);
                     merged_any = true;
                 } else {
@@ -5778,6 +5924,141 @@ mod tests {
         assert!(
             res.reachable && res.reached_goal,
             "outdoor -> indoor path through vertically split doorway must succeed: {res:?}"
+        );
+    }
+
+    #[test]
+    fn vertically_split_multi_cell_doorway_stack_routes_in_both_directions() {
+        // Models Asheron's Castle stacked doorway cells: full-height room (0x0101) connects to a
+        // 1.0m lower vestibule (0x0102) topped by a 2.0m upper air cell (0x0103), both opening
+        // outdoors across vertically touching portals (`z = [0, 1]` + `z = [1, 3]`).
+        let lb = 0x556B_0000_u32;
+        let room = lb | 0x0101;
+        let low_vestibule = lb | 0x0102;
+        let inner_low = vec![
+            Vector3::new(24.0, 21.0, 0.0),
+            Vector3::new(24.0, 23.0, 0.0),
+            Vector3::new(24.0, 23.0, 1.0),
+            Vector3::new(24.0, 21.0, 1.0),
+        ];
+        let inner_high = vec![
+            Vector3::new(24.0, 21.0, 1.0),
+            Vector3::new(24.0, 23.0, 1.0),
+            Vector3::new(24.0, 23.0, 3.0),
+            Vector3::new(24.0, 21.0, 3.0),
+        ];
+        let outer_low = vec![
+            Vector3::new(26.0, 21.0, 0.0),
+            Vector3::new(26.0, 23.0, 0.0),
+            Vector3::new(26.0, 23.0, 1.0),
+            Vector3::new(26.0, 21.0, 1.0),
+        ];
+        let outer_high = vec![
+            Vector3::new(26.0, 21.0, 1.0),
+            Vector3::new(26.0, 23.0, 1.0),
+            Vector3::new(26.0, 23.0, 3.0),
+            Vector3::new(26.0, 21.0, 3.0),
+        ];
+        let ceiling_horiz = vec![
+            Vector3::new(24.0, 21.0, 1.0),
+            Vector3::new(26.0, 21.0, 1.0),
+            Vector3::new(26.0, 23.0, 1.0),
+            Vector3::new(24.0, 23.0, 1.0),
+        ];
+        let scene = insert_flat_scene(
+            lb,
+            vec![
+                floor_quad(20.0, 20.0, 24.0, 24.0, 0.0, room),
+                floor_quad(24.0, 20.0, 26.0, 24.0, 0.0, low_vestibule),
+            ],
+            vec![
+                cell_box_volume(
+                    0x0101,
+                    Vector3::new(20.0, 20.0, 0.0),
+                    Vector3::new(24.0, 24.0, 3.5),
+                    vec![
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0102),
+                            Vector3::new(-1.0, 0.0, 0.0),
+                            24.0,
+                            inner_low.clone(),
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0103),
+                            Vector3::new(-1.0, 0.0, 0.0),
+                            24.0,
+                            inner_high.clone(),
+                        ),
+                    ],
+                ),
+                cell_box_volume(
+                    0x0102,
+                    Vector3::new(24.0, 20.0, 0.0),
+                    Vector3::new(26.0, 24.0, 1.0),
+                    vec![
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0101),
+                            Vector3::new(1.0, 0.0, 0.0),
+                            -24.0,
+                            inner_low,
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0103),
+                            Vector3::new(0.0, 0.0, -1.0),
+                            1.0,
+                            ceiling_horiz.clone(),
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::Outdoor,
+                            Vector3::new(-1.0, 0.0, 0.0),
+                            26.0,
+                            outer_low,
+                        ),
+                    ],
+                ),
+                cell_box_volume(
+                    0x0103,
+                    Vector3::new(24.0, 20.0, 1.0),
+                    Vector3::new(26.0, 24.0, 3.0),
+                    vec![
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0101),
+                            Vector3::new(1.0, 0.0, 0.0),
+                            -24.0,
+                            inner_high,
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::EnvCell(0x0102),
+                            Vector3::new(0.0, 0.0, 1.0),
+                            -1.0,
+                            ceiling_horiz,
+                        ),
+                        make_portal(
+                            CellCollisionPortalTarget::Outdoor,
+                            Vector3::new(-1.0, 0.0, 0.0),
+                            26.0,
+                            outer_high,
+                        ),
+                    ],
+                ),
+            ],
+        );
+
+        let indoor_pt = test_pos(room, 22.0, 22.0, 0.0);
+        let outdoor_pt = test_pos(lb | 0x0001, 29.0, 22.0, 0.0);
+        let out_res = scene
+            .find_path(&default_request(indoor_pt, outdoor_pt))
+            .unwrap();
+        assert!(
+            out_res.reachable && out_res.reached_goal,
+            "indoor -> outdoor through multi-cell stacked doorway must succeed: {out_res:?}"
+        );
+        let in_res = scene
+            .find_path(&default_request(outdoor_pt, indoor_pt))
+            .unwrap();
+        assert!(
+            in_res.reachable && in_res.reached_goal,
+            "outdoor -> indoor through multi-cell stacked doorway must succeed: {in_res:?}"
         );
     }
 }

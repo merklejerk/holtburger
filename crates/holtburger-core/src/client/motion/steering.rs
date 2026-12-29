@@ -156,7 +156,7 @@ fn default_stuck_timeout_ms() -> u32 {
 /// High-level local steering goal executed through `MovementSystem`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum LocalSteeringGoal {
     /// Steer toward a fixed world position and stop within `arrival_distance`.
     #[serde(rename_all = "camelCase")]
@@ -333,7 +333,7 @@ impl LocalSteeringGoal {
 /// Steering submission with stuck-detection and optional overall duration bounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalSteeringRequest {
     pub goal: LocalSteeringGoal,
     /// Fail with `Stuck` if distance fails to decrease by >= 0.15m within this window.

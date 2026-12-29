@@ -534,7 +534,7 @@ async fn vendor_fill_preview_returns_a_trade_draft_and_honors_catalog_and_budget
     submission["kind"] = json!("vendor-trade");
     assert!(matches!(
         serde_json::from_value::<ApiCommand>(submission).unwrap(),
-        ApiCommand::VendorTrade { .. }
+        ApiCommand::VendorTrade(_)
     ));
 
     let (status, limited) = preview(&server, Some(json!({ "budget": 49 }))).await;
@@ -932,18 +932,16 @@ async fn engine_reads_previews_wait_settled_pause_and_ring_wraparound() {
     // wait: settled catches terminal LocalNavigationFinished for a zero-distance MoveTo.
     let steer_res = engine
         .execute(
-            ApiCommand::Steer {
-                request: LocalSteeringRequest {
-                    goal: LocalSteeringGoal::MoveTo {
-                        destination: WorldPosition::default(),
-                        arrival_distance: 1.0,
-                        gait: Default::default(),
-                        final_heading: None,
-                    },
-                    stuck_timeout_ms: 2_000,
-                    max_duration_ms: Some(5_000),
+            ApiCommand::Steer(LocalSteeringRequest {
+                goal: LocalSteeringGoal::MoveTo {
+                    destination: WorldPosition::default(),
+                    arrival_distance: 1.0,
+                    gait: Default::default(),
+                    final_heading: None,
                 },
-            },
+                stuck_timeout_ms: 2_000,
+                max_duration_ms: Some(5_000),
+            }),
             WaitPolicy {
                 until: WaitUntil::Settled,
                 timeout_ms: Some(3_000),
@@ -1736,14 +1734,12 @@ async fn dx_fixes_use_rejection_contained_distance_and_flat_appraisal() {
     // Already-in-container inventory move settles immediately without timing out.
     let noop_inv = engine
         .execute(
-            ApiCommand::Inventory {
-                intent: holtburger_core::client::inventory_plan::InventoryIntent {
-                    item: pack_item_guid,
-                    target: holtburger_core::client::inventory_plan::InventoryTarget::Container {
-                        guid: player_guid,
-                    },
+            ApiCommand::Inventory(holtburger_core::client::inventory_plan::InventoryIntent {
+                item: pack_item_guid,
+                target: holtburger_core::client::inventory_plan::InventoryTarget::Container {
+                    guid: player_guid,
                 },
-            },
+            }),
             WaitPolicy {
                 until: WaitUntil::Settled,
                 timeout_ms: Some(2_000),
@@ -3274,15 +3270,13 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
     });
     let split_resp = engine
         .execute(
-            ApiCommand::Inventory {
-                intent: InventoryIntent {
-                    item: arrowheads_guid,
-                    target: InventoryTarget::Split {
-                        amount: 5,
-                        container: Some(player_guid),
-                    },
+            ApiCommand::Inventory(InventoryIntent {
+                item: arrowheads_guid,
+                target: InventoryTarget::Split {
+                    amount: 5,
+                    container: Some(player_guid),
                 },
-            },
+            }),
             WaitPolicy {
                 until: WaitUntil::Settled,
                 timeout_ms: Some(2_000),
@@ -3768,13 +3762,11 @@ async fn schema_endpoints_inline_facts_toast_cue_and_corpse_refusal() {
     let toast_resp = server
         .engine()
         .execute(
-            ApiCommand::HudToast {
-                request: HudToastRequest {
-                    message: "Vault unlocked!".into(),
-                    level: HudToastLevel::Success,
-                    cue: Some(HudAudioCue::Success),
-                },
-            },
+            ApiCommand::HudToast(HudToastRequest {
+                message: "Vault unlocked!".into(),
+                level: HudToastLevel::Success,
+                cue: Some(HudAudioCue::Success),
+            }),
             WaitPolicy::default(),
         )
         .await
@@ -5704,22 +5696,20 @@ async fn stop_movement_cancels_active_drive_pulse_and_steering_through_full_driv
     let seq_before = engine.event_log().latest_seq();
     let steer_resp = engine
         .execute(
-            ApiCommand::Steer {
-                request: LocalSteeringRequest {
-                    goal: LocalSteeringGoal::MoveTo {
-                        destination: WorldPosition {
-                            landblock_id: Guid(0),
-                            coords: Vector3::new(15.0, 0.0, 0.0),
-                            rotation: Default::default(),
-                        },
-                        arrival_distance: 1.0,
-                        gait: holtburger_core::client::movement_types::Gait::Run,
-                        final_heading: None,
+            ApiCommand::Steer(LocalSteeringRequest {
+                goal: LocalSteeringGoal::MoveTo {
+                    destination: WorldPosition {
+                        landblock_id: Guid(0),
+                        coords: Vector3::new(15.0, 0.0, 0.0),
+                        rotation: Default::default(),
                     },
-                    stuck_timeout_ms: 1_500,
-                    max_duration_ms: Some(5_000),
+                    arrival_distance: 1.0,
+                    gait: holtburger_core::client::movement_types::Gait::Run,
+                    final_heading: None,
                 },
-            },
+                stuck_timeout_ms: 1_500,
+                max_duration_ms: Some(5_000),
+            }),
             WaitPolicy::default(),
         )
         .await
@@ -5750,17 +5740,15 @@ async fn stop_movement_cancels_active_drive_pulse_and_steering_through_full_driv
     // 2. Start a bounded manual drive pulse and cancel it cleanly via `ApiCommand::StopMovement`.
     let drive_resp = engine
         .execute(
-            ApiCommand::DrivePulse {
-                pulse: holtburger_live_api::types::DrivePulseSpec {
-                    gait: holtburger_core::client::movement_types::Gait::Run,
-                    longitudinal: Some(
-                        holtburger_core::client::movement_types::LongitudinalMotion::Forward,
-                    ),
-                    lateral: None,
-                    turning: None,
-                    duration_ms: 1500,
-                },
-            },
+            ApiCommand::DrivePulse(holtburger_live_api::types::DrivePulseSpec {
+                gait: holtburger_core::client::movement_types::Gait::Run,
+                longitudinal: Some(
+                    holtburger_core::client::movement_types::LongitudinalMotion::Forward,
+                ),
+                lateral: None,
+                turning: None,
+                duration_ms: 1500,
+            }),
             WaitPolicy::default(),
         )
         .await
@@ -6900,7 +6888,7 @@ async fn progression_preview_and_settled_raise_and_train_work_end_to_end() {
                 current: 0,
                 training: TrainingLevel::Untrained,
                 trained_cost: 4,
-                specialized_cost: 8,
+                specialized_cost: 4,
                 breakdown: Default::default(),
             },
         );
@@ -7128,15 +7116,13 @@ async fn social_character_and_inventory_preview_parity_commands_work() {
 
     // Inventory preview normalizes split maxAmount to camelCase.
     let inv_preview = engine
-        .preview(ApiPreviewRequest::Inventory {
-            intent: InventoryIntent {
-                item: item_guid,
-                target: InventoryTarget::Split {
-                    amount: 3,
-                    container: None,
-                },
+        .preview(ApiPreviewRequest::Inventory(InventoryIntent {
+            item: item_guid,
+            target: InventoryTarget::Split {
+                amount: 3,
+                container: None,
             },
-        })
+        }))
         .await
         .expect("inventory preview should succeed");
     assert!(matches!(
@@ -7954,4 +7940,181 @@ fn openapi_snapshot_is_up_to_date() {
             "crates/holtburger-live-api/openapi.json is out of date ({first_diff}); run `npm run generate:live-api-docs`"
         );
     }
+}
+
+#[test]
+fn commands_and_previews_reject_unknown_fields() {
+    // Regression: `drive-pulse` previously silently dropped `"move"` and ran a no-op pulse.
+    let bad_drive = serde_json::from_value::<ApiCommand>(json!({
+        "kind": "drive-pulse",
+        "move": "forward",
+        "gait": "run",
+        "durationMs": 1000
+    }));
+    assert!(
+        bad_drive.is_err(),
+        "unknown field `move` on drive-pulse must be rejected"
+    );
+
+    let good_drive = serde_json::from_value::<ApiCommand>(json!({
+        "kind": "drive-pulse",
+        "longitudinal": "forward",
+        "gait": "run",
+        "durationMs": 1000
+    }));
+    assert!(good_drive.is_ok(), "valid drive-pulse must deserialize");
+
+    let bad_envelope = serde_json::from_value::<CommandRequest>(json!({
+        "command": { "kind": "stop-movement" },
+        "bogus": true
+    }));
+    assert!(
+        bad_envelope.is_err(),
+        "unknown field on CommandRequest envelope must be rejected"
+    );
+
+    let bad_inventory = serde_json::from_value::<ApiCommand>(json!({
+        "kind": "inventory",
+        "item": 1,
+        "target": { "kind": "pickup", "typo": true }
+    }));
+    assert!(
+        bad_inventory.is_err(),
+        "unknown field on inventory target must be rejected"
+    );
+
+    let bad_preview = serde_json::from_value::<ApiPreviewRequest>(json!({
+        "kind": "vendor",
+        "vendor": 1,
+        "typo": 123
+    }));
+    assert!(
+        bad_preview.is_err(),
+        "unknown field on preview request must be rejected"
+    );
+
+    let bad_waypoint = serde_json::from_value::<ApiCommand>(json!({
+        "kind": "hud-set-waypoint",
+        "waypoint": { "coords": "42.0N, 33.5E", "typo": true }
+    }));
+    assert!(
+        bad_waypoint.is_err(),
+        "unknown field on HudWaypointInput must be rejected"
+    );
+
+    let bad_housing_manage = serde_json::from_value::<ApiCommand>(json!({
+        "kind": "housing",
+        "action": {
+            "kind": "manage",
+            "operation": { "kind": "public-entry", "enabled": true, "typo": 1 }
+        }
+    }));
+    assert!(
+        bad_housing_manage.is_err(),
+        "unknown field on HousingManagementActionSpec must be rejected"
+    );
+
+    let bad_ws_subscribe = serde_json::from_value::<holtburger_live_api::types::WsClientFrame>(
+        json!({ "kind": "subscribe", "id": 1, "topic": ["chat"] }),
+    );
+    assert!(
+        bad_ws_subscribe.is_err(),
+        "unknown field `topic` (typo for `topics`) on WS subscribe must be rejected"
+    );
+
+    let bad_query = serde_json::from_value::<holtburger_live_api::types::ApiQuery>(json!({
+        "kind": "content-spells",
+        "typo": true
+    }));
+    assert!(
+        bad_query.is_err(),
+        "unknown field on ApiQuery::ContentSpells must be rejected"
+    );
+
+    // Documented pass-through contract: `HudLoadoutBinding` from `GET /v1/hud/bars` carries
+    // display-only `slots` and `name` fields and must deserialize straight into `apply-equipment-set`.
+    let loadout_binding = holtburger_live_api::HudLoadoutBinding {
+        item: Some(Guid(0x8000_0123)),
+        equip_mask: 0x0010_0000,
+        slots: vec!["melee-weapon".into()],
+        name: Some("Seasoned Explorer Greataxe".into()),
+    };
+    let apply_set = serde_json::from_value::<ApiCommand>(json!({
+        "kind": "apply-equipment-set",
+        "bindings": [loadout_binding]
+    }));
+    assert!(
+        apply_set.is_ok(),
+        "HudLoadoutBinding pass-through into apply-equipment-set must remain accepted: {apply_set:?}"
+    );
+}
+
+#[tokio::test]
+async fn content_skills_normalizes_arcane_lore_and_specialization_upgrade_costs() {
+    use holtburger_dat::file_type::SkillTable;
+    use holtburger_dat::file_type::skill_table::{SkillBase, SkillFormula};
+    use holtburger_live_api::StaticReferenceCatalogs;
+    use holtburger_world::stats::SkillType;
+
+    let fixture = spawn_synthetic_client();
+    let mut skills = SkillTable::default();
+    let mk = |name: &str, trained_cost: i32, specialized_cost: i32| SkillBase {
+        description: String::new(),
+        _align1: (),
+        name: name.into(),
+        _align2: (),
+        icon_id: 0,
+        trained_cost,
+        specialized_cost,
+        category: 1,
+        chargen_use: 1,
+        min_level: 0,
+        formula: SkillFormula {
+            w: 0,
+            x: 1,
+            y: 0,
+            z: 3,
+            attr1: 5,
+            attr2: 0,
+        },
+        upper_bound: 1.0,
+        lower_bound: 0.0,
+        learn_mod: 1.0,
+    };
+    skills
+        .skill_base_hash
+        .insert(SkillType::ArcaneLore as u32, mk("Arcane Lore", 4, 6));
+    skills.skill_base_hash.insert(
+        SkillType::TwoHandedCombat as u32,
+        mk("Two Handed Combat", 8, 16),
+    );
+    let catalogs = StaticReferenceCatalogs {
+        spells: Arc::default(),
+        spell_components: Arc::default(),
+        skills: Arc::new(skills),
+        terrain: None,
+    };
+    let engine = LiveApiEngine::start(
+        fixture.handle.clone(),
+        LiveApiEngineConfig {
+            client_kind: "h3d",
+            catalogs: Some(catalogs),
+            ui: None,
+            hud: None,
+        },
+    );
+    let list = engine.content_skills().expect("content_skills");
+    let arcane = list
+        .iter()
+        .find(|s| s.id == SkillType::ArcaneLore as u32)
+        .expect("ArcaneLore present");
+    assert_eq!((arcane.trained_cost, arcane.specialized_cost), (0, 2));
+    let two_handed = list
+        .iter()
+        .find(|s| s.id == SkillType::TwoHandedCombat as u32)
+        .expect("TwoHandedCombat present");
+    assert_eq!(
+        (two_handed.trained_cost, two_handed.specialized_cost),
+        (8, 8)
+    );
 }

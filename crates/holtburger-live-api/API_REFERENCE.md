@@ -2627,6 +2627,10 @@ Compact summary row returned by `GET /v1/entities`.
 
 ### EquipmentBindingSpec
 
+Intentionally omits `deny_unknown_fields` because `HudLoadoutBinding` (`GET /v1/hud/bars`)
+ carries extra display fields (`slots`, `name`) that callers are documented to pass straight
+ through into `apply-equipment-set`. Both `item` and `equipMask` are required with no defaults.
+
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `equipMask` | `integer` (uint32) | Yes | Raw AC `EquipMask` bitflags (copy from `GET /v1/equipment`; for single-item equipping without bitmasks, prefer `inventory` with `target.kind = "equip-preferred"`). |
@@ -4201,15 +4205,15 @@ Detailed formula, augmentation, vitae, and modifier breakdown for a skill.
 
 ### SkillDefinitionView
 
-Static skill metadata from `SkillTable`.
+Static skill metadata from `SkillTable` with retail EoR credit costs.
 
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `description` | `string` | Yes | — |
 | `id` | `integer` (uint32) | Yes | — |
 | `name` | `string` | Yes | — |
-| `specializedCost` | `integer` (int32) | Yes | — |
-| `trainedCost` | `integer` (int32) | Yes | — |
+| `specializedCost` | `integer` (int32) | Yes | Skill credit cost to upgrade from Trained to Specialized. |
+| `trainedCost` | `integer` (int32) | Yes | Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`). |
 
 ### SkillFormulaBreakdownView
 
@@ -4234,9 +4238,9 @@ Numeric skill stat record (`CharacterSkillView.stat`).
 | `nextRankXp` | `integer` (uint32) \| `null` | No | Cumulative total XP required to reach `ranks + 1` (subtract `spentXp` for remaining XP), or `null` when untrained/unusable or at cap. |
 | `ranks` | `integer` (uint32) | Yes | — |
 | `skillType` | [`SkillType`](#skilltype) | Yes | — |
-| `specializedCost` | `integer` (uint32) | Yes | — |
+| `specializedCost` | `integer` (uint32) | Yes | Skill credit cost to upgrade from Trained to Specialized. |
 | `spentXp` | `integer` (uint32) | Yes | — |
-| `trainedCost` | `integer` (uint32) | Yes | — |
+| `trainedCost` | `integer` (uint32) | Yes | Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`). |
 | `training` | [`TrainingLevel`](#traininglevel) | Yes | — |
 
 ### SkillType

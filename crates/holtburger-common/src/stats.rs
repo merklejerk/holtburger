@@ -376,4 +376,18 @@ impl SkillType {
                 | SkillType::Summoning
         )
     }
+
+    /// Returns true if retail grants this skill free-trained (`0` credits) on every End of Retail
+    /// character and forbids untraining it at a skill alteration temple.
+    pub fn is_always_trained(&self) -> bool {
+        matches!(
+            self,
+            SkillType::ArcaneLore
+                | SkillType::Jump
+                | SkillType::Loyalty
+                | SkillType::MagicDefense
+                | SkillType::Run
+                | SkillType::Salvaging
+        )
+    }
 }

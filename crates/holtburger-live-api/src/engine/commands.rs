@@ -103,7 +103,7 @@ impl LiveApiEngine {
                 }
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
-            ApiCommand::UiPrint { request } => {
+            ApiCommand::UiPrint(request) => {
                 let ui = self.require_ui("ui.print")?;
                 if request.message.trim().is_empty() {
                     return Err(ApiError::invalid("ui-print `message` must not be empty"));
@@ -111,7 +111,7 @@ impl LiveApiEngine {
                 ui.print(request).await?;
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
-            ApiCommand::HudToast { request } => {
+            ApiCommand::HudToast(request) => {
                 let hud = self.require_hud()?;
                 if request.message.trim().is_empty() {
                     return Err(ApiError::invalid("hud-toast `message` must not be empty"));
@@ -123,7 +123,7 @@ impl LiveApiEngine {
                 }
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
-            ApiCommand::HudUpsertMarkers { request } => {
+            ApiCommand::HudUpsertMarkers(request) => {
                 let hud = self.require_hud()?;
                 let normalized = normalize_markers_request(request)?;
                 hud.upsert_markers(normalized).await?;
@@ -189,12 +189,12 @@ impl LiveApiEngine {
                 }
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
-            ApiCommand::HudPlayCue { request } => {
+            ApiCommand::HudPlayCue(request) => {
                 let hud = self.require_hud()?;
                 hud.play_cue(request).await?;
                 return Ok(immediate_accepted(self.inner.event_log.latest_seq()));
             }
-            ApiCommand::HudUpsertChatRules { request } => {
+            ApiCommand::HudUpsertChatRules(request) => {
                 let hud = self.require_hud()?;
                 let normalized = normalize_chat_rules_request(request)?;
                 hud.upsert_chat_rules(normalized).await?;
@@ -541,7 +541,7 @@ impl LiveApiEngine {
                     items,
                 }
             }
-            ApiCommand::Inventory { intent } => {
+            ApiCommand::Inventory(intent) => {
                 let settling = wait.until == WaitUntil::Settled;
                 if settling && self.inner.handle.is_automation_paused() {
                     return Err(map_rejection(CommandRejection::AutomationPaused));
@@ -662,14 +662,14 @@ impl LiveApiEngine {
             },
             ApiCommand::CloseContainer { guid } => ClientCommand::CloseContainer(guid),
             ApiCommand::Trade { action } => ClientCommand::Trade(action),
-            ApiCommand::VendorTrade { trade } => ClientCommand::VendorTrade(VendorTradeRequest {
+            ApiCommand::VendorTrade(trade) => ClientCommand::VendorTrade(VendorTradeRequest {
                 sequence: self.next_seq(),
                 draft: trade.into(),
             }),
             ApiCommand::Housing { action } => return self.execute_housing(action, wait).await,
-            ApiCommand::Steer { request } => ClientCommand::StartLocalSteering(request),
+            ApiCommand::Steer(request) => ClientCommand::StartLocalSteering(request),
             ApiCommand::StopMovement => ClientCommand::DriveSelf(PlayerDriveIntent::Stop),
-            ApiCommand::DrivePulse { pulse } => {
+            ApiCommand::DrivePulse(pulse) => {
                 let duration_ms = pulse.duration_ms.clamp(50, MAX_DRIVE_PULSE_MS);
                 ClientCommand::DriveSelf(PlayerDriveIntent::ManualPulse {
                     state: CharacterDrive {

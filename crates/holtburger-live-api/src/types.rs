@@ -956,7 +956,7 @@ pub const MAX_PATH_CELL_FILTER_IDS: usize = 256;
 
 /// One circular hazard/avoidance zone accepted by `POST /v1/preview` (`kind: "path"`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PathAvoidZoneSpec {
     /// Center of the avoid zone (indoor or outdoor `WorldPosition`).
     pub position: WorldPosition,
@@ -1042,7 +1042,7 @@ pub enum SpellInclude {
 
 /// Spell list selectors shared by all Live API transports.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpellListFilter {
     /// Case-insensitive spell name substring.
     pub search: Option<String>,
@@ -1061,14 +1061,16 @@ pub struct SpellListFilter {
     pub include: Option<SpellInclude>,
 }
 
-/// Static skill metadata from `SkillTable`.
+/// Static skill metadata from `SkillTable` with retail EoR credit costs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillDefinitionView {
     pub id: u32,
     pub name: String,
     pub description: String,
+    /// Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`).
     pub trained_cost: i32,
+    /// Skill credit cost to upgrade from Trained to Specialized.
     pub specialized_cost: i32,
 }
 
@@ -1090,7 +1092,7 @@ pub enum AttackHeightSpec {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum AttackProfileSpec {
     Melee {
         height: AttackHeightSpec,
@@ -1111,7 +1113,7 @@ pub use holtburger_world::motion::RestPosture as RestPostureSpec;
 /// case-insensitive hex digits for a non-zero `u32`) render as clickable entity selection tags;
 /// other clients display plain text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ChatCommandSpec {
     Say {
         message: String,
@@ -1143,7 +1145,7 @@ pub enum ChatCommandSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FellowshipCommandSpec {
     /// Creates a new fellowship. Note: fellowship loot sharing is snapshotted by the server from
     /// the leader's `ShareFellowshipLoot` character option at creation time, so enable it via
@@ -1168,7 +1170,7 @@ pub enum FellowshipCommandSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum AllegianceCommandSpec {
     Query,
     Swear { target: Guid },
@@ -1176,14 +1178,14 @@ pub enum AllegianceCommandSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum FriendsCommandSpec {
     Add { name: String },
     Remove { guid: Guid },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SquelchCommandSpec {
     Add {
         name: String,
@@ -1203,7 +1205,7 @@ pub enum SquelchCommandSpec {
 /// Note: `list-received` asks the server to print incoming permissions as system chat text rather
 /// than returning a structured roster packet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CorpseConsentCommandSpec {
     /// Permit `playerName` to loot your corpses.
     #[serde(rename_all = "camelCase")]
@@ -1221,14 +1223,14 @@ pub enum CorpseConsentCommandSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VendorLineSpec {
     pub item: Guid,
     pub amount: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VendorTradeSpec {
     pub vendor: Guid,
     #[serde(default)]
@@ -1272,6 +1274,9 @@ impl From<VendorDraft> for VendorTradeSpec {
     }
 }
 
+/// Intentionally omits `deny_unknown_fields` because `HudLoadoutBinding` (`GET /v1/hud/bars`)
+/// carries extra display fields (`slots`, `name`) that callers are documented to pass straight
+/// through into `apply-equipment-set`. Both `item` and `equipMask` are required with no defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EquipmentBindingSpec {
@@ -1283,7 +1288,7 @@ pub struct EquipmentBindingSpec {
 
 /// Bounded manual drive pulse (auto-expires after `duration_ms`, capped at `MAX_DRIVE_PULSE_MS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DrivePulseSpec {
     #[serde(default)]
     pub gait: Gait,
@@ -1303,7 +1308,7 @@ const fn default_true() -> bool {
 
 /// Synchronous read-only world preview requests served by `POST /v1/preview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ApiPreviewRequest {
     /// Checks client-known targeting bitmasks, ownership, and location eligibility for using
     /// `source` on `target` (plus estimated lockpick success chance when applicable).
@@ -1321,8 +1326,12 @@ pub enum ApiPreviewRequest {
     /// Previews a vendor buy/sell transaction against the currently open vendor.
     #[serde(rename_all = "camelCase")]
     Vendor {
-        #[serde(flatten)]
-        trade: VendorTradeSpec,
+        vendor: Guid,
+        #[serde(default)]
+        buys: Vec<VendorLineSpec>,
+        /// Owned item GUIDs to sell (whole stacks).
+        #[serde(default)]
+        sells: Vec<Guid>,
         /// Top up the draft from the active character's saved component targets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fill: Option<VendorFillOptions>,
@@ -1337,11 +1346,7 @@ pub enum ApiPreviewRequest {
         intents: Vec<ProgressionCommandSpec>,
     },
     /// Previews the exact consequence and legality of an `inventory` intent without mutating inventory.
-    #[serde(rename_all = "camelCase")]
-    Inventory {
-        #[serde(flatten)]
-        intent: InventoryIntent,
-    },
+    Inventory(InventoryIntent),
     /// Quotes or auto-fills carried pyreals/trade notes/items for a housing crystal purchase or maintenance payment.
     #[serde(rename_all = "camelCase")]
     HousingPayment {
@@ -1928,7 +1933,7 @@ pub enum ApiPreviewResponse {
 /// `vendor-trade`; other commands return `settled: false` immediately upon admission
 /// (`outcome: null`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitPolicy {
     #[serde(default)]
     pub until: WaitUntil,
@@ -1982,7 +1987,7 @@ pub use holtburger_core::{
 /// (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`)
 /// nest their tagged sub-command under `"action"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ApiCommand {
     // --- Session & Confirmations ---
     /// Enters the world with the character matching `guid` from character selection.
@@ -2120,11 +2125,7 @@ pub enum ApiCommand {
 
     // --- Inventory & Equipment ---
     /// Performs an inventory mutation (pickup, move, equip, unequip, split, stack, drop, give) on `item` toward `target`.
-    #[serde(rename_all = "camelCase")]
-    Inventory {
-        #[serde(flatten)]
-        intent: InventoryIntent,
-    },
+    Inventory(InventoryIntent),
     /// Equips or clears a batch of equipment slots atomically.
     #[serde(rename_all = "camelCase")]
     ApplyEquipmentSet { bindings: Vec<EquipmentBindingSpec> },
@@ -2140,30 +2141,18 @@ pub enum ApiCommand {
     #[serde(rename_all = "camelCase")]
     Trade { action: TradeRequest },
     /// Executes a buy/sell transaction against the open `vendor`.
-    #[serde(rename_all = "camelCase")]
-    VendorTrade {
-        #[serde(flatten)]
-        trade: VendorTradeSpec,
-    },
+    VendorTrade(VendorTradeSpec),
     /// Queries, searches, pays for, or administers player housing (`action.kind`).
     Housing { action: HousingCommandSpec },
 
     // --- Shared Physics-Safe Steering & Bounded Drive ---
     /// Starts physics-safe local steering toward a goal (entity, point, or heading).
-    #[serde(rename_all = "camelCase")]
-    Steer {
-        #[serde(flatten)]
-        request: LocalSteeringRequest,
-    },
+    Steer(LocalSteeringRequest),
     /// Immediately stops all active movement, including local steering, manual drive pulses,
     /// server-directed `MoveToObject` / autonomous approaches, sticky targets, and targeted jumps.
     StopMovement,
     /// Applies a bounded manual movement pulse that auto-expires after `durationMs`.
-    #[serde(rename_all = "camelCase")]
-    DrivePulse {
-        #[serde(flatten)]
-        pulse: DrivePulseSpec,
-    },
+    DrivePulse(DrivePulseSpec),
     /// Immediately turns the character to face an explicit AC `heading` (radians; `0 = West`,
     /// `PI/2 = North`, `PI = East`, `3*PI/2 = South`, clockwise), a visible entity `target` GUID,
     /// or a `targetPosition`. Supply exactly one of `heading`, `target`, or `targetPosition`.
@@ -2208,23 +2197,11 @@ pub enum ApiCommand {
     /// Prints a local-only styled message to the client's chat/log window.
     /// In h3d, outdoor coordinates (`42.3N, 15.8E`) become clickable waypoints and `[Label](0xHEX)`
     /// becomes a clickable entity tag (plain text in TUI).
-    #[serde(rename_all = "camelCase")]
-    UiPrint {
-        #[serde(flatten)]
-        request: UiPrintRequest,
-    },
+    UiPrint(UiPrintRequest),
     /// Displays a transient HUD toast notification (h3d only).
-    #[serde(rename_all = "camelCase")]
-    HudToast {
-        #[serde(flatten)]
-        request: HudToastRequest,
-    },
+    HudToast(HudToastRequest),
     /// Upserts keyed 3D world-space overlay markers (rings, polylines, or entity callouts) with TTL (h3d only).
-    #[serde(rename_all = "camelCase")]
-    HudUpsertMarkers {
-        #[serde(flatten)]
-        request: HudMarkersUpsertRequest,
-    },
+    HudUpsertMarkers(HudMarkersUpsertRequest),
     /// Clears active 3D HUD markers (all markers when `namespace` is omitted/null) (h3d only).
     #[serde(rename_all = "camelCase")]
     HudClearMarkers {
@@ -2252,17 +2229,9 @@ pub enum ApiCommand {
         content: Option<String>,
     },
     /// Plays a non-diegetic synthesized UI attention chime in h3d (respects mute and rate-limiting).
-    #[serde(rename_all = "camelCase")]
-    HudPlayCue {
-        #[serde(flatten)]
-        request: HudPlayCueRequest,
-    },
+    HudPlayCue(HudPlayCueRequest),
     /// Upserts keyed declarative chat-filter rules evaluated locally in h3d (UI display only).
-    #[serde(rename_all = "camelCase")]
-    HudUpsertChatRules {
-        #[serde(flatten)]
-        request: HudChatRulesUpsertRequest,
-    },
+    HudUpsertChatRules(HudChatRulesUpsertRequest),
     /// Clears active declarative chat-filter rules (all rules when `namespace` is omitted/null) (h3d only).
     #[serde(rename_all = "camelCase")]
     HudClearChatRules {
@@ -2281,7 +2250,7 @@ pub enum ApiCommand {
 
 /// Request envelope for `POST /v1/command`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandRequest {
     pub command: ApiCommand,
     #[serde(default)]
@@ -2591,7 +2560,7 @@ pub struct CommandResponse {
 
 /// Unified read query enum shared by WebSocket (`WS /v1/ws`) and V8 scripting (`op_query`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ApiQuery {
     Info,
     Characters,
@@ -2632,11 +2601,7 @@ pub enum ApiQuery {
         #[serde(default)]
         landblock: Option<Guid>,
     },
-    #[serde(rename_all = "camelCase")]
-    ContentSpells {
-        #[serde(flatten)]
-        filter: SpellListFilter,
-    },
+    ContentSpells(SpellListFilter),
     #[serde(rename_all = "camelCase")]
     ContentSpell {
         id: u32,
@@ -3078,7 +3043,7 @@ pub struct MotionEventFrame {
 
 /// Client-to-server WebSocket message (`WS /v1/ws`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum WsClientFrame {
     #[serde(rename_all = "camelCase")]
     Query { id: u64, query: ApiQuery },

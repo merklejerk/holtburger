@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 /// Identity-based destination; no frontend array positions cross this boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum InventoryTarget {
     /// Remove equipped gear into automatically allocated carried storage.
     Unequip,
@@ -69,6 +69,7 @@ pub enum InventoryTarget {
 /// One desired inventory interaction, re-evaluated against current world state on submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct InventoryIntent {
     /// Source identity; container transfers also accept accessible external contents.
     pub item: Guid,

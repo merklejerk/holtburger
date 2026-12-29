@@ -1558,6 +1558,7 @@ export interface EntitySummary {
 	wielder?: Guid | null;
 }
 
+/** Intentionally omits `deny_unknown_fields` because `HudLoadoutBinding` (`GET /v1/hud/bars`) carries extra display fields (`slots`, `name`) that callers are documented to pass straight through into `apply-equipment-set`. Both `item` and `equipMask` are required with no defaults. */
 export interface EquipmentBindingSpec {
 	/** Raw AC `EquipMask` bitflags (copy from `GET /v1/equipment`; for single-item equipping without bitmasks, prefer `inventory` with `target.kind = "equip-preferred"`). */
 	equipMask: number;
@@ -3106,12 +3107,14 @@ export interface SkillBreakdownView {
 	wideModifiers: ModifierContributionView[];
 }
 
-/** Static skill metadata from `SkillTable`. */
+/** Static skill metadata from `SkillTable` with retail EoR credit costs. */
 export interface SkillDefinitionView {
 	description: string;
 	id: number;
 	name: string;
+	/** Skill credit cost to upgrade from Trained to Specialized. */
 	specializedCost: number;
+	/** Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`). */
 	trainedCost: number;
 }
 
@@ -3137,8 +3140,10 @@ export interface SkillStatView {
 	nextRankXp?: number | null;
 	ranks: number;
 	skillType: SkillType;
+	/** Skill credit cost to upgrade from Trained to Specialized. */
 	specializedCost: number;
 	spentXp: number;
+	/** Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`). */
 	trainedCost: number;
 	training: TrainingLevel;
 }

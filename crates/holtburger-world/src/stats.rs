@@ -56,6 +56,38 @@ pub struct Skill {
     pub breakdown: crate::stat_breakdown::SkillBreakdown,
 }
 
+/// Retail `SkillTable` sentinel cost threshold for unavailable specialization (e.g. Salvaging and
+/// Tinkering skills use `999` or `999 + trained_cost` so they cannot be specialized normally).
+const UNAVAILABLE_SPECIALIZATION_COST: u32 = 999;
+
+/// Derives `(trained_cost, specialized_upgrade_cost)` for one skill from `SkillTable`.
+///
+/// Retail `SkillTable` stores `specialized_cost` as the cumulative Untrained -> Specialized total
+/// (with `>= 999` as an unavailable sentinel) and retains a legacy `4 / 6` entry for `ArcaneLore`
+/// even though retail grants all always-trained skills (`ArcaneLore`, `Jump`, `Loyalty`,
+/// `MagicDefense`, `Run`, `Salvaging`) for `0` credits and charges `specialized_cost - trained_cost`
+/// (`2` credits for `ArcaneLore`) to specialize from Trained.
+pub fn effective_skill_credit_costs(
+    skill_type: Option<SkillType>,
+    base: &holtburger_dat::file_type::skill_table::SkillBase,
+) -> (u32, u32) {
+    let raw_trained = u32::try_from(base.trained_cost).unwrap_or(0);
+    let raw_spec_total = u32::try_from(base.specialized_cost).unwrap_or(0);
+    let specialized_upgrade = if raw_spec_total >= UNAVAILABLE_SPECIALIZATION_COST {
+        raw_spec_total
+            .saturating_sub(raw_trained)
+            .max(UNAVAILABLE_SPECIALIZATION_COST)
+    } else {
+        raw_spec_total.saturating_sub(raw_trained)
+    };
+    let trained = if skill_type.is_some_and(|skill| skill.is_always_trained()) {
+        0
+    } else {
+        raw_trained
+    };
+    (trained, specialized_upgrade)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Resistances {

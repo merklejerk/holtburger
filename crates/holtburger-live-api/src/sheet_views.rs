@@ -364,7 +364,9 @@ pub struct SkillStatView {
     pub base: u32,
     pub current: u32,
     pub training: TrainingLevel,
+    /// Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`).
     pub trained_cost: u32,
+    /// Skill credit cost to upgrade from Trained to Specialized.
     pub specialized_cost: u32,
     pub breakdown: SkillBreakdownView,
 }
@@ -399,7 +401,7 @@ pub struct CharacterSkillView {
 
 /// Stat target currently awaiting an authoritative progression change (`CharacterSheetView.guardedTargets`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum StatTargetView {
     Attribute { attribute: AttributeType },
     Vital { vital: VitalType },
@@ -438,7 +440,8 @@ const fn default_raise_ranks() -> u32 {
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum ProgressionCommandSpec {
     /// Spend XP to raise an attribute, vital, or trained/specialized skill by `ranks` (default `1`).

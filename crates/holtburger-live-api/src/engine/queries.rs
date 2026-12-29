@@ -80,7 +80,7 @@ impl LiveApiEngine {
             ApiQuery::HudBars => to_json(self.hud_bars().await?),
             ApiQuery::HudChatRules => to_json(self.hud_chat_rules().await?),
             ApiQuery::WorldCells { landblock } => to_json(self.world_cells(landblock).await?),
-            ApiQuery::ContentSpells { filter } => to_json(self.content_spells(filter).await?),
+            ApiQuery::ContentSpells(filter) => to_json(self.content_spells(filter).await?),
             ApiQuery::ContentSpell { id, include } => {
                 to_json(self.content_spell(id, include).await?)
             }
@@ -900,12 +900,19 @@ impl LiveApiEngine {
             .skills
             .skill_base_hash
             .iter()
-            .map(|(&id, base)| SkillDefinitionView {
-                id,
-                name: base.name.clone(),
-                description: base.description.clone(),
-                trained_cost: base.trained_cost,
-                specialized_cost: base.specialized_cost,
+            .map(|(&id, base)| {
+                let (trained_cost, specialized_cost) =
+                    holtburger_world::stats::effective_skill_credit_costs(
+                        holtburger_common::stats::SkillType::from_repr(id),
+                        base,
+                    );
+                SkillDefinitionView {
+                    id,
+                    name: base.name.clone(),
+                    description: base.description.clone(),
+                    trained_cost: trained_cost as i32,
+                    specialized_cost: specialized_cost as i32,
+                }
             })
             .collect();
         out.sort_by_key(|s| s.id);

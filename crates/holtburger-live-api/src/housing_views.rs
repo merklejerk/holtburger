@@ -48,7 +48,8 @@ pub use holtburger_world::housing::HomeKnowledge as HomeKnowledgeView;
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum HousingManagementActionSpec {
     AddGuest { name: String },
@@ -177,7 +178,8 @@ impl From<&HousingSnapshot> for HousingView {
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum HousingCommandSpec {
     /// Queries the server for the active character/account's effective home.

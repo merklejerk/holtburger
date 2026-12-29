@@ -35,7 +35,7 @@ use crate::types::{
     ItemUseTargetPreview, JumpToPreview, MAX_PATH_CELL_FILTER_IDS, MAX_RAYCAST_BATCH,
     MissingSpellComponentView, OutdoorCoordsPreview, PathAvoidZoneSpec, PathPreview,
     RaycastHitView, RaycastPreview, RaycastSpec, SpellCastReadinessView, SphereSweepPreview,
-    WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
+    VendorTradeSpec, WalkableSurfaceJumpView, WalkableSurfaceView, WalkableSurfacesPreview,
 };
 
 impl LiveApiEngine {
@@ -85,8 +85,17 @@ impl LiveApiEngine {
                     outcome: project_salvage_evaluation(&eval),
                 })
             }
-            ApiPreviewRequest::Vendor { trade, fill } => {
-                let draft = VendorDraft::from(trade);
+            ApiPreviewRequest::Vendor {
+                vendor,
+                buys,
+                sells,
+                fill,
+            } => {
+                let draft = VendorDraft::from(VendorTradeSpec {
+                    vendor,
+                    buys,
+                    sells,
+                });
                 let vendor = draft.vendor;
                 let fill = fill
                     .map(|options| {
@@ -237,7 +246,7 @@ impl LiveApiEngine {
                     evaluations,
                 }))
             }
-            ApiPreviewRequest::Inventory { intent } => {
+            ApiPreviewRequest::Inventory(intent) => {
                 let preview = self
                     .read_runtime(move |ctx| {
                         let storage = default_equipment_storage_policy(ctx.world());

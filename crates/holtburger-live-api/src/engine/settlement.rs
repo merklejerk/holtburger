@@ -1612,7 +1612,7 @@ pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatch
             title_id: *title_id,
         }),
         // Continuous `Follow` never emits `LocalNavigationFinished` on arrival, so do not wait.
-        ApiCommand::Steer { request }
+        ApiCommand::Steer(request)
             if !matches!(
                 request.goal,
                 holtburger_core::client::steering::LocalSteeringGoal::Follow { .. }
@@ -1620,11 +1620,11 @@ pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatch
         {
             Some(SettlementMatcher::Navigation)
         }
-        ApiCommand::VendorTrade { .. } => Some(SettlementMatcher::VendorTrade),
+        ApiCommand::VendorTrade(_) => Some(SettlementMatcher::VendorTrade),
         ApiCommand::SetCombatMode { mode } => Some(SettlementMatcher::CombatMode {
             expected: format_combat_mode(combat_mode_spec_to_core(*mode)),
         }),
-        ApiCommand::Inventory { intent } => Some(SettlementMatcher::Inventory {
+        ApiCommand::Inventory(intent) => Some(SettlementMatcher::Inventory {
             item: intent.item,
             is_split: matches!(
                 intent.target,
@@ -2119,7 +2119,8 @@ fn match_settlement(
                 ..
             },
         ) if is_command_aborting_error_source(source)
-            && (*item_guid == Some(*item) || item_guid.is_none()) =>
+            && (*item_guid == Some(*item)
+                || (item_guid.is_none() && !matches!(source.as_str(), "wire" | "weenie"))) =>
         {
             Some(CommandOutcome::Inventory(InventoryOutcome {
                 item: *item,
@@ -2862,6 +2863,87 @@ mod tests {
                 assert_eq!(inv.settled_by, "rejected");
             }
             other => panic!("expected rejected Inventory outcome, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn concurrent_inventory_pickups_do_not_misattribute_uncorrelated_too_busy_notice() {
+        let item_a = Guid(0x8000_0001);
+        let item_b = Guid(0x8000_0002);
+        let mut waiter_a = SettlementMatcher::Inventory {
+            item: item_a,
+            is_split: false,
+            is_give: false,
+            examined_deadline: None,
+        };
+        let mut waiter_b = SettlementMatcher::Inventory {
+            item: item_b,
+            is_split: false,
+            is_give: false,
+            examined_deadline: None,
+        };
+
+        // Packet 1 from server when pickup B collides with in-flight pickup A:
+        // uncorrelated `WeenieError(YoureTooBusy)` with `item_guid: None`.
+        let uncorrelated_busy = ApiEventEnvelope {
+            seq: 1,
+            timestamp_ms: 0,
+            topic: crate::types::ApiEventTopic::Errors,
+            event: ApiEvent::ErrorNotice {
+                source: "wire".into(),
+                message: "You're too busy!".into(),
+                weenie_error: Some("YoureTooBusy".into()),
+                item_guid: None,
+            },
+        };
+        assert!(match_settlement(&mut waiter_a, None, &uncorrelated_busy).is_none());
+        assert!(match_settlement(&mut waiter_b, None, &uncorrelated_busy).is_none());
+
+        // Packet 2: item-scoped `InventoryServerSaveFailed` for item B enriched with YoureTooBusy.
+        let scoped_busy_b = ApiEventEnvelope {
+            seq: 2,
+            timestamp_ms: 1,
+            topic: crate::types::ApiEventTopic::Errors,
+            event: ApiEvent::ErrorNotice {
+                source: "wire".into(),
+                message: "Inventory save failed for 0x80000002: You're too busy!".into(),
+                weenie_error: Some("YoureTooBusy".into()),
+                item_guid: Some(item_b),
+            },
+        };
+        assert!(match_settlement(&mut waiter_a, None, &scoped_busy_b).is_none());
+        match match_settlement(&mut waiter_b, None, &scoped_busy_b) {
+            Some(CommandOutcome::Inventory(inv)) => {
+                assert_eq!(inv.item, item_b);
+                assert_eq!(inv.settled_by, "rejected");
+                assert!(
+                    inv.error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("You're too busy!")),
+                    "expected busy reason on item B rejection, got {:?}",
+                    inv.error
+                );
+            }
+            other => panic!("expected rejected Inventory outcome for item B, got {other:?}"),
+        }
+
+        // Packet 3: item A actually moved cleanly into inventory.
+        let moved_a = ApiEventEnvelope {
+            seq: 3,
+            timestamp_ms: 2,
+            topic: crate::types::ApiEventTopic::EntitiesFacts,
+            event: ApiEvent::EntityFactsChanged {
+                upserted: vec![item_a],
+                removed: vec![],
+            },
+        };
+        match match_settlement(&mut waiter_a, None, &moved_a) {
+            Some(CommandOutcome::Inventory(inv)) => {
+                assert_eq!(inv.item, item_a);
+                assert_eq!(inv.settled_by, "updated");
+                assert_eq!(inv.error, None);
+            }
+            other => panic!("expected updated Inventory outcome for item A, got {other:?}"),
         }
     }
 }

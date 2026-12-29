@@ -105,7 +105,7 @@ pub enum UiPrintStyle {
 
 /// Request to print a local-only message to the client's chat or log window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiPrintRequest {
     /// Message text to display. In h3d, outdoor coordinates (e.g. `42.3N, 15.8E`) become clickable
     /// waypoint links and `[Label](0xHEX)` spans (1..=8 case-insensitive hex digits for a non-zero
@@ -128,7 +128,7 @@ pub enum HudToastLevel {
 
 /// Request to display a transient HUD toast notification in h3d.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HudToastRequest {
     pub message: String,
     #[serde(default)]
@@ -359,7 +359,7 @@ impl HudWaypointView {
 /// Outdoor waypoint destination input for `hud-set-waypoint`.
 /// Provide exactly one of printed `coords` (e.g. `"42.3N, 15.8E"`) or outdoor `position`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HudWaypointInput {
     /// Printed AC outdoor map coordinates (e.g. `"42.3N, 15.8E"` or `"12.5S 8.2W"`).
     #[serde(default)]
@@ -385,7 +385,7 @@ pub enum HudAudioCue {
 
 /// Request to play a synthesized UI attention cue in h3d.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HudPlayCueRequest {
     pub cue: HudAudioCue,
 }

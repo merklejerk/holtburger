@@ -330,6 +330,322 @@ where
     )
 }
 
+/// Vertical headroom threshold (meters) below which a vertical portal queries stacked coplanar
+/// and ceiling-portal neighbors in the same landblock to recover full physical opening height.
+pub(super) const STACKED_PORTAL_HEADROOM_TRIGGER_M: f32 = 1.65;
+/// Horizontal XY tolerance (meters) when matching vertically stacked portal seams.
+pub(super) const STACKED_PORTAL_XY_EPS: f32 = 0.08;
+/// Vertical Z tolerance (meters) when matching touching stacked portal edges or ceiling portals.
+pub(super) const STACKED_PORTAL_Z_TOUCH_EPS: f32 = 0.08;
+/// Minimum upward Z advance (meters) required to accept a stacked portal step in the fixpoint loop.
+const STACKED_PORTAL_Z_ADVANCE_EPS: f32 = 0.02;
+
+/// Lightweight landblock-local portal summary used to resolve effective vertical headroom across
+/// vertically split BSP doorway stacks (shared by `cell_topology` and `navmesh`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StackedPortalSummary {
+    pub from_cell: u16,
+    /// Target indoor cell selector, or `None` for an outdoor-facing portal.
+    pub target_cell: Option<u16>,
+    pub min_z: f32,
+    pub max_z: f32,
+    /// XY bounding box of vertices along the bottom edge (`z <= min_z + Z_TOUCH_EPS`).
+    pub bottom_min_xy: (f32, f32),
+    pub bottom_max_xy: (f32, f32),
+    /// XY bounding box of vertices along the top edge (`z >= max_z - Z_TOUCH_EPS`).
+    pub top_min_xy: (f32, f32),
+    pub top_max_xy: (f32, f32),
+}
+
+impl StackedPortalSummary {
+    pub(super) fn from_vertices(
+        from_cell: u16,
+        target_cell: Option<u16>,
+        vertices: &[Vector3],
+    ) -> Option<Self> {
+        Self::from_points(from_cell, target_cell, vertices.iter().copied())
+    }
+
+    /// Zero-allocation constructor over any cloneable stream of landblock-local portal vertices.
+    pub(super) fn from_points<I>(
+        from_cell: u16,
+        target_cell: Option<u16>,
+        points: I,
+    ) -> Option<Self>
+    where
+        I: Iterator<Item = Vector3> + Clone,
+    {
+        let mut count = 0usize;
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        let mut all_min_x = f32::INFINITY;
+        let mut all_min_y = f32::INFINITY;
+        let mut all_max_x = f32::NEG_INFINITY;
+        let mut all_max_y = f32::NEG_INFINITY;
+        for v in points.clone() {
+            count += 1;
+            min_z = min_z.min(v.z);
+            max_z = max_z.max(v.z);
+            all_min_x = all_min_x.min(v.x);
+            all_min_y = all_min_y.min(v.y);
+            all_max_x = all_max_x.max(v.x);
+            all_max_y = all_max_y.max(v.y);
+        }
+        if count < 3 || !min_z.is_finite() || !max_z.is_finite() {
+            return None;
+        }
+        let mut b_min_x = f32::INFINITY;
+        let mut b_min_y = f32::INFINITY;
+        let mut b_max_x = f32::NEG_INFINITY;
+        let mut b_max_y = f32::NEG_INFINITY;
+        let mut t_min_x = f32::INFINITY;
+        let mut t_min_y = f32::INFINITY;
+        let mut t_max_x = f32::NEG_INFINITY;
+        let mut t_max_y = f32::NEG_INFINITY;
+        for v in points {
+            if v.z <= min_z + STACKED_PORTAL_Z_TOUCH_EPS {
+                b_min_x = b_min_x.min(v.x);
+                b_min_y = b_min_y.min(v.y);
+                b_max_x = b_max_x.max(v.x);
+                b_max_y = b_max_y.max(v.y);
+            }
+            if v.z >= max_z - STACKED_PORTAL_Z_TOUCH_EPS {
+                t_min_x = t_min_x.min(v.x);
+                t_min_y = t_min_y.min(v.y);
+                t_max_x = t_max_x.max(v.x);
+                t_max_y = t_max_y.max(v.y);
+            }
+        }
+        let (bottom_min_xy, bottom_max_xy) = if b_min_x.is_finite() {
+            ((b_min_x, b_min_y), (b_max_x, b_max_y))
+        } else {
+            ((all_min_x, all_min_y), (all_max_x, all_max_y))
+        };
+        let (top_min_xy, top_max_xy) = if t_min_x.is_finite() {
+            ((t_min_x, t_min_y), (t_max_x, t_max_y))
+        } else {
+            ((all_min_x, all_min_y), (all_max_x, all_max_y))
+        };
+        Some(Self {
+            from_cell,
+            target_cell,
+            min_z,
+            max_z,
+            bottom_min_xy,
+            bottom_max_xy,
+            top_min_xy,
+            top_max_xy,
+        })
+    }
+
+    pub(super) fn is_horizontal(&self) -> bool {
+        (self.max_z - self.min_z) <= HORIZONTAL_PORTAL_MAX_HEIGHT
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        (self.max_z - self.min_z).max(0.0)
+    }
+
+    pub(super) fn merge_with(&mut self, other: Self) {
+        if other.min_z < self.min_z - STACKED_PORTAL_Z_TOUCH_EPS {
+            self.min_z = other.min_z;
+            self.bottom_min_xy = other.bottom_min_xy;
+            self.bottom_max_xy = other.bottom_max_xy;
+        } else if (other.min_z - self.min_z).abs() <= STACKED_PORTAL_Z_TOUCH_EPS {
+            self.min_z = self.min_z.min(other.min_z);
+            self.bottom_min_xy = (
+                self.bottom_min_xy.0.min(other.bottom_min_xy.0),
+                self.bottom_min_xy.1.min(other.bottom_min_xy.1),
+            );
+            self.bottom_max_xy = (
+                self.bottom_max_xy.0.max(other.bottom_max_xy.0),
+                self.bottom_max_xy.1.max(other.bottom_max_xy.1),
+            );
+        }
+        if other.max_z > self.max_z + STACKED_PORTAL_Z_TOUCH_EPS {
+            self.max_z = other.max_z;
+            self.top_min_xy = other.top_min_xy;
+            self.top_max_xy = other.top_max_xy;
+        } else if (other.max_z - self.max_z).abs() <= STACKED_PORTAL_Z_TOUCH_EPS {
+            self.max_z = self.max_z.max(other.max_z);
+            self.top_min_xy = (
+                self.top_min_xy.0.min(other.top_min_xy.0),
+                self.top_min_xy.1.min(other.top_min_xy.1),
+            );
+            self.top_max_xy = (
+                self.top_max_xy.0.max(other.top_max_xy.0),
+                self.top_max_xy.1.max(other.top_max_xy.1),
+            );
+        }
+    }
+}
+
+fn xy_seam_matches(
+    a_min: (f32, f32),
+    a_max: (f32, f32),
+    b_min: (f32, f32),
+    b_max: (f32, f32),
+) -> bool {
+    let a_in_b = a_min.0 >= b_min.0 - STACKED_PORTAL_XY_EPS
+        && a_max.0 <= b_max.0 + STACKED_PORTAL_XY_EPS
+        && a_min.1 >= b_min.1 - STACKED_PORTAL_XY_EPS
+        && a_max.1 <= b_max.1 + STACKED_PORTAL_XY_EPS;
+    let b_in_a = b_min.0 >= a_min.0 - STACKED_PORTAL_XY_EPS
+        && b_max.0 <= a_max.0 + STACKED_PORTAL_XY_EPS
+        && b_min.1 >= a_min.1 - STACKED_PORTAL_XY_EPS
+        && b_max.1 <= a_max.1 + STACKED_PORTAL_XY_EPS;
+    if !a_in_b && !b_in_a {
+        return false;
+    }
+    let ox = (a_max.0.min(b_max.0) - a_min.0.max(b_min.0)).max(0.0);
+    let oy = (a_max.1.min(b_max.1) - a_min.1.max(b_min.1)).max(0.0);
+    ox.hypot(oy) >= WALKABLE_PORTAL_MIN_WIDTH - STACKED_PORTAL_XY_EPS
+}
+
+fn xy_boxes_overlap(
+    a_min: (f32, f32),
+    a_max: (f32, f32),
+    b_min: (f32, f32),
+    b_max: (f32, f32),
+) -> bool {
+    a_min.0 <= b_max.0 + STACKED_PORTAL_XY_EPS
+        && b_min.0 <= a_max.0 + STACKED_PORTAL_XY_EPS
+        && a_min.1 <= b_max.1 + STACKED_PORTAL_XY_EPS
+        && b_min.1 <= a_max.1 + STACKED_PORTAL_XY_EPS
+}
+
+/// Resolves the effective top Z (`>= portal.max_z`) of a short vertical portal by climbing
+/// vertically contiguous coplanar doorway slices across stacked cells in the same landblock:
+///
+/// - Outdoor-facing portals extend only through other outdoor-facing vertical portals whose
+///   bottom edge meets the current top edge (`xy_seam_matches`).
+/// - Indoor portals extend through coplanar indoor vertical portals (even targeting a different
+///   stacked neighbor cell) AND through horizontal ceiling portals on either endpoint cell at
+///   `cur_max_z` whose XY footprint overlaps the doorway top edge.
+pub(super) fn resolve_stacked_vertical_portal_max_z(
+    portal: &StackedPortalSummary,
+    all_portals: &[StackedPortalSummary],
+) -> f32 {
+    if portal.is_horizontal() || portal.height() >= STACKED_PORTAL_HEADROOM_TRIGGER_M {
+        return portal.max_z;
+    }
+
+    let mut cur_max_z = portal.max_z;
+    let mut cur_top_min = portal.top_min_xy;
+    let mut cur_top_max = portal.top_max_xy;
+    let is_outdoor = portal.target_cell.is_none();
+
+    // Track cells whose open vertical airspace we have climbed into via horizontal ceiling portals.
+    let mut ceiling_cells: Vec<u16> = Vec::new();
+    let mut active_cells: Vec<u16> = vec![portal.from_cell];
+    if let Some(target) = portal.target_cell
+        && target != portal.from_cell
+    {
+        active_cells.push(target);
+    }
+
+    // Bounded fixpoint loop (stacked archways are 2-6 layers tall).
+    for _ in 0..8 {
+        let mut advanced = false;
+
+        // 1. Climb directly stacked coplanar vertical portal slices whose bottom edge touches `cur_max_z`.
+        for cand in all_portals {
+            if cand.is_horizontal()
+                || cand.target_cell.is_none() != is_outdoor
+                || (cand.min_z - cur_max_z).abs() > STACKED_PORTAL_Z_TOUCH_EPS
+                || cand.max_z <= cur_max_z + STACKED_PORTAL_Z_ADVANCE_EPS
+            {
+                continue;
+            }
+            if !is_outdoor {
+                let shares_endpoint = active_cells.contains(&cand.from_cell)
+                    || cand.target_cell.is_some_and(|t| active_cells.contains(&t));
+                if !shares_endpoint {
+                    continue;
+                }
+            }
+            if xy_seam_matches(
+                cur_top_min,
+                cur_top_max,
+                cand.bottom_min_xy,
+                cand.bottom_max_xy,
+            ) {
+                cur_max_z = cand.max_z;
+                cur_top_min = cand.top_min_xy;
+                cur_top_max = cand.top_max_xy;
+                if !active_cells.contains(&cand.from_cell) {
+                    active_cells.push(cand.from_cell);
+                }
+                if let Some(t) = cand.target_cell
+                    && !active_cells.contains(&t)
+                {
+                    active_cells.push(t);
+                }
+                advanced = true;
+            }
+        }
+
+        // 2. For indoor doorway slices whose upper airspace lives in a ceiling-stacked cell
+        //    (e.g. a 1.0m threshold cell capped by a horizontal ceiling portal), climb through
+        //    the horizontal ceiling portal into the upper cell's vertical span above this opening.
+        if !is_outdoor {
+            for cand in all_portals {
+                if !cand.is_horizontal()
+                    || !active_cells.contains(&cand.from_cell)
+                    || (cand.max_z - cur_max_z).abs() > STACKED_PORTAL_Z_TOUCH_EPS
+                {
+                    continue;
+                }
+                let Some(upper_cell) = cand.target_cell else {
+                    continue;
+                };
+                if ceiling_cells.contains(&upper_cell) {
+                    continue;
+                }
+                if !xy_seam_matches(
+                    cur_top_min,
+                    cur_top_max,
+                    cand.bottom_min_xy,
+                    cand.bottom_max_xy,
+                ) {
+                    continue;
+                }
+                ceiling_cells.push(upper_cell);
+                if !active_cells.contains(&upper_cell) {
+                    active_cells.push(upper_cell);
+                }
+                // Advance `cur_max_z` to the highest portal in `upper_cell` overlapping this
+                // ceiling opening's XY footprint so further ceiling portals chain upward without
+                // picking up distant openings on the opposite side of a large room.
+                let mut upper_top_z = cur_max_z;
+                for upper_p in all_portals {
+                    if upper_p.from_cell == upper_cell
+                        && upper_p.max_z > upper_top_z
+                        && xy_boxes_overlap(
+                            cand.bottom_min_xy,
+                            cand.bottom_max_xy,
+                            upper_p.bottom_min_xy,
+                            upper_p.bottom_max_xy,
+                        )
+                    {
+                        upper_top_z = upper_p.max_z;
+                    }
+                }
+                if upper_top_z > cur_max_z + STACKED_PORTAL_Z_ADVANCE_EPS {
+                    cur_max_z = upper_top_z;
+                    advanced = true;
+                }
+            }
+        }
+
+        if !advanced {
+            break;
+        }
+    }
+
+    cur_max_z
+}
+
 fn classify_cell_topology_with_probes<F, C, P>(
     cells: Vec<CellTopology>,
     mut probe_floor: F,
@@ -372,6 +688,20 @@ where
             )
         })
         .collect();
+    let all_portal_summaries: Vec<StackedPortalSummary> = cells
+        .iter()
+        .flat_map(|cell| {
+            let from_sel = (cell.cell_id.0 & 0xffff) as u16;
+            cell.portals.iter().filter_map(move |p| {
+                let target_sel = if p.is_outdoor {
+                    None
+                } else {
+                    p.other_cell_id.map(|id| (id.0 & 0xffff) as u16)
+                };
+                StackedPortalSummary::from_vertices(from_sel, target_sel, &p.vertices)
+            })
+        })
+        .collect();
     cells
         .into_iter()
         .map(|cell| {
@@ -411,6 +741,7 @@ where
                             other_cell_min_z,
                             from_neighbors,
                             other_neighbors,
+                            all_portal_summaries: &all_portal_summaries,
                         },
                         &mut probe_floor,
                         &mut passage_clear,
@@ -442,9 +773,6 @@ where
 /// footprint (e.g. a 2.8m doorway split horizontally into a 0.8m lower polygon and a 2.0m upper
 /// polygon) so aperture height and sill classification see the full physical opening.
 fn merge_stacked_cell_portals(mut portals: Vec<CellPortalTopology>) -> Vec<CellPortalTopology> {
-    const XY_EPS: f32 = 0.08;
-    const Z_TOUCH_EPS: f32 = 0.08;
-
     fn portal_bounds(p: &CellPortalTopology) -> Option<(Vector3, Vector3)> {
         if p.vertices.len() < 3 {
             return None;
@@ -492,12 +820,12 @@ fn merge_stacked_cell_portals(mut portals: Vec<CellPortalTopology>) -> Vec<CellP
                 {
                     (amax.z - amin.z) > HORIZONTAL_PORTAL_MAX_HEIGHT
                         && (bmax.z - bmin.z) > HORIZONTAL_PORTAL_MAX_HEIGHT
-                        && (amin.x - bmin.x).abs() <= XY_EPS
-                        && (amax.x - bmax.x).abs() <= XY_EPS
-                        && (amin.y - bmin.y).abs() <= XY_EPS
-                        && (amax.y - bmax.y).abs() <= XY_EPS
-                        && amax.z >= bmin.z - Z_TOUCH_EPS
-                        && bmax.z >= amin.z - Z_TOUCH_EPS
+                        && (amin.x - bmin.x).abs() <= STACKED_PORTAL_XY_EPS
+                        && (amax.x - bmax.x).abs() <= STACKED_PORTAL_XY_EPS
+                        && (amin.y - bmin.y).abs() <= STACKED_PORTAL_XY_EPS
+                        && (amax.y - bmax.y).abs() <= STACKED_PORTAL_XY_EPS
+                        && amax.z >= bmin.z - STACKED_PORTAL_Z_TOUCH_EPS
+                        && bmax.z >= amin.z - STACKED_PORTAL_Z_TOUCH_EPS
                 } else {
                     false
                 };
@@ -655,6 +983,7 @@ struct PortalEndpointContext<'a> {
     other_cell_min_z: Option<f32>,
     from_neighbors: &'a [Guid],
     other_neighbors: &'a [Guid],
+    all_portal_summaries: &'a [StackedPortalSummary],
 }
 
 fn classify_cell_portal<F, P>(
@@ -675,6 +1004,7 @@ where
         other_cell_min_z,
         from_neighbors,
         other_neighbors,
+        all_portal_summaries,
     } = endpoints;
     let inward_normal = outdoor_inward_xy_normal(&portal);
     if portal.vertices.is_empty() {
@@ -713,7 +1043,31 @@ where
     let other_origin_z = other_origin.map(|o| o.z);
     let ref_floor_z = other_origin_z.map_or(from_origin_z, |z| from_origin_z.max(z));
     let wide_enough = width >= WALKABLE_PORTAL_MIN_WIDTH;
-    let vertical_tall = height >= WALKABLE_PORTAL_MIN_HEIGHT && wide_enough;
+    // Short vertical portals (e.g. 1.0m bottom slice of a stacked BSP doorway) may have open
+    // stacked portal slices or a horizontal ceiling portal directly above them; resolve the
+    // full physical doorway top Z before applying headroom checks and chest-height sweeps.
+    let effective_max_z = if wide_enough
+        && height > HORIZONTAL_PORTAL_MAX_HEIGHT
+        && height < STACKED_PORTAL_HEADROOM_TRIGGER_M
+    {
+        let target_sel = if portal.is_outdoor {
+            None
+        } else {
+            portal.other_cell_id.map(|id| (id.0 & 0xffff) as u16)
+        };
+        StackedPortalSummary::from_vertices(
+            (from_cell_id.0 & 0xffff) as u16,
+            target_sel,
+            &portal.vertices,
+        )
+        .map_or(max_z, |summary| {
+            resolve_stacked_vertical_portal_max_z(&summary, all_portal_summaries)
+        })
+    } else {
+        max_z
+    };
+    let effective_height = (effective_max_z - min_z).max(height);
+    let vertical_tall = effective_height >= WALKABLE_PORTAL_MIN_HEIGHT && wide_enough;
     let vertical_aperture = vertical_tall && min_z <= ref_floor_z + RETAIL_GROUNDED_STEP_UP_M;
     let horizontal_floor_opening = height <= HORIZONTAL_PORTAL_MAX_HEIGHT
         && wide_enough
@@ -735,7 +1089,7 @@ where
                 other_origin,
                 other_cell_min_z,
                 min_z,
-                max_z,
+                max_z: effective_max_z,
                 passes_origin_sill: vertical_aperture,
             },
             probe_floor,
@@ -860,7 +1214,7 @@ where
         center: portal.center,
         floor_center,
         min_z,
-        height,
+        height: effective_height,
         width,
         walkable,
         traversal,
@@ -3029,5 +3383,277 @@ mod tests {
         );
         assert!((portal.min_z - 223.2).abs() < 1e-3);
         assert!((portal.height - 2.8).abs() < 1e-3);
+    }
+
+    #[test]
+    fn vertically_split_multi_cell_doorway_stack_resolves_full_headroom() {
+        // Models Asheron's Castle courtyard entrance (0xD599014C -> {0x0143, 0x0142, 0x0141},
+        // 0x0143 -> 0x0144 under horizontal ceiling portal 0x0143 -> 0x0142, and slanted outdoor
+        // doorstep 0x0144 -> Outdoor touching 0x0142 -> Outdoor at z=375.0), plus an isolated
+        // 1.0m low window on an adjacent wall that must remain `None`.
+        let room = Guid(0xD599_014C);
+        let low_inner = Guid(0xD599_0143);
+        let mid_air = Guid(0xD599_0142);
+        let top_air = Guid(0xD599_0141);
+        let doorstep = Guid(0xD599_0144);
+        let origin = Vector3::new(156.0, 180.0, 374.0);
+
+        let rect_x = |x: f32, y0: f32, y1: f32, z0: f32, z1: f32| {
+            vec![
+                Vector3::new(x, y0, z0),
+                Vector3::new(x, y1, z0),
+                Vector3::new(x, y1, z1),
+                Vector3::new(x, y0, z1),
+            ]
+        };
+        let horiz = |x0: f32, x1: f32, y0: f32, y1: f32, z: f32| {
+            vec![
+                Vector3::new(x0, y0, z),
+                Vector3::new(x1, y0, z),
+                Vector3::new(x1, y1, z),
+                Vector3::new(x0, y1, z),
+            ]
+        };
+        // Slanted outdoor threshold: bottom at x=163.0, top at x=162.5 matching `mid_air -> Outdoor`.
+        let slanted_outdoor = vec![
+            Vector3::new(163.0, 173.0, 374.0),
+            Vector3::new(163.0, 176.0, 374.0),
+            Vector3::new(162.5, 176.0, 375.0),
+            Vector3::new(162.5, 173.0, 375.0),
+        ];
+
+        let raw = vec![
+            CellTopology {
+                cell_id: room,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![low_inner, mid_air, top_air],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(low_inner),
+                        is_outdoor: false,
+                        center: Vector3::new(161.0, 174.5, 374.5),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: rect_x(161.0, 173.0, 176.0, 374.0, 375.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(mid_air),
+                        is_outdoor: false,
+                        center: Vector3::new(161.0, 174.5, 376.0),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: rect_x(161.0, 173.0, 176.0, 375.0, 377.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(top_air),
+                        is_outdoor: false,
+                        center: Vector3::new(161.0, 174.5, 379.0),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: rect_x(161.0, 172.0, 177.0, 377.0, 381.0),
+                    },
+                    // Standalone 1.0m low window on a separate wall (no stacked portal above).
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(150.0, 180.0, 374.5),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: rect_x(150.0, 178.5, 181.5, 374.0, 375.0),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: low_inner,
+                origin,
+                seen_outside: false,
+                visible_cells: vec![room, mid_air, doorstep],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(room),
+                        is_outdoor: false,
+                        center: Vector3::new(161.0, 174.5, 374.5),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: rect_x(161.0, 173.0, 176.0, 374.0, 375.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(doorstep),
+                        is_outdoor: false,
+                        center: Vector3::new(162.0, 174.5, 374.5),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: rect_x(162.0, 173.0, 176.0, 374.0, 375.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(mid_air),
+                        is_outdoor: false,
+                        center: Vector3::new(161.5, 174.5, 375.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: horiz(161.0, 162.5, 173.0, 176.0, 375.0),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: mid_air,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![room, low_inner, top_air],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(room),
+                        is_outdoor: false,
+                        center: Vector3::new(161.0, 174.5, 376.0),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: rect_x(161.0, 173.0, 176.0, 375.0, 377.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(162.5, 174.5, 376.0),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: rect_x(162.5, 173.0, 176.0, 375.0, 377.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(top_air),
+                        is_outdoor: false,
+                        center: Vector3::new(161.75, 174.5, 377.0),
+                        outward_normal: Vector3::new(0.0, 0.0, 1.0),
+                        vertices: horiz(161.0, 162.5, 173.0, 176.0, 377.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: Some(low_inner),
+                        is_outdoor: false,
+                        center: Vector3::new(161.5, 174.5, 375.0),
+                        outward_normal: Vector3::new(0.0, 0.0, -1.0),
+                        vertices: horiz(161.0, 162.5, 173.0, 176.0, 375.0),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: top_air,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![room, mid_air],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(room),
+                        is_outdoor: false,
+                        center: Vector3::new(161.0, 174.5, 379.0),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: rect_x(161.0, 172.0, 177.0, 377.0, 381.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(162.5, 174.5, 379.0),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: rect_x(162.5, 172.0, 177.0, 377.0, 381.0),
+                    },
+                ],
+            },
+            CellTopology {
+                cell_id: doorstep,
+                origin,
+                seen_outside: true,
+                visible_cells: vec![low_inner],
+                portals: vec![
+                    CellPortalTopology {
+                        other_cell_id: Some(low_inner),
+                        is_outdoor: false,
+                        center: Vector3::new(162.0, 174.5, 374.5),
+                        outward_normal: Vector3::new(-1.0, 0.0, 0.0),
+                        vertices: rect_x(162.0, 173.0, 176.0, 374.0, 375.0),
+                    },
+                    CellPortalTopology {
+                        other_cell_id: None,
+                        is_outdoor: true,
+                        center: Vector3::new(162.75, 174.5, 374.5),
+                        outward_normal: Vector3::new(1.0, 0.0, 0.0),
+                        vertices: slanted_outdoor,
+                    },
+                ],
+            },
+        ];
+
+        let projected = classify_cell_topology_with_probe(raw, |probe_cell, _x, _y, _start_z| {
+            let hit_cell = if (probe_cell.0 & 0xffff) == 0xffff {
+                None
+            } else {
+                Some(probe_cell)
+            };
+            Some(FloorProbeSample {
+                z: 374.0,
+                normal_z: 1.0,
+                cell_id: hit_cell,
+            })
+        });
+
+        let by_id = |id: Guid| projected.iter().find(|c| c.cell_id == id).unwrap();
+        let room_c = by_id(room);
+        let to_low = room_c
+            .portals
+            .iter()
+            .find(|p| p.other_cell_id == Some(low_inner))
+            .unwrap();
+        let to_mid = room_c
+            .portals
+            .iter()
+            .find(|p| p.other_cell_id == Some(mid_air))
+            .unwrap();
+        let to_top = room_c
+            .portals
+            .iter()
+            .find(|p| p.other_cell_id == Some(top_air))
+            .unwrap();
+        let low_window = room_c.portals.iter().find(|p| p.is_outdoor).unwrap();
+        assert_eq!(to_low.traversal, PortalTraversalKind::Walk);
+        assert!(
+            (to_low.height - 7.0).abs() < 1e-3,
+            "stacked bottom doorway slice should report resolved physical height, got {}",
+            to_low.height
+        );
+        assert_eq!(to_mid.traversal, PortalTraversalKind::None);
+        assert_eq!(to_top.traversal, PortalTraversalKind::None);
+        assert_eq!(
+            low_window.traversal,
+            PortalTraversalKind::None,
+            "isolated 1.0m low window without stacked portal above must remain None"
+        );
+
+        let low_c = by_id(low_inner);
+        assert_eq!(
+            low_c
+                .portals
+                .iter()
+                .find(|p| p.other_cell_id == Some(room))
+                .unwrap()
+                .traversal,
+            PortalTraversalKind::Walk
+        );
+        assert_eq!(
+            low_c
+                .portals
+                .iter()
+                .find(|p| p.other_cell_id == Some(doorstep))
+                .unwrap()
+                .traversal,
+            PortalTraversalKind::Walk
+        );
+
+        let step_c = by_id(doorstep);
+        assert_eq!(
+            step_c
+                .portals
+                .iter()
+                .find(|p| p.other_cell_id == Some(low_inner))
+                .unwrap()
+                .traversal,
+            PortalTraversalKind::Walk
+        );
+        assert_eq!(
+            step_c
+                .portals
+                .iter()
+                .find(|p| p.is_outdoor)
+                .unwrap()
+                .traversal,
+            PortalTraversalKind::Walk
+        );
     }
 }

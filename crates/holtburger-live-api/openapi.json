@@ -182,6 +182,7 @@
       "AllegianceCommandSpec": {
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "query",
@@ -194,6 +195,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "swear",
@@ -210,6 +212,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "unswear",
@@ -381,6 +384,7 @@
         "description": "Unified mutation command accepted by `POST /v1/command`, `WS /v1/ws`, TUI V8 scripting, and\n `holtburger-3d` plugins.\n\n Flat commands carry their fields directly alongside `\"kind\"`. Sub-domain command unions\n (`chat`, `fellowship`, `allegiance`, `friends`, `squelch`, `corpse-consent`, `trade`)\n nest their tagged sub-command under `\"action\"`.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Enters the world with the character matching `guid` from character selection.",
             "properties": {
               "guid": {
@@ -398,6 +402,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Logs the current character out to character selection.",
             "properties": {
               "kind": {
@@ -411,6 +416,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Accepts or declines an active server confirmation dialog.",
             "properties": {
               "accepted": {
@@ -434,6 +440,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sends a say, tell, channel message, emote, or soul emote (`action.kind`).\n In h3d clients (including recipients), outdoor coordinates (`42.3N, 15.8E`) become clickable\n waypoints and `[Label](0xHEX)` becomes a clickable entity tag (plain text elsewhere).",
             "properties": {
               "action": {
@@ -451,6 +458,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Manages fellowship creation, invites, leadership, openness, or leaving (`action.kind`).",
             "properties": {
               "action": {
@@ -468,6 +476,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Queries allegiance info or swears/unswears allegiance (`action.kind`).",
             "properties": {
               "action": {
@@ -485,6 +494,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Adds or removes a friend (`action.kind`).",
             "properties": {
               "action": {
@@ -502,6 +512,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Adds or removes a squelch entry (`action.kind`).",
             "properties": {
               "action": {
@@ -519,6 +530,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Manages outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/\n `remove-received`) corpse-looting consent permissions (`action.kind`).",
             "properties": {
               "action": {
@@ -536,6 +548,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Spends XP to raise an attribute, vital, or trained/specialized skill, or spends skill\n credits to train a skill (`action.kind`).",
             "properties": {
               "action": {
@@ -553,6 +566,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sets the active character's displayed title by `titleId` (see `titleSelection` on `GET /v1/self/sheet`).",
             "properties": {
               "kind": {
@@ -572,6 +586,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Forcibly kills the active character to return to their lifestone (`GameAction::Suicide`).",
             "properties": {
               "kind": {
@@ -585,6 +600,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Opts the active character into PK-Lite status (`GameAction::EnterPkLite`).",
             "properties": {
               "kind": {
@@ -598,6 +614,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Abandons an active quest contract by contract ID.",
             "properties": {
               "id": {
@@ -617,6 +634,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Edits or clears saved restock targets for the named active character.\n Update or clear saved stock targets using the character GUID and item template WCIDs.",
             "properties": {
               "changes": {
@@ -638,6 +656,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Updates one server-stored character preference flag (e.g. `IgnoreFellowshipRequests`, `AutoRepeatAttacks`).",
             "properties": {
               "kind": {
@@ -659,6 +678,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Switches combat stance (`peace`, `melee`, `missile`, `magic`).",
             "properties": {
               "kind": {
@@ -676,6 +696,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Begins attacking `target` with the specified melee or missile `profile` (requires `melee` or `missile` combat mode).",
             "properties": {
               "kind": {
@@ -697,6 +718,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Updates the active melee/missile attack height and power/accuracy profile.",
             "properties": {
               "kind": {
@@ -714,6 +736,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Stops the current combat engagement.",
             "properties": {
               "kind": {
@@ -751,6 +774,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Changes resting posture (`standing`, `crouching`, `sitting`, `lying`).",
             "properties": {
               "kind": {
@@ -768,6 +792,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Cancels the current resting posture and stands up.",
             "properties": {
               "kind": {
@@ -781,6 +806,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Initiates a recall to the specified `destination`.\n\n With `wait.until = \"settled\"`, settles once the recall completes its `portal-space` ->\n `in-world` teleport (`outcome.kind == \"lifecycle\"`, `rejection == null`) or fails with a\n server `ErrorNotice` (e.g. `\"You have moved too far.\"` / `\"You're too busy!\"`, `rejection`\n non-null). Retail lifestone/marketplace channels take ~15s before teleport (~16-19s total),\n so omitting `timeoutMs` defaults to `25_000` ms (do not pass a shorter timeout like\n `15_000` ms unless you intentionally want early timeout).",
             "properties": {
               "destination": {
@@ -798,6 +824,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Uses a world entity (door, portal, chest, NPC, corpse, etc.).",
             "properties": {
               "guid": {
@@ -820,6 +847,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Requests server appraisal of `guid` (`factsOnly: true` refreshes background facts only).",
             "properties": {
               "factsOnly": {
@@ -842,6 +870,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Requests a fresh health fraction update for creature `guid`.",
             "properties": {
               "guid": {
@@ -859,6 +888,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Reads page `pageIndex` (0-based) from book `book`.",
             "properties": {
               "book": {
@@ -882,6 +912,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Uses carried item `source`, optionally targeting `target` (e.g. healing kit, mana stone, lockpick).",
             "properties": {
               "kind": {
@@ -910,6 +941,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Salvages `items` using `tool` (or the first carried Ust when `tool` is omitted; use `POST /v1/preview` `salvage` first to check eligibility and pending appraisals).",
             "properties": {
               "items": {
@@ -942,6 +974,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Performs an inventory mutation (pickup, move, equip, unequip, split, stack, drop, give) on `item` toward `target`.",
             "properties": {
               "item": {
@@ -973,6 +1006,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Equips or clears a batch of equipment slots atomically.",
             "properties": {
               "bindings": {
@@ -993,6 +1027,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Automatically merges matching stackable items inside `container`.",
             "properties": {
               "container": {
@@ -1010,6 +1045,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Closes an open world container (chest/corpse).",
             "properties": {
               "guid": {
@@ -1027,6 +1063,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Performs a player-to-player trade action (`action.kind`).",
             "properties": {
               "action": {
@@ -1044,6 +1081,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Executes a buy/sell transaction against the open `vendor`.",
             "properties": {
               "buys": {
@@ -1076,6 +1114,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Queries, searches, pays for, or administers player housing (`action.kind`).",
             "properties": {
               "action": {
@@ -1093,6 +1132,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Starts physics-safe local steering toward a goal (entity, point, or heading).",
             "properties": {
               "goal": {
@@ -1127,6 +1167,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Immediately stops all active movement, including local steering, manual drive pulses,\n server-directed `MoveToObject` / autonomous approaches, sticky targets, and targeted jumps.",
             "properties": {
               "kind": {
@@ -1140,6 +1181,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Applies a bounded manual movement pulse that auto-expires after `durationMs`.",
             "properties": {
               "durationMs": {
@@ -1201,6 +1243,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Immediately turns the character to face an explicit AC `heading` (radians; `0 = West`,\n `PI/2 = North`, `PI = East`, `3*PI/2 = South`, clockwise), a visible entity `target` GUID,\n or a `targetPosition`. Supply exactly one of `heading`, `target`, or `targetPosition`.",
             "properties": {
               "heading": {
@@ -1247,6 +1290,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Performs a retail-legal targeted jump to `target` (preserving current heading; indoor\n `landblockId` may be any resident cell or normalized landblock). When `power` is omitted,\n core auto-solves the lowest collision-verified arc and returns `accepted: false`,\n `outcome: rejected-unreachable` if unreachable. Sending `jump-to` while airborne returns\n `accepted: false`, `outcome: rejected-airborne` without interrupting an active jump. With\n `wait.until = \"settled\"`, waits for grounded touchdown, launch rejection, or interruption.",
             "properties": {
               "horizontalSpeedOverride": {
@@ -1299,6 +1343,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Selects entity `guid` in the frontend UI, or clears selection when `null`.",
             "properties": {
               "guid": {
@@ -1322,6 +1367,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Prints a local-only styled message to the client's chat/log window.\n In h3d, outdoor coordinates (`42.3N, 15.8E`) become clickable waypoints and `[Label](0xHEX)`\n becomes a clickable entity tag (plain text in TUI).",
             "properties": {
               "kind": {
@@ -1348,6 +1394,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Displays a transient HUD toast notification (h3d only).",
             "properties": {
               "cue": {
@@ -1384,6 +1431,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Upserts keyed 3D world-space overlay markers (rings, polylines, or entity callouts) with TTL (h3d only).",
             "properties": {
               "kind": {
@@ -1404,6 +1452,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Clears active 3D HUD markers (all markers when `namespace` is omitted/null) (h3d only).",
             "properties": {
               "kind": {
@@ -1424,6 +1473,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sets the active outdoor navigation waypoint on h3d's compass, minimap, and world map, or\n clears it when `waypoint` is `null` or omitted (h3d only).",
             "properties": {
               "kind": {
@@ -1448,6 +1498,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sets the persistent text-only API status HUD panel in h3d, or clears and hides it when\n `content` is `null` or omitted (h3d only).",
             "properties": {
               "content": {
@@ -1475,6 +1526,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Plays a non-diegetic synthesized UI attention chime in h3d (respects mute and rate-limiting).",
             "properties": {
               "cue": {
@@ -1492,6 +1544,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Upserts keyed declarative chat-filter rules evaluated locally in h3d (UI display only).",
             "properties": {
               "kind": {
@@ -1512,6 +1565,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Clears active declarative chat-filter rules (all rules when `namespace` is omitted/null) (h3d only).",
             "properties": {
               "kind": {
@@ -1532,6 +1586,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sends a custom-server opcode payload strictly outside `holtburger-protocol`'s known opcode\n tables (`GameOpcode` / `GameActionOpcode`). Known retail opcodes are rejected.",
             "properties": {
               "dataBase64": {
@@ -2790,6 +2845,7 @@
         "description": "Synchronous read-only world preview requests served by `POST /v1/preview`.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Checks client-known targeting bitmasks, ownership, and location eligibility for using\n `source` on `target` (plus estimated lockpick success chance when applicable).\n Note: Asheron's Call crafting recipes are server-authoritative, so `eligible: true` does\n not confirm that a crafting recipe exists for the pair.",
             "properties": {
               "kind": {
@@ -2811,6 +2867,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Previews salvaging `items` with `tool` (or the first carried Ust if omitted).",
             "properties": {
               "items": {
@@ -2842,6 +2899,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Previews a vendor buy/sell transaction against the currently open vendor.",
             "properties": {
               "buys": {
@@ -2885,6 +2943,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Evaluates castability, components, mana cost, and range for `spellId`.",
             "properties": {
               "kind": {
@@ -2904,6 +2963,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Evaluates one or more character progression intents (`raise`, `raise-max`, `train`) against\n current XP, skill credits, rank caps, and in-flight target guards (up to 64 intents per batch).",
             "properties": {
               "intents": {
@@ -2924,6 +2984,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Previews the exact consequence and legality of an `inventory` intent without mutating inventory.",
             "properties": {
               "item": {
@@ -2955,6 +3016,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Quotes or auto-fills carried pyreals/trade notes/items for a housing crystal purchase or maintenance payment.",
             "properties": {
               "crystal": {
@@ -2993,6 +3055,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Casts up to 64 finite rays against static world geometry (terrain, dungeon shells, and in\n h3d static objects such as stairs/pillars/rocks). Set `includeDynamicDoors: true` to also\n test occlusion against solid closed dynamic doors (`category == door && blocksMovement`).",
             "properties": {
               "includeDynamicDoors": {
@@ -3018,6 +3081,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sweeps a static-collision sphere from `from` to `to`.\n\n Note: `WorldPosition.coords.z` is feet/ground elevation. Passing raw ground positions\n without lifting `z` (or setting `heightOffset`) will immediately clip the ground or curbs.\n Pass `heightOffset` (e.g. `0.9`) to lift both endpoints uniformly above feet elevation.\n When `heightOffset` is omitted, an omitted `from` defaults to the player's feet `+ 0.5m`\n while explicit `from` and `to` are swept at their exact `coords.z`.",
             "properties": {
               "from": {
@@ -3070,6 +3134,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Computes a unified, portal-stitched 3D route between any indoor or outdoor `from` and `to`\n positions over lazily cached multi-span navigation tiles (and 24m macro terrain routing\n when an outdoor target lies outside resident landblocks, up to `8192m`).\n\n Handles indoor dungeons, outdoor terrain/buildings, seamless indoor <-> outdoor transitions\n (including cross-landblock buildings and low doorways), non-Euclidean underground tunnels,\n multi-story stairwells, and query-time dynamic closed doors with zero tile rebuild.",
             "properties": {
               "allowWindowReach": {
@@ -3179,6 +3244,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Converts between printed AC outdoor map coordinates (e.g. `\"42.3N, 15.8E\"`) and a\n `WorldPosition`, sampling exact terrain `z` when the target landblock is resident.\n Provide exactly one of `coords` or `position`.",
             "properties": {
               "coords": {
@@ -3212,6 +3278,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Simulates a collision-backed targeted jump to `target` (auto-solving power when omitted).",
             "properties": {
               "from": {
@@ -3272,6 +3339,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Extracts clearance-verified walkable static surfaces (indoor BSP ledges, bridges, pillars,\n outdoor wall tops/battlements) directly from resident 3D collision geometry.\n\n Clusters connected coplanar upward-facing faces (`normal.z >= 0.664`) into distinct landing\n pads and optionally evaluates `jump-to` reachability using the character's current Jump skill.",
             "properties": {
               "cellIds": {
@@ -3598,6 +3666,7 @@
         "description": "Unified read query enum shared by WebSocket (`WS /v1/ws`) and V8 scripting (`op_query`).",
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "info",
@@ -3610,6 +3679,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "characters",
@@ -3622,6 +3692,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "self-state",
@@ -3634,6 +3705,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "character-sheet",
@@ -3646,6 +3718,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "enchantments",
@@ -3658,6 +3731,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "spellbook",
@@ -3670,6 +3744,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "recalls",
@@ -3682,6 +3757,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "character-options",
@@ -3694,6 +3770,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "component-targets",
@@ -3706,6 +3783,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "death-locations",
@@ -3718,6 +3796,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "filter": {
                 "allOf": [
@@ -3747,6 +3826,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "guid": {
                 "$ref": "#/components/schemas/Guid"
@@ -3767,6 +3847,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "inventory",
@@ -3779,6 +3860,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "equipment",
@@ -3791,6 +3873,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "combat",
@@ -3803,6 +3886,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "trade",
@@ -3815,6 +3899,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "vendor",
@@ -3827,6 +3912,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "housing",
@@ -3839,6 +3925,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "social",
@@ -3851,6 +3938,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "selection",
@@ -3863,6 +3951,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "waypoint",
@@ -3875,6 +3964,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "hud-markers",
@@ -3887,6 +3977,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "hud-status",
@@ -3899,6 +3990,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "hud-bars",
@@ -3911,6 +4003,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "hud-chat-rules",
@@ -3923,6 +4016,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "world-cells",
@@ -3946,6 +4040,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Spell list selectors shared by all Live API transports.",
             "properties": {
               "hasComponents": {
@@ -4006,6 +4101,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "id": {
                 "format": "uint32",
@@ -4035,6 +4131,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "content-spell-components",
@@ -4054,6 +4151,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "content-skills",
@@ -4169,6 +4267,7 @@
       "AttackProfileSpec": {
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "height": {
                 "$ref": "#/components/schemas/AttackHeightSpec"
@@ -4191,6 +4290,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "accuracy": {
                 "description": "Aim accuracy fraction in `[0.0, 1.0]`.",
@@ -5339,6 +5439,7 @@
         "description": "Outgoing in-game chat action. In h3d clients (including recipients), outdoor coordinates\n (e.g. `42.3N, 15.8E`) render as clickable waypoints and `[Label](0xHEX)` spans (1..=8\n case-insensitive hex digits for a non-zero `u32`) render as clickable entity selection tags;\n other clients display plain text.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "say",
@@ -5355,6 +5456,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "tell",
@@ -5375,6 +5477,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "channel": {
                 "$ref": "#/components/schemas/ChatChannelDestination"
@@ -5395,6 +5498,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "emote",
@@ -5411,6 +5515,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Triggers an animated retail soul emote (e.g. `wave`, `stretch`, `nod`). Requires `peace`\n combat mode; rejected with `invalid_request` while in melee/missile/magic stance.",
             "properties": {
               "kind": {
@@ -5428,6 +5533,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Sends a server chat command over local `Talk` using the server's `@` prefix.\n\n Accepts `/cmd ...`, `@cmd ...`, or bare `cmd ...` and normalizes to `@cmd ...` so callers\n do not have to remember wire-level `@` translation, while `say` remains literal local\n speech. Rejects empty or prefix-only strings with `invalid_request`.",
             "properties": {
               "command": {
@@ -6259,6 +6365,7 @@
         ]
       },
       "CommandRequest": {
+        "additionalProperties": false,
         "description": "Request envelope for `POST /v1/command`.",
         "properties": {
           "command": {
@@ -6900,6 +7007,7 @@
         "description": "Outgoing (`grant`/`revoke`) and incoming (`list-received`/`clear-received`/`remove-received`)\n corpse-looting consent operations.\n\n Note: `list-received` asks the server to print incoming permissions as system chat text rather\n than returning a structured roster packet.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Permit `playerName` to loot your corpses.",
             "properties": {
               "kind": {
@@ -6917,6 +7025,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Revoke `playerName`'s permission to loot your corpses.",
             "properties": {
               "kind": {
@@ -6934,6 +7043,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Ask the server to print incoming corpse permissions received from other players in system chat.",
             "properties": {
               "kind": {
@@ -6947,6 +7057,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Clear all incoming corpse permissions received from other players.",
             "properties": {
               "kind": {
@@ -6960,6 +7071,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Discard an incoming corpse permission received from `playerName`.",
             "properties": {
               "kind": {
@@ -7719,6 +7831,7 @@
         "type": "object"
       },
       "EquipmentBindingSpec": {
+        "description": "Intentionally omits `deny_unknown_fields` because `HudLoadoutBinding` (`GET /v1/hud/bars`)\n carries extra display fields (`slots`, `name`) that callers are documented to pass straight\n through into `apply-equipment-set`. Both `item` and `equipMask` are required with no defaults.",
         "properties": {
           "equipMask": {
             "description": "Raw AC `EquipMask` bitflags (copy from `GET /v1/equipment`; for single-item equipping without bitmasks, prefer `inventory` with `target.kind = \"equip-preferred\"`).",
@@ -7915,6 +8028,7 @@
       "FellowshipCommandSpec": {
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Creates a new fellowship. Note: fellowship loot sharing is snapshotted by the server from\n the leader's `ShareFellowshipLoot` character option at creation time, so enable it via\n `set-character-option` before creating the fellowship.",
             "properties": {
               "kind": {
@@ -7932,6 +8046,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "invite",
@@ -7948,6 +8063,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "uninvite",
@@ -7964,6 +8080,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "promote-leader",
@@ -7980,6 +8097,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "leave",
@@ -7992,6 +8110,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "disband",
@@ -8004,6 +8123,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "set-open",
@@ -8222,6 +8342,7 @@
       "FriendsCommandSpec": {
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "add",
@@ -8238,6 +8359,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "guid": {
                 "$ref": "#/components/schemas/Guid"
@@ -8445,6 +8567,7 @@
         "description": "Housing sub-commands accepted by `ApiCommand::Housing`.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Queries the server for the active character/account's effective home.",
             "properties": {
               "kind": {
@@ -8458,6 +8581,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Requests the full guest/storage permission roster for the effective home.",
             "properties": {
               "kind": {
@@ -8471,6 +8595,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Searches available housing areas by `houseType` (`1=cottage`, `2=villa`, `3=mansion`, `4=apartment`).",
             "properties": {
               "houseType": {
@@ -8490,6 +8615,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Submits a purchase or maintenance payment to an open nearby house `crystal` using carried `items`.",
             "properties": {
               "crystal": {
@@ -8518,6 +8644,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Executes an administrative operation on the effective home (guests, storage, entry, boot, hooks, abandon).",
             "properties": {
               "kind": {
@@ -8799,6 +8926,7 @@
         "description": "Administrative action targeting the active character's effective home (`housing` `manage`).",
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "add-guest",
@@ -8815,6 +8943,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "remove-guest",
@@ -8831,6 +8960,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "allowed": {
                 "type": "boolean"
@@ -8851,6 +8981,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -8867,6 +8998,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -8883,6 +9015,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -8899,6 +9032,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "remove-all-guests",
@@ -8911,6 +9045,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "add-all-storage",
@@ -8923,6 +9058,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "remove-all-storage",
@@ -8935,6 +9071,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "boot-guest",
@@ -8951,6 +9088,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "boot-everyone",
@@ -8963,6 +9101,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "enabled": {
                 "type": "boolean"
@@ -8979,6 +9118,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "abandon",
@@ -9401,6 +9541,7 @@
         "description": "Draft editing is evaluated against current inventory and requirement facts.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Re-evaluate the existing physical selection without adding sources.",
             "properties": {
               "kind": {
@@ -9414,6 +9555,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Admit one physical source into the specified requirement row.",
             "properties": {
               "item": {
@@ -9443,6 +9585,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Fill only the specified requirement, preserving every existing source.",
             "properties": {
               "kind": {
@@ -10534,6 +10677,7 @@
         "type": "string"
       },
       "HudWaypointInput": {
+        "additionalProperties": false,
         "description": "Outdoor waypoint destination input for `hud-set-waypoint`.\n Provide exactly one of printed `coords` (e.g. `\"42.3N, 15.8E\"`) or outdoor `position`.",
         "properties": {
           "coords": {
@@ -10927,6 +11071,7 @@
         "description": "Identity-based destination; no frontend array positions cross this boundary.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Remove equipped gear into automatically allocated carried storage.",
             "properties": {
               "kind": {
@@ -10940,6 +11085,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Acquire a loose world item or accessible external contents into carried storage.",
             "properties": {
               "container": {
@@ -10965,6 +11111,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Drop an owned carried or equipped object near the character.",
             "properties": {
               "kind": {
@@ -10978,6 +11125,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Give the whole source stack to a plausible world recipient.",
             "properties": {
               "guid": {
@@ -10995,6 +11143,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Split this positive quantity into newly allocated carried storage.",
             "properties": {
               "amount": {
@@ -11025,6 +11174,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Merge when compatible with remaining capacity, otherwise insert before this item.",
             "properties": {
               "guid": {
@@ -11042,6 +11192,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Merge only; a changed stack must never turn this intent into a positional move.",
             "properties": {
               "amount": {
@@ -11068,6 +11219,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Insert into this container using the frontend's automatic placement preference.",
             "properties": {
               "guid": {
@@ -11085,6 +11237,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Resolve a visible equipment slot to its actual wield location.",
             "properties": {
               "kind": {
@@ -11104,6 +11257,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Equip an owned item using shared side preference (and ammo top-up when not alternate).",
             "properties": {
               "alternate": {
@@ -11121,6 +11275,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Exchange the source and target pack's native positions.",
             "properties": {
               "guid": {
@@ -11715,6 +11870,7 @@
         "description": "High-level local steering goal executed through `MovementSystem`.",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Steer toward a fixed world position and stop within `arrival_distance`.",
             "properties": {
               "arrivalDistance": {
@@ -11758,6 +11914,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Steer continuously through an ordered sequence of waypoints (`1..=128`) without stopping\n at intermediate corners, settling only at the final waypoint.\n\n Straight and gentle bends honor `waypointRadius` directly; sharp indoor bends tighten\n clearance smoothly by chord sagitta (`<= 0.35m` lateral cut, floored at `0.45m`) and\n modulate `Run` down to `Walk` approaching/carving turns up to `65 deg` so high-Run\n characters round winding corridors without dead-stopping or backtracking. True hairpins\n (`> 65 deg`) pivot cleanly in place. The final waypoint settles within `arrivalDistance`\n with optional `finalHeading`.",
             "properties": {
               "arrivalDistance": {
@@ -11804,6 +11961,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Steer toward a live entity and stop within `arrival_distance` (defaults to entity use radius or 1m).",
             "properties": {
               "arrivalDistance": {
@@ -11837,6 +11995,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Continuously follow a live entity within `follow_distance` until cancelled or lost.",
             "properties": {
               "followDistance": {
@@ -11867,6 +12026,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Turn in place to face an absolute AC heading (radians).",
             "properties": {
               "heading": {
@@ -11885,6 +12045,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Turn in place to face a live entity.",
             "properties": {
               "kind": {
@@ -12396,6 +12557,7 @@
         ]
       },
       "PathAvoidZoneSpec": {
+        "additionalProperties": false,
         "description": "One circular hazard/avoidance zone accepted by `POST /v1/preview` (`kind: \"path\"`).",
         "properties": {
           "position": {
@@ -12551,6 +12713,7 @@
         "description": "Character advancement intent accepted by `POST /v1/command` (`progression`) and `POST /v1/preview` (`progression`).",
         "oneOf": [
           {
+            "additionalProperties": false,
             "description": "Spend XP to raise an attribute, vital, or trained/specialized skill by `ranks` (default `1`).",
             "properties": {
               "kind": {
@@ -12574,6 +12737,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Spend available XP to raise an attribute, vital, or trained/specialized skill as many ranks as currently affordable.",
             "properties": {
               "kind": {
@@ -12591,6 +12755,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "description": "Spend skill credits to train an untrained skill.",
             "properties": {
               "kind": {
@@ -14097,7 +14262,7 @@
         "type": "object"
       },
       "SkillDefinitionView": {
-        "description": "Static skill metadata from `SkillTable`.",
+        "description": "Static skill metadata from `SkillTable` with retail EoR credit costs.",
         "properties": {
           "description": {
             "type": "string"
@@ -14111,10 +14276,12 @@
             "type": "string"
           },
           "specializedCost": {
+            "description": "Skill credit cost to upgrade from Trained to Specialized.",
             "format": "int32",
             "type": "integer"
           },
           "trainedCost": {
+            "description": "Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`).",
             "format": "int32",
             "type": "integer"
           }
@@ -14218,6 +14385,7 @@
             "$ref": "#/components/schemas/SkillType"
           },
           "specializedCost": {
+            "description": "Skill credit cost to upgrade from Trained to Specialized.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -14228,6 +14396,7 @@
             "type": "integer"
           },
           "trainedCost": {
+            "description": "Skill credit cost to train from Untrained to Trained (`0` for always-trained skills such as `ArcaneLore`, `Jump`, `Run`, `Loyalty`, `MagicDefense`, and `Salvaging`).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -14996,6 +15165,7 @@
       "SquelchCommandSpec": {
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "add",
@@ -15020,6 +15190,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "guid": {
                 "$ref": "#/components/schemas/Guid"
@@ -15202,6 +15373,7 @@
         "description": "Stat target currently awaiting an authoritative progression change (`CharacterSheetView.guardedTargets`).",
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "attribute": {
                 "$ref": "#/components/schemas/AttributeType"
@@ -15218,6 +15390,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "vital",
@@ -15234,6 +15407,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "kind": {
                 "const": "skill",
@@ -15989,6 +16163,7 @@
         "type": "object"
       },
       "VendorLineSpec": {
+        "additionalProperties": false,
         "properties": {
           "amount": {
             "format": "uint32",
@@ -16155,6 +16330,7 @@
         "type": "object"
       },
       "VendorTradeSpec": {
+        "additionalProperties": false,
         "properties": {
           "buys": {
             "default": [],
@@ -16297,6 +16473,7 @@
         "type": "string"
       },
       "WaitPolicy": {
+        "additionalProperties": false,
         "description": "Optional waiting behavior for `POST /v1/command` and WS `command` frames.\n\n Commands with async runtime/server settlement under `until = \"settled\"` are `select-character`,\n `logout`, `recall`, `set-combat-mode`, `inventory`, `apply-equipment-set`, `auto-merge-container`,\n `close-container`, `use-entity`, `use-item`, `request-appraisal`, `steer` (`move-to`/\n `follow-path`/`approach`/`face-heading`/`face-entity`), `jump-to`, `cast-spell`, and\n `vendor-trade`; other commands return `settled: false` immediately upon admission\n (`outcome: null`).",
         "properties": {
           "timeoutMs": {
@@ -16662,6 +16839,7 @@
         "description": "Client-to-server WebSocket message (`WS /v1/ws`).",
         "oneOf": [
           {
+            "additionalProperties": false,
             "properties": {
               "id": {
                 "format": "uint64",
@@ -16684,6 +16862,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "id": {
                 "format": "uint64",
@@ -16706,6 +16885,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "command": {
                 "$ref": "#/components/schemas/ApiCommand"
@@ -16738,6 +16918,7 @@
             "type": "object"
           },
           {
+            "additionalProperties": false,
             "properties": {
               "id": {
                 "format": "uint64",

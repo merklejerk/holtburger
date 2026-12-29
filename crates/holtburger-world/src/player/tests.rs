@@ -1986,3 +1986,59 @@ fn local_player_entity_health_clears_after_death_teleport_and_tracks_respawn_hp(
     assert!(!entity.is_dead());
     assert!((entity.health.unwrap().fraction - (75.0 / max_hp as f32)).abs() < 1e-6);
 }
+
+#[test]
+fn effective_skill_credit_costs_normalizes_always_trained_and_upgrade_delta() {
+    let mk = |trained_cost: i32, specialized_cost: i32| DatSkillBase {
+        description: String::new(),
+        name: String::new(),
+        _align1: (),
+        _align2: (),
+        icon_id: 0,
+        trained_cost,
+        specialized_cost,
+        category: 0,
+        chargen_use: 1,
+        min_level: 0,
+        formula: SkillFormula {
+            w: 0,
+            x: 0,
+            y: 0,
+            z: 1,
+            attr1: 0,
+            attr2: 0,
+        },
+        upper_bound: 0.0,
+        lower_bound: 0.0,
+        learn_mod: 0.0,
+    };
+
+    // Retail SkillTable retains legacy 4/6 for ArcaneLore even though it is free-trained (0 cr)
+    // and costs 6 - 4 = 2 credits to specialize from Trained.
+    assert_eq!(
+        stats::effective_skill_credit_costs(Some(stats::SkillType::ArcaneLore), &mk(4, 6)),
+        (0, 2)
+    );
+    assert_eq!(
+        stats::effective_skill_credit_costs(Some(stats::SkillType::TwoHandedCombat), &mk(8, 16)),
+        (8, 8)
+    );
+    assert_eq!(
+        stats::effective_skill_credit_costs(Some(stats::SkillType::Salvaging), &mk(0, 999)),
+        (0, 999)
+    );
+    assert_eq!(
+        stats::effective_skill_credit_costs(Some(stats::SkillType::ItemTinkering), &mk(2, 1001)),
+        (2, 999)
+    );
+    // Preserve >= 999 unavailable sentinel even when trained_cost > 0 and raw specialized_cost == 999.
+    assert_eq!(
+        stats::effective_skill_credit_costs(Some(stats::SkillType::WeaponTinkering), &mk(4, 999)),
+        (4, 999)
+    );
+    // Unknown/negative entries stay safe without underflow or sign-flip.
+    assert_eq!(
+        stats::effective_skill_credit_costs(None, &mk(-1, 0)),
+        (0, 0)
+    );
+}

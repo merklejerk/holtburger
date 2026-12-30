@@ -1006,13 +1006,6 @@ impl ClientRuntime {
                     self.emit_camera_event(tick);
                     activation.camera_settlement = ClientActivationCameraSettlement::Settled;
                 }
-                ClientCameraSettlement::Exhausted => {
-                    anyhow::bail!(
-                        "Camera settlement exhausted its bounded work for world generation {} at destination {:#010X}",
-                        activation.generation,
-                        destination.position.landblock_id.0
-                    );
-                }
             }
         }
 

@@ -342,6 +342,17 @@ impl ClientCameraTick {
         }];
         Ok(())
     }
+    fn mark_activation_settled(&mut self) -> Result<()> {
+        match self {
+            Self::Advanced { convergence, .. }
+            | Self::Reseeded { convergence, .. }
+            | Self::Held { convergence, .. }
+            | Self::Fallback { convergence, .. } => {
+                *convergence = KinematicBoomConvergence::Settled;
+            }
+        }
+        self.make_path_stationary()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -355,7 +366,6 @@ struct SelectedSphere {
 pub(in crate::client) enum ClientCameraSettlement {
     Pending,
     Settled(ClientCameraTick),
-    Exhausted,
 }
 
 const ACTIVATION_SETTLE_STEP: Duration = Duration::from_millis(16);
@@ -792,10 +802,17 @@ impl ClientCameraRuntime {
     }
 
     /// Run ordinary stationary boom solves synchronously without publishing intermediate paths.
+    ///
+    /// When the player arrives inside a solid entity or geometry (for example, a lifestone recall
+    /// landing at the lifestone center) and the boom cannot prove a third-person clearance
+    /// envelope, activation settles immediately onto the stationary head-pivot fallback so world
+    /// reveal completes cleanly and normal in-world ticking can extend the boom once the player
+    /// moves clear.
     pub(in crate::client) fn settle_for_activation(
         &mut self,
         input: &ClientCameraSceneInput,
     ) -> Result<ClientCameraSettlement> {
+        let mut last_tick = None;
         for _ in 0..ACTIVATION_SETTLE_MAXIMUM_STEPS {
             let Some(mut tick) = self.advance(input, ACTIVATION_SETTLE_STEP)? else {
                 return Ok(ClientCameraSettlement::Pending);
@@ -804,8 +821,25 @@ impl ClientCameraRuntime {
                 tick.make_path_stationary()?;
                 return Ok(ClientCameraSettlement::Settled(tick));
             }
+            // `Fallback` and `Held` reset the controller to its unproven target seed; retrying
+            // the same immutable activation snapshot cannot extend the boom further, so settle
+            // immediately onto the stationary head-pivot placement.
+            if matches!(
+                tick,
+                ClientCameraTick::Fallback { .. } | ClientCameraTick::Held { .. }
+            ) {
+                log::debug!("Activation camera settled onto head-pivot fallback: {tick:?}");
+                tick.mark_activation_settled()?;
+                return Ok(ClientCameraSettlement::Settled(tick));
+            }
+            last_tick = Some(tick);
         }
-        Ok(ClientCameraSettlement::Exhausted)
+        let mut tick = last_tick.expect("activation settle loop runs at least one step");
+        log::warn!(
+            "Activation camera hit step budget ({ACTIVATION_SETTLE_MAXIMUM_STEPS}) before convergence; revealing terminal placement: {tick:?}"
+        );
+        tick.mark_activation_settled()?;
+        Ok(ClientCameraSettlement::Settled(tick))
     }
 
     fn initialize_if_ready(&mut self, input: &ClientCameraSceneInput) -> Result<bool> {
@@ -2128,5 +2162,116 @@ mod tests {
             input.set_intent(request).unwrap(),
             ClientCameraUpdateReceipt::Accepted
         ));
+    }
+
+    #[test]
+    fn activation_settlement_falls_back_to_head_pivot_when_obstructed_and_recovers() {
+        let (mut client, collision, _) = crate::client::tests::floor_contact_publication();
+        let player = SpatialBodyId::LocalPlayer(client.world.player.guid);
+        let player_body = client.world.scene.body(player).unwrap().clone();
+        let sphere = selected_sphere(player_body.physical.as_ref().unwrap().definition);
+        let pivot = visual_pivot(
+            player_body.pose,
+            resolve_camera_pivot_offset(sphere.center, 0.0),
+        );
+
+        // Sandwich the player's target seed between opposing solid obstacle spheres (matching a
+        // server lifestone recall placing the player inside a multi-part camera_solid prop).
+        for (idx, dx) in [(1_u32, -0.35_f32), (2_u32, 0.35_f32)] {
+            let mut blocker = player_body.clone();
+            blocker.id = SpatialBodyId::Entity(Guid(0x7000_0000 + idx));
+            blocker.pose.coords = pivot.coords + Vector3::new(dx, 0.0, 0.0);
+            let physical = blocker.physical.as_ref().unwrap();
+            let configuration = crate::client::tests::dynamic_definition(
+                physical.definition,
+                physical.response_policy,
+            );
+            let mut definition = configuration.definition().clone();
+            definition.entity_collision.contact_response =
+                holtburger_world::EntityContactResponse::Obstacle;
+            Arc::make_mut(&mut definition.entity_collision.target_geometry).fallback_shapes =
+                vec![Arc::new(holtburger_content::CollisionShape::Ball(
+                    holtburger_content::CollisionBall {
+                        center: Vector3::zero(),
+                        radius: 0.5,
+                    },
+                ))];
+            let blocker_id = blocker.id;
+            client.world.scene.register_body(blocker);
+            client
+                .world
+                .scene
+                .set_dynamic_physical_body(
+                    blocker_id,
+                    Some(
+                        holtburger_world::DynamicPhysicalBodyConfiguration::new(
+                            definition,
+                            configuration.demand(),
+                        )
+                        .unwrap(),
+                    ),
+                    PhysicalCollisionFilter::ALL,
+                    None,
+                )
+                .unwrap();
+        }
+
+        let mut camera = ClientCameraRuntime::new().unwrap();
+        let mut request = start_request(
+            client.world.player.guid,
+            u64::from(client.world.player_entity().unwrap().instance_sequence()),
+        );
+        // Aim above the floor so post-obstruction recovery extends cleanly to full reach.
+        request.view_direction = [0.0, 0.0, 1.0];
+        camera.start(request, &client.world).unwrap();
+
+        let obstructed = ClientCameraSceneInput::capture(&client.world, Some(&collision), None);
+        let ClientCameraSettlement::Settled(tick) =
+            camera.settle_for_activation(&obstructed).unwrap()
+        else {
+            panic!("obstructed target seed should settle onto head-pivot fallback");
+        };
+        let ClientCameraTick::Fallback {
+            sequence,
+            reason,
+            path,
+            convergence,
+            ..
+        } = tick
+        else {
+            panic!("expected head-pivot Fallback tick, got: {tick:?}");
+        };
+        assert_eq!(
+            sequence, 1,
+            "deterministic Fallback stall must break after step 1 instead of burning 256 steps"
+        );
+        assert_eq!(reason, ClientCameraFailureReason::FreeSphereQuery);
+        assert_eq!(convergence, KinematicBoomConvergence::Settled);
+        assert_eq!(path.legs.len(), 1);
+        assert_eq!(path.legs[0].end_fraction, 1.0);
+        assert_eq!(path.legs[0].end, path.initial);
+
+        // Once the player walks clear of the prop, normal in-world ticking must recover full boom reach.
+        let mut moved = client.world.scene.body(player).unwrap().clone();
+        moved.pose.coords.x += 5.0;
+        client.world.scene.update_body(moved).unwrap();
+        let clear = ClientCameraSceneInput::capture(&client.world, Some(&collision), None);
+        let mut recovered = None;
+        for _ in 0..ACTIVATION_SETTLE_MAXIMUM_STEPS {
+            let tick = camera
+                .advance(&clear, ACTIVATION_SETTLE_STEP)
+                .unwrap()
+                .unwrap();
+            if tick.convergence() == KinematicBoomConvergence::Settled {
+                recovered = Some(tick);
+                break;
+            }
+        }
+        let Some(ClientCameraTick::Advanced { rendered_reach, .. }) = recovered else {
+            panic!(
+                "camera should recover to a settled third-person boom once clear: {recovered:?}"
+            );
+        };
+        assert!(rendered_reach >= request.minimum_reach);
     }
 }

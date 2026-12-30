@@ -203,18 +203,34 @@ impl WorldState {
                 .is_ok_and(|style| style == MotionStance::NonCombat as u32)
     }
 
+    /// Returns `true` when `PropertyInt::CombatMode` disagrees with the authoritative server
+    /// motion stance (for example, `NonCombat` mode while still in a weapon stance, or `Melee`
+    /// mode while server motion was overwritten back to `NonCombat`).
+    ///
+    /// Inspects only server-reported motion styles so uninitialized/synthetic worlds without an
+    /// accepted `UpdateMotion` do not report a spurious mismatch against motion-table defaults.
+    pub fn is_player_combat_stance_desynced(&self) -> bool {
+        if self.player.guid.is_null() {
+            return false;
+        }
+        let mode = self.player_combat_mode();
+        if mode == holtburger_protocol::messages::combat::CombatMode::Undef {
+            return false;
+        }
+        self.reported_player_motion_style()
+            .and_then(MotionStance::from_repr)
+            .and_then(MotionStance::combat_mode)
+            .is_some_and(|stance_mode| stance_mode != mode)
+    }
+
     /// Returns `true` when `PropertyInt::CombatMode` is `NonCombat` while accepted local-player
     /// motion is still in a combat stance.
     ///
     /// Server behavior ignores `ChangeCombatMode(mode)` when server motion stance already matches
     /// that mode's stance, so combat entry must resync through `NonCombat` first.
     pub fn is_player_combat_stance_desynced_in_peace(&self) -> bool {
-        !self.player.guid.is_null()
-            && self.player_combat_mode()
-                == holtburger_protocol::messages::combat::CombatMode::NonCombat
-            && self.resolve_player_motion_style().is_ok_and(|style| {
-                style != MotionStance::NonCombat as u32 && style != MotionStance::Invalid as u32
-            })
+        self.player_combat_mode() == holtburger_protocol::messages::combat::CombatMode::NonCombat
+            && self.is_player_combat_stance_desynced()
     }
 
     /// Effective local motion style, without requiring any particular movement rows.

@@ -48,6 +48,24 @@ const DOOR_APPROACH_PULLBACK_M: f32 = 1.2;
 /// Maximum vertical separation (meters) accepted by `arrival_radius` checks (covers interaction
 /// with slightly elevated/recessed NPCs or props without matching another floor).
 const ARRIVAL_RADIUS_MAX_DZ_M: f32 = 2.0;
+/// Maximum number of expanded quads considered a trapped start island (e.g. an elevated tabletop,
+/// barrel, or crate top) when checking for an adjacent lower floor step-off.
+const MAX_TRAPPED_START_ISLAND_QUADS: usize = 16;
+/// Maximum horizontal reach (meters) when searching for an adjacent lower floor quad beside a
+/// trapped elevated prop-top start.
+const START_STEP_OFF_MAX_XY_M: f32 = 2.5;
+/// Minimum vertical drop (meters) distinguishing an elevated prop top from same-level floor quads.
+const START_STEP_OFF_MIN_DROP_M: f32 = 0.25;
+/// Maximum vertical drop (meters) safely walkable off a trapped start prop top (kept strictly
+/// below `obstruction.rs` `EDGE_DROP_THRESHOLD_M = 1.20m` so `follow-path` never triggers an
+/// edge-drop stop while stepping off).
+const START_STEP_OFF_MAX_M: f32 = 1.15;
+/// Maximum vertical drop (meters) inspected when classifying a higher stranded prop/ledge start
+/// above a walkable floor as `PathFailureReason::StartOffMesh`.
+const ELEVATED_START_DETECT_MAX_DROP_M: f32 = 6.0;
+/// Tolerance (meters) around an unpadded solid obstacle volume used to exempt a dynamic prop
+/// (such as a Life Stone after recall) that already embeds `raw_from`.
+const START_EMBEDDED_EXEMPT_PAD_M: f32 = 0.05;
 /// Minimum static ray/sweep segment length (meters) below which a probe is treated as degenerate
 /// and skipped.
 const MIN_STATIC_PROBE_LEN_M: f32 = 0.15;
@@ -1537,6 +1555,64 @@ impl<'a> LazyNavSolver<'a> {
             goal_pt,
             raw_goal: to_global,
         };
+        match self.solve_endpoints(
+            from,
+            endpoints,
+            reaches_true_goal,
+            macro_remaining_distance,
+            false,
+        ) {
+            EndpointSolveOutcome::Done(result) => result,
+            EndpointSolveOutcome::TrappedStart(visited) => {
+                match self.find_elevated_start_step_off(endpoints, &visited) {
+                    ElevatedStartEscape::StepOff(escape_node, escape_pt) => {
+                        let escaped = AstarEndpoints {
+                            start_node: escape_node,
+                            raw_from: escape_pt,
+                            start_pt: escape_pt,
+                            goal_node,
+                            goal_pt,
+                            raw_goal: to_global,
+                        };
+                        match self.solve_endpoints(
+                            from,
+                            escaped,
+                            reaches_true_goal,
+                            macro_remaining_distance,
+                            true,
+                        ) {
+                            EndpointSolveOutcome::Done(result) => result,
+                            EndpointSolveOutcome::TrappedStart(_) => {
+                                empty_failure(PathFailureReason::GoalUnreachable, None)
+                            }
+                        }
+                    }
+                    ElevatedStartEscape::TooHigh => {
+                        empty_failure(PathFailureReason::StartOffMesh, None)
+                    }
+                    ElevatedStartEscape::None => {
+                        empty_failure(PathFailureReason::GoalUnreachable, None)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs Pass 1 (closed-door avoiding) and, when blocked by a closed door, Pass 2 (approach
+    /// prefix up to the first blocking door) for a resolved `(start, goal)` endpoint pair.
+    fn solve_endpoints(
+        &mut self,
+        from: WorldPosition,
+        endpoints: AstarEndpoints,
+        reaches_true_goal: bool,
+        macro_remaining_distance: Option<f32>,
+        prepend_start_pt: bool,
+    ) -> EndpointSolveOutcome {
+        let AstarEndpoints {
+            start_node,
+            start_pt,
+            ..
+        } = endpoints;
         let pass1 = self.run_astar(endpoints, false);
         match pass1 {
             AstarOutcome::Reached {
@@ -1544,7 +1620,7 @@ impl<'a> LazyNavSolver<'a> {
                 transitions,
                 touched_door,
                 terminal_pt,
-            } => self.build_result(PathBuildInput {
+            } => EndpointSolveOutcome::Done(self.build_result(PathBuildInput {
                 from,
                 start_pt,
                 goal_pt: terminal_pt,
@@ -1553,10 +1629,12 @@ impl<'a> LazyNavSolver<'a> {
                 reached_goal: reaches_true_goal,
                 macro_remaining_distance,
                 blocked_by_door: touched_door,
-            }),
+                prepend_start_pt,
+            })),
             AstarOutcome::Failed {
                 reason,
                 saw_blocked_door,
+                trapped_start,
             } => {
                 // Pass 2: if closed doors blocked Pass 1, check whether opening a door makes the
                 // goal reachable and return the smoothed approach prefix up to that door so
@@ -1599,8 +1677,9 @@ impl<'a> LazyNavSolver<'a> {
                             reached_goal: false,
                             macro_remaining_distance: None,
                             blocked_by_door: Some(door_guid),
+                            prepend_start_pt,
                         });
-                        return PathResult {
+                        return EndpointSolveOutcome::Done(PathResult {
                             reachable: false,
                             reached_goal: false,
                             waypoints: approach.waypoints,
@@ -1609,7 +1688,7 @@ impl<'a> LazyNavSolver<'a> {
                             macro_remaining_distance: None,
                             blocked_by_door: Some(door_guid),
                             failure_reason: Some(PathFailureReason::BlockedByDoor),
-                        };
+                        });
                     }
                     // Direct or terminal-arrival path blocked by a closed door (either same-quad
                     // or across an `arrival_radius` portal boundary): pull back in front of it.
@@ -1630,8 +1709,9 @@ impl<'a> LazyNavSolver<'a> {
                         reached_goal: false,
                         macro_remaining_distance: None,
                         blocked_by_door: Some(door_guid),
+                        prepend_start_pt,
                     });
-                    return PathResult {
+                    return EndpointSolveOutcome::Done(PathResult {
                         reachable: false,
                         reached_goal: false,
                         waypoints: approach.waypoints,
@@ -1640,10 +1720,131 @@ impl<'a> LazyNavSolver<'a> {
                         macro_remaining_distance: None,
                         blocked_by_door: Some(door_guid),
                         failure_reason: Some(PathFailureReason::BlockedByDoor),
-                    };
+                    });
                 }
-                empty_failure(reason, None)
+                if let Some(visited) = trapped_start {
+                    return EndpointSolveOutcome::TrappedStart(visited);
+                }
+                EndpointSolveOutcome::Done(empty_failure(reason, None))
             }
+        }
+    }
+
+    /// Inspects unvisited lower walkable floor quads adjacent to a trapped start island (such as
+    /// standing on top of an indoor table, barrel, or crate whose drop exceeds
+    /// `NAV_STEP_DOWN_MAX_M`). Returns `StepOff` when a physically walkable lower floor quad
+    /// (`< START_STEP_OFF_MAX_M`) is directly reachable with clear static/dynamic geometry and an
+    /// unobstructed vertical drop, `TooHigh` when only a higher open drop exists below the trapped
+    /// island (`StartOffMesh`), or `None` for normal disconnected rooms or multi-story floors
+    /// separated by a solid slab.
+    fn find_elevated_start_step_off(
+        &mut self,
+        endpoints: AstarEndpoints,
+        visited: &HashSet<NodeId>,
+    ) -> ElevatedStartEscape {
+        let start_node = endpoints.start_node;
+        let start_pt = endpoints.start_pt;
+        let owners: Vec<TileOwner> = match start_node.owner {
+            TileOwner::Indoor { .. } => vec![start_node.owner],
+            TileOwner::Outdoor { .. } => nearby_outdoor_tiles(start_pt.x, start_pt.y).collect(),
+        };
+        let mut best_step_off: Option<(f32, NodeId, Vector3)> = None;
+        let mut saw_lower_floor_too_high = false;
+
+        for owner in owners {
+            let Some(tile) = self.get_tile(owner) else {
+                continue;
+            };
+            let (gx, gy) = owner_global_offset(owner);
+            let qx = start_pt.x - gx;
+            let qy = start_pt.y - gy;
+            for (qi, q) in tile.quads.iter().enumerate() {
+                let cand_id = NodeId {
+                    owner,
+                    quad: qi as u16,
+                };
+                if visited.contains(&cand_id) || q.min_normal_z < self.min_slope_normal_z {
+                    continue;
+                }
+                let local_pt = q.closest_point(qx, qy);
+                let cand_pt = Vector3::new(local_pt.x + gx, local_pt.y + gy, local_pt.z);
+                let dxy = (cand_pt.x - start_pt.x).hypot(cand_pt.y - start_pt.y);
+                let drop = start_pt.z - cand_pt.z;
+                if dxy > START_STEP_OFF_MAX_XY_M
+                    || !(START_STEP_OFF_MIN_DROP_M..=ELEVATED_START_DETECT_MAX_DROP_M)
+                        .contains(&drop)
+                {
+                    continue;
+                }
+                let horizontal_end = Vector3::new(cand_pt.x, cand_pt.y, start_pt.z);
+                let (lb, prev_cell, horizontal_clear) = match owner {
+                    TileOwner::Indoor { cell_id } => (
+                        cell_id & 0xffff_0000,
+                        Some(Guid(cell_id)),
+                        self.indoor_portal_leg_clear(cell_id, start_pt, horizontal_end),
+                    ),
+                    TileOwner::Outdoor { lb, .. } => (
+                        lb,
+                        None,
+                        self.outdoor_portal_approach_clear(
+                            lb,
+                            start_pt,
+                            horizontal_end,
+                            AGENT_HEADROOM_M,
+                        ),
+                    ),
+                };
+                if !horizontal_clear {
+                    continue;
+                }
+                // Verify an unobstructed vertical drop over `cand_pt` so a disconnected upper
+                // floor separated from a lower floor by a solid slab is not misclassified.
+                let (lb_gx, lb_gy) = lb_global_offset(lb);
+                let drop_top =
+                    Vector3::new(cand_pt.x - lb_gx, cand_pt.y - lb_gy, start_pt.z + 0.25);
+                let drop_bot = Vector3::new(cand_pt.x - lb_gx, cand_pt.y - lb_gy, cand_pt.z + 0.25);
+                let vertical_clear =
+                    match self.cast_static_ray_segment(lb, prev_cell, drop_top, drop_bot) {
+                        Ok(None) => true,
+                        Ok(Some((hit, seg_len))) => hit.distance >= seg_len - 0.10,
+                        Err(()) => false,
+                    };
+                if !vertical_clear {
+                    continue;
+                }
+                let seg = StepSegment {
+                    cur: start_pt,
+                    via: (start_pt + cand_pt) * 0.5,
+                    next: cand_pt,
+                };
+                if self.find_blocking_door(seg).is_some()
+                    || self.hits_solid_obstacle(seg, endpoints)
+                    || self.hits_avoid_zone(
+                        start_node.owner,
+                        owner,
+                        seg,
+                        endpoints.goal_node.owner,
+                        endpoints.raw_goal,
+                    )
+                {
+                    continue;
+                }
+                if drop < START_STEP_OFF_MAX_M {
+                    if best_step_off.is_none_or(|(best_d, _, _)| dxy < best_d) {
+                        best_step_off = Some((dxy, cand_id, cand_pt));
+                    }
+                } else {
+                    saw_lower_floor_too_high = true;
+                }
+            }
+        }
+
+        if let Some((_, id, pt)) = best_step_off {
+            ElevatedStartEscape::StepOff(id, pt)
+        } else if saw_lower_floor_too_high {
+            ElevatedStartEscape::TooHigh
+        } else {
+            ElevatedStartEscape::None
         }
     }
 
@@ -1734,9 +1935,10 @@ impl<'a> LazyNavSolver<'a> {
                 return AstarOutcome::Failed {
                     reason: PathFailureReason::GoalUnreachable,
                     saw_blocked_door: true,
+                    trapped_start: None,
                 };
             }
-            if self.hits_solid_obstacle(seg, goal_node.owner, raw_goal)
+            if self.hits_solid_obstacle(seg, ep)
                 || self.hits_avoid_zone(
                     start_node.owner,
                     goal_node.owner,
@@ -1748,6 +1950,7 @@ impl<'a> LazyNavSolver<'a> {
                 return AstarOutcome::Failed {
                     reason: PathFailureReason::GoalUnreachable,
                     saw_blocked_door: step_door.is_some(),
+                    trapped_start: None,
                 };
             }
             return AstarOutcome::Reached {
@@ -1788,6 +1991,7 @@ impl<'a> LazyNavSolver<'a> {
                 return AstarOutcome::Failed {
                     reason: PathFailureReason::NodeBudgetExceeded,
                     saw_blocked_door,
+                    trapped_start: None,
                 };
             }
 
@@ -1876,8 +2080,8 @@ impl<'a> LazyNavSolver<'a> {
                     tr.portal_left,
                     tr.portal_right,
                     tr.is_authored_portal,
-                    goal_node.owner,
-                    raw_goal,
+                    node == start_node,
+                    ep,
                 ) else {
                     continue;
                 };
@@ -1912,10 +2116,10 @@ impl<'a> LazyNavSolver<'a> {
                     }
                 }
 
-                // Query-time solid prop/NPC & hazard avoid-zone filters (goal-overlapping
-                // obstacles are exempted individually inside each filter; never skip all
-                // obstacles across an entire goal quad).
-                if self.hits_solid_obstacle(seg, goal_node.owner, raw_goal)
+                // Query-time solid prop/NPC & hazard avoid-zone filters (goal-overlapping and
+                // start-embedding obstacles are exempted individually inside each filter; never
+                // skip all obstacles across an entire goal quad).
+                if self.hits_solid_obstacle(seg, ep)
                     || self.hits_avoid_zone(node.owner, tr.to.owner, seg, goal_node.owner, raw_goal)
                 {
                     continue;
@@ -1959,9 +2163,12 @@ impl<'a> LazyNavSolver<'a> {
             }
         }
 
+        let trapped_start =
+            (!saw_blocked_door && closed.len() <= MAX_TRAPPED_START_ISLAND_QUADS).then_some(closed);
         AstarOutcome::Failed {
             reason: PathFailureReason::GoalUnreachable,
             saw_blocked_door,
+            trapped_start,
         }
     }
 
@@ -2767,28 +2974,54 @@ impl<'a> LazyNavSolver<'a> {
         None
     }
 
-    /// Returns `true` when `solid` coincides with the query's goal entity/position and should be
-    /// exempted from blocking approach segments and portal clipping.
-    fn is_solid_exempt(
-        &self,
+    /// Returns `true` when `point` lies in the same indoor/outdoor domain as `solid`, within
+    /// horizontal `pad`, and within vertical envelope `[z_min - below_z, z_max + above_z]`.
+    fn solid_overlaps_point(
         solid: &GlobalSolid,
-        goal_owner: TileOwner,
-        raw_goal: Vector3,
+        owner: TileOwner,
+        point: Vector3,
+        pad: f32,
+        below_z: f32,
+        above_z: f32,
     ) -> bool {
-        let same_goal_domain = match solid.indoor_cell {
-            Some(cell) => goal_owner == TileOwner::Indoor { cell_id: cell.0 },
-            None => matches!(goal_owner, TileOwner::Outdoor { .. }),
+        let same_domain = match solid.indoor_cell {
+            Some(cell) => owner == TileOwner::Indoor { cell_id: cell.0 },
+            None => matches!(owner, TileOwner::Outdoor { .. }),
         };
+        if !same_domain {
+            return false;
+        }
         let (z_min, z_max) = solid.volume.z_range();
-        let z_near_goal = raw_goal.z >= z_min - 1.5 && raw_goal.z <= z_max + 1.5;
-        let exempt_dist = if solid.volume.bounds.is_some() {
-            self.arrival_radius + 0.5
+        if point.z < z_min - below_z || point.z > z_max + above_z {
+            return false;
+        }
+        let max_dist = if solid.volume.bounds.is_some() {
+            pad
         } else {
-            solid.volume.radius + self.arrival_radius + 0.5
+            solid.volume.radius + pad
         };
-        same_goal_domain
-            && z_near_goal
-            && solid.volume.horizontal_distance_2d(raw_goal.x, raw_goal.y) <= exempt_dist
+        solid.volume.horizontal_distance_2d(point.x, point.y) <= max_dist
+    }
+
+    /// Returns `true` when `solid` coincides with the query's goal entity/position or strictly
+    /// embeds `ep.raw_from` (e.g. recalling inside a Life Stone collider) and should be exempted
+    /// from blocking approach/escape segments and portal clipping.
+    fn is_solid_exempt(&self, solid: &GlobalSolid, ep: AstarEndpoints) -> bool {
+        Self::solid_overlaps_point(
+            solid,
+            ep.start_node.owner,
+            ep.raw_from,
+            START_EMBEDDED_EXEMPT_PAD_M,
+            AGENT_HEADROOM_M + SOLID_Z_MARGIN_M,
+            SOLID_Z_MARGIN_M,
+        ) || Self::solid_overlaps_point(
+            solid,
+            ep.goal_node.owner,
+            ep.raw_goal,
+            self.arrival_radius + 0.5,
+            1.5,
+            1.5,
+        )
     }
 
     /// Trims a non-authored portal segment `[pl, pr]` (intra-tile or cross-tile outdoor seam) so
@@ -2800,8 +3033,8 @@ impl<'a> LazyNavSolver<'a> {
         pl: Vector3,
         pr: Vector3,
         is_authored_portal: bool,
-        goal_owner: TileOwner,
-        raw_goal: Vector3,
+        is_start_node: bool,
+        ep: AstarEndpoints,
     ) -> Option<(Vector3, Vector3)> {
         if self.solids.is_empty() || is_authored_portal {
             return Some((pl, pr));
@@ -2818,9 +3051,7 @@ impl<'a> LazyNavSolver<'a> {
         let mut hi_t = 1.0_f32;
 
         for solid in &self.solids {
-            if solid.indoor_cell.is_some() != owner_is_indoor
-                || self.is_solid_exempt(solid, goal_owner, raw_goal)
-            {
+            if solid.indoor_cell.is_some() != owner_is_indoor || self.is_solid_exempt(solid, ep) {
                 continue;
             }
             let (z_min, z_max) = solid.volume.z_range();
@@ -2839,33 +3070,42 @@ impl<'a> LazyNavSolver<'a> {
             if t_exit <= lo_t || t_enter >= hi_t {
                 continue;
             }
-            if t_enter <= lo_t && t_exit >= hi_t {
-                return None;
-            }
-            if t_enter <= lo_t {
-                lo_t = t_exit;
+            let (next_lo, next_hi) = if t_enter <= lo_t {
+                (t_exit, hi_t)
             } else if t_exit >= hi_t || (t_enter - lo_t) >= (hi_t - t_exit) {
-                hi_t = t_enter;
+                (lo_t, t_enter)
             } else {
-                lo_t = t_exit;
-            }
-            if (hi_t - lo_t) * len_xy < 0.05 {
+                (t_exit, hi_t)
+            };
+            if (next_hi - next_lo) * len_xy < 0.05 {
+                // When starting inside a solid's outer clearance pad (outside its unpadded body),
+                // let `blocks_segment` apply its directional outward-escape check instead of
+                // collapsing all outgoing portals from `start_node`.
+                if is_start_node
+                    && Self::solid_overlaps_point(
+                        solid,
+                        ep.start_node.owner,
+                        ep.start_pt,
+                        SOLID_OBSTACLE_CLEARANCE_M,
+                        AGENT_HEADROOM_M + SOLID_Z_MARGIN_M,
+                        SOLID_Z_MARGIN_M,
+                    )
+                {
+                    continue;
+                }
                 return None;
             }
+            lo_t = next_lo;
+            hi_t = next_hi;
         }
         Some((pl + d * lo_t, pl + d * hi_t))
     }
 
-    fn hits_solid_obstacle(
-        &self,
-        seg: StepSegment,
-        goal_owner: TileOwner,
-        raw_goal: Vector3,
-    ) -> bool {
+    fn hits_solid_obstacle(&self, seg: StepSegment, ep: AstarEndpoints) -> bool {
         for solid in &self.solids {
-            // Do not block the goal entity itself (e.g., walking up to an NPC or chest), but keep
-            // domain + vertical checks so props on another floor/domain are never falsely exempted.
-            if self.is_solid_exempt(solid, goal_owner, raw_goal) {
+            // Do not block the goal entity itself (e.g., walking up to an NPC or chest) or a
+            // solid strictly embedding `ep.raw_from`, while preserving domain + vertical isolation.
+            if self.is_solid_exempt(solid, ep) {
                 continue;
             }
             if solid.volume.blocks_segment(
@@ -2961,6 +3201,7 @@ impl<'a> LazyNavSolver<'a> {
             reached_goal,
             macro_remaining_distance,
             blocked_by_door,
+            prepend_start_pt,
         } = input;
         // Partition the quad corridor at authored portal and drop boundaries, running the Stupid
         // Simple Funnel Algorithm (SSFA) independently on each continuous intra-domain portal run
@@ -3013,12 +3254,18 @@ impl<'a> LazyNavSolver<'a> {
             raw_wps.push((run_owner, pt, false));
         }
 
-        // When starting inside an indoor wall-erosion alcove, `funnel_pull` omits `start_pt` and
-        // may pull the first leg diagonally across a doorframe/pilaster corner. If `from -> wp[0]`
-        // clips static geometry, prepend a safe pullout point inside `nodes[0]` (`start_pt` or its
-        // center) so the mover steps clear of the wall before turning through the portal.
+        // When stepping off a trapped elevated prop top onto an adjacent floor quad, keep the
+        // floor landing point explicit as the first waypoint and skip the same-level alcove
+        // pullout sweep (which would sweep diagonally from the elevated prop into its side wall).
         let from_global = from.global_coords();
-        if let Some(&(_, first_wp, _)) = raw_wps.first()
+        if prepend_start_pt {
+            if raw_wps
+                .first()
+                .is_none_or(|(_, first_wp, _)| start_pt.distance(first_wp) >= 0.15)
+            {
+                raw_wps.insert(0, (nodes[0].owner, start_pt, false));
+            }
+        } else if let Some(&(_, first_wp, _)) = raw_wps.first()
             && let TileOwner::Indoor { cell_id } = nodes[0].owner
             && !self.indoor_portal_leg_clear(cell_id, from_global, first_wp)
         {
@@ -3117,6 +3364,18 @@ struct PathBuildInput<'a> {
     reached_goal: bool,
     macro_remaining_distance: Option<f32>,
     blocked_by_door: Option<Guid>,
+    prepend_start_pt: bool,
+}
+
+enum EndpointSolveOutcome {
+    Done(PathResult),
+    TrappedStart(HashSet<NodeId>),
+}
+
+enum ElevatedStartEscape {
+    StepOff(NodeId, Vector3),
+    TooHigh,
+    None,
 }
 
 enum ArrivalCheck {
@@ -3488,6 +3747,7 @@ enum AstarOutcome {
     Failed {
         reason: PathFailureReason,
         saw_blocked_door: bool,
+        trapped_start: Option<HashSet<NodeId>>,
     },
 }
 
@@ -7647,13 +7907,28 @@ mod tests {
         );
         req.solid_obstacles = std::slice::from_ref(&indoor_prop);
         let solver = LazyNavSolver::new(&scene, &req);
+        let out_owner = TileOwner::Outdoor { lb, tx: 0, ty: 0 };
+        let ep = AstarEndpoints {
+            start_node: NodeId {
+                owner: out_owner,
+                quad: 0,
+            },
+            raw_from: Vector3::new(12.0, 20.0, 0.0),
+            start_pt: Vector3::new(12.0, 20.0, 0.0),
+            goal_node: NodeId {
+                owner: out_owner,
+                quad: 0,
+            },
+            goal_pt: Vector3::new(28.0, 20.0, 0.0),
+            raw_goal: Vector3::new(28.0, 20.0, 0.0),
+        };
         let clipped = solver.clip_portal_around_solids(
-            TileOwner::Outdoor { lb, tx: 0, ty: 0 },
+            out_owner,
             Vector3::new(20.0, 19.0, 0.0),
             Vector3::new(20.0, 21.0, 0.0),
             false,
-            TileOwner::Outdoor { lb, tx: 0, ty: 0 },
-            Vector3::new(28.0, 20.0, 0.0),
+            false,
+            ep,
         );
         assert_eq!(
             clipped,
@@ -7820,6 +8095,269 @@ mod tests {
         assert!(
             res.reachable && !res.reached_goal && !res.waypoints.is_empty(),
             "far-field query must step back from obstructed frontier carrot and return a reachable prefix: {res:?}"
+        );
+    }
+
+    #[test]
+    fn start_embedded_or_padded_inside_solid_obstacle_escapes_cleanly() {
+        let lb = 0x557D_0000_u32;
+        let lb_owner = Guid(lb | 0xffff);
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: lb_owner.0,
+                terrain: flat_terrain(lb_owner, 94.0),
+                static_geometry: LandblockColliders::new(Vec::new(), Vec::new()),
+            })
+            .unwrap();
+
+        // Posed AABB modeled after Holtburg Life Stone (`~2.4m` footprint) + a second mid-route
+        // solid that must still be avoided.
+        let lifestone = PathSolidObstacle {
+            position: test_pos(lb | 0x0019, 81.33, 11.80, 94.0),
+            radius: 1.2,
+            height: 3.0,
+            bounds: Some((
+                lb_owner,
+                Vector3::new(80.1, 10.6, 94.0),
+                Vector3::new(82.5, 13.0, 97.0),
+            )),
+        };
+        let mid_statue = PathSolidObstacle {
+            position: test_pos(lb | 0x0019, 95.0, 11.80, 94.0),
+            radius: 1.0,
+            height: 3.0,
+            bounds: Some((
+                lb_owner,
+                Vector3::new(94.0, 10.8, 94.0),
+                Vector3::new(96.0, 12.8, 97.0),
+            )),
+        };
+        let solids = [lifestone, mid_statue];
+        let goal = test_pos(lb | 0x0022, 110.0, 11.80, 94.0);
+
+        // 1. Dead-center inside the unpadded AABB (exact Lifestone Recall landing).
+        let mut embedded = default_request(test_pos(lb | 0x0019, 81.33, 11.80, 94.01), goal);
+        embedded.solid_obstacles = &solids;
+        let res_embedded = scene.find_path(&embedded).unwrap();
+        assert!(
+            res_embedded.reachable && res_embedded.reached_goal,
+            "start embedded inside Life Stone must escape cleanly: {res_embedded:?}"
+        );
+
+        // 2. Standing inside the `0.35m` outer clearance pad (`x = 82.75`, `0.25m` outside max_x).
+        let mut padded = default_request(test_pos(lb | 0x0019, 82.75, 11.80, 94.01), goal);
+        padded.solid_obstacles = &solids;
+        let res_padded = scene.find_path(&padded).unwrap();
+        assert!(
+            res_padded.reachable && res_padded.reached_goal,
+            "start inside Life Stone clearance pad must escape outward: {res_padded:?}"
+        );
+
+        // 3. Verify the non-start mid-route statue was still routed around.
+        assert!(
+            res_embedded
+                .waypoints
+                .iter()
+                .any(|wp| (wp.coords.y - 11.80).abs() > 0.8),
+            "non-start mid-route solid must still deflect the route: {:?}",
+            res_embedded.waypoints
+        );
+    }
+
+    #[test]
+    fn elevated_prop_top_start_steps_off_low_table_and_reports_start_off_mesh_on_high_ledge() {
+        let lb = 0x557E_0000_u32;
+        let cell_id = lb | 0x0101;
+        let placement = StaticColliderPlacement::EnvCellShell { cell_id };
+        let make_room_with_prop = |prop_z: f32| {
+            // 16m x 16m indoor floor at z=0.0 with a solid box prop (table/ledge) in the center
+            // (`x in [6, 9], y in [6, 9]`, top at `prop_z`).
+            let floor = make_quad(
+                vec![
+                    Vector3::new(0.0, 0.0, 0.0),
+                    Vector3::new(16.0, 0.0, 0.0),
+                    Vector3::new(16.0, 16.0, 0.0),
+                    Vector3::new(0.0, 16.0, 0.0),
+                ],
+                Vector3::new(0.0, 0.0, 1.0),
+                placement,
+            );
+            let prop_top = make_quad(
+                vec![
+                    Vector3::new(6.0, 6.0, prop_z),
+                    Vector3::new(9.0, 6.0, prop_z),
+                    Vector3::new(9.0, 9.0, prop_z),
+                    Vector3::new(6.0, 9.0, prop_z),
+                ],
+                Vector3::new(0.0, 0.0, 1.0),
+                placement,
+            );
+            let side = |a: Vector3, b: Vector3, n: Vector3| {
+                make_quad(
+                    vec![
+                        Vector3::new(a.x, a.y, 0.0),
+                        Vector3::new(b.x, b.y, 0.0),
+                        Vector3::new(b.x, b.y, prop_z),
+                        Vector3::new(a.x, a.y, prop_z),
+                    ],
+                    n,
+                    placement,
+                )
+            };
+            let colliders = vec![
+                floor,
+                prop_top,
+                side(
+                    Vector3::new(6.0, 6.0, 0.0),
+                    Vector3::new(9.0, 6.0, 0.0),
+                    Vector3::new(0.0, -1.0, 0.0),
+                ),
+                side(
+                    Vector3::new(9.0, 6.0, 0.0),
+                    Vector3::new(9.0, 9.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                ),
+                side(
+                    Vector3::new(9.0, 9.0, 0.0),
+                    Vector3::new(6.0, 9.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                ),
+                side(
+                    Vector3::new(6.0, 9.0, 0.0),
+                    Vector3::new(6.0, 6.0, 0.0),
+                    Vector3::new(-1.0, 0.0, 0.0),
+                ),
+            ];
+            let vol = cell_box_volume(
+                0x0101,
+                Vector3::new(0.0, 0.0, 0.0),
+                Vector3::new(16.0, 16.0, 6.0),
+                Vec::new(),
+            );
+            let mut scene = CollisionScene::new();
+            scene
+                .insert(LandblockCollisionAsset {
+                    landblock_id: lb | 0xffff,
+                    terrain: flat_terrain(Guid(lb | 0xffff), 0.0),
+                    static_geometry: LandblockColliders::new(colliders, vec![vol]),
+                })
+                .unwrap();
+            scene
+        };
+
+        // 1. Tavern tabletop (`z = 0.9315`, above `NAV_STEP_DOWN_MAX_M = 0.85m` but below
+        //    `START_STEP_OFF_MAX_M = 1.15m`): must step straight off onto the floor and reach goal.
+        let low_scene = make_room_with_prop(0.9315);
+        let low_req = default_request(
+            test_pos(cell_id, 7.5, 7.5, 0.9315),
+            test_pos(cell_id, 13.5, 13.5, 0.0),
+        );
+        let low_res = low_scene.find_path(&low_req).unwrap();
+        assert!(
+            low_res.reachable && low_res.reached_goal && !low_res.waypoints.is_empty(),
+            "start on 0.93m tabletop must step off onto walkable floor and reach goal: {low_res:?}"
+        );
+        assert!(
+            low_res.waypoints[0].coords.z.abs() < 0.2,
+            "first waypoint must land on room floor beside table: {:?}",
+            low_res.waypoints
+        );
+
+        // 2. High 2.0m ledge above walkable floor (`>= START_STEP_OFF_MAX_M`, `max_drop_height = 0`):
+        //    must report `StartOffMesh` instead of `GoalUnreachable`.
+        let high_scene = make_room_with_prop(2.0);
+        let high_req = default_request(
+            test_pos(cell_id, 7.5, 7.5, 2.0),
+            test_pos(cell_id, 13.5, 13.5, 0.0),
+        );
+        let high_res = high_scene.find_path(&high_req).unwrap();
+        assert_eq!(
+            high_res.failure_reason,
+            Some(PathFailureReason::StartOffMesh),
+            "start stranded on 2.0m prop top above floor must report StartOffMesh: {high_res:?}"
+        );
+
+        // 3. Blocking dynamic solid on the nearest side of the 0.93m table must deflect step-off
+        //    to an unobstructed side rather than stepping into the obstacle.
+        let blocker = PathSolidObstacle {
+            position: test_pos(cell_id, 9.6, 7.5, 0.0),
+            radius: 0.9,
+            height: 2.0,
+            bounds: Some((
+                Guid(lb | 0xffff),
+                Vector3::new(9.0, 6.0, 0.0),
+                Vector3::new(10.6, 9.0, 2.0),
+            )),
+        };
+        let mut blocked_req = default_request(
+            test_pos(cell_id, 8.2, 7.5, 0.9315),
+            test_pos(cell_id, 13.5, 13.5, 0.0),
+        );
+        blocked_req.solid_obstacles = std::slice::from_ref(&blocker);
+        let blocked_res = low_scene.find_path(&blocked_req).unwrap();
+        assert!(
+            blocked_res.reachable && !blocked_res.waypoints.is_empty(),
+            "tabletop start with one blocked side must step off a clear side: {blocked_res:?}"
+        );
+        let wp0 = blocked_res.waypoints[0].coords;
+        assert!(
+            wp0.x < 9.0 || wp0.y < 6.0 || wp0.y > 9.0,
+            "step-off waypoint must not land inside the blocking solid: {wp0:?}"
+        );
+
+        // 4. Disconnected upper floor (`z = 2.5m`) directly above a walkable lower floor
+        //    (`z = 0.0m`) separated by a solid slab must report `GoalUnreachable`, not
+        //    `StartOffMesh`.
+        let slab_room = {
+            let floor_low = make_quad(
+                vec![
+                    Vector3::new(0.0, 0.0, 0.0),
+                    Vector3::new(16.0, 0.0, 0.0),
+                    Vector3::new(16.0, 16.0, 0.0),
+                    Vector3::new(0.0, 16.0, 0.0),
+                ],
+                Vector3::new(0.0, 0.0, 1.0),
+                placement,
+            );
+            let upper_slab = make_quad(
+                vec![
+                    Vector3::new(0.0, 0.0, 2.5),
+                    Vector3::new(16.0, 0.0, 2.5),
+                    Vector3::new(16.0, 16.0, 2.5),
+                    Vector3::new(0.0, 16.0, 2.5),
+                ],
+                Vector3::new(0.0, 0.0, 1.0),
+                placement,
+            );
+            let vol = cell_box_volume(
+                0x0101,
+                Vector3::new(0.0, 0.0, 0.0),
+                Vector3::new(16.0, 16.0, 6.0),
+                Vec::new(),
+            );
+            let mut scene = CollisionScene::new();
+            scene
+                .insert(LandblockCollisionAsset {
+                    landblock_id: lb | 0xffff,
+                    terrain: flat_terrain(Guid(lb | 0xffff), 0.0),
+                    static_geometry: LandblockColliders::new(
+                        vec![floor_low, upper_slab],
+                        vec![vol],
+                    ),
+                })
+                .unwrap();
+            scene
+        };
+        let slab_req = default_request(
+            test_pos(cell_id, 8.0, 8.0, 2.5),
+            test_pos(cell_id, 8.0, 8.0, 0.0),
+        );
+        let slab_res = slab_room.find_path(&slab_req).unwrap();
+        assert_eq!(
+            slab_res.failure_reason,
+            Some(PathFailureReason::GoalUnreachable),
+            "disconnected upper floor separated by solid slab must stay GoalUnreachable: {slab_res:?}"
         );
     }
 }

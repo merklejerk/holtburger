@@ -149,6 +149,7 @@ fn clear_item_appraisal_properties(properties: &mut WorldObjectProperties) {
         PropertyInt::MaxLevel,
         PropertyInt::Lifespan,
         PropertyInt::RemainingLifespan,
+        PropertyInt::ItemCurMana,
         PropertyInt::GemCount,
         PropertyInt::GemType,
     ]

@@ -367,26 +367,36 @@ impl ProtocolPack for UpdateHealthEventData {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryItemManaResponseEventData {
+    /// Item whose mana ratio was queried.
+    pub target: Guid,
+    /// Current mana ratio (`ItemCurMana / ItemMaxMana`).
     pub mana: f32,
+    /// Non-zero when the server resolved the item's mana ratio.
     pub success: u32,
 }
 
 impl ProtocolUnpack for QueryItemManaResponseEventData {
     fn unpack(data: &[u8], offset: &mut usize) -> Option<Self> {
-        if *offset + 8 > data.len() {
+        if *offset + 12 > data.len() {
             return None;
         }
 
+        let target = Guid::unpack(data, offset)?;
         let mana = LittleEndian::read_f32(&data[*offset..*offset + 4]);
         let success = LittleEndian::read_u32(&data[*offset + 4..*offset + 8]);
         *offset += 8;
 
-        Some(QueryItemManaResponseEventData { mana, success })
+        Some(QueryItemManaResponseEventData {
+            target,
+            mana,
+            success,
+        })
     }
 }
 
 impl ProtocolPack for QueryItemManaResponseEventData {
     fn pack(&self, buf: &mut Vec<u8>) {
+        self.target.pack(buf);
         buf.write_f32::<LittleEndian>(self.mana).unwrap();
         buf.write_u32::<LittleEndian>(self.success).unwrap();
     }
@@ -412,13 +422,14 @@ mod tests {
 
     #[test]
     fn test_query_item_mana_response_parity() {
-        let data = hex::decode("B0F700000600008000000000640200000000003F01000000").unwrap();
+        let data = hex::decode("B0F70000010000500000000064020000060000800000003F01000000").unwrap();
         let expected =
             GameMessage::GameEvent(Box::new(crate::messages::game_event::GameEventMessage {
-                target: Guid(0x80000006),
+                target: Guid(0x50000001),
                 sequence: 0,
                 event: crate::messages::game_event::GameEvent::QueryItemManaResponse(Box::new(
                     QueryItemManaResponseEventData {
+                        target: Guid(0x80000006),
                         mana: 0.5,
                         success: 1,
                     },

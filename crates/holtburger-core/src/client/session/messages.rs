@@ -1007,7 +1007,7 @@ impl ClientRuntime {
                     let _ = self
                         .client_view_event_tx
                         .send(ClientViewEvent::ItemManaResponse {
-                            target: ev.target,
+                            target: data.target,
                             mana: data.mana,
                             success: data.success,
                         });
@@ -2387,9 +2387,10 @@ mod tests {
         let mut events = client.subscribe_client_view_events();
 
         let encoded = encode_message(&GameMessage::GameEvent(Box::new(GameEventMessage {
-            target: holtburger_common::Guid(0x8000_0006),
+            target: holtburger_common::Guid(0x5000_0001),
             sequence: 0,
             event: GameEvent::QueryItemManaResponse(Box::new(QueryItemManaResponseEventData {
+                target: holtburger_common::Guid(0x8000_0006),
                 mana: 0.5,
                 success: 1,
             })),

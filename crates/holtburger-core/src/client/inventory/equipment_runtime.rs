@@ -1,7 +1,8 @@
 //! One authority for equipment command ordering and server-confirmed progress.
 //!
 //! Multi-step execution waits for accepted storage/equipment updates between dispatches, performs
-//! no rollback on partial failure, marks timeouts uncertain, and releases admission on final send.
+//! no rollback on partial failure, marks timeouts uncertain, and releases admission once its final
+//! dependent consequence completes.
 
 use crate::client::{
     ClientRuntime, ClientState,
@@ -36,6 +37,9 @@ enum EquipmentStage {
     Peace,
     Unequip,
     Wield,
+    /// Awaiting server confirmation of resumed combat mode and matching stance after a weapon
+    /// swap so follow-up item uses cannot race a deferred server combat-mode transition.
+    ResumeCombat(CombatMode),
 }
 
 /// A single local replacement; unrelated server mutations may invalidate its plan.
@@ -53,20 +57,22 @@ pub(in crate::client) struct EquipmentOperation {
     resume_combat: bool,
 }
 
-/// Advance either waits, sends a dependent step, or sends the final request.
+/// Advance either waits, sends a dependent step, sends the final request, or completes.
 enum EquipmentAdvance {
     Waiting,
     Send(GameAction),
     /// Release ownership when sending; no later request depends on this result.
     SendFinal(GameAction),
+    /// Final server consequence already arrived; release ownership without sending.
+    Complete,
 }
 
 impl EquipmentOperation {
-    fn awaiting_item(&self) -> Guid {
-        if self.stage == EquipmentStage::Unequip {
-            self.plan.unequips[self.completed].item
-        } else {
-            self.plan.item
+    fn awaiting_item(&self) -> Option<Guid> {
+        match self.stage {
+            EquipmentStage::Unequip => Some(self.plan.unequips[self.completed].item),
+            EquipmentStage::Wield => Some(self.plan.item),
+            EquipmentStage::Ready | EquipmentStage::Peace | EquipmentStage::ResumeCombat(_) => None,
         }
     }
 
@@ -82,7 +88,10 @@ impl EquipmentOperation {
         now: Instant,
     ) -> std::result::Result<EquipmentAdvance, String> {
         match self.stage {
-            EquipmentStage::Peace if world.player_combat_mode() == CombatMode::NonCombat => {
+            EquipmentStage::Peace
+                if world.player_combat_mode() == CombatMode::NonCombat
+                    && !world.is_player_combat_stance_desynced() =>
+            {
                 self.stage = EquipmentStage::Ready
             }
             EquipmentStage::Unequip => {
@@ -95,15 +104,32 @@ impl EquipmentOperation {
             }
             EquipmentStage::Wield if self.wielded(world) => {
                 let mode = world.get_suggested_combat_mode();
-                return Ok(EquipmentAdvance::SendFinal(GameAction::ChangeCombatMode(
+                if mode == CombatMode::NonCombat {
+                    return Ok(EquipmentAdvance::Complete);
+                }
+                self.stage = EquipmentStage::ResumeCombat(mode);
+                self.deadline = now + crate::client::COMBAT_MODE_TIMEOUT;
+                return Ok(EquipmentAdvance::Send(GameAction::ChangeCombatMode(
                     Box::new(ChangeCombatModeActionData { mode }),
                 )));
+            }
+            EquipmentStage::ResumeCombat(mode)
+                if world.player_combat_mode() == mode
+                    && !world.is_player_combat_stance_desynced() =>
+            {
+                return Ok(EquipmentAdvance::Complete);
             }
             _ => {}
         }
         if self.stage != EquipmentStage::Ready {
             if now >= self.deadline {
-                return Err("Timed out waiting for the server; the last equipment request may still complete".into());
+                return Err(match self.stage {
+                    EquipmentStage::ResumeCombat(_) => {
+                        "Timed out waiting for combat mode to resume; the item is already equipped"
+                            .into()
+                    }
+                    _ => "Timed out waiting for the server; the last equipment request may still complete".into(),
+                });
             }
             return Ok(EquipmentAdvance::Waiting);
         }
@@ -181,7 +207,7 @@ impl ClientRuntime {
             .portal
             .equipment_operation
             .as_ref()
-            .is_some_and(|operation| operation.awaiting_item() == item)
+            .is_some_and(|operation| operation.awaiting_item() == Some(item))
         {
             let reason = if error == WeenieError::None {
                 "Server rejected the equipment request".into()
@@ -254,6 +280,9 @@ impl ClientRuntime {
             Ok(EquipmentAdvance::SendFinal(action)) => {
                 self.portal.equipment_operation = None;
                 self.send_game_action(action).await?;
+            }
+            Ok(EquipmentAdvance::Complete) => {
+                self.portal.equipment_operation = None;
             }
             Err(reason) => self.stop_equipment_change(&reason),
         }
@@ -412,7 +441,7 @@ mod tests {
             pending.advance(&client.world, now),
             Ok(EquipmentAdvance::Send(_))
         ));
-        let awaiting = pending.awaiting_item();
+        let awaiting = pending.awaiting_item().expect("unequip awaiting item");
         client.portal.equipment_operation = Some(pending);
         assert!(!client.reject_equipment_item(Guid(99), WeenieError::SkillTooLow));
         assert!(client.portal.equipment_operation.is_some());
@@ -436,7 +465,7 @@ mod tests {
             pending.advance(&client.world, now),
             Ok(EquipmentAdvance::Send(_))
         ));
-        let rejected = pending.awaiting_item();
+        let rejected = pending.awaiting_item().expect("wield awaiting item");
         let mut events = client.client_view_event_tx.subscribe();
         client.portal.equipment_operation = Some(pending);
         assert!(client.reject_equipment_item(rejected, WeenieError::None));
@@ -791,5 +820,88 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn weapon_swap_waits_for_resumed_combat_mode_and_matching_stance_before_clearing() {
+        use holtburger_protocol::messages::movement::MotionStance;
+        let mut world = outfit(2, 1);
+        let item = world.entities.get_mut(INCOMING).expect("incoming weapon");
+        item.properties.ints.insert(
+            PropertyInt::ValidLocations,
+            EquipMask::MELEE_WEAPON.bits() as i32,
+        );
+        item.properties.ints.insert(
+            PropertyInt::ItemType,
+            holtburger_common::properties::ItemType::MELEE_WEAPON.bits() as i32,
+        );
+        world
+            .entities
+            .get_mut(PLAYER)
+            .expect("player")
+            .properties
+            .ints
+            .insert(PropertyInt::CombatMode, CombatMode::NonCombat as i32);
+        world.player.last_server_motion_style = Some(MotionStance::NonCombat);
+
+        let now = Instant::now();
+        let mut pending = operation(&world, now);
+        pending.resume_combat = true;
+        pending.stage = EquipmentStage::Wield;
+        let mask = pending.plan.target;
+        event(
+            &mut world,
+            GameEvent::WieldObject(Box::new(WieldObjectEventData {
+                object_guid: INCOMING,
+                equip_mask: mask,
+            })),
+        );
+
+        // Wield confirmation must send ChangeCombatMode(Melee) and remain in ResumeCombat.
+        assert!(matches!(
+            pending.advance(&world, now),
+            Ok(EquipmentAdvance::Send(GameAction::ChangeCombatMode(data)))
+                if data.mode == CombatMode::Melee
+        ));
+        assert_eq!(
+            pending.stage,
+            EquipmentStage::ResumeCombat(CombatMode::Melee)
+        );
+        assert_eq!(pending.awaiting_item(), None);
+
+        // Still waiting while CombatMode is NonCombat, and also while CombatMode is Melee but
+        // server motion stance has not yet left NonCombat.
+        assert!(matches!(
+            pending.advance(&world, now),
+            Ok(EquipmentAdvance::Waiting)
+        ));
+        world
+            .entities
+            .get_mut(PLAYER)
+            .expect("player")
+            .properties
+            .ints
+            .insert(PropertyInt::CombatMode, CombatMode::Melee as i32);
+        assert!(matches!(
+            pending.advance(&world, now),
+            Ok(EquipmentAdvance::Waiting)
+        ));
+
+        // Once both CombatMode and motion stance match Melee, the operation completes.
+        world.player.last_server_motion_style = Some(MotionStance::TwoHandedSwordCombat);
+        assert!(matches!(
+            pending.advance(&world, now),
+            Ok(EquipmentAdvance::Complete)
+        ));
+
+        // Verify ResumeCombat times out on COMBAT_MODE_TIMEOUT (4s) rather than 10s.
+        let mut timed_out = operation(&world, now);
+        timed_out.stage = EquipmentStage::ResumeCombat(CombatMode::Magic);
+        timed_out.deadline = now + crate::client::COMBAT_MODE_TIMEOUT;
+        let err = timed_out
+            .advance(&world, now + crate::client::COMBAT_MODE_TIMEOUT)
+            .err()
+            .expect("unconfirmed combat resume should time out");
+        assert!(err.contains("already equipped"), "unexpected error: {err}");
     }
 }

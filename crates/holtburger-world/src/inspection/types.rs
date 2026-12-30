@@ -135,7 +135,9 @@ pub struct Bonus {
 pub struct EnchantedValue<T> {
     /// Effective value rendered by retail and used by gameplay presentation.
     pub effective: T,
-    /// Unenchanted value when the appraisal exposes enough information to prove it.
+    /// Unenchanted value when the appraisal wire format exposes a separate base value (weapon
+    /// damage, speed, attack modifier, and armor protections). Stats mutated in-place on the wire
+    /// (such as item `ArmorLevel`, defense modifiers, and mana conversion) always leave this `None`.
     pub unbuffed: Option<T>,
     /// Beneficial/harmful classification from the response color mask.
     pub enchantment: Option<EnchantmentPolarity>,

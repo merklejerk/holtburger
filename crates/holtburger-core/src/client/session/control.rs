@@ -171,6 +171,10 @@ impl<'a> ClientReadContext<'a> {
             .map(|op| op.operation.kind())
     }
 
+    pub fn equipment_change_pending(&self) -> bool {
+        self.runtime.equipment_change_pending()
+    }
+
     pub fn is_world_container_closing(&self, guid: Guid) -> bool {
         self.runtime
             .character

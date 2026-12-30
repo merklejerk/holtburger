@@ -1555,3 +1555,41 @@ fn successful_appraisal_replaces_and_clears_enchantment_bitfields() {
     assert_eq!(slashing.enchantment, None);
     assert_eq!(slashing.unbuffed, None);
 }
+
+#[test]
+fn reappraising_emptied_mana_stone_clears_stale_item_cur_mana() {
+    let mut entity = Entity::new(
+        Guid(0x8000_0401),
+        "Lesser Mana Stone".into(),
+        WorldPosition::default(),
+    );
+    entity.set_int_prop(PropertyInt::ItemType, ItemType::MANA_STONE.bits() as i32);
+
+    let mut charged_props = WorldObjectProperties::default();
+    charged_props.set_int_prop(PropertyInt::ItemCurMana, 1500);
+    let charged = IdentifyObjectResponseEventData {
+        object_guid: entity.guid,
+        flags: IdentifyResponseFlags::INT_STATS_TABLE,
+        success: true,
+        properties: charged_props,
+        ..Default::default()
+    };
+    assert!(entity.apply_identify_response(&charged));
+    assert_eq!(entity.get_int_prop(PropertyInt::ItemCurMana), Some(1500));
+
+    // When a Mana Stone is emptied, the server omits ItemCurMana from subsequent appraisal
+    // responses. Re-appraisal must clear the stale cached charge.
+    let emptied = IdentifyObjectResponseEventData {
+        object_guid: entity.guid,
+        flags: IdentifyResponseFlags::INT_STATS_TABLE,
+        success: true,
+        properties: WorldObjectProperties::default(),
+        ..Default::default()
+    };
+    assert!(entity.apply_identify_response(&emptied));
+    assert_eq!(entity.get_int_prop(PropertyInt::ItemCurMana), None);
+    let ObjectInspectionDetails::Item(details) = inspect_entity(&entity).unwrap().details else {
+        panic!("mana stone should produce item inspection");
+    };
+    assert_eq!(details.mana, None);
+}

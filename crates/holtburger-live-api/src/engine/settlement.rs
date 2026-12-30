@@ -429,6 +429,18 @@ impl LiveApiEngine {
                                 inv.created_item = created;
                             }
                             (
+                                SettlementMatcher::Inventory {
+                                    is_split: false, ..
+                                },
+                                CommandOutcome::Inventory(inv),
+                            ) if inv.settled_by == "updated" => {
+                                latest_seq = self
+                                    .drain_pending_equipment_change(
+                                        rx, deadline, &mut trace, latest_seq,
+                                    )
+                                    .await?;
+                            }
+                            (
                                 SettlementMatcher::AutoMerge,
                                 CommandOutcome::AutoMerge(auto_merge),
                             ) => {
@@ -833,30 +845,26 @@ impl LiveApiEngine {
         Ok(latest_seq)
     }
 
-    /// Waits briefly after `UseDone` for a world door's landblock-broadcast `SetState(ETHEREAL)`
-    /// (or authored open hook) to clear solid collision so immediate `GET /v1/entities` and
-    /// `path` queries see the door as open.
-    async fn drain_door_open(
+    /// Polls `done` while draining broadcast events until `done` returns `true`, a command-aborting
+    /// error arrives, or `command_deadline.min(now + cap)` elapses.
+    async fn drain_until_runtime<F, Fut>(
         &self,
         rx: &mut broadcast::Receiver<ApiEventEnvelope>,
         command_deadline: tokio::time::Instant,
-        door_guid: Guid,
+        (cap, poll_interval): (Duration, Duration),
         trace: &mut SettlementTrace,
         mut latest_seq: u64,
-    ) -> ApiResult<u64> {
+        done: F,
+    ) -> ApiResult<u64>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = ApiResult<bool>>,
+    {
         drain_buffered_events(rx, trace, &mut latest_seq);
-        let door_is_open = || {
-            self.read_runtime(move |ctx| {
-                ctx.world()
-                    .get_visible_entity(door_guid)
-                    .is_some_and(|entity| entity.live_world_door_is_open() == Some(true))
-            })
-        };
-        if door_is_open().await? {
+        if done().await? {
             return Ok(latest_seq);
         }
-        let drain_deadline =
-            command_deadline.min(tokio::time::Instant::now() + DOOR_OPEN_DRAIN_CAP);
+        let drain_deadline = command_deadline.min(tokio::time::Instant::now() + cap);
         loop {
             let now = tokio::time::Instant::now();
             if now >= drain_deadline {
@@ -864,7 +872,7 @@ impl LiveApiEngine {
             }
             let wait_for = drain_deadline
                 .saturating_duration_since(now)
-                .min(DOOR_OPEN_POLL_INTERVAL);
+                .min(poll_interval);
             match tokio::time::timeout(wait_for, rx.recv()).await {
                 Ok(Ok(env)) => {
                     latest_seq = latest_seq.max(env.seq);
@@ -880,11 +888,62 @@ impl LiveApiEngine {
                 Ok(Err(broadcast::error::RecvError::Closed)) => break,
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) | Err(_) => {}
             }
-            if door_is_open().await? {
+            if done().await? {
                 break;
             }
         }
         Ok(latest_seq)
+    }
+
+    /// Waits for a weapon swap's post-wield combat-mode resumption (`EquipmentStage::ResumeCombat`)
+    /// to finish so callers immediately issuing `use-item` or combat commands do not hit
+    /// `equipment-change` busy rejection or race a deferred server combat-mode transition.
+    async fn drain_pending_equipment_change(
+        &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        trace: &mut SettlementTrace,
+        latest_seq: u64,
+    ) -> ApiResult<u64> {
+        const EQUIPMENT_RESUME_DRAIN_CAP: Duration = Duration::from_secs(4);
+        const EQUIPMENT_RESUME_POLL_INTERVAL: Duration = Duration::from_millis(50);
+        self.drain_until_runtime(
+            rx,
+            command_deadline,
+            (EQUIPMENT_RESUME_DRAIN_CAP, EQUIPMENT_RESUME_POLL_INTERVAL),
+            trace,
+            latest_seq,
+            || self.read_runtime(|ctx| !ctx.equipment_change_pending()),
+        )
+        .await
+    }
+
+    /// Waits briefly after `UseDone` for a world door's landblock-broadcast `SetState(ETHEREAL)`
+    /// (or authored open hook) to clear solid collision so immediate `GET /v1/entities` and
+    /// `path` queries see the door as open.
+    async fn drain_door_open(
+        &self,
+        rx: &mut broadcast::Receiver<ApiEventEnvelope>,
+        command_deadline: tokio::time::Instant,
+        door_guid: Guid,
+        trace: &mut SettlementTrace,
+        latest_seq: u64,
+    ) -> ApiResult<u64> {
+        self.drain_until_runtime(
+            rx,
+            command_deadline,
+            (DOOR_OPEN_DRAIN_CAP, DOOR_OPEN_POLL_INTERVAL),
+            trace,
+            latest_seq,
+            || {
+                self.read_runtime(move |ctx| {
+                    ctx.world()
+                        .get_visible_entity(door_guid)
+                        .is_some_and(|entity| entity.live_world_door_is_open() == Some(true))
+                })
+            },
+        )
+        .await
     }
 
     /// Waits briefly after `UseDone` for `VendorInfo` (`VendorUpdated`) to populate `GET /v1/vendor`.

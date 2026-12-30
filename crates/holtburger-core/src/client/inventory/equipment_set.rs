@@ -439,7 +439,8 @@ impl ClientRuntime {
             self.portal.equipment_set = Default::default();
             return Ok(());
         }
-        let confirmed = self.world.player_combat_mode() == CombatMode::NonCombat;
+        let confirmed = self.world.player_combat_mode() == CombatMode::NonCombat
+            && !self.world.is_player_combat_stance_desynced();
         if !confirmed && now < pending.deadline {
             self.portal.equipment_set.peace = Some(pending);
             return Ok(());

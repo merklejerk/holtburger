@@ -1,3 +1,4 @@
+use crate::messages::combat::CombatMode;
 use crate::messages::utils::{align_offset, pad_to_4};
 use crate::traits::{ProtocolPack, ProtocolUnpack};
 use byteorder::{ByteOrder, LittleEndian};
@@ -107,6 +108,31 @@ impl MotionStance {
 
     pub const fn interpreted(self) -> u16 {
         (self as u32 & 0xFFFF) as u16
+    }
+
+    /// Returns the gameplay [`CombatMode`] corresponding to this motion stance, or `None` for
+    /// non-player/sentinel stances (`Invalid`, `Graze`).
+    pub const fn combat_mode(self) -> Option<CombatMode> {
+        match self {
+            Self::NonCombat => Some(CombatMode::NonCombat),
+            Self::HandCombat
+            | Self::SwordCombat
+            | Self::SwordShieldCombat
+            | Self::UnusedCombat
+            | Self::TwoHandedSwordCombat
+            | Self::TwoHandedStaffCombat
+            | Self::DualWieldCombat => Some(CombatMode::Melee),
+            Self::BowCombat
+            | Self::CrossbowCombat
+            | Self::SlingCombat
+            | Self::ThrownWeaponCombat
+            | Self::BowNoAmmo
+            | Self::CrossbowNoAmmo
+            | Self::AtlatlCombat
+            | Self::ThrownShieldCombat => Some(CombatMode::Missile),
+            Self::Magic => Some(CombatMode::Magic),
+            Self::Invalid | Self::Graze => None,
+        }
     }
 }
 

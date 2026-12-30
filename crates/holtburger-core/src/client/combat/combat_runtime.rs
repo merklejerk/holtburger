@@ -83,6 +83,7 @@ impl ClientRuntime {
         };
         !self.world.player_is_dead()
             && self.world.player_combat_mode() == desired.profile.combat_mode()
+            && !self.world.is_player_combat_stance_desynced()
             && self
                 .world
                 .combat_target_status(desired.target)
@@ -417,7 +418,9 @@ impl ClientRuntime {
                 );
                 self.emit_combat_status_if_changed(previous);
                 let desired_mode = profile.combat_mode();
-                if self.world.player_combat_mode() != desired_mode {
+                if self.world.player_combat_mode() != desired_mode
+                    || self.world.is_player_combat_stance_desynced()
+                {
                     self.request_combat_mode(desired_mode).await?;
                 }
                 Ok(())
@@ -3121,6 +3124,63 @@ mod tests {
                 .validate_spell_cast(42, SpellCastAim::Untargeted)
                 .is_ok(),
             "once ChangeCombatMode(Magic) is in flight on the wire, casts may follow in FIFO order"
+        );
+    }
+
+    #[tokio::test]
+    async fn begin_combat_resyncs_melee_when_server_motion_stance_is_non_combat() {
+        let mut client = client(0);
+        let capture = tempfile::NamedTempFile::new().unwrap();
+        client
+            .session
+            .set_capture(capture.path().to_str().unwrap())
+            .unwrap();
+        let pose = WorldPosition {
+            landblock_id: Guid(0x5A48_01D8),
+            ..WorldPosition::default()
+        };
+        let mut target =
+            holtburger_world::entity::Entity::new(Guid(2), "Tusker Guard".into(), pose);
+        target.set_int_prop(PropertyInt::ItemType, ItemType::CREATURE.bits() as i32);
+        client.world.add_entity(target);
+        client
+            .world
+            .player_entity_mut()
+            .unwrap()
+            .set_int_prop(PropertyInt::CombatMode, CombatMode::Melee as i32);
+        client.world.player.last_server_motion_style = Some(MotionStance::NonCombat);
+
+        assert!(client.world.is_player_combat_stance_desynced());
+        assert!(!client.world.is_player_combat_stance_desynced_in_peace());
+
+        client
+            .handle_command(ClientCommand::BeginCombatEngagement {
+                intent_sequence: 1,
+                target: Guid(2),
+                profile: ClientAttackProfile::Melee {
+                    height: AttackHeight::Medium,
+                    power: 0.7,
+                },
+            })
+            .await
+            .unwrap();
+
+        assert!(
+            !client.combat_request_ready(),
+            "must hold melee attack requests while server motion stance is NonCombat"
+        );
+        let actions = captured_actions(&capture);
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(
+            actions[0],
+            GameAction::ChangeCombatMode(ref data) if data.mode == CombatMode::Melee
+        ));
+
+        client.world.player.last_server_motion_style = Some(MotionStance::TwoHandedSwordCombat);
+        assert!(!client.world.is_player_combat_stance_desynced());
+        assert!(
+            client.combat_request_ready(),
+            "attack requests unlock once server motion stance matches Melee"
         );
     }
 }

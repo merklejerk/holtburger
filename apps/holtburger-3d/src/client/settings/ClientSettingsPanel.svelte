@@ -53,6 +53,7 @@
 		ClientUiSettings,
 	} from "./settings-contract";
 	import {
+		CLIENT_CAMERA_DEFAULTS,
 		CLIENT_HUD_OVERLAY_OPACITY,
 		CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS,
 		CLIENT_VITAL_WARNING_PERCENT,
@@ -458,27 +459,6 @@
 			active={selectedTab === "ui"}
 		>
 			<div class="settings-section">
-				<fieldset class="ui-fieldset ui-fieldset-section">
-					<legend>Camera</legend>
-					<div class="ui-fieldset-body settings-section">
-						<label
-							>Idle orbit timeout: {camera.idleOrbitDelaySeconds === 0
-								? "Off"
-								: `${camera.idleOrbitDelaySeconds}s`}
-							<UiRange
-								aria-label="Idle orbit timeout"
-								min={CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS.minimum}
-								max={CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS.maximum}
-								step={CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS.step}
-								value={camera.idleOrbitDelaySeconds}
-								oninput={(event) =>
-									onCameraChange({
-										idleOrbitDelaySeconds: event.currentTarget.valueAsNumber,
-									})}
-							/>
-						</label>
-					</div>
-				</fieldset>
 				<details class="ui-disclosure ui-disclosure-section" open>
 					<summary>Display</summary>
 					<div class="settings-section ui-disclosure-body">
@@ -616,117 +596,131 @@
 				<button
 					type="button"
 					class="ui-button"
-					onclick={() =>
-						onInputChange(createClientInputDefaults(displayPlatform))}
-					>Restore default input settings</button
+					onclick={() => {
+						onInputChange(createClientInputDefaults(displayPlatform));
+						onCameraChange({ ...CLIENT_CAMERA_DEFAULTS });
+					}}>Restore default input settings</button
 				>
-				<details class="ui-disclosure ui-disclosure-section" open>
-					<summary>Smart tab targeting</summary>
-					<div class="settings-section">
-						<label class="ui-checkbox"
-							><input
-								type="checkbox"
-								name="targetOnlyInView"
-								checked={input.targetOnlyInView}
-								onchange={(event) =>
-									onInputChange({
-										...input,
-										targetOnlyInView: event.currentTarget.checked,
-									})}
-							/>Only select targets in view</label
-						>
-						<label class="ui-checkbox"
-							><input
-								type="checkbox"
-								name="smartTabHostileOnly"
-								checked={input.smartTabHostileOnly}
-								onchange={(event) =>
-									onInputChange({
-										...input,
-										smartTabHostileOnly: event.currentTarget.checked,
-									})}
-							/>Only cycle hostile creatures</label
-						>
-					</div>
-				</details>
-				<details class="ui-disclosure ui-disclosure-section" open>
-					<summary>Mouse</summary>
-					<div class="settings-section">
-						<label class="ui-checkbox"
-							><input
-								type="checkbox"
-								checked={input.mouseMovement}
-								onchange={(event) =>
-									onInputChange({
-										...input,
-										mouseMovement: event.currentTarget.checked,
-									})}
-							/>Use mouse movement/steering</label
-						>
-						<fieldset class="ui-fieldset ui-fieldset-section">
-							<legend>Camera rotation (left drag)</legend>
-							<div class="ui-fieldset-body">
-								<label class="ui-checkbox"
-									><input
-										type="checkbox"
-										checked={input.invertCameraHorizontal}
-										onchange={(event) =>
-											onInputChange({
-												...input,
-												invertCameraHorizontal: event.currentTarget.checked,
-											})}
-									/>Invert horizontal axis</label
-								>
-								<label class="ui-checkbox"
-									><input
-										type="checkbox"
-										checked={input.invertCameraVertical}
-										onchange={(event) =>
-											onInputChange({
-												...input,
-												invertCameraVertical: event.currentTarget.checked,
-											})}
-									/>Invert vertical axis</label
-								>
-							</div>
-						</fieldset>
-						<fieldset class="ui-fieldset ui-fieldset-section">
-							<legend>Mouse steering (right drag)</legend>
-							<div class="ui-fieldset-body">
-								<label class="ui-checkbox"
-									><input
-										type="checkbox"
-										checked={input.invertSteeringHorizontal}
-										onchange={(event) =>
-											onInputChange({
-												...input,
-												invertSteeringHorizontal: event.currentTarget.checked,
-											})}
-									/>Invert turning direction</label
-								>
-								<label class="ui-checkbox"
-									><input
-										type="checkbox"
-										checked={input.invertSteeringVertical}
-										onchange={(event) =>
-											onInputChange({
-												...input,
-												invertSteeringVertical: event.currentTarget.checked,
-											})}
-									/>Invert camera tilt</label
-								>
-							</div>
-						</fieldset>
-					</div>
-				</details>
 				{#each CLIENT_BINDING_GROUPS as group}
-					<details
-						class="ui-disclosure ui-disclosure-section"
-						open={group.title === "Movement"}
-					>
+					<details class="ui-disclosure ui-disclosure-section">
 						<summary>{group.title}</summary>
-						<div class="ui-disclosure-body">
-							{#if group.title === "Action bars"}
+						<div class="settings-section ui-disclosure-body">
+							{#if group.title === "Movement"}
+								<label class="ui-checkbox"
+									><input
+										type="checkbox"
+										checked={input.mouseMovement}
+										onchange={(event) =>
+											onInputChange({
+												...input,
+												mouseMovement: event.currentTarget.checked,
+											})}
+									/>Use mouse movement/steering</label
+								>
+								<fieldset class="ui-fieldset ui-fieldset-section">
+									<legend>Mouse steering (right drag)</legend>
+									<div class="ui-fieldset-body">
+										<label class="ui-checkbox"
+											><input
+												type="checkbox"
+												checked={input.invertSteeringHorizontal}
+												onchange={(event) =>
+													onInputChange({
+														...input,
+														invertSteeringHorizontal:
+															event.currentTarget.checked,
+													})}
+											/>Invert turning direction</label
+										>
+										<label class="ui-checkbox"
+											><input
+												type="checkbox"
+												checked={input.invertSteeringVertical}
+												onchange={(event) =>
+													onInputChange({
+														...input,
+														invertSteeringVertical: event.currentTarget.checked,
+													})}
+											/>Invert camera tilt</label
+										>
+									</div>
+								</fieldset>
+							{:else if group.title === "Camera"}
+								<label
+									>Idle orbit timeout: {camera.idleOrbitDelaySeconds === 0
+										? "Off"
+										: `${camera.idleOrbitDelaySeconds}s`}
+									<UiRange
+										aria-label="Idle orbit timeout"
+										min={CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS.minimum}
+										max={CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS.maximum}
+										step={CLIENT_IDLE_CAMERA_ORBIT_DELAY_SECONDS.step}
+										value={camera.idleOrbitDelaySeconds}
+										oninput={(event) =>
+											onCameraChange({
+												idleOrbitDelaySeconds:
+													event.currentTarget.valueAsNumber,
+											})}
+									/>
+								</label>
+								<fieldset class="ui-fieldset ui-fieldset-section">
+									<legend>Camera rotation (left drag)</legend>
+									<div class="ui-fieldset-body">
+										<label class="ui-checkbox"
+											><input
+												type="checkbox"
+												checked={input.invertCameraHorizontal}
+												onchange={(event) =>
+													onInputChange({
+														...input,
+														invertCameraHorizontal: event.currentTarget.checked,
+													})}
+											/>Invert horizontal axis</label
+										>
+										<label class="ui-checkbox"
+											><input
+												type="checkbox"
+												checked={input.invertCameraVertical}
+												onchange={(event) =>
+													onInputChange({
+														...input,
+														invertCameraVertical: event.currentTarget.checked,
+													})}
+											/>Invert vertical axis</label
+										>
+									</div>
+								</fieldset>
+							{:else if group.title === "Targeting"}
+								<fieldset class="ui-fieldset ui-fieldset-section">
+									<legend>Smart tab targeting</legend>
+									<div class="ui-fieldset-body">
+										<label class="ui-checkbox"
+											><input
+												type="checkbox"
+												name="targetOnlyInView"
+												checked={input.targetOnlyInView}
+												onchange={(event) =>
+													onInputChange({
+														...input,
+														targetOnlyInView: event.currentTarget.checked,
+													})}
+											/>Only select targets in view</label
+										>
+										<label class="ui-checkbox"
+											><input
+												type="checkbox"
+												name="smartTabHostileOnly"
+												checked={input.smartTabHostileOnly}
+												onchange={(event) =>
+													onInputChange({
+														...input,
+														smartTabHostileOnly: event.currentTarget.checked,
+													})}
+											/>Only cycle hostile creatures</label
+										>
+									</div>
+								</fieldset>
+							{:else if group.title === "Action bars"}
 								<label
 									>Alternate action modifier
 									<select
@@ -753,16 +747,19 @@
 									</select>
 								</label>
 							{/if}
-							{#each group.rows as row (row.id)}
-								<BindingRow
-									label={row.label}
-									bindings={readClientBinding(input, row.reference)}
-									platform={displayPlatform}
-									onRemove={(index, source) => clearBinding(row, index, source)}
-									onAdd={(source) => startCapture(row, source)}
-									onReset={(source) => restoreBinding(row, source)}
-								/>
-							{/each}
+							<div>
+								{#each group.rows as row (row.id)}
+									<BindingRow
+										label={row.label}
+										bindings={readClientBinding(input, row.reference)}
+										platform={displayPlatform}
+										onRemove={(index, source) =>
+											clearBinding(row, index, source)}
+										onAdd={(source) => startCapture(row, source)}
+										onReset={(source) => restoreBinding(row, source)}
+									/>
+								{/each}
+							</div>
 						</div>
 					</details>
 				{/each}

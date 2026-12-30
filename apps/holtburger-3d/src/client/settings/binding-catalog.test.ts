@@ -38,7 +38,7 @@ const ctrlDigitTwo = {
 describe("client binding catalog", () => {
 	it("limits word deletion conflicts to the chat editor", () => {
 		const deletion = row("client.chatDeletePreviousWord");
-		expect(deletion.group).toBe("Chat");
+		expect(deletion.group).toBe("Chat & social");
 		expect(
 			conflictingClientBindings(
 				defaults,
@@ -427,9 +427,28 @@ describe("client binding catalog", () => {
 		const drop = row("client.drop");
 		const toggleHud = row("client.toggleHud");
 		const toggleCinematicCamera = row("client.toggleCinematicCamera");
-		expect(drop.group).toBe("Targeting & interaction");
-		expect(toggleHud.group).toBe("System panels");
-		expect(toggleCinematicCamera.group).toBe("System panels");
+		expect(drop.group).toBe("Interaction & items");
+		expect(toggleHud.group).toBe("Interface");
+		expect(toggleCinematicCamera.group).toBe("Camera");
+		expect(
+			conflictingClientBindings(
+				defaults,
+				toggleCinematicCamera,
+				readClientBinding(
+					defaults,
+					row("preciseJump.increasePower").reference,
+				)[0],
+				null,
+			).map((entry) => entry.id),
+		).toContain("preciseJump.increasePower");
+		expect(
+			conflictingClientBindings(
+				defaults,
+				toggleCinematicCamera,
+				readClientBinding(defaults, row("actionBars.commands.up").reference)[0],
+				null,
+			).map((entry) => entry.id),
+		).toContain("actionBars.commands.up");
 		expect(
 			conflictingClientBindings(
 				defaults,

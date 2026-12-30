@@ -15,7 +15,6 @@ import {
 	CHARACTER_ACTIONS,
 	PRECISE_JUMP_ACTIONS,
 	CLIENT_SHORTCUT_ACTIONS,
-	CLIENT_PANEL_SHORTCUT_ACTIONS,
 	COMBAT_BREAKPOINT_INDICES,
 	COMBAT_HEIGHT_INDICES,
 	type CharacterAction,
@@ -37,13 +36,15 @@ type BindingContext =
 	| "chat-editor"
 	| "chat-history";
 type ClientBindingGroup =
-	| "System panels"
 	| "Movement"
-	| "Targeting & interaction"
+	| "Camera"
+	| "Targeting"
+	| "Interaction & items"
 	| "Combat"
 	| "Spells"
 	| "Action bars"
-	| "Chat";
+	| "Interface"
+	| "Chat & social";
 
 /** One editable binding with metadata for settings overlap checks. */
 export interface ClientBindingRow {
@@ -60,6 +61,12 @@ export interface ClientBindingRow {
 type BindingDefinition = Omit<ClientBindingRow, "id">;
 
 const GAME_CONTEXTS = ["game-peace", "game-magic", "game-physical"] as const;
+/** Contexts for shortcuts that remain live during precise-jump aiming and focused-bar input. */
+const GLOBAL_OVERLAY_CONTEXTS = [
+	...GAME_CONTEXTS,
+	"precise-jump",
+	"focused-bar",
+] as const;
 const CHARACTER_LABELS: Readonly<Record<CharacterAction, string>> = {
 	forward: "Move forward",
 	backward: "Move backward",
@@ -70,43 +77,126 @@ const CHARACTER_LABELS: Readonly<Record<CharacterAction, string>> = {
 	walk: "Walk",
 	jump: "Jump",
 };
-const CLIENT_LABELS: Readonly<Record<ClientShortcut, string>> = {
-	toggleInventory: "Toggle inventory",
-	toggleCharacter: "Toggle character",
-	toggleSocial: "Toggle social",
-	toggleWorld: "Toggle world",
-	toggleJournal: "Toggle journal",
-	toggleSettings: "Toggle settings",
-	toggleNearby: "Toggle entity list",
-	toggleCommandPalette: "Toggle command palette",
-	toggleConsole: "Toggle console",
-	toggleHud: "Hide / show UI",
-	toggleCinematicCamera: "Toggle cinematic camera",
+/** Single descriptor table for each client shortcut's label, settings group, and overlap contexts. */
+const CLIENT_SHORTCUT_SPECS: Readonly<
+	Record<
+		ClientShortcut,
+		{
+			readonly label: string;
+			readonly group: ClientBindingGroup;
+			readonly contexts?: readonly BindingContext[];
+		}
+	>
+> = {
+	toggleInventory: {
+		label: "Toggle inventory",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleCharacter: {
+		label: "Toggle character",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleSocial: {
+		label: "Toggle social",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleWorld: {
+		label: "Toggle world",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleJournal: {
+		label: "Toggle journal",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleSettings: {
+		label: "Toggle settings",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleNearby: {
+		label: "Toggle entity list",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleCommandPalette: {
+		label: "Toggle command palette",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleConsole: {
+		label: "Toggle console",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleHud: {
+		label: "Hide / show UI",
+		group: "Interface",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
+	toggleCinematicCamera: {
+		label: "Toggle cinematic camera",
+		group: "Camera",
+		contexts: GLOBAL_OVERLAY_CONTEXTS,
+	},
 
-	selectSelf: "Select self",
-	nextSmartCombat: "Next smart combat target",
-	previousSmartCombat: "Previous smart combat target",
-	nextNonCreature: "Next world object",
-	previousNonCreature: "Previous world object",
-	nextCorpse: "Next corpse",
-	previousCorpse: "Previous corpse",
-	interact: "Interact",
-	examine: "Examine",
-	give: "Give selected item",
-	drop: "Drop selected item",
-	splitStack: "Split stack",
-	toggleCombat: "Toggle combat",
-	toggleAutoRun: "Toggle auto-run",
-	cycleRestPosture: "Cycle rest posture",
-	preciseJump: "Aim precise jump",
-	cancel: "Cancel / clear selection",
-	chat: "Open chat",
-	openEmotes: "Open emotes",
-	toggleChatHistory: "Toggle chat history",
-	holdChatHistory: "Interact with chat history (hold)",
-	chatPreviousPage: "Earlier chat page",
-	chatNextPage: "Later chat page",
-	chatDeletePreviousWord: "Delete previous word",
+	selectSelf: { label: "Select self", group: "Targeting" },
+	nextSmartCombat: { label: "Next smart combat target", group: "Targeting" },
+	previousSmartCombat: {
+		label: "Previous smart combat target",
+		group: "Targeting",
+	},
+	nextNonCreature: { label: "Next world object", group: "Targeting" },
+	previousNonCreature: { label: "Previous world object", group: "Targeting" },
+	nextCorpse: { label: "Next corpse", group: "Targeting" },
+	previousCorpse: { label: "Previous corpse", group: "Targeting" },
+	cancel: {
+		label: "Cancel / clear selection",
+		group: "Targeting",
+		contexts: [...GLOBAL_OVERLAY_CONTEXTS, "chat-editor", "chat-history"],
+	},
+
+	interact: { label: "Interact", group: "Interaction & items" },
+	examine: { label: "Examine", group: "Interaction & items" },
+	give: { label: "Give selected item", group: "Interaction & items" },
+	drop: { label: "Drop selected item", group: "Interaction & items" },
+	splitStack: { label: "Split stack", group: "Interaction & items" },
+
+	toggleCombat: { label: "Toggle combat", group: "Combat" },
+	toggleAutoRun: { label: "Toggle auto-run", group: "Movement" },
+	cycleRestPosture: { label: "Cycle rest posture", group: "Movement" },
+	preciseJump: { label: "Aim precise jump", group: "Movement" },
+
+	chat: { label: "Open chat", group: "Chat & social" },
+	openEmotes: { label: "Open emotes", group: "Chat & social" },
+	toggleChatHistory: {
+		label: "Toggle chat history",
+		group: "Chat & social",
+		contexts: [...GAME_CONTEXTS, "chat-history"],
+	},
+	holdChatHistory: {
+		label: "Interact with chat history (hold)",
+		group: "Chat & social",
+	},
+	chatPreviousPage: {
+		label: "Earlier chat page",
+		group: "Chat & social",
+		contexts: ["chat-editor", "chat-history"],
+	},
+	chatNextPage: {
+		label: "Later chat page",
+		group: "Chat & social",
+		contexts: ["chat-editor", "chat-history"],
+	},
+	chatDeletePreviousWord: {
+		label: "Delete previous word",
+		group: "Chat & social",
+		contexts: ["chat-editor"],
+	},
 };
 const ACTION_COMMAND_LABELS: Readonly<
 	Record<(typeof ACTION_BAR_COMMANDS)[number], string>
@@ -132,54 +222,12 @@ function characterRow(action: CharacterAction): BindingDefinition {
 }
 
 function clientRow(action: ClientShortcut): BindingDefinition {
-	const chatOnly =
-		action === "chatPreviousPage" ||
-		action === "chatNextPage" ||
-		action === "chatDeletePreviousWord";
-	const group: ClientBindingGroup =
-		action === "toggleNearby" ||
-		action === "toggleCommandPalette" ||
-		action === "toggleConsole" ||
-		action === "toggleHud" ||
-		action === "toggleCinematicCamera" ||
-		CLIENT_PANEL_SHORTCUT_ACTIONS.some((panelAction) => panelAction === action)
-			? "System panels"
-			: action === "toggleAutoRun" ||
-				  action === "preciseJump" ||
-				  action === "cycleRestPosture"
-				? "Movement"
-				: action === "toggleCombat"
-					? "Combat"
-					: chatOnly ||
-						  action === "chat" ||
-						  action === "toggleChatHistory" ||
-						  action === "holdChatHistory"
-						? "Chat"
-						: "Targeting & interaction";
-	// Panels remain available during precise aiming and unhandled focused-bar input.
-	const contexts: readonly BindingContext[] =
-		group === "System panels"
-			? [...GAME_CONTEXTS, "precise-jump", "focused-bar"]
-			: chatOnly
-				? action === "chatDeletePreviousWord"
-					? ["chat-editor"]
-					: ["chat-editor", "chat-history"]
-				: action === "toggleChatHistory"
-					? [...GAME_CONTEXTS, "chat-history"]
-					: action === "cancel"
-						? [
-								...GAME_CONTEXTS,
-								"precise-jump",
-								"focused-bar",
-								"chat-editor",
-								"chat-history",
-							]
-						: GAME_CONTEXTS;
+	const spec = CLIENT_SHORTCUT_SPECS[action];
 	return {
 		reference: { kind: "client", action },
-		label: CLIENT_LABELS[action],
-		group,
-		contexts,
+		label: spec.label,
+		group: spec.group,
+		contexts: spec.contexts ?? GAME_CONTEXTS,
 	};
 }
 
@@ -265,8 +313,16 @@ const bindingGroups: readonly {
 		],
 	},
 	{
-		title: "Targeting & interaction",
-		rows: clientRows.filter((row) => row.group === "Targeting & interaction"),
+		title: "Camera",
+		rows: clientRows.filter((row) => row.group === "Camera"),
+	},
+	{
+		title: "Targeting",
+		rows: clientRows.filter((row) => row.group === "Targeting"),
+	},
+	{
+		title: "Interaction & items",
+		rows: clientRows.filter((row) => row.group === "Interaction & items"),
 	},
 	{
 		title: "Combat",
@@ -296,12 +352,12 @@ const bindingGroups: readonly {
 	},
 	{ title: "Action bars", rows: actionBarRows },
 	{
-		title: "System panels",
-		rows: clientRows.filter((row) => row.group === "System panels"),
+		title: "Interface",
+		rows: clientRows.filter((row) => row.group === "Interface"),
 	},
 	{
-		title: "Chat",
-		rows: clientRows.filter((row) => row.group === "Chat"),
+		title: "Chat & social",
+		rows: clientRows.filter((row) => row.group === "Chat & social"),
 	},
 ];
 export const CLIENT_BINDING_GROUPS: readonly {

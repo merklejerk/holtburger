@@ -166,7 +166,15 @@ fn arrival_rejects_corrections_beyond_the_travel_limit_atomically() {
     let mut scene = SpatialScene::new();
     register_arrival(&mut scene, id, initial);
     let before = scene.body(id).unwrap().runtime_view();
-    assert!(scene.settle_dynamic_body_placement(id, &collision).is_err());
+    let error = scene
+        .settle_dynamic_body_placement(id, &collision)
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<crate::ArrivalPlacementUnresolvedError>()
+            .is_some(),
+        "expected typed ArrivalPlacementUnresolvedError, got: {error:?}"
+    );
     assert_eq!(scene.body(id).unwrap().runtime_view(), before);
 }
 
@@ -236,6 +244,14 @@ fn arrival_rejects_a_body_wedged_between_opposing_upper_walls() {
     let mut scene = SpatialScene::new();
     register_arrival(&mut scene, id, initial);
     let before = scene.body(id).unwrap().runtime_view();
-    assert!(scene.settle_dynamic_body_placement(id, &collision).is_err());
+    let error = scene
+        .settle_dynamic_body_placement(id, &collision)
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<crate::ArrivalPlacementUnresolvedError>()
+            .is_some(),
+        "expected typed ArrivalPlacementUnresolvedError, got: {error:?}"
+    );
     assert_eq!(scene.body(id).unwrap().runtime_view(), before);
 }

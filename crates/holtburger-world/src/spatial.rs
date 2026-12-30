@@ -58,8 +58,9 @@ pub use pose_reconciliation::{
 };
 pub(crate) use scene::integrate_angular_velocity;
 pub use scene::{
-    DynamicBodyRelocationOutcome, DynamicEntityBodyOutcome, DynamicEntityBodyTick,
-    DynamicEntityCollectionCoverageRejection, DynamicEntityCollectionTick, SpatialScene,
+    ArrivalPlacementUnresolvedError, DynamicBodyRelocationOutcome, DynamicEntityBodyOutcome,
+    DynamicEntityBodyTick, DynamicEntityCollectionCoverageRejection, DynamicEntityCollectionTick,
+    SpatialScene,
 };
 pub use types::*;
 

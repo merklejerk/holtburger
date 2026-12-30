@@ -111,6 +111,49 @@ impl AnchoredObstacleVolume {
         }
     }
 
+    /// World Z span `(min_z, max_z)` of this obstacle's posed AABB or cylinder fallback.
+    pub(super) fn z_range(&self) -> (f32, f32) {
+        self.bounds
+            .map(|(lo, hi)| (lo.z, hi.z))
+            .unwrap_or((self.pos.z, self.pos.z + self.height))
+    }
+
+    /// Padded XY bounding box `(min_x, max_x, min_y, max_y)` in `anchor` space.
+    pub(super) fn padded_xy_bounds(&self, pad: f32) -> (f32, f32, f32, f32) {
+        if let Some((lo, hi)) = self.bounds {
+            (lo.x - pad, hi.x + pad, lo.y - pad, hi.y + pad)
+        } else {
+            let r = self.radius + pad;
+            (
+                self.pos.x - r,
+                self.pos.x + r,
+                self.pos.y - r,
+                self.pos.y + r,
+            )
+        }
+    }
+
+    /// Parametric `[t_enter, t_exit]` overlap of 2D segment `origin + t * dir` (`t in [0, 1]`)
+    /// with this volume's padded XY footprint (AABB or circle).
+    pub(super) fn segment_overlap_2d(
+        &self,
+        origin: Vector3,
+        dir: Vector3,
+        pad: f32,
+    ) -> Option<(f32, f32)> {
+        if let Some((bmin, bmax)) = self.bounds {
+            segment_aabb_overlap_2d(
+                (origin.x, origin.y),
+                (dir.x, dir.y),
+                (bmin.x - pad, bmin.y - pad),
+                (bmax.x + pad, bmax.y + pad),
+                false,
+            )
+        } else {
+            segment_circle_overlap_2d(origin, dir, self.pos, self.radius + pad)
+        }
+    }
+
     /// Horizontal distance from `(x, y)` (in `anchor` space) to the closest point on this
     /// volume's posed AABB when available, or to its origin position otherwise.
     pub(super) fn horizontal_distance_2d(&self, x: f32, y: f32) -> f32 {
@@ -225,21 +268,46 @@ fn segment_point_distance_2d_sq(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py:
     dx * dx + dy * dy
 }
 
-fn segment_intersects_aabb_2d(
-    a: (f32, f32),
-    b: (f32, f32),
+fn segment_circle_overlap_2d(
+    origin: Vector3,
+    dir: Vector3,
+    center: Vector3,
+    r: f32,
+) -> Option<(f32, f32)> {
+    let a = dir.x * dir.x + dir.y * dir.y;
+    if a < 1e-8 {
+        return None;
+    }
+    let fx = origin.x - center.x;
+    let fy = origin.y - center.y;
+    let b = 2.0 * (fx * dir.x + fy * dir.y);
+    let c = fx * fx + fy * fy - r * r;
+    let disc = b * b - 4.0 * a * c;
+    if disc <= 0.0 {
+        return None;
+    }
+    let sqrt_d = disc.sqrt();
+    let t0 = ((-b - sqrt_d) / (2.0 * a)).clamp(0.0, 1.0);
+    let t1 = ((-b + sqrt_d) / (2.0 * a)).clamp(0.0, 1.0);
+    (t1 > t0).then_some((t0, t1))
+}
+
+fn segment_aabb_overlap_2d(
+    origin: (f32, f32),
+    dir: (f32, f32),
     min: (f32, f32),
     max: (f32, f32),
-) -> bool {
+    allow_point_touch: bool,
+) -> Option<(f32, f32)> {
     let mut t_min = 0.0_f32;
     let mut t_max = 1.0_f32;
     for (p0, d, bmin, bmax) in [
-        (a.0, b.0 - a.0, min.0, max.0),
-        (a.1, b.1 - a.1, min.1, max.1),
+        (origin.0, dir.0, min.0, max.0),
+        (origin.1, dir.1, min.1, max.1),
     ] {
         if d.abs() < 1e-8 {
             if p0 < bmin || p0 > bmax {
-                return false;
+                return None;
             }
         } else {
             let inv = 1.0 / d;
@@ -250,10 +318,24 @@ fn segment_intersects_aabb_2d(
             }
             t_min = t_min.max(t0);
             t_max = t_max.min(t1);
-            if t_min > t_max {
-                return false;
+            let empty = if allow_point_touch {
+                t_min > t_max
+            } else {
+                t_min >= t_max
+            };
+            if empty {
+                return None;
             }
         }
     }
-    true
+    Some((t_min, t_max))
+}
+
+fn segment_intersects_aabb_2d(
+    a: (f32, f32),
+    b: (f32, f32),
+    min: (f32, f32),
+    max: (f32, f32),
+) -> bool {
+    segment_aabb_overlap_2d(a, (b.0 - a.0, b.1 - a.1), min, max, true).is_some()
 }

@@ -41,6 +41,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+/// Failure resolving a clear discontinuous arrival placement against resident static geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("body arrival has no valid clear placement")]
+pub struct ArrivalPlacementUnresolvedError;
+
 /// Resolves retail's post-transition shadow residency: physics-BSP entities use transformed part
 /// boxes, while every other body retains the movement-sphere traversal used by the solver.
 fn resolve_dynamic_body_placement(
@@ -1596,7 +1601,7 @@ impl SpatialScene {
         peers.sort_by_key(|peer| peer.id);
         let (pose, membership) =
             super::mobile_contact::settle_arrival_destination(collision, &candidate, &peers)?
-                .context("body arrival has no valid clear placement")?;
+                .ok_or(ArrivalPlacementUnresolvedError)?;
         candidate.pose = pose;
         let physical = candidate
             .physical

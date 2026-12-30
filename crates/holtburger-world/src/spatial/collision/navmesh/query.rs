@@ -9,7 +9,7 @@ use holtburger_common::{Guid, Quaternion, Vector3};
 use holtburger_content::{CellCollisionPortalTarget, StaticTerrainSource};
 use serde::{Deserialize, Serialize};
 
-use crate::{RETAIL_GROUNDED_STEP_DOWN_M, RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
+use crate::{RETAIL_GROUNDED_STEP_UP_M, RETAIL_WALKABLE_NORMAL_Z};
 
 use super::super::cell_topology::{
     STACKED_PORTAL_HEADROOM_TRIGGER_M, STACKED_PORTAL_XY_EPS, STACKED_PORTAL_Z_TOUCH_EPS,
@@ -24,8 +24,8 @@ use super::super::{
     widest_horizontal_span,
 };
 use super::heightfield::{
-    AGENT_HEADROOM_M, FLAT_FLOOR_NEIGHBOR_NORMAL_Z, NavQuad, NavTile, OUTDOOR_TILE_SIZE_M,
-    OUTDOOR_TILES_PER_AXIS, TileOwner, shared_quad_edge_offset,
+    AGENT_HEADROOM_M, FLAT_FLOOR_NEIGHBOR_NORMAL_Z, LocalNavEdge, NAV_STEP_DOWN_MAX_M, NavQuad,
+    NavTile, OUTDOOR_TILE_SIZE_M, OUTDOOR_TILES_PER_AXIS, TileOwner, shared_quad_edge_offset,
 };
 use super::macro_terrain::{MAX_MACRO_RANGE_M, MacroCorridorOutcome, MacroTerrainGraph};
 use super::{OpenEntry, downsample_waypoints, is_horizontal_portal};
@@ -39,6 +39,8 @@ const SLOPE_RAMP_PENALTY_MULT: f32 = 1.35;
 const DROP_PENALTY_M: f32 = 4.0;
 const DOOR_PASS_PENALTY_M: f32 = 25.0;
 const SOLID_OBSTACLE_CLEARANCE_M: f32 = 0.35;
+const SOLID_Z_MARGIN_M: f32 = 0.25;
+const AVOID_ZONE_Z_HALF_EXTENT_M: f32 = 4.0;
 const DOOR_BLOCK_PAD_M: f32 = 0.30;
 /// Distance (meters) to stand back from a closed blocking door along the approach corridor so
 /// Pass-2 `BlockedByDoor` routes stop within interaction reach on the approach side.
@@ -215,14 +217,14 @@ impl CollisionScene {
 
     fn find_far_field_outdoor_path(&self, req: &PathRequest<'_>) -> PathResult {
         let to_global = req.to.global_coords();
+        let mut solver = LazyNavSolver::new(self, req);
         let macro_start_global = if req.from.is_outdoor_frame() {
             req.from.global_coords()
         } else {
-            let probe_solver = LazyNavSolver::new(self, req);
-            if !probe_solver.has_authored_portal_connectivity(req.from, req.to) {
+            if !solver.has_authored_portal_connectivity(req.from, req.to) {
                 return empty_failure(PathFailureReason::GoalUnreachable, None);
             }
-            probe_solver
+            solver
                 .nearest_reachable_outdoor_exit(req.from, to_global)
                 .unwrap_or_else(|| req.from.global_coords())
         };
@@ -270,15 +272,46 @@ impl CollisionScene {
         let Some(cidx) = carrot_idx else {
             return empty_failure(PathFailureReason::GoalUnreachable, None);
         };
-        let carrot_global = corridor[cidx];
-        let carrot_pos = global_to_outdoor_position(carrot_global);
-        let mut remaining_dist = 0.0_f32;
-        for seg in corridor[cidx..].windows(2) {
-            remaining_dist += (seg[1].x - seg[0].x).hypot(seg[1].y - seg[0].y);
-        }
 
-        let mut solver = LazyNavSolver::new(self, req);
-        solver.solve_resident(req.from, carrot_pos, false, Some(remaining_dist))
+        // Macro terrain ignores BuildingShells and fine town cliffs, so the single farthest
+        // resident corridor vertex can occasionally land on an obstructed or budget-exhausting
+        // terrace. Try `cidx` first; step back gently on fast off-mesh/unreachable failures, or
+        // halve immediately on `NodeBudgetExceeded` to avoid repeating multi-second floods.
+        let min_cand = usize::from(req.from.is_outdoor_frame());
+        let mut cand_idx = cidx;
+        let mut fast_step_backs = 0u8;
+        let mut first_failure: Option<PathResult> = None;
+
+        loop {
+            let carrot_pos = global_to_outdoor_position(corridor[cand_idx]);
+            let mut remaining_dist = 0.0_f32;
+            for seg in corridor[cand_idx..].windows(2) {
+                remaining_dist += (seg[1].x - seg[0].x).hypot(seg[1].y - seg[0].y);
+            }
+            let res = solver.solve_resident(req.from, carrot_pos, false, Some(remaining_dist));
+            if res.reachable
+                || matches!(
+                    res.failure_reason,
+                    Some(PathFailureReason::BlockedByDoor | PathFailureReason::StartOffMesh)
+                )
+            {
+                return res;
+            }
+            let budget_exceeded = res.failure_reason == Some(PathFailureReason::NodeBudgetExceeded);
+            if first_failure.is_none() {
+                first_failure = Some(res);
+            }
+            if cand_idx <= min_cand {
+                break;
+            }
+            cand_idx = if budget_exceeded || fast_step_backs >= 2 {
+                (cand_idx / 2).max(min_cand)
+            } else {
+                fast_step_backs += 1;
+                cand_idx - 1
+            };
+        }
+        first_failure.unwrap_or_else(|| empty_failure(PathFailureReason::GoalUnreachable, None))
     }
 }
 
@@ -430,8 +463,89 @@ impl<'a> LazyNavSolver<'a> {
                     .get_or_build_indoor_tile(&resident.asset, sel)
             }
         }?;
-        self.tiles.insert(owner, Arc::clone(&fetched));
-        Some(fetched)
+        let tile = if self.solids.is_empty() && self.avoids.is_empty() {
+            fetched
+        } else {
+            let (gx, gy) = owner_global_offset(owner);
+            let boxes = self.tile_obstacle_boxes(owner, gx, gy);
+            match subdivide_tile_around_obstacles(&fetched, &boxes) {
+                Some(refined) => Arc::new(refined),
+                None => fetched,
+            }
+        };
+        self.tiles.insert(owner, Arc::clone(&tile));
+        Some(tile)
+    }
+
+    /// Collects tile-local XY / world-Z bounding boxes of dynamic solids and avoid zones relevant
+    /// to `owner` so wide merged quads overlapped by a mid-room prop can be subdivided per query.
+    fn tile_obstacle_boxes(&self, owner: TileOwner, gx: f32, gy: f32) -> Vec<LocalObstacleBox> {
+        const EXTRA_PAD_M: f32 = 0.50;
+        let (owner_is_indoor, outdoor_xy_bounds) = match owner {
+            TileOwner::Indoor { .. } => (true, None),
+            TileOwner::Outdoor { tx, ty, .. } => {
+                let ox = f32::from(tx) * OUTDOOR_TILE_SIZE_M;
+                let oy = f32::from(ty) * OUTDOOR_TILE_SIZE_M;
+                (
+                    false,
+                    Some((ox, ox + OUTDOOR_TILE_SIZE_M, oy, oy + OUTDOOR_TILE_SIZE_M)),
+                )
+            }
+        };
+        let push_if_in_tile = |boxes: &mut Vec<LocalObstacleBox>, b: LocalObstacleBox| {
+            if let Some((tx0, tx1, ty0, ty1)) = outdoor_xy_bounds
+                && (b.max_x < tx0 || b.min_x > tx1 || b.max_y < ty0 || b.min_y > ty1)
+            {
+                return;
+            }
+            boxes.push(b);
+        };
+
+        let mut boxes = Vec::new();
+        let pad = SOLID_OBSTACLE_CLEARANCE_M + EXTRA_PAD_M;
+        for solid in &self.solids {
+            if solid.indoor_cell.is_some() != owner_is_indoor {
+                continue;
+            }
+            let (bmin_x, bmax_x, bmin_y, bmax_y) = solid.volume.padded_xy_bounds(pad);
+            let (z_min, z_max) = solid.volume.z_range();
+            // A floor quad at `q_z` has standing body extent `[q_z, q_z + AGENT_HEADROOM_M]`,
+            // which overlaps `[z_min - margin, z_max + margin]` iff
+            // `q_z in [z_min - margin - AGENT_HEADROOM_M, z_max + margin]`.
+            push_if_in_tile(
+                &mut boxes,
+                LocalObstacleBox {
+                    min_x: bmin_x - gx,
+                    max_x: bmax_x - gx,
+                    min_y: bmin_y - gy,
+                    max_y: bmax_y - gy,
+                    min_z: z_min - SOLID_Z_MARGIN_M - AGENT_HEADROOM_M,
+                    max_z: z_max + SOLID_Z_MARGIN_M,
+                },
+            );
+        }
+        for avoid in &self.avoids {
+            let matches_domain = match avoid.indoor_cell {
+                Some(cell) => owner == TileOwner::Indoor { cell_id: cell.0 },
+                None => !owner_is_indoor,
+            };
+            if !matches_domain {
+                continue;
+            }
+            let r = avoid.radius + EXTRA_PAD_M;
+            push_if_in_tile(
+                &mut boxes,
+                LocalObstacleBox {
+                    min_x: avoid.pos.x - gx - r,
+                    max_x: avoid.pos.x - gx + r,
+                    min_y: avoid.pos.y - gy - r,
+                    max_y: avoid.pos.y - gy + r,
+                    min_z: avoid.pos.z - AVOID_ZONE_Z_HALF_EXTENT_M,
+                    max_z: avoid.pos.z + AVOID_ZONE_Z_HALF_EXTENT_M,
+                },
+            );
+        }
+        boxes
     }
 
     fn quad_global_center(&mut self, id: NodeId) -> Option<Vector3> {
@@ -764,7 +878,8 @@ impl<'a> LazyNavSolver<'a> {
             }
         }
 
-        let mut best: Option<(f32, Vector3)> = None;
+        let mut best_walkable: Option<(f32, Vector3)> = None;
+        let mut best_any: Option<(f32, Vector3)> = None;
         for sel in visited {
             let Some(vol) = res.asset.static_geometry.cell_volume(sel) else {
                 continue;
@@ -782,12 +897,18 @@ impl<'a> LazyNavSolver<'a> {
                     ap.min.z,
                 );
                 let d = (center.x - target_global.x).hypot(center.y - target_global.y);
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, center));
+                if !ap.is_horizontal()
+                    && ap.height >= AGENT_HEADROOM_M - PORTAL_HEADROOM_QUANT_SLACK_M
+                    && best_walkable.is_none_or(|(bd, _)| d < bd)
+                {
+                    best_walkable = Some((d, center));
+                }
+                if best_any.is_none_or(|(bd, _)| d < bd) {
+                    best_any = Some((d, center));
                 }
             }
         }
-        best.map(|(_, pt)| pt)
+        best_walkable.or(best_any).map(|(_, pt)| pt)
     }
 
     /// Enumerates indoor `EnvCell` portal neighbors of `quad` in `cell_id`. When `reverse_drops`
@@ -1126,24 +1247,8 @@ impl<'a> LazyNavSolver<'a> {
         let qy = ap_cy.clamp(o_rect.min_y, o_rect.max_y);
         // For vertical Outdoor portals, reject outdoor quads lying on the interior/back side of
         // the portal plane (phantom terrain quads trapped underneath hollow BuildingShells).
-        if !ap.is_horizontal()
-            && let Some((nx, ny)) = ap.outward_xy
-        {
-            let ext_x = if nx >= 0.0 {
-                o_rect.max_x
-            } else {
-                o_rect.min_x
-            };
-            let ext_y = if ny >= 0.0 {
-                o_rect.max_y
-            } else {
-                o_rect.min_y
-            };
-            let max_signed = (ext_x - seg_mx) * nx + (ext_y - seg_my) * ny;
-            let contact_signed = (qx - seg_mx) * nx + (qy - seg_my) * ny;
-            if max_signed <= 0.05 || contact_signed < -0.25 {
-                return None;
-            }
+        if !ap.quad_on_exterior_side(o_rect, qx, qy) {
+            return None;
         }
         let out_z = oq.sample_z(qx - ogx, qy - ogy);
         if !floor_clears_portal_frame(ap, out_z, 0.15)
@@ -1332,9 +1437,7 @@ impl<'a> LazyNavSolver<'a> {
                         let nb_z = nq.sample_z(mx - ngx, my - ngy);
                         // Forward edge is `nb -> node`, so `dz = node_z - nb_z`.
                         let dz = node_z - nb_z;
-                        if (-RETAIL_GROUNDED_STEP_DOWN_M..=RETAIL_GROUNDED_STEP_UP_M + 0.25)
-                            .contains(&dz)
-                        {
+                        if (-NAV_STEP_DOWN_MAX_M..=RETAIL_GROUNDED_STEP_UP_M + 0.25).contains(&dz) {
                             let prev = NodeId {
                                 owner: nb_owner,
                                 quad: nqi as u16,
@@ -1386,6 +1489,9 @@ impl<'a> LazyNavSolver<'a> {
         reaches_true_goal: bool,
         macro_remaining_distance: Option<f32>,
     ) -> PathResult {
+        self.allow_outdoor_spillover = true;
+        self.goal_arrival_cells.clear();
+        self.goal_has_outdoor_window = false;
         if !self.has_authored_portal_connectivity(from, to) {
             return empty_failure(PathFailureReason::GoalUnreachable, None);
         }
@@ -1765,7 +1871,17 @@ impl<'a> LazyNavSolver<'a> {
                 if next_nz < self.min_slope_normal_z && tr.to != goal_node {
                     continue;
                 }
-                let via = (tr.portal_left + tr.portal_right) * 0.5;
+                let Some((portal_left, portal_right)) = self.clip_portal_around_solids(
+                    node.owner,
+                    tr.portal_left,
+                    tr.portal_right,
+                    tr.is_authored_portal,
+                    goal_node.owner,
+                    raw_goal,
+                ) else {
+                    continue;
+                };
+                let via = (portal_left + portal_right) * 0.5;
 
                 // When starting inside an indoor alcove or behind a doorframe pilaster, reject a
                 // direct `raw_from -> portal` jump that clips the wall corner so A* steps out into
@@ -1831,6 +1947,8 @@ impl<'a> LazyNavSolver<'a> {
                 }
                 g_score.insert(tr.to, ng);
                 let mut recorded = *tr;
+                recorded.portal_left = portal_left;
+                recorded.portal_right = portal_right;
                 recorded.blocked_door = step_door;
                 parent.insert(tr.to, (node, recorded));
                 heap.push(OpenEntry {
@@ -1959,7 +2077,7 @@ impl<'a> LazyNavSolver<'a> {
                             let q_edge_z = quad.sample_z(mx - gx, my - gy);
                             let nq_edge_z = nq.sample_z(mx - ngx, my - ngy);
                             let dz = nq_edge_z - q_edge_z;
-                            if (-RETAIL_GROUNDED_STEP_DOWN_M..=RETAIL_GROUNDED_STEP_UP_M + 0.25)
+                            if (-NAV_STEP_DOWN_MAX_M..=RETAIL_GROUNDED_STEP_UP_M + 0.25)
                                 .contains(&dz)
                             {
                                 out.push(StepTransition {
@@ -2267,9 +2385,10 @@ impl<'a> LazyNavSolver<'a> {
     }
 
     /// Returns `true` when `goal_cell_id` or a 1–2 hop neighbor exposes a vertical `Outdoor`
-    /// window aperture near `to_global` AND at least one nearby outdoor nav quad satisfies
-    /// `quad_arrival_point(to_global, arrival_radius)`, preserving fast-fail on unreachable upper
-    /// floors with elevated windows or skylights.
+    /// window aperture near `to_global` AND at least one exterior-side outdoor nav quad satisfies
+    /// `quad_arrival_point(to_global, arrival_radius)` with clear counter-height LOS, preserving
+    /// fast-fail on closed glass windows, phantom terrain quads trapped inside hollow
+    /// `BuildingShell`s, and unreachable upper floors.
     fn indoor_goal_has_reachable_outdoor_window(
         &mut self,
         goal_cell_id: u32,
@@ -2277,51 +2396,67 @@ impl<'a> LazyNavSolver<'a> {
     ) -> bool {
         let lb = goal_cell_id & 0xffff_0000;
         let (gx, gy) = lb_global_offset(lb);
-        let has_window_portal = self
-            .scene
-            .landblocks
-            .get(&Guid(lb | 0xffff))
-            .is_some_and(|res| {
-                std::iter::once(goal_cell_id)
-                    .chain(self.goal_arrival_cells.iter().copied())
-                    .any(|cid| {
-                        let sel = (cid & 0xffff) as u16;
-                        res.asset
-                            .static_geometry
-                            .cell_volume(sel)
-                            .is_some_and(|vol| {
-                                vol.portals.iter().any(|p| {
-                                    if !matches!(p.target, CellCollisionPortalTarget::Outdoor)
-                                        || p.aperture_vertices.len() < 3
-                                    {
-                                        return false;
-                                    }
-                                    let ap = portal_global_aperture(vol, p, gx, gy);
-                                    if ap.is_horizontal() {
-                                        return false;
-                                    }
-                                    let ap_cx = 0.5 * (ap.min.x + ap.max.x);
-                                    let ap_cy = 0.5 * (ap.min.y + ap.max.y);
-                                    (ap_cx - to_global.x).hypot(ap_cy - to_global.y)
-                                        <= self.arrival_radius + 1.0
-                                        && ap.min.z <= to_global.z + ARRIVAL_RADIUS_MAX_DZ_M
-                                        && ap.max.z >= to_global.z
-                                })
-                            })
-                    })
-            });
-        if !has_window_portal {
+        let mut window_portals: Vec<PortalAperture> = Vec::new();
+        if let Some(res) = self.scene.landblocks.get(&Guid(lb | 0xffff)) {
+            for cid in std::iter::once(goal_cell_id).chain(self.goal_arrival_cells.iter().copied())
+            {
+                let sel = (cid & 0xffff) as u16;
+                let Some(vol) = res.asset.static_geometry.cell_volume(sel) else {
+                    continue;
+                };
+                for p in &vol.portals {
+                    if !matches!(p.target, CellCollisionPortalTarget::Outdoor)
+                        || p.aperture_vertices.len() < 3
+                    {
+                        continue;
+                    }
+                    let ap = portal_global_aperture(vol, p, gx, gy);
+                    if ap.is_horizontal() {
+                        continue;
+                    }
+                    let ap_cx = 0.5 * (ap.min.x + ap.max.x);
+                    let ap_cy = 0.5 * (ap.min.y + ap.max.y);
+                    if (ap_cx - to_global.x).hypot(ap_cy - to_global.y) <= self.arrival_radius + 1.0
+                        && ap.min.z <= to_global.z + ARRIVAL_RADIUS_MAX_DZ_M
+                        && ap.max.z >= to_global.z
+                    {
+                        window_portals.push(ap);
+                    }
+                }
+            }
+        }
+        if window_portals.is_empty() {
             return false;
         }
-        nearby_outdoor_tiles(to_global.x, to_global.y).any(|owner| {
+        for owner in nearby_outdoor_tiles(to_global.x, to_global.y) {
+            let TileOwner::Outdoor { lb: out_lb, .. } = owner else {
+                continue;
+            };
             let Some(tile) = self.get_tile(owner) else {
-                return false;
+                continue;
             };
             let (ogx, ogy) = owner_global_offset(owner);
-            tile.quads
-                .iter()
-                .any(|q| quad_arrival_point(q, ogx, ogy, to_global, self.arrival_radius).is_some())
-        })
+            for q in &tile.quads {
+                let Some(pt_global) =
+                    quad_arrival_point(q, ogx, ogy, to_global, self.arrival_radius)
+                else {
+                    continue;
+                };
+                // Reject phantom outdoor terrain quads trapped on the interior side of a hollow
+                // BuildingShell while still allowing legitimate exterior quads flush with the
+                // window plane.
+                let o_rect = Rect2::from_quad(q, ogx, ogy);
+                let on_exterior_side = window_portals
+                    .iter()
+                    .any(|ap| ap.quad_on_exterior_side(o_rect, pt_global.x, pt_global.y));
+                if on_exterior_side
+                    && self.has_clear_counter_los(out_lb, None, pt_global, to_global)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Checks unobstructed chest/counter-height static line-of-sight (`+1.25m` above the lower
@@ -2632,35 +2767,105 @@ impl<'a> LazyNavSolver<'a> {
         None
     }
 
+    /// Returns `true` when `solid` coincides with the query's goal entity/position and should be
+    /// exempted from blocking approach segments and portal clipping.
+    fn is_solid_exempt(
+        &self,
+        solid: &GlobalSolid,
+        goal_owner: TileOwner,
+        raw_goal: Vector3,
+    ) -> bool {
+        let same_goal_domain = match solid.indoor_cell {
+            Some(cell) => goal_owner == TileOwner::Indoor { cell_id: cell.0 },
+            None => matches!(goal_owner, TileOwner::Outdoor { .. }),
+        };
+        let (z_min, z_max) = solid.volume.z_range();
+        let z_near_goal = raw_goal.z >= z_min - 1.5 && raw_goal.z <= z_max + 1.5;
+        let exempt_dist = if solid.volume.bounds.is_some() {
+            self.arrival_radius + 0.5
+        } else {
+            solid.volume.radius + self.arrival_radius + 0.5
+        };
+        same_goal_domain
+            && z_near_goal
+            && solid.volume.horizontal_distance_2d(raw_goal.x, raw_goal.y) <= exempt_dist
+    }
+
+    /// Trims a non-authored portal segment `[pl, pr]` (intra-tile or cross-tile outdoor seam) so
+    /// SSFA funnel corners never clip inside a same-domain non-exempt solid prop's
+    /// `SOLID_OBSTACLE_CLEARANCE_M` envelope. Returns `None` if a solid blocks the entire width.
+    fn clip_portal_around_solids(
+        &self,
+        owner: TileOwner,
+        pl: Vector3,
+        pr: Vector3,
+        is_authored_portal: bool,
+        goal_owner: TileOwner,
+        raw_goal: Vector3,
+    ) -> Option<(Vector3, Vector3)> {
+        if self.solids.is_empty() || is_authored_portal {
+            return Some((pl, pr));
+        }
+        let d = pr - pl;
+        let len_xy = d.x.hypot(d.y);
+        if len_xy < 0.05 {
+            return Some((pl, pr));
+        }
+        let owner_is_indoor = matches!(owner, TileOwner::Indoor { .. });
+        let seg_min_z = pl.z.min(pr.z);
+        let seg_max_z = pl.z.max(pr.z);
+        let mut lo_t = 0.0_f32;
+        let mut hi_t = 1.0_f32;
+
+        for solid in &self.solids {
+            if solid.indoor_cell.is_some() != owner_is_indoor
+                || self.is_solid_exempt(solid, goal_owner, raw_goal)
+            {
+                continue;
+            }
+            let (z_min, z_max) = solid.volume.z_range();
+            if seg_max_z + AGENT_HEADROOM_M < z_min - SOLID_Z_MARGIN_M
+                || seg_min_z > z_max + SOLID_Z_MARGIN_M
+            {
+                continue;
+            }
+            let Some((t_enter, t_exit)) =
+                solid
+                    .volume
+                    .segment_overlap_2d(pl, d, SOLID_OBSTACLE_CLEARANCE_M)
+            else {
+                continue;
+            };
+            if t_exit <= lo_t || t_enter >= hi_t {
+                continue;
+            }
+            if t_enter <= lo_t && t_exit >= hi_t {
+                return None;
+            }
+            if t_enter <= lo_t {
+                lo_t = t_exit;
+            } else if t_exit >= hi_t || (t_enter - lo_t) >= (hi_t - t_exit) {
+                hi_t = t_enter;
+            } else {
+                lo_t = t_exit;
+            }
+            if (hi_t - lo_t) * len_xy < 0.05 {
+                return None;
+            }
+        }
+        Some((pl + d * lo_t, pl + d * hi_t))
+    }
+
     fn hits_solid_obstacle(
         &self,
         seg: StepSegment,
         goal_owner: TileOwner,
         raw_goal: Vector3,
     ) -> bool {
-        const SOLID_Z_MARGIN_M: f32 = 0.25;
         for solid in &self.solids {
             // Do not block the goal entity itself (e.g., walking up to an NPC or chest), but keep
             // domain + vertical checks so props on another floor/domain are never falsely exempted.
-            let same_goal_domain = match solid.indoor_cell {
-                Some(cell) => goal_owner == TileOwner::Indoor { cell_id: cell.0 },
-                None => matches!(goal_owner, TileOwner::Outdoor { .. }),
-            };
-            let (z_min, z_max) = solid
-                .volume
-                .bounds
-                .map(|(lo, hi)| (lo.z, hi.z))
-                .unwrap_or((solid.volume.pos.z, solid.volume.pos.z + solid.volume.height));
-            let z_near_goal = raw_goal.z >= z_min - 1.5 && raw_goal.z <= z_max + 1.5;
-            let exempt_dist = if solid.volume.bounds.is_some() {
-                self.arrival_radius + 0.5
-            } else {
-                solid.volume.radius + self.arrival_radius + 0.5
-            };
-            if same_goal_domain
-                && z_near_goal
-                && solid.volume.horizontal_distance_2d(raw_goal.x, raw_goal.y) <= exempt_dist
-            {
+            if self.is_solid_exempt(solid, goal_owner, raw_goal) {
                 continue;
             }
             if solid.volume.blocks_segment(
@@ -2711,13 +2916,15 @@ impl<'a> LazyNavSolver<'a> {
                 None => matches!(goal_owner, TileOwner::Outdoor { .. }),
             };
             if same_goal_domain
-                && (avoid.pos.z - raw_goal.z).abs() <= 4.0
+                && (avoid.pos.z - raw_goal.z).abs() <= AVOID_ZONE_Z_HALF_EXTENT_M
                 && (avoid.pos.x - raw_goal.x).hypot(avoid.pos.y - raw_goal.y) <= avoid.radius
             {
                 continue;
             }
-            let z_overlaps = seg.cur.z.min(seg.via.z).min(seg.next.z) <= avoid.pos.z + 4.0
-                && seg.cur.z.max(seg.via.z).max(seg.next.z) >= avoid.pos.z - 4.0;
+            let z_overlaps = seg.cur.z.min(seg.via.z).min(seg.next.z)
+                <= avoid.pos.z + AVOID_ZONE_Z_HALF_EXTENT_M
+                && seg.cur.z.max(seg.via.z).max(seg.next.z)
+                    >= avoid.pos.z - AVOID_ZONE_Z_HALF_EXTENT_M;
             if !z_overlaps {
                 continue;
             }
@@ -2945,6 +3152,312 @@ fn build_indoor_portal_adjacency(
     (adj, has_outdoor)
 }
 
+/// Tile-local XY / world-Z obstacle box used to decide which merged quads to subdivide per query.
+#[derive(Clone, Copy)]
+struct LocalObstacleBox {
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+    min_z: f32,
+    max_z: f32,
+}
+
+/// Minimum quad span (meters) eligible for per-query subdivision around dynamic obstacles.
+const OBSTACLE_SUBDIV_MIN_SPAN_M: f32 = 1.5;
+/// Target sub-quad span (meters) when splitting a wide quad around a dynamic solid or avoid zone.
+const OBSTACLE_SUBDIV_TARGET_SPAN_M: f32 = 1.1;
+/// Cap per-axis sub-quad splits per original quad to keep worst-case tile size bounded.
+const OBSTACLE_SUBDIV_MAX_SPLITS: usize = 8;
+
+/// Subdivides only wide quads in `tile` overlapped by dynamic solid/avoid obstacle boxes so
+/// mid-room props (fountains, pillars, NPCs, chests) cannot sever a wide merged hall or courtyard
+/// quad along its centerline. Returns `None` when no quad requires splitting.
+fn subdivide_tile_around_obstacles(tile: &NavTile, boxes: &[LocalObstacleBox]) -> Option<NavTile> {
+    if boxes.is_empty() || tile.quads.is_empty() {
+        return None;
+    }
+
+    #[derive(Clone, Copy)]
+    struct QuadGrid {
+        base: u16,
+        nx: usize,
+        ny: usize,
+    }
+
+    let mut grids: Vec<QuadGrid> = Vec::with_capacity(tile.quads.len());
+    let mut total_quads = 0usize;
+    let mut any_split = false;
+
+    for q in &tile.quads {
+        let width = q.max_x - q.min_x;
+        let height = q.max_y - q.min_y;
+        let q_min_z = q.z00.min(q.z10).min(q.z01).min(q.z11);
+        let q_max_z = q.z00.max(q.z10).max(q.z01).max(q.z11);
+        let overlaps = (width > OBSTACLE_SUBDIV_MIN_SPAN_M || height > OBSTACLE_SUBDIV_MIN_SPAN_M)
+            && boxes.iter().any(|b| {
+                q.min_x <= b.max_x
+                    && q.max_x >= b.min_x
+                    && q.min_y <= b.max_y
+                    && q.max_y >= b.min_y
+                    && q_min_z <= b.max_z
+                    && q_max_z >= b.min_z
+            });
+        let (nx, ny) = if overlaps {
+            let sx = if width > OBSTACLE_SUBDIV_MIN_SPAN_M {
+                ((width / OBSTACLE_SUBDIV_TARGET_SPAN_M).ceil() as usize)
+                    .clamp(2, OBSTACLE_SUBDIV_MAX_SPLITS)
+            } else {
+                1
+            };
+            let sy = if height > OBSTACLE_SUBDIV_MIN_SPAN_M {
+                ((height / OBSTACLE_SUBDIV_TARGET_SPAN_M).ceil() as usize)
+                    .clamp(2, OBSTACLE_SUBDIV_MAX_SPLITS)
+            } else {
+                1
+            };
+            any_split = true;
+            (sx, sy)
+        } else {
+            (1, 1)
+        };
+        let base = u16::try_from(total_quads).ok()?;
+        total_quads = total_quads.checked_add(nx * ny)?;
+        if total_quads > usize::from(u16::MAX) {
+            return None;
+        }
+        grids.push(QuadGrid { base, nx, ny });
+    }
+
+    if !any_split {
+        return None;
+    }
+
+    let mut new_quads: Vec<NavQuad> = Vec::with_capacity(total_quads);
+    for (q, &grid) in tile.quads.iter().zip(&grids) {
+        let dx = (q.max_x - q.min_x) / (grid.nx as f32);
+        let dy = (q.max_y - q.min_y) / (grid.ny as f32);
+        for iy in 0..grid.ny {
+            let y0 = if iy == 0 {
+                q.min_y
+            } else {
+                q.min_y + iy as f32 * dy
+            };
+            let y1 = if iy + 1 == grid.ny {
+                q.max_y
+            } else {
+                q.min_y + (iy + 1) as f32 * dy
+            };
+            for ix in 0..grid.nx {
+                let x0 = if ix == 0 {
+                    q.min_x
+                } else {
+                    q.min_x + ix as f32 * dx
+                };
+                let x1 = if ix + 1 == grid.nx {
+                    q.max_x
+                } else {
+                    q.min_x + (ix + 1) as f32 * dx
+                };
+                new_quads.push(NavQuad {
+                    min_x: x0,
+                    max_x: x1,
+                    min_y: y0,
+                    max_y: y1,
+                    z00: q.sample_z(x0, y0),
+                    z10: q.sample_z(x1, y0),
+                    z01: q.sample_z(x0, y1),
+                    z11: q.sample_z(x1, y1),
+                    is_water: q.is_water,
+                    min_normal_z: q.min_normal_z,
+                    neighbors: Vec::new(),
+                });
+            }
+        }
+        // Internal bidirectional adjacency inside each subdivided planar quad.
+        for iy in 0..grid.ny {
+            for ix in 0..grid.nx {
+                let idx = usize::from(grid.base) + iy * grid.nx + ix;
+                if ix + 1 < grid.nx {
+                    let nb = idx + 1;
+                    let x = new_quads[idx].max_x;
+                    let y0 = new_quads[idx].min_y;
+                    let y1 = new_quads[idx].max_y;
+                    let pl = Vector3::new(x, y0, q.sample_z(x, y0));
+                    let pr = Vector3::new(x, y1, q.sample_z(x, y1));
+                    new_quads[idx].neighbors.push(LocalNavEdge {
+                        target_quad: nb as u16,
+                        portal_left: pl,
+                        portal_right: pr,
+                    });
+                    new_quads[nb].neighbors.push(LocalNavEdge {
+                        target_quad: idx as u16,
+                        portal_left: pl,
+                        portal_right: pr,
+                    });
+                }
+                if iy + 1 < grid.ny {
+                    let nb = idx + grid.nx;
+                    let y = new_quads[idx].max_y;
+                    let x0 = new_quads[idx].min_x;
+                    let x1 = new_quads[idx].max_x;
+                    let pl = Vector3::new(x0, y, q.sample_z(x0, y));
+                    let pr = Vector3::new(x1, y, q.sample_z(x1, y));
+                    new_quads[idx].neighbors.push(LocalNavEdge {
+                        target_quad: nb as u16,
+                        portal_left: pl,
+                        portal_right: pr,
+                    });
+                    new_quads[nb].neighbors.push(LocalNavEdge {
+                        target_quad: idx as u16,
+                        portal_left: pl,
+                        portal_right: pr,
+                    });
+                }
+            }
+        }
+    }
+
+    // O(1) slice index lookup over a uniform 1D partition of `[lo, hi]`.
+    let nearest_slice = |lo: f32, hi: f32, count: usize, coord: f32| -> usize {
+        if count <= 1 || hi <= lo + 1e-6 {
+            return 0;
+        }
+        (((coord - lo) / (hi - lo)) * (count as f32))
+            .floor()
+            .clamp(0.0, (count - 1) as f32) as usize
+    };
+
+    let interp_edge_z = |p0: Vector3, p1: Vector3, vertical: bool, coord: f32| -> f32 {
+        let (c0, c1) = if vertical { (p0.y, p1.y) } else { (p0.x, p1.x) };
+        let span = c1 - c0;
+        if span.abs() < 1e-4 {
+            0.5 * (p0.z + p1.z)
+        } else {
+            let t = ((coord - c0) / span).clamp(0.0, 1.0);
+            p0.z + (p1.z - p0.z) * t
+        }
+    };
+
+    for (qa_idx, qa) in tile.quads.iter().enumerate() {
+        let ga = grids[qa_idx];
+        for e in &qa.neighbors {
+            let qb_idx = usize::from(e.target_quad);
+            let Some(qb) = tile.quads.get(qb_idx) else {
+                continue;
+            };
+            let gb = grids[qb_idx];
+            // Un-subdivided pairs preserve their exact original edge (including 0-width clipped
+            // point portals).
+            if ga.nx == 1 && ga.ny == 1 && gb.nx == 1 && gb.ny == 1 {
+                new_quads[usize::from(ga.base)]
+                    .neighbors
+                    .push(LocalNavEdge {
+                        target_quad: gb.base,
+                        portal_left: e.portal_left,
+                        portal_right: e.portal_right,
+                    });
+                continue;
+            }
+            let vertical = (e.portal_left.x - e.portal_right.x).abs()
+                <= (e.portal_left.y - e.portal_right.y).abs();
+            let (fixed_coord, run_lo, run_hi, fixed_a, fixed_b, run_na, run_nb) = if vertical {
+                let x = 0.5 * (e.portal_left.x + e.portal_right.x);
+                (
+                    x,
+                    e.portal_left.y.min(e.portal_right.y),
+                    e.portal_left.y.max(e.portal_right.y),
+                    nearest_slice(qa.min_x, qa.max_x, ga.nx, x),
+                    nearest_slice(qb.min_x, qb.max_x, gb.nx, x),
+                    ga.ny,
+                    gb.ny,
+                )
+            } else {
+                let y = 0.5 * (e.portal_left.y + e.portal_right.y);
+                (
+                    y,
+                    e.portal_left.x.min(e.portal_right.x),
+                    e.portal_left.x.max(e.portal_right.x),
+                    nearest_slice(qa.min_y, qa.max_y, ga.ny, y),
+                    nearest_slice(qb.min_y, qb.max_y, gb.ny, y),
+                    ga.nx,
+                    gb.nx,
+                )
+            };
+            let sub_index = |grid: QuadGrid, fixed_i: usize, run_i: usize| -> usize {
+                if vertical {
+                    usize::from(grid.base) + run_i * grid.nx + fixed_i
+                } else {
+                    usize::from(grid.base) + fixed_i * grid.nx + run_i
+                }
+            };
+            // Preserve narrow/point clipped portals (span <= 0.05m) onto their containing slices.
+            if run_hi - run_lo <= 0.05 {
+                let run_mid = 0.5 * (run_lo + run_hi);
+                let (ra, rb) = if vertical {
+                    (
+                        nearest_slice(qa.min_y, qa.max_y, ga.ny, run_mid),
+                        nearest_slice(qb.min_y, qb.max_y, gb.ny, run_mid),
+                    )
+                } else {
+                    (
+                        nearest_slice(qa.min_x, qa.max_x, ga.nx, run_mid),
+                        nearest_slice(qb.min_x, qb.max_x, gb.nx, run_mid),
+                    )
+                };
+                let sa_idx = sub_index(ga, fixed_a, ra);
+                let sb_idx = sub_index(gb, fixed_b, rb);
+                new_quads[sa_idx].neighbors.push(LocalNavEdge {
+                    target_quad: sb_idx as u16,
+                    portal_left: e.portal_left,
+                    portal_right: e.portal_right,
+                });
+                continue;
+            }
+            for ra in 0..run_na {
+                let sa_idx = sub_index(ga, fixed_a, ra);
+                let (sa_lo, sa_hi) = if vertical {
+                    (new_quads[sa_idx].min_y, new_quads[sa_idx].max_y)
+                } else {
+                    (new_quads[sa_idx].min_x, new_quads[sa_idx].max_x)
+                };
+                for rb in 0..run_nb {
+                    let sb_idx = sub_index(gb, fixed_b, rb);
+                    let (sb_lo, sb_hi) = if vertical {
+                        (new_quads[sb_idx].min_y, new_quads[sb_idx].max_y)
+                    } else {
+                        (new_quads[sb_idx].min_x, new_quads[sb_idx].max_x)
+                    };
+                    let o0 = sa_lo.max(sb_lo).max(run_lo);
+                    let o1 = sa_hi.min(sb_hi).min(run_hi);
+                    if o1 - o0 > 0.05 {
+                        let z0 = interp_edge_z(e.portal_left, e.portal_right, vertical, o0);
+                        let z1 = interp_edge_z(e.portal_left, e.portal_right, vertical, o1);
+                        let (pl, pr) = if vertical {
+                            (
+                                Vector3::new(fixed_coord, o0, z0),
+                                Vector3::new(fixed_coord, o1, z1),
+                            )
+                        } else {
+                            (
+                                Vector3::new(o0, fixed_coord, z0),
+                                Vector3::new(o1, fixed_coord, z1),
+                            )
+                        };
+                        new_quads[sa_idx].neighbors.push(LocalNavEdge {
+                            target_quad: sb_idx as u16,
+                            portal_left: pl,
+                            portal_right: pr,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Some(NavTile { quads: new_quads })
+}
+
 /// Returns the closest global point on `q` to `target` when it falls within `arrival_radius`
 /// horizontally and `ARRIVAL_RADIUS_MAX_DZ_M` vertically.
 fn quad_arrival_point(
@@ -3134,6 +3647,26 @@ impl PortalAperture {
     /// bunker ramp cuts, drop shafts).
     fn is_horizontal(self) -> bool {
         self.horizontal
+    }
+
+    /// Returns `true` when outdoor quad `rect` extends onto the exterior side of this vertical
+    /// portal (`max_signed > 0.05`) and its contact point `(cx, cy)` is not deep inside the shell
+    /// (`contact_signed >= -0.25`), rejecting phantom terrain quads trapped inside hollow
+    /// `BuildingShell`s without false-rejecting exterior quads flush with the wall plane.
+    fn quad_on_exterior_side(self, rect: Rect2, cx: f32, cy: f32) -> bool {
+        if self.is_horizontal() {
+            return true;
+        }
+        let Some((nx, ny)) = self.outward_xy else {
+            return true;
+        };
+        let seg_mx = 0.5 * (self.seg_a.0 + self.seg_b.0);
+        let seg_my = 0.5 * (self.seg_a.1 + self.seg_b.1);
+        let ext_x = if nx >= 0.0 { rect.max_x } else { rect.min_x };
+        let ext_y = if ny >= 0.0 { rect.max_y } else { rect.min_y };
+        let max_signed = (ext_x - seg_mx) * nx + (ext_y - seg_my) * ny;
+        let contact_signed = (cx - seg_mx) * nx + (cy - seg_my) * ny;
+        max_signed > 0.05 && contact_signed >= -0.25
     }
 }
 
@@ -5342,7 +5875,7 @@ mod tests {
             lb,
             vec![
                 floor_quad(20.0, 20.0, 26.0, 26.0, 0.0, room_id),
-                floor_quad(23.2, 22.0, 25.6, 24.4, 1.0, room_id),
+                floor_quad(23.2, 22.0, 25.6, 24.4, 0.8, room_id),
             ],
             vec![cell_box_volume(
                 0x0101,
@@ -5352,12 +5885,28 @@ mod tests {
             )],
         );
 
+        // Confirm the tabletop actually emits a directed downward step-down edge to the floor so
+        // this test genuinely exercises reverse-BFS directionality rather than passing vacuously.
+        let down = scene
+            .find_path(&PathRequest {
+                arrival_radius: 0.0,
+                ..default_request(
+                    test_pos(room_id, 24.4, 23.2, 0.8),
+                    test_pos(lb | 0x0001, 15.0, 23.0, 0.0),
+                )
+            })
+            .unwrap();
+        assert!(
+            down.reachable && down.reached_goal,
+            "tabletop must have a valid one-way step-down route to outdoors: {down:?}"
+        );
+
         let res = scene
             .find_path(&PathRequest {
                 arrival_radius: 0.0,
                 ..default_request(
                     test_pos(lb | 0x0001, 15.0, 23.0, 0.0),
-                    test_pos(room_id, 24.4, 23.2, 1.0),
+                    test_pos(room_id, 24.4, 23.2, 0.8),
                 )
             })
             .unwrap();
@@ -6933,6 +7482,344 @@ mod tests {
         assert!(
             up_res.reachable && up_res.reached_goal,
             "ascending through gently sloped 0.60m stairwell cut must succeed: {up_res:?}"
+        );
+    }
+
+    #[test]
+    fn solid_prop_centered_in_wide_hall_routes_cleanly_around_obstacle() {
+        // Reproduces South Yanshi Outpost (`0xB96B0104`): a 12m x 6m merged indoor hall with a
+        // solid Fountain (`r = 0.9m`) sitting dead-center along the hall's midline. Local query
+        // subdivision must create clear side lanes around the prop instead of severing the hall.
+        let lb = 0x5577_0000_u32;
+        let hall = lb | 0x0101;
+        let scene = insert_flat_scene(
+            lb,
+            vec![floor_quad(10.0, 10.0, 22.0, 16.0, 0.0, hall)],
+            vec![cell_box_volume(
+                0x0101,
+                Vector3::new(10.0, 10.0, 0.0),
+                Vector3::new(22.0, 16.0, 4.0),
+                Vec::new(),
+            )],
+        );
+        let fountain = PathSolidObstacle {
+            position: test_pos(hall, 16.0, 13.0, 0.0),
+            radius: 0.9,
+            height: 1.5,
+            bounds: None,
+        };
+        let mut req = default_request(
+            test_pos(hall, 20.5, 13.0, 0.0),
+            test_pos(hall, 11.5, 13.0, 0.0),
+        );
+        req.solid_obstacles = std::slice::from_ref(&fountain);
+
+        let res = scene.find_path(&req).unwrap();
+        assert!(
+            res.reachable && res.reached_goal,
+            "wide hall with central solid prop must route around obstacle: {res:?}"
+        );
+        assert!(
+            res.waypoints.iter().any(|wp| (wp.coords.y - 13.0).abs()
+                >= fountain.radius + SOLID_OBSTACLE_CLEARANCE_M - 0.05),
+            "route must detour clear of the fountain's padded clearance radius: {:?}",
+            res.waypoints
+        );
+    }
+
+    #[test]
+    fn tile_subdivision_respects_z_headroom_preserves_point_portals_and_isolates_domains() {
+        // 1. Overhanging solid at z in [0.9, 1.5] must subdivide a z = 0.0 floor quad (within
+        //    standing headroom) and must NOT subdivide a z = 2.5 balcony quad above it.
+        let floor_quad_nav = NavQuad {
+            min_x: 0.0,
+            max_x: 6.0,
+            min_y: 0.0,
+            max_y: 6.0,
+            z00: 0.0,
+            z10: 0.0,
+            z01: 0.0,
+            z11: 0.0,
+            is_water: false,
+            min_normal_z: 1.0,
+            neighbors: Vec::new(),
+        };
+        let balcony_quad_nav = NavQuad {
+            z00: 2.5,
+            z10: 2.5,
+            z01: 2.5,
+            z11: 2.5,
+            ..floor_quad_nav.clone()
+        };
+        let overhang_box = LocalObstacleBox {
+            min_x: 2.0,
+            max_x: 4.0,
+            min_y: 2.0,
+            max_y: 4.0,
+            min_z: 0.9 - SOLID_Z_MARGIN_M - AGENT_HEADROOM_M,
+            max_z: 1.5 + SOLID_Z_MARGIN_M,
+        };
+        assert!(
+            subdivide_tile_around_obstacles(
+                &NavTile {
+                    quads: vec![floor_quad_nav]
+                },
+                &[overhang_box]
+            )
+            .is_some(),
+            "overhanging solid within AGENT_HEADROOM_M must subdivide floor below"
+        );
+        assert!(
+            subdivide_tile_around_obstacles(
+                &NavTile {
+                    quads: vec![balcony_quad_nav]
+                },
+                &[overhang_box]
+            )
+            .is_none(),
+            "lower-floor solid must not subdivide upper balcony above it"
+        );
+
+        // 2. Subdividing one quad must preserve 0-width clipped point portals between sibling quads.
+        let q0 = NavQuad {
+            min_x: 0.0,
+            max_x: 6.0,
+            min_y: 0.0,
+            max_y: 6.0,
+            z00: 0.0,
+            z10: 0.0,
+            z01: 0.0,
+            z11: 0.0,
+            is_water: false,
+            min_normal_z: 1.0,
+            neighbors: Vec::new(),
+        };
+        let q1 = NavQuad {
+            min_x: 10.0,
+            max_x: 11.0,
+            min_y: 0.0,
+            max_y: 1.0,
+            neighbors: vec![LocalNavEdge {
+                target_quad: 2,
+                portal_left: Vector3::new(11.0, 0.5, 0.0),
+                portal_right: Vector3::new(11.0, 0.5, 0.0),
+            }],
+            ..q0.clone()
+        };
+        let q2 = NavQuad {
+            min_x: 11.0,
+            max_x: 12.0,
+            min_y: 0.0,
+            max_y: 1.0,
+            neighbors: Vec::new(),
+            ..q0.clone()
+        };
+        let refined = subdivide_tile_around_obstacles(
+            &NavTile {
+                quads: vec![q0, q1, q2],
+            },
+            &[overhang_box],
+        )
+        .expect("q0 must split");
+        let preserved = refined.quads.iter().any(|q| {
+            (q.min_x - 10.0).abs() < 1e-3
+                && q.neighbors
+                    .iter()
+                    .any(|e| (e.portal_left.x - 11.0).abs() < 1e-3)
+        });
+        assert!(
+            preserved,
+            "0-width point portal between un-subdivided sibling quads must survive subdivision"
+        );
+
+        // 3. An indoor solid sharing global XY/Z with an outdoor path must not clip outdoor portals.
+        let lb = 0x557B_0000_u32;
+        let scene = insert_flat_scene(lb, Vec::new(), Vec::new());
+        let indoor_prop = PathSolidObstacle {
+            position: test_pos(lb | 0x0101, 20.0, 20.0, 0.0),
+            radius: 1.5,
+            height: 2.0,
+            bounds: None,
+        };
+        let mut req = default_request(
+            test_pos(lb | 0x0001, 12.0, 20.0, 0.0),
+            test_pos(lb | 0x0001, 28.0, 20.0, 0.0),
+        );
+        req.solid_obstacles = std::slice::from_ref(&indoor_prop);
+        let solver = LazyNavSolver::new(&scene, &req);
+        let clipped = solver.clip_portal_around_solids(
+            TileOwner::Outdoor { lb, tx: 0, ty: 0 },
+            Vector3::new(20.0, 19.0, 0.0),
+            Vector3::new(20.0, 21.0, 0.0),
+            false,
+            TileOwner::Outdoor { lb, tx: 0, ty: 0 },
+            Vector3::new(28.0, 20.0, 0.0),
+        );
+        assert_eq!(
+            clipped,
+            Some((Vector3::new(20.0, 19.0, 0.0), Vector3::new(20.0, 21.0, 0.0))),
+            "indoor solid must not clip outdoor portal segments"
+        );
+    }
+
+    #[test]
+    fn closed_glass_window_over_hollow_shell_fails_fast_with_allow_window_reach() {
+        // Reproduces Holtburg Shopkeeper Renald (`0xA9B40141`): a sealed behind-counter room
+        // inside a hollow BuildingShell (with flat outdoor terrain underneath) whose exterior
+        // window is blocked by a solid glass plane. With `allow_window_reach: true`, the guard
+        // must reject phantom interior terrain quads and fail fast as `GoalUnreachable` rather
+        // than flooding outdoor quads into `NodeBudgetExceeded`.
+        let lb = 0x5578_0000_u32;
+        let room = lb | 0x0101;
+        let shell = StaticColliderPlacement::BuildingShell { source_index: 0 };
+        let wall_x = |x: f32, y0: f32, y1: f32, nx: f32| {
+            make_quad(
+                vec![
+                    Vector3::new(x, y0, 0.0),
+                    Vector3::new(x, y1, 0.0),
+                    Vector3::new(x, y1, 4.0),
+                    Vector3::new(x, y0, 4.0),
+                ],
+                Vector3::new(nx, 0.0, 0.0),
+                shell,
+            )
+        };
+        let wall_y = |y: f32, x0: f32, x1: f32, ny: f32| {
+            make_quad(
+                vec![
+                    Vector3::new(x0, y, 0.0),
+                    Vector3::new(x1, y, 0.0),
+                    Vector3::new(x1, y, 4.0),
+                    Vector3::new(x0, y, 4.0),
+                ],
+                Vector3::new(0.0, ny, 0.0),
+                shell,
+            )
+        };
+        let window_portal = make_portal(
+            CellCollisionPortalTarget::Outdoor,
+            Vector3::new(0.0, -1.0, 0.0),
+            24.0,
+            vec![
+                Vector3::new(20.0, 24.0, 1.0),
+                Vector3::new(24.0, 24.0, 1.0),
+                Vector3::new(24.0, 24.0, 2.5),
+                Vector3::new(20.0, 24.0, 2.5),
+            ],
+        );
+        // Solid glass backing at y = 23.8 + full perimeter walls enclosing hollow outdoor terrain.
+        let scene = insert_flat_scene(
+            lb,
+            vec![
+                wall_x(19.0, 19.0, 24.0, -1.0),
+                wall_x(25.0, 19.0, 24.0, 1.0),
+                wall_y(19.0, 19.0, 25.0, -1.0),
+                wall_y(23.8, 19.0, 25.0, 1.0),
+                floor_quad(19.0, 19.0, 25.0, 24.0, 0.0, room),
+            ],
+            vec![cell_box_volume(
+                0x0101,
+                Vector3::new(19.0, 19.0, 0.0),
+                Vector3::new(25.0, 24.0, 4.0),
+                vec![window_portal],
+            )],
+        );
+
+        let mut req = default_request(
+            test_pos(lb | 0x0001, 22.0, 30.0, 0.0),
+            test_pos(room, 22.0, 22.8, 0.0),
+        );
+        req.arrival_radius = 3.0;
+        req.allow_window_reach = true;
+
+        let res = scene.find_path(&req).unwrap();
+        assert!(
+            !res.reachable && res.failure_reason == Some(PathFailureReason::GoalUnreachable),
+            "closed glass window over hollow shell must fail fast as GoalUnreachable (not NodeBudgetExceeded): {res:?}"
+        );
+    }
+
+    #[test]
+    fn far_field_corridor_steps_back_when_frontier_carrot_is_obstructed() {
+        // Reproduces Samsur Archmage (`0x977B012C -> 1.0S, 18.6E`): macro terrain places the
+        // farthest resident corridor vertex inside a sealed BuildingShell box at the resident
+        // north border, so fine A* must step back along the corridor and return a reachable
+        // intermediate carrot instead of failing.
+        struct FlatMacroTerrain;
+        impl StaticTerrainSource for FlatMacroTerrain {
+            fn load_terrain_surface(
+                &self,
+                owner: u32,
+            ) -> anyhow::Result<Option<TerrainCollisionSurface>> {
+                Ok(Some(flat_terrain(Guid(owner), 0.0)))
+            }
+        }
+
+        let lb_s = 0x5579_0000_u32;
+        let lb_n = 0x557A_0000_u32;
+        let lb_far = 0x557C_0000_u32;
+        let shell = StaticColliderPlacement::BuildingShell { source_index: 0 };
+        let wall_x = |x: f32, y0: f32, y1: f32, nx: f32| {
+            make_quad(
+                vec![
+                    Vector3::new(x, y0, 0.0),
+                    Vector3::new(x, y1, 0.0),
+                    Vector3::new(x, y1, 5.0),
+                    Vector3::new(x, y0, 5.0),
+                ],
+                Vector3::new(nx, 0.0, 0.0),
+                shell,
+            )
+        };
+        let wall_y = |y: f32, x0: f32, x1: f32, ny: f32| {
+            make_quad(
+                vec![
+                    Vector3::new(x0, y, 0.0),
+                    Vector3::new(x1, y, 0.0),
+                    Vector3::new(x1, y, 5.0),
+                    Vector3::new(x0, y, 5.0),
+                ],
+                Vector3::new(0.0, ny, 0.0),
+                shell,
+            )
+        };
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: lb_s | 0xffff,
+                terrain: flat_terrain(Guid(lb_s | 0xffff), 0.0),
+                static_geometry: LandblockColliders::new(Vec::new(), Vec::new()),
+            })
+            .unwrap();
+        // Seal the entire north frontier strip (`y in [164, 192]`) of `lb_n` so `corridor[cidx]`
+        // lands inside an unreachable walled enclosure while earlier corridor points stay open.
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: lb_n | 0xffff,
+                terrain: flat_terrain(Guid(lb_n | 0xffff), 0.0),
+                static_geometry: LandblockColliders::new(
+                    vec![
+                        wall_y(164.0, 0.0, 192.0, -1.0),
+                        wall_y(192.0, 0.0, 192.0, 1.0),
+                        wall_x(0.0, 164.0, 192.0, -1.0),
+                        wall_x(192.0, 164.0, 192.0, 1.0),
+                    ],
+                    Vec::new(),
+                ),
+            })
+            .unwrap();
+
+        let macro_src = FlatMacroTerrain;
+        let mut req = default_request(
+            test_pos(lb_s | 0x0001, 96.0, 96.0, 0.0),
+            test_pos(lb_far | 0x0001, 96.0, 96.0, 0.0),
+        );
+        req.macro_terrain = Some(&macro_src);
+
+        let res = scene.find_path(&req).unwrap();
+        assert!(
+            res.reachable && !res.reached_goal && !res.waypoints.is_empty(),
+            "far-field query must step back from obstructed frontier carrot and return a reachable prefix: {res:?}"
         );
     }
 }

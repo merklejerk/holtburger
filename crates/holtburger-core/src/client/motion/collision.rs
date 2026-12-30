@@ -707,12 +707,26 @@ impl ClientCollisionCoordinator {
             .settle_dynamic_body_placement(body_id, &self.snapshot().scene)
         {
             Ok(()) => Ok(true),
-            Err(error) => match error.downcast_ref::<holtburger_world::CollisionQueryError>() {
-                Some(holtburger_world::CollisionQueryError::UnavailableOwner { owner }) => {
-                    self.unavailable_activation_owner(Guid(*owner))
+            Err(error) => {
+                if let Some(holtburger_world::CollisionQueryError::UnavailableOwner { owner }) =
+                    error.downcast_ref::<holtburger_world::CollisionQueryError>()
+                {
+                    return self.unavailable_activation_owner(Guid(*owner));
                 }
-                _ => Err(error),
-            },
+                if error
+                    .downcast_ref::<holtburger_world::ArrivalPlacementUnresolvedError>()
+                    .is_some()
+                {
+                    // `settle_arrival_destination` already logged the rejection warning for
+                    // `LocalPlayer`; accept the server-authoritative pose so an invalid server
+                    // teleport cannot tear down the session and loop relogs.
+                    log::debug!(
+                        "accepting unsettled server-authoritative arrival pose for {body_id:?}"
+                    );
+                    return Ok(true);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -2372,6 +2386,140 @@ mod tests {
                     instance_sequence: 2,
                     ..player
                 })
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn activation_placement_ready_accepts_unresolved_server_arrival_without_failing() {
+        use holtburger_content::{
+            ColliderScale, CollisionBall, CollisionShape, LandblockColliders, LandblockPlacement,
+            LandblockTerrain, PlacedCollider, StaticColliderPlacement, TerrainCellDiagonals,
+        };
+
+        let source = Arc::new(FakeSource::default());
+        let mut coordinator = ClientCollisionCoordinator::new(Arc::clone(&source));
+        let owner = Guid(0x0007_ffff);
+        let outdoor_cell = Guid(0x0007_0001);
+        let pose = WorldPosition {
+            landblock_id: outdoor_cell,
+            coords: Vector3::new(90.0, 90.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        let terrain = TerrainCollisionSurface::from_terrain(&LandblockTerrain {
+            grid_size: 9,
+            tile_size: 24.0,
+            height_indices: vec![0; 81],
+            heights: vec![0.0; 81],
+            terrain_samples: vec![0; 81],
+            cell_diagonals: TerrainCellDiagonals::for_landblock(owner.0),
+        })
+        .unwrap();
+        let blocker = PlacedCollider::new(
+            Arc::new(CollisionShape::Ball(CollisionBall {
+                center: pose.coords,
+                radius: 5.0,
+            })),
+            LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            ColliderScale::uniform(1.0).unwrap(),
+            StaticColliderPlacement::OutdoorExplicit { source_index: 0 },
+        )
+        .unwrap();
+        let interest = SimulationSceneInterest::prefetch_neighborhood(pose, 0).unwrap();
+        let request = coordinator.residency.request_interest(interest).unwrap();
+        coordinator
+            .residency
+            .publish(SimulationSceneBatchCompletion {
+                content_source_generation: request.content_source_generation,
+                request_revision: request.request_revision,
+                outcomes: vec![SimulationSceneOwnerOutcome::Resident(
+                    LandblockCollisionAsset {
+                        landblock_id: owner.0,
+                        terrain,
+                        static_geometry: LandblockColliders::new(vec![blocker], Vec::new()),
+                    },
+                )],
+            })
+            .unwrap();
+
+        let guid = Guid(0x5000_0001);
+        let body_id = SpatialBodyId::LocalPlayer(guid);
+        let mut world = WorldState::synthetic();
+        world.seed_local_player_entity(guid, "Player", pose);
+        facts(&mut world, guid);
+        let demand = LocalPhysicalDemand {
+            target: LocalTargetDemand::Retained,
+            integration: LocalIntegrationDemand::Eligible,
+        };
+        let prepared = source
+            .prepare_body(client_entity_body_facts(&world, guid).unwrap())
+            .unwrap();
+        let configuration =
+            prepare_initial_configuration(&mut world, guid, prepared, demand, 1.0).unwrap();
+        world
+            .scene
+            .set_dynamic_physical_body(
+                body_id,
+                Some(configuration),
+                PhysicalCollisionFilter::ALL,
+                None,
+            )
+            .unwrap();
+
+        // Confirm the test fixture genuinely triggers `ArrivalPlacementUnresolvedError`.
+        let raw_err = world
+            .scene
+            .settle_dynamic_body_placement(body_id, &coordinator.snapshot().scene)
+            .unwrap_err();
+        assert!(
+            raw_err
+                .downcast_ref::<holtburger_world::ArrivalPlacementUnresolvedError>()
+                .is_some(),
+            "expected ArrivalPlacementUnresolvedError, got {raw_err:?}"
+        );
+
+        // Resident owner with an unresolvable arrival pose must accept the server-authoritative
+        // pose instead of tearing down the session.
+        assert!(
+            coordinator
+                .activation_placement_ready(&mut world, body_id)
+                .unwrap()
+        );
+        assert_eq!(world.scene.body(body_id).unwrap().pose, pose);
+
+        // Missing/pending residency (`UnavailableOwner`) must still wait (`Ok(false)`).
+        let pending_pose = WorldPosition {
+            landblock_id: Guid(0x0008_0001),
+            coords: Vector3::new(10.0, 10.0, 0.0),
+            rotation: Quaternion::identity(),
+        };
+        world
+            .scene
+            .register_body(holtburger_world::SpatialBody::new(
+                body_id,
+                pending_pose,
+                Instant::now(),
+            ));
+        let prepared_pending = source
+            .prepare_body(client_entity_body_facts(&world, guid).unwrap())
+            .unwrap();
+        let configuration_pending =
+            prepare_initial_configuration(&mut world, guid, prepared_pending, demand, 1.0).unwrap();
+        world
+            .scene
+            .set_dynamic_physical_body(
+                body_id,
+                Some(configuration_pending),
+                PhysicalCollisionFilter::ALL,
+                None,
+            )
+            .unwrap();
+        assert!(
+            !coordinator
+                .activation_placement_ready(&mut world, body_id)
                 .unwrap()
         );
     }

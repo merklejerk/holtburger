@@ -1288,10 +1288,11 @@ impl MultiSpanHeightfield {
 }
 
 /// Grounded step limits inset from retail's exact physical thresholds to absorb `VOXEL_CH`
-/// (`0.10m`) quantization and bilinear quad interpolation so unflagged nav edges never graze
-/// unsteppable vertical stair lips (`> 0.65m`) or `EdgeProtection` drop-offs (`> 1.50m`).
+/// (`0.10m`) quantization, bilinear quad interpolation, and ramp-edge slope across a player's
+/// body radius so unflagged nav edges stay safely clear of unsteppable vertical stair lips
+/// (`> 0.65m`), `obstruction.rs` `EDGE_DROP_THRESHOLD_M` (`1.20m`), and `EdgeProtection` (`1.50m`).
 const NAV_STEP_UP_MAX_M: f32 = RETAIL_GROUNDED_STEP_UP_M - 0.10;
-const NAV_STEP_DOWN_MAX_M: f32 = RETAIL_GROUNDED_STEP_DOWN_M - 0.30;
+pub(super) const NAV_STEP_DOWN_MAX_M: f32 = RETAIL_GROUNDED_STEP_DOWN_M - 0.65;
 
 impl OpenSpan {
     fn connects_to(&self, other: &Self) -> bool {
@@ -1489,15 +1490,15 @@ mod tests {
 
     #[test]
     fn intra_tile_step_down_is_directed_and_compass_invariant() {
-        // A 1.1m drop (> 0.65m step-up, <= 1.5m step-down) must emit ONLY upper -> lower edges
-        // regardless of whether the drop faces East (+X) or West (-X), across both standard
+        // A 0.80m drop (> 0.65m step-up, <= 0.85m nav step-down) must emit ONLY upper -> lower
+        // edges regardless of whether the drop faces East (+X) or West (-X), across both standard
         // indoor tiles (1-voxel erosion) and fine 0.30m outdoor building tiles (ring-2 erosion).
         for cs in [INDOOR_VOXEL_CS, OUTDOOR_BUILDING_VOXEL_CS] {
             let width = (7.2_f32 / cs).ceil() as usize;
             let height = (3.6_f32 / cs).ceil() as usize;
             for drop_east in [true, false] {
                 let mut hf = MultiSpanHeightfield::new(0.0, 0.0, width, height, cs);
-                let (z_west, z_east) = if drop_east { (1.1, 0.0) } else { (0.0, 1.1) };
+                let (z_west, z_east) = if drop_east { (0.8, 0.0) } else { (0.0, 0.8) };
                 let w0 = Vector3::new(0.0, 0.0, z_west);
                 let w1 = Vector3::new(3.6, 0.0, z_west);
                 let w2 = Vector3::new(3.6, 3.6, z_west);
@@ -1544,7 +1545,7 @@ mod tests {
                         .neighbors
                         .iter()
                         .any(|e| e.target_quad == upper),
-                    "lower -> upper 1.1m cliff must NOT connect (cs={cs}, drop_east={drop_east})"
+                    "lower -> upper 0.8m cliff must NOT connect (cs={cs}, drop_east={drop_east})"
                 );
             }
         }
@@ -1709,7 +1710,8 @@ mod tests {
         // bordered by an elevated upper landing (`z = 2.2`) on BOTH the south top tread (`y < 2.0`)
         // and the east side (`x > 4.0`). Going up must not emit a narrow clipped step-up notch
         // sideways over the east landing lip; going down onto ground (`z = 0.0`) must clip its
-        // portal strictly to columns within `NAV_STEP_DOWN_MAX_M` (never emitting > 1.50m drops).
+        // portal strictly to columns within `NAV_STEP_DOWN_MAX_M` (staying clear of `1.20m`
+        // `EDGE_DROP_THRESHOLD_M` and `1.50m` `EdgeProtection` drops).
         let width = (8.0_f32 / INDOOR_VOXEL_CS).ceil() as usize;
         let height = (8.0_f32 / INDOOR_VOXEL_CS).ceil() as usize;
 
@@ -1799,8 +1801,8 @@ mod tests {
                         for pt in [edge.portal_left, edge.portal_right] {
                             let drop = q.sample_z(pt.x, pt.y) - dst.sample_z(pt.x, pt.y);
                             assert!(
-                                drop <= RETAIL_GROUNDED_STEP_DOWN_M - 0.15,
-                                "clipped stair-to-ground portal endpoint must stay below EdgeProtection 1.50m drop (got {drop:.2}m): {edge:?}"
+                                drop <= NAV_STEP_DOWN_MAX_M + 0.15,
+                                "clipped stair-to-ground portal endpoint must stay below NAV_STEP_DOWN_MAX_M / EdgeProtection drop (got {drop:.2}m): {edge:?}"
                             );
                         }
                     }
@@ -2040,7 +2042,7 @@ mod tests {
     #[test]
     fn waist_high_flat_topped_balcony_railing_and_post_erode_adjacent_floor() {
         // Reproduces Asheron's Castle 2F balcony (`0xD5990040`, `z = 10.0`): a 1.0m-tall wooden
-        // railing + newel post (`z = 10.0..11.0`, flat `normal.z = 1.0` top cap <= step-down limit)
+        // railing + newel post (`z = 10.0..11.0`, flat `normal.z = 1.0` top cap)
         // guards the stairwell edge `y in [2.0, 2.25]` for `x <= 4.1`, leaving a 1.75m open stair
         // entry at `x in [4.25, 6.0]`. Adjacent balcony floor voxels (`z = 10.0`) must erode 1
         // voxel clear of the post instead of letting funnel corners scrape the post at 0m.

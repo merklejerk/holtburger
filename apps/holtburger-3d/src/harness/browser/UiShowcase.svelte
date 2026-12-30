@@ -1856,6 +1856,8 @@
 		},
 		hudHidden: false,
 		onHudHiddenChange() {},
+		cinematicCamera: false,
+		onCinematicCameraChange() {},
 		uiShowcase: hudShowcaseEnabled,
 		onHudModeChange(mode) {
 			hudMode = mode;

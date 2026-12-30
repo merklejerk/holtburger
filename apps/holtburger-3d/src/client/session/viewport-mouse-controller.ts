@@ -146,20 +146,23 @@ export class ClientViewportMouseController {
 			this.#bothForward = both;
 			this.#options.movement.onForward("both-buttons", both);
 		}
+		const camera = this.#options.camera();
 		const mode =
-			movementEnabled && (this.#buttons & (MIDDLE | RIGHT)) !== 0
-				? "steer"
-				: (this.#buttons & LEFT) !== 0
-					? "orbit"
-					: null;
+			camera === null
+				? null
+				: movementEnabled && (this.#buttons & (MIDDLE | RIGHT)) !== 0
+					? "steer"
+					: (this.#buttons & LEFT) !== 0
+						? "orbit"
+						: null;
 		if (mode !== this.#mode)
-			this.#options.camera()?.setOrbitHeld(mode === "orbit", performance.now());
+			camera?.setOrbitHeld(mode === "orbit", performance.now());
 		// A lone right press retains examine until dragging; movement chords commit immediately.
 		if (
 			mode === "steer" &&
 			(startedForward || (mode !== this.#mode && this.#click === null))
 		)
-			this.#options.camera()?.followRear(performance.now());
+			camera?.followRear(performance.now());
 		if (mode === this.#mode) return;
 		const wasCameraGesture = this.#mode !== null;
 		this.#mode = mode;

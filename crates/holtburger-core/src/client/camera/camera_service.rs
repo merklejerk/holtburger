@@ -10,7 +10,8 @@ use tokio::sync::broadcast;
 use crate::client::camera::{ClientCameraRuntime, ClientCameraSceneInput, ClientCameraSettlement};
 use crate::client::{
     ClientCameraClearanceRequest, ClientCameraIdentity, ClientCameraIntentRequest,
-    ClientCameraStartReceipt, ClientCameraStartRequest, ClientCameraUpdateReceipt, ClientViewEvent,
+    ClientCameraModeRequest, ClientCameraStartReceipt, ClientCameraStartRequest,
+    ClientCameraUpdateReceipt, ClientViewEvent,
 };
 
 /// The single camera controller and its explicit world-owned servicing state.
@@ -61,6 +62,15 @@ impl ClientCameraInputHandle {
         }
         state.controller.set_clearance(request)
     }
+
+    /// Switches between boom and cinematic camera strategies for one active generation.
+    pub fn set_mode(&self, request: ClientCameraModeRequest) -> Result<ClientCameraUpdateReceipt> {
+        let mut state = self.state.lock().expect("camera state poisoned");
+        if !state.ordinary_input_allowed {
+            return Ok(ClientCameraUpdateReceipt::IgnoredStale);
+        }
+        state.controller.set_mode(request)
+    }
 }
 
 /// World-owned lifecycle facade for one physics-tick camera.
@@ -91,6 +101,14 @@ impl ClientCameraService {
             .expect("camera state poisoned")
             .controller
             .identity()
+    }
+
+    pub(in crate::client) fn is_cinematic(&self) -> bool {
+        self.state
+            .lock()
+            .expect("camera state poisoned")
+            .controller
+            .is_cinematic()
     }
 
     pub(in crate::client) fn start(

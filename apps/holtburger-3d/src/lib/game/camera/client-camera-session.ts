@@ -1,6 +1,7 @@
 import { abortError, isAbortError } from "../../async-lifetime";
 import {
 	type ClientCameraIdentity,
+	type ClientCameraMode,
 	type ClientCameraTick,
 } from "../../../client/session/host-contract";
 import type { ClientLifecycleSession } from "../../../client/session/lifecycle-session";
@@ -100,6 +101,9 @@ export class ClientCameraSession {
 	#lastSubmittedZoomDisplacement = 0;
 	#lastRequestedProjectionRevision = 0;
 	#projectionRevisions = new Map<number, ProjectionClearanceRevision>();
+	/** Desired camera strategy retained across portal re-registrations. */
+	#mode: ClientCameraMode = "boom";
+	#lastSubmittedMode: ClientCameraMode = "boom";
 
 	constructor(lifecycle: ClientLifecycleSession) {
 		this.#lifecycle = lifecycle;
@@ -119,6 +123,8 @@ export class ClientCameraSession {
 				this.#registration?.abort(
 					abortError("Camera generation retired by authority."),
 				);
+				this.#mode = "boom";
+				this.#lastSubmittedMode = "boom";
 				this.#resetSession();
 			}
 			if (event.type === "camera") this.receive(event.tick, event.receivedAtMs);
@@ -149,6 +155,8 @@ export class ClientCameraSession {
 		this.#lastSubmittedDirection = [...viewDirection];
 		this.#lastRequestedProjectionRevision = projection.revision;
 		this.#projectionRevisions.set(projection.revision, projection);
+		const startMode = this.#mode;
+		this.#lastSubmittedMode = startMode;
 		try {
 			if (previous !== null) await this.#lifecycle.stopCamera(previous);
 			registration.signal.throwIfAborted();
@@ -164,11 +172,21 @@ export class ClientCameraSession {
 					cumulativeZoomDisplacement: 0,
 					projectionRevision: projection.revision,
 					clearanceRadius: projection.clearanceRadius,
+					mode: startMode,
 				},
 				registration.signal,
 			);
 			registration.signal.throwIfAborted();
 			this.#identity = identity;
+			if (this.#mode !== this.#lastSubmittedMode) {
+				const requestedMode = this.#mode;
+				this.#lastSubmittedMode = requestedMode;
+				await this.#lifecycle.setCameraMode({
+					...identity,
+					mode: requestedMode,
+				});
+				registration.signal.throwIfAborted();
+			}
 		} catch (error) {
 			if (this.#registration === registration) this.#resetSession();
 			throw error;
@@ -182,6 +200,40 @@ export class ClientCameraSession {
 		this.#preRegistrationOutputs.clear();
 		for (const output of pending)
 			this.#receiveCurrentOutput(output.tick, output.receivedAtMs);
+	}
+
+	/** Current requested camera strategy (boom or cinematic). */
+	get mode(): ClientCameraMode {
+		return this.#mode;
+	}
+
+	/** Switch camera strategy for the active generation and remember it for re-registrations. */
+	async setMode(mode: ClientCameraMode): Promise<void> {
+		if (mode !== "boom" && mode !== "cinematic") {
+			throw new Error(`Invalid client camera mode: ${String(mode)}.`);
+		}
+		this.#mode = mode;
+		const identity = this.#identity;
+		const revision = this.#lifecycleRevision;
+		if (identity === null) return;
+		if (this.#lastSubmittedMode === mode) return;
+		this.#lastSubmittedMode = mode;
+		try {
+			await this.#lifecycle.setCameraMode({
+				...identity,
+				mode,
+			});
+		} catch (error) {
+			if (revision !== this.#lifecycleRevision && isAbortError(error)) return;
+			if (
+				this.#identity !== null &&
+				sameIdentity(this.#identity, identity) &&
+				this.#lastSubmittedMode === mode
+			) {
+				this.#lastSubmittedMode = mode === "cinematic" ? "boom" : "cinematic";
+			}
+			throw error;
+		}
 	}
 
 	/** Submit a newer projection revision; acknowledgement is carried by a later camera tick. */

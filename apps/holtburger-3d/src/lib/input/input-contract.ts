@@ -104,6 +104,7 @@ export const CLIENT_SHORTCUT_ACTIONS = [
 	"toggleCommandPalette",
 	"toggleConsole",
 	"toggleHud",
+	"toggleCinematicCamera",
 	"selectSelf",
 	"nextSmartCombat",
 	"previousSmartCombat",

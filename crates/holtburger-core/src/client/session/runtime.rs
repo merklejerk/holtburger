@@ -681,10 +681,16 @@ impl ClientRuntime {
         profile.checkpoint(PhysicsTickPhase::DynamicEntityDiff);
 
         let camera_input = (active_world && self.camera.identity().is_some()).then(|| {
-            camera::ClientCameraSceneInput::capture(
+            let secondary_interest = self
+                .camera
+                .is_cinematic()
+                .then(|| self.resolve_camera_secondary_interest())
+                .flatten();
+            camera::ClientCameraSceneInput::capture_with_secondary_interest(
                 &self.world,
                 collision_snapshot.as_deref(),
                 dynamic_batch.as_ref(),
+                secondary_interest,
             )
         });
         let camera = match camera_input {
@@ -921,6 +927,7 @@ mod tests {
                     cumulative_zoom_displacement: 0.0,
                     projection_revision: 1,
                     clearance_radius: 0.1,
+                    mode: crate::ClientCameraMode::Boom,
                 }),
             ))
             .unwrap();

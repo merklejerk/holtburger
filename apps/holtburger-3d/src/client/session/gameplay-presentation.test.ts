@@ -2635,6 +2635,82 @@ describe("ClientGameplayPresentation", () => {
 		transport.emit("client-state-resyncing", null);
 		expect(runtime.worldOverlays.at(-1)).toBeNull();
 	});
+
+	it("anchors audio on the player, skips boom intent, and preserves clearance sync in cinematic mode", async () => {
+		const runtime = new FakePresentationRuntime();
+		const owner = fakeOwner(runtime, activeRegion());
+		const { transport, presentation } = await setupPresentation({
+			state: currentState(0x0101_0001),
+			runtime,
+			resources: owner,
+		});
+		await vi.waitFor(() => {
+			expect(presentation.frame(1_000).rendered).toBe(true);
+		});
+		const playerOrigin = runtime.dynamicEntityOrigin();
+		expect(playerOrigin).not.toBeNull();
+		const expectedPlayerWorld = createLandblockWorldOrigin(
+			playerOrigin!.landblockId,
+		).add(playerOrigin!.landblockOrigin);
+
+		presentation.setCinematicMode(true);
+		await vi.waitFor(() =>
+			expect(
+				transport.invocations.some(
+					(call) =>
+						call.command === "set_client_camera_mode" &&
+						(call.args as { request?: { mode?: string } })?.request?.mode ===
+							"cinematic",
+				),
+			).toBe(true),
+		);
+
+		const intentCountBefore = transport.invocations.filter(
+			(call) => call.command === "set_client_camera_intent",
+		).length;
+		const clearanceCountBefore = transport.invocations.filter(
+			(call) => call.command === "set_client_camera_clearance",
+		).length;
+
+		// Render in cinematic mode with a changed FOV: boom intent stays silent, clearance still updates.
+		presentation.setFieldOfView(80);
+		expect(presentation.frame(1_016).rendered).toBe(true);
+		await vi.waitFor(() =>
+			expect(
+				transport.invocations.filter(
+					(call) => call.command === "set_client_camera_clearance",
+				).length,
+			).toBeGreaterThan(clearanceCountBefore),
+		);
+		expect(
+			transport.invocations.filter(
+				(call) => call.command === "set_client_camera_intent",
+			).length,
+		).toBe(intentCountBefore);
+
+		// Spatial audio listener must be anchored on the player's world position & envCellId.
+		const latestListener = runtime.audioListeners.at(-1) as {
+			position: readonly [number, number, number];
+			envCellId: string | null;
+		};
+		expect(latestListener.envCellId).toBe(playerOrigin!.envCellId);
+		expect(latestListener.position[0]).toBeCloseTo(expectedPlayerWorld.x, 3);
+		expect(latestListener.position[1]).toBeCloseTo(expectedPlayerWorld.y, 3);
+		expect(latestListener.position[2]).toBeCloseTo(expectedPlayerWorld.z, 3);
+
+		// Switching back to boom mode forwards the mode change cleanly.
+		presentation.setCinematicMode(false);
+		await vi.waitFor(() =>
+			expect(
+				transport.invocations.some(
+					(call) =>
+						call.command === "set_client_camera_mode" &&
+						(call.args as { request?: { mode?: string } })?.request?.mode ===
+							"boom",
+				),
+			).toBe(true),
+		);
+	});
 });
 
 class FakePresentationRuntime implements ClientGameplayRuntime {

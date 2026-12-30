@@ -597,6 +597,15 @@
 				if (!event.repeat) shell.onHudHiddenChange(!shell.hudHidden);
 				return;
 			}
+			if (
+				!event.isComposing &&
+				clientInput.shortcut("toggleCinematicCamera", event)
+			) {
+				event.preventDefault();
+				if (!event.repeat)
+					shell.onCinematicCameraChange(!shell.cinematicCamera);
+				return;
+			}
 			if (shell.hudHidden) return;
 			if (
 				shell.hudMode === "runtime" &&
@@ -923,13 +932,18 @@
 	}
 
 	$effect(() => {
+		if (!shell.cinematicCamera) return;
+		untrack(cancelMouseInput);
+	});
+
+	$effect(() => {
 		const canvas = shell.canvasElement;
 		if (canvas === null) return;
 		const owner = new ClientViewportMouseController({
 			canvas,
 			gate: inputGate,
 			input: () => settings.input,
-			camera: () => world.cameraController,
+			camera: () => (shell.cinematicCamera ? null : world.cameraController),
 			precise: () => character.preciseJumpActive,
 			yawRadiansPerPixel: CLIENT_TUNING.camera.orbit.yawRadiansPerPixel,
 			movement: world.mouseMovement,
@@ -978,7 +992,12 @@
 	}
 
 	function handleWheel(event: WheelEvent): void {
-		if (!inputGate.allowed || world.cameraController === null) return;
+		if (
+			!inputGate.allowed ||
+			world.cameraController === null ||
+			shell.cinematicCamera
+		)
+			return;
 		event.preventDefault();
 		if (character.preciseJumpActive && event.shiftKey) {
 			character.onPreciseJumpPowerAdjust(

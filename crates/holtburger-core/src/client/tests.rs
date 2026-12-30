@@ -3399,6 +3399,7 @@ async fn mouse_turning_preserves_player_path_and_boom_reach() {
             cumulative_zoom_displacement: 0.0,
             projection_revision: 1,
             clearance_radius: 0.2,
+            mode: camera::ClientCameraMode::Boom,
         };
         let identity = camera.start(request, &client.world).unwrap().identity;
         let input = camera::ClientCameraSceneInput::capture(&client.world, Some(&collision), None);

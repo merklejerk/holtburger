@@ -790,6 +790,13 @@ impl ClientHostRuntime {
             .map(|_| ())
     }
 
+    pub async fn set_camera_mode(
+        &self,
+        request: holtburger_core::ClientCameraModeRequest,
+    ) -> Result<()> {
+        self.camera_input().await?.set_mode(request).map(|_| ())
+    }
+
     pub async fn acknowledge_world_reveal(&self, world_generation: u64) -> Result<()> {
         self.send_command(ClientCommand::AcknowledgeClientWorldReveal { world_generation })
             .await

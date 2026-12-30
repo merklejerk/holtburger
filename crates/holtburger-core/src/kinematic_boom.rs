@@ -512,7 +512,7 @@ pub enum KinematicBoomCollisionProof {
 }
 
 impl KinematicBoomCollisionProof {
-    fn include(&mut self, unavailable_owner: Option<Guid>) {
+    pub(crate) fn include(&mut self, unavailable_owner: Option<Guid>) {
         let Some(candidate) = unavailable_owner else {
             return;
         };

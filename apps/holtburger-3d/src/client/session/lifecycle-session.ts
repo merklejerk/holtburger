@@ -282,6 +282,7 @@ import {
 	type ClientCameraIdentity,
 	type ClientCameraClearanceRequest,
 	type ClientCameraIntentRequest,
+	type ClientCameraModeRequest,
 	type ClientCameraStartReceipt,
 	type ClientCameraStartRequest,
 	type ClientCameraTick,
@@ -1438,6 +1439,12 @@ export class ClientLifecycleSession {
 	): Promise<void> {
 		await this.#cameras.command(async () => {
 			await this.#transport.invoke("set_client_camera_clearance", { request });
+		});
+	}
+
+	async setCameraMode(request: ClientCameraModeRequest): Promise<void> {
+		await this.#cameras.command(async () => {
+			await this.#transport.invoke("set_client_camera_mode", { request });
 		});
 	}
 

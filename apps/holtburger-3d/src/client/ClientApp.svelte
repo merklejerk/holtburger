@@ -486,8 +486,23 @@
 	let hudMode = $state<"runtime" | "layout">("runtime");
 	/** Session-local 2D HUD hide toggle (`/hideui` or `toggleHud` shortcut). */
 	let hudHidden = $state(false);
+	/** Session-local automated cinematic camera mode (`toggleCinematicCamera` shortcut). */
+	let cinematicCamera = $state(false);
 	/** Temporary HUD visibility; never persisted to layout settings. */
 	let uiShowcase = $state(false);
+	function setCinematicCamera(enabled: boolean): void {
+		if (cinematicCamera === enabled) return;
+		cinematicCamera = enabled;
+		gameplayPresentation?.setCinematicMode(enabled);
+		if (enabled) {
+			inputArbiter?.cancelPrecise();
+			const exitHint =
+				userSettings.input.client.toggleCinematicCamera.length > 0
+					? `Cinematic camera enabled — press ${presentClientBinding(userSettings.input, { kind: "client", action: "toggleCinematicCamera" }, startupPlatform).description} or Esc to exit.`
+					: "Cinematic camera enabled — press Esc to exit.";
+			toastCenter.publish({ message: exitHint, tone: "status" });
+		}
+	}
 	function setHudHidden(hidden: boolean): void {
 		if (hudHidden === hidden) return;
 		hudHidden = hidden;
@@ -2058,6 +2073,9 @@
 			uiShowcase = false;
 			hudHidden = false;
 		}
+		if (lifecycle.kind !== "in-world" && lifecycle.kind !== "portal-space") {
+			if (cinematicCamera) setCinematicCamera(false);
+		}
 	});
 
 	function readChatTemplateContext(): ChatTemplateContext {
@@ -2451,6 +2469,11 @@
 			if (!event.repeat) void toggleCombatMode();
 			return;
 		}
+		if (clientInput.shortcut("cancel", event) && cinematicCamera) {
+			event.preventDefault();
+			if (!event.repeat) setCinematicCamera(false);
+			return;
+		}
 		if (clientInput.shortcut("cancel", event) && itemInteractions?.cancel()) {
 			event.preventDefault();
 			return;
@@ -2509,6 +2532,7 @@
 	}
 
 	function enterPreciseJump(): void {
+		if (cinematicCamera) return;
 		const arbiter = inputArbiter;
 		if (arbiter === null) return;
 		itemInteractions?.cancel();
@@ -3472,6 +3496,10 @@
 			return hudHidden;
 		},
 		onHudHiddenChange: setHudHidden,
+		get cinematicCamera() {
+			return cinematicCamera;
+		},
+		onCinematicCameraChange: setCinematicCamera,
 		get uiShowcase() {
 			return uiShowcase;
 		},

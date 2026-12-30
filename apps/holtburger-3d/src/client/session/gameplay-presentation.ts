@@ -613,6 +613,13 @@ export class ClientGameplayPresentation {
 		);
 	}
 
+	/** Switch between standard boom and automated cinematic camera modes. */
+	setCinematicMode(enabled: boolean): void {
+		this.#cameraSelection.setCinematicMode(enabled, (error) =>
+			this.#reportError(error),
+		);
+	}
+
 	/** Read one coherent residency and camera-distance fact for app-local selection policy. */
 	selectedEntityTrackingStatus(
 		guid: number,
@@ -923,6 +930,7 @@ export class ClientGameplayPresentation {
 			resources.runtime,
 			primaryView.view,
 			!portal,
+			primaryView.playerOrigin,
 		);
 		if (portal) {
 			this.#combatOverlays.clearOverlayPresentation(resources.runtime);
@@ -1356,7 +1364,10 @@ export class ClientGameplayPresentation {
 		portalGeneration: number,
 		nowMs: number,
 	):
-		| { readonly view: PrimaryCameraView }
+		| {
+				readonly view: PrimaryCameraView;
+				readonly playerOrigin: ResolvedSceneOrigin | null;
+		  }
 		| { readonly earlyReturn: ClientGameplayPresentationFrame } {
 		let primaryView =
 			this.#scenePortal.portalDestinationFrame(portalGeneration);
@@ -1411,7 +1422,7 @@ export class ClientGameplayPresentation {
 				earlyReturn: this.#renderPortalLoadingFrame(resources, nowMs, false),
 			};
 		}
-		return { view: primaryView };
+		return { view: primaryView, playerOrigin: null };
 	}
 
 	#resolveWorldFrame(
@@ -1420,7 +1431,10 @@ export class ClientGameplayPresentation {
 		playerGuid: number,
 		nowMs: number,
 	):
-		| { readonly view: PrimaryCameraView }
+		| {
+				readonly view: PrimaryCameraView;
+				readonly playerOrigin: ResolvedSceneOrigin;
+		  }
 		| { readonly earlyReturn: ClientGameplayPresentationFrame } {
 		const resolvedOrigin = resources.runtime.dynamicEntityOrigin(playerGuid);
 		if (resolvedOrigin === null) {
@@ -1465,7 +1479,7 @@ export class ClientGameplayPresentation {
 			this.#setStatus(cameraView.status, cameraView.diagnostic);
 			return { earlyReturn: this.#unrenderedFrame() };
 		}
-		return { view: cameraView.primaryView };
+		return { view: cameraView.primaryView, playerOrigin: resolvedOrigin };
 	}
 
 	/** Present one portal-only frame while destination prerequisites remain unavailable. */

@@ -422,12 +422,14 @@ describe("client binding catalog", () => {
 		);
 	});
 
-	it("keeps default give, drop, and toggleHud non-overlapping and migrates legacy unscoped give", () => {
+	it("keeps default give, drop, toggleHud, and toggleCinematicCamera non-overlapping and migrates legacy unscoped give", () => {
 		const give = row("client.give");
 		const drop = row("client.drop");
 		const toggleHud = row("client.toggleHud");
+		const toggleCinematicCamera = row("client.toggleCinematicCamera");
 		expect(drop.group).toBe("Targeting & interaction");
 		expect(toggleHud.group).toBe("System panels");
+		expect(toggleCinematicCamera.group).toBe("System panels");
 		expect(
 			conflictingClientBindings(
 				defaults,
@@ -441,6 +443,14 @@ describe("client binding catalog", () => {
 				defaults,
 				toggleHud,
 				readClientBinding(defaults, toggleHud.reference)[0],
+				null,
+			),
+		).toEqual([]);
+		expect(
+			conflictingClientBindings(
+				defaults,
+				toggleCinematicCamera,
+				readClientBinding(defaults, toggleCinematicCamera.reference)[0],
 				null,
 			),
 		).toEqual([]);

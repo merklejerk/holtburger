@@ -237,6 +237,7 @@ const CLIENT_HOST_COMMAND_NAMES = [
 	"start_client_camera",
 	"set_client_camera_intent",
 	"set_client_camera_clearance",
+	"set_client_camera_mode",
 	"set_client_entity_collision_disabled",
 	"set_client_precise_jump_aim",
 	"query_client_entity_selection_candidates",

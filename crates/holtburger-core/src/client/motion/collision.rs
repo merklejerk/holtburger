@@ -2597,6 +2597,7 @@ mod tests {
                     cumulative_zoom_displacement: 0.0,
                     projection_revision: 1,
                     clearance_radius: 0.5,
+                    mode: crate::ClientCameraMode::Boom,
                 })
                 .unwrap();
             client.try_complete_world_activation().await.unwrap();

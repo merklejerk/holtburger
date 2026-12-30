@@ -103,12 +103,13 @@ pub use client::types::{
 pub use client::{
     ClientCameraClearance, ClientCameraClearanceRequest, ClientCameraCollisionProof,
     ClientCameraDiagnostics, ClientCameraFailureReason, ClientCameraIdentity,
-    ClientCameraInputHandle, ClientCameraIntentRequest, ClientCameraReseedReason,
-    ClientCameraStartReceipt, ClientCameraStartRequest, ClientCameraTargetSphereRole,
-    ClientCameraTick, ClientCameraUpdateReceipt, PreciseJumpActionSequence, PreciseJumpAimRequest,
-    PreciseJumpAimSequence, PreciseJumpCancelRequest, PreciseJumpCommitRequest,
-    PreciseJumpEvaluation, PreciseJumpEvaluationStatus, PreciseJumpLaunchView,
-    PreciseJumpPreviewCurve, PreciseJumpProgress, PreciseJumpResolvedLaunch, PreciseJumpTargetView,
+    ClientCameraInputHandle, ClientCameraIntentRequest, ClientCameraMode, ClientCameraModeRequest,
+    ClientCameraReseedReason, ClientCameraStartReceipt, ClientCameraStartRequest,
+    ClientCameraTargetSphereRole, ClientCameraTick, ClientCameraUpdateReceipt,
+    PreciseJumpActionSequence, PreciseJumpAimRequest, PreciseJumpAimSequence,
+    PreciseJumpCancelRequest, PreciseJumpCommitRequest, PreciseJumpEvaluation,
+    PreciseJumpEvaluationStatus, PreciseJumpLaunchView, PreciseJumpPreviewCurve,
+    PreciseJumpProgress, PreciseJumpResolvedLaunch, PreciseJumpTargetView,
     PreciseJumpTransactionFeedback, PreciseJumpTransactionOutcome, PreciseJumpTransactionRejection,
 };
 pub use client::{

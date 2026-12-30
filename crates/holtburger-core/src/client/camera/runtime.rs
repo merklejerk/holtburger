@@ -21,6 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::SimulationSceneSnapshot;
 use crate::client::ClientRuntime;
+use crate::client::camera::cinematic::{
+    CinematicCameraController, CinematicCameraProfile, CinematicTickKind, CinematicTickOutput,
+};
 use crate::client::types::ClientViewEvent;
 use crate::kinematic_boom::{
     KinematicBoomAdvance, KinematicBoomClearance, KinematicBoomCollisionProof,
@@ -38,6 +41,45 @@ enum TargetUpdate {
     Travel(crate::DynamicEntityPlacedPath),
     /// Retire camera placement continuity after a correction or teleport.
     Reset,
+}
+
+/// Camera behavior strategy owned by one registered client camera generation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClientCameraMode {
+    #[default]
+    Boom,
+    Cinematic,
+}
+
+/// Latest-wins camera mode switch targeted to one camera generation.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientCameraModeRequest {
+    /// Camera generation receiving this mode change.
+    pub camera_generation: u64,
+    /// Player identity retained as part of the generation guard.
+    pub player_guid: Guid,
+    /// Player instance generation retained as part of the generation guard.
+    pub entity_generation: u64,
+    /// Requested camera behavior strategy.
+    pub mode: ClientCameraMode,
+}
+
+/// Semantic category for an optional secondary framing target in cinematic mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::client) enum CameraSecondaryInterestKind {
+    /// Active melee/missile/spell target or nearby hostile monster in combat.
+    Combat,
+    /// Nearby NPC, vendor, portal, or lifestone directly ahead of an idle player.
+    IdleFocal,
+}
+
+/// Read-only secondary framing target captured once per physics tick for cinematic framing.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::client) struct CameraSecondaryInterest {
+    pub position: WorldPosition,
+    pub kind: CameraSecondaryInterestKind,
 }
 
 /// Renderer-authored camera registration request.
@@ -64,6 +106,9 @@ pub struct ClientCameraStartRequest {
     pub projection_revision: u64,
     /// Camera near-plane clearance sphere radius in metres.
     pub clearance_radius: f32,
+    /// Initial camera strategy; defaults to `Boom` when omitted.
+    #[serde(default)]
+    pub mode: ClientCameraMode,
 }
 
 /// Latest-wins camera intent targeted to one camera generation.
@@ -226,6 +271,8 @@ pub enum ClientCameraReseedReason {
     PlacementRecovery,
     /// Geometry blocked interpolation to the target-origin camera placement.
     ObstructedPath,
+    /// Cinematic director intentionally cut to a fresh camera angle.
+    CinematicCut,
 }
 
 impl From<KinematicBoomReseedReason> for ClientCameraReseedReason {
@@ -378,6 +425,8 @@ pub(in crate::client) struct ClientCameraSceneInput {
     target: Option<CameraTargetInput>,
     /// Collision topology paired with the captured target placement.
     collision: Option<Result<CameraCollisionPublication, String>>,
+    /// Optional secondary framing subject populated only when cinematic mode is active.
+    secondary_interest: Option<CameraSecondaryInterest>,
 }
 
 /// Environment and entities captured together for the post-physics camera solve.
@@ -409,10 +458,20 @@ struct CameraBodyInput {
 }
 
 impl ClientCameraSceneInput {
+    #[cfg(test)]
     pub(in crate::client) fn capture(
         world: &WorldState,
         collision: Option<&SimulationSceneSnapshot>,
         batch: Option<&DynamicEntityTickBatch>,
+    ) -> Self {
+        Self::capture_with_secondary_interest(world, collision, batch, None)
+    }
+
+    pub(in crate::client) fn capture_with_secondary_interest(
+        world: &WorldState,
+        collision: Option<&SimulationSceneSnapshot>,
+        batch: Option<&DynamicEntityTickBatch>,
+        secondary_interest: Option<CameraSecondaryInterest>,
     ) -> Self {
         let target = world.player_entity().map(|entity| {
             let identity = (world.player.guid, u64::from(entity.instance_sequence()));
@@ -483,6 +542,7 @@ impl ClientCameraSceneInput {
                         .collect(),
                 })
             }),
+            secondary_interest,
         }
     }
 
@@ -499,9 +559,26 @@ struct PendingCamera {
     request: ClientCameraStartRequest,
 }
 
+/// Active camera strategy state; couples `Cinematic` mode strictly to its director instance.
+enum ActiveCameraModeState {
+    Boom,
+    Cinematic(Box<CinematicCameraController>),
+}
+
+impl ActiveCameraModeState {
+    fn mode(&self) -> ClientCameraMode {
+        match self {
+            Self::Boom => ClientCameraMode::Boom,
+            Self::Cinematic(_) => ClientCameraMode::Cinematic,
+        }
+    }
+}
+
 struct ActiveCamera {
     identity: ClientCameraIdentity,
+    mode_state: ActiveCameraModeState,
     controller: KinematicBoomController,
+    latest_clearance: KinematicBoomClearance,
     target_sphere_role: ClientCameraTargetSphereRole,
     pivot_offset: Vector3,
     /// Parent-driven target sphere whose topology is reconciled by the shared spatial solver.
@@ -512,11 +589,14 @@ struct ActiveCamera {
 }
 
 impl ActiveCamera {
-    /// Retire parent continuity so the next boom solve proves a fresh placement.
+    /// Retire parent continuity so the next camera solve proves a fresh placement.
     fn reset_target(&mut self, pose: WorldPosition) {
         self.target_pose = pose;
         self.target_body = ChildSpatialBody::new(self.target_body.definition(), pose);
         self.controller.invalidate_target_path();
+        if let ActiveCameraModeState::Cinematic(cinematic) = &mut self.mode_state {
+            cinematic.invalidate_target_path();
+        }
     }
 }
 
@@ -545,6 +625,19 @@ impl ClientCameraRuntime {
             .as_ref()
             .map(|camera| camera.identity)
             .or_else(|| self.pending.as_ref().map(|camera| camera.identity))
+    }
+
+    /// Whether the active or pending camera generation is currently in cinematic mode.
+    pub(in crate::client) fn is_cinematic(&self) -> bool {
+        self.active
+            .as_ref()
+            .map(|camera| camera.mode_state.mode() == ClientCameraMode::Cinematic)
+            .or_else(|| {
+                self.pending
+                    .as_ref()
+                    .map(|camera| camera.request.mode == ClientCameraMode::Cinematic)
+            })
+            .unwrap_or(false)
     }
 
     pub(in crate::client) fn start(
@@ -642,12 +735,17 @@ impl ClientCameraRuntime {
             .is_some_and(|camera| camera.identity == identity)
         {
             let active = self.active.as_mut().expect("active camera was checked");
-            let acceptance = active
-                .controller
-                .request_clearance(KinematicBoomClearance {
-                    revision: request.projection_revision,
-                    radius: request.clearance_radius,
-                })?;
+            let requested = KinematicBoomClearance {
+                revision: request.projection_revision,
+                radius: request.clearance_radius,
+            };
+            let acceptance = active.controller.request_clearance(requested)?;
+            if acceptance == KinematicBoomUpdateAcceptance::Accepted {
+                active.latest_clearance = requested;
+                if let ActiveCameraModeState::Cinematic(cinematic) = &mut active.mode_state {
+                    cinematic.request_clearance(requested);
+                }
+            }
             return Ok(match acceptance {
                 KinematicBoomUpdateAcceptance::Accepted => ClientCameraUpdateReceipt::Accepted,
                 KinematicBoomUpdateAcceptance::Stale => ClientCameraUpdateReceipt::IgnoredStale,
@@ -663,6 +761,53 @@ impl ClientCameraRuntime {
         }
         pending.request.projection_revision = request.projection_revision;
         pending.request.clearance_radius = request.clearance_radius;
+        Ok(ClientCameraUpdateReceipt::Accepted)
+    }
+
+    pub(in crate::client) fn set_mode(
+        &mut self,
+        request: ClientCameraModeRequest,
+    ) -> Result<ClientCameraUpdateReceipt> {
+        let identity = ClientCameraIdentity {
+            camera_generation: request.camera_generation,
+            player_guid: request.player_guid,
+            entity_generation: request.entity_generation,
+        };
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|camera| camera.identity == identity)
+        {
+            let active = self.active.as_mut().expect("active camera was checked");
+            if active.mode_state.mode() == request.mode {
+                return Ok(ClientCameraUpdateReceipt::Accepted);
+            }
+            match request.mode {
+                ClientCameraMode::Cinematic => {
+                    active.mode_state =
+                        ActiveCameraModeState::Cinematic(Box::new(CinematicCameraController::new(
+                            CinematicCameraProfile::default(),
+                            active.controller.visual_pivot(),
+                            active.controller.camera(),
+                            active.latest_clearance,
+                        )));
+                }
+                ClientCameraMode::Boom => {
+                    active.mode_state = ActiveCameraModeState::Boom;
+                    // Reseed the boom cleanly behind the player instead of sweeping from a
+                    // detached cinematic viewpoint through intervening walls.
+                    active.controller.invalidate_target_path();
+                }
+            }
+            return Ok(ClientCameraUpdateReceipt::Accepted);
+        }
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(ClientCameraUpdateReceipt::IgnoredStale);
+        };
+        if pending.identity != identity {
+            return Ok(ClientCameraUpdateReceipt::IgnoredStale);
+        }
+        pending.request.mode = request.mode;
         Ok(ClientCameraUpdateReceipt::Accepted)
     }
 
@@ -765,12 +910,36 @@ impl ClientCameraRuntime {
                 return Ok(Some(tick));
             }
         };
-        let initial_visual_pivot = active.controller.visual_pivot();
         let query = holtburger_world::spatial::CameraCollisionQuery {
             environment: collision.environment.as_ref(),
             entities: collision.entities.as_deref(),
             excluded: &collision.excluded,
         };
+        if let ActiveCameraModeState::Cinematic(cinematic) = &mut active.mode_state {
+            let output = match cinematic.advance(
+                &query,
+                duration_seconds,
+                &samples,
+                input.secondary_interest,
+            ) {
+                Ok(output) => output,
+                Err(_) => {
+                    let tick = project_camera_failure(
+                        active,
+                        duration_ms,
+                        ClientCameraFailureReason::ControllerInput,
+                        KinematicBoomDiagnostics::default(),
+                    )?;
+                    if let Some(body) = input.body(active.identity) {
+                        active.reset_target(body.pose);
+                    }
+                    return Ok(Some(tick));
+                }
+            };
+            return Ok(Some(project_cinematic_output(active, duration_ms, output)?));
+        }
+
+        let initial_visual_pivot = active.controller.visual_pivot();
         let outcome = match active
             .controller
             .advance(&query, duration_seconds, &samples)
@@ -876,14 +1045,16 @@ impl ClientCameraRuntime {
         let pivot_offset = resolve_camera_pivot_offset(sphere.center, 0.0);
         let profile = self.profile;
         let request = pending.request;
+        let initial_clearance = KinematicBoomClearance {
+            revision: request.projection_revision,
+            radius: request.clearance_radius,
+        };
+        let initial_visual_pivot = visual_pivot(body.pose, pivot_offset);
         let controller = KinematicBoomController::new(
             profile.with_reach_limits(request.minimum_reach, request.maximum_reach)?,
-            visual_pivot(body.pose, pivot_offset),
+            initial_visual_pivot,
             seed,
-            KinematicBoomClearance {
-                revision: request.projection_revision,
-                radius: request.clearance_radius,
-            },
+            initial_clearance,
             request.initial_reach,
             KinematicBoomIntent {
                 sequence: request.input_sequence,
@@ -895,9 +1066,22 @@ impl ClientCameraRuntime {
                 cumulative_zoom_displacement: request.cumulative_zoom_displacement,
             },
         )?;
+        let mode_state = match request.mode {
+            ClientCameraMode::Boom => ActiveCameraModeState::Boom,
+            ClientCameraMode::Cinematic => {
+                ActiveCameraModeState::Cinematic(Box::new(CinematicCameraController::new(
+                    CinematicCameraProfile::default(),
+                    initial_visual_pivot,
+                    seed.placement,
+                    initial_clearance,
+                )))
+            }
+        };
         self.active = Some(ActiveCamera {
             identity: pending.identity,
+            mode_state,
             controller,
+            latest_clearance: initial_clearance,
             target_sphere_role: sphere.role,
             pivot_offset,
             target_body,
@@ -1161,6 +1345,47 @@ fn project_camera_outcome(
     })
 }
 
+fn project_cinematic_output(
+    active: &mut ActiveCamera,
+    duration_ms: f64,
+    output: CinematicTickOutput,
+) -> Result<ClientCameraTick> {
+    ensure!(duration_ms.is_finite() && duration_ms > 0.0);
+    active.sequence = next_camera_sequence(active)?;
+    let identity = active.identity;
+    let clearance = ClientCameraClearance {
+        projection_revision: output.clearance.revision,
+        radius: output.clearance.radius,
+    };
+    Ok(match output.kind {
+        CinematicTickKind::Advanced => ClientCameraTick::Advanced {
+            identity,
+            sequence: active.sequence,
+            duration_ms,
+            target_sphere_role: active.target_sphere_role,
+            clearance,
+            desired_reach: output.desired_reach,
+            rendered_reach: output.rendered_reach,
+            path: output.path,
+            diagnostics: output.diagnostics.into(),
+            convergence: output.convergence,
+        },
+        CinematicTickKind::Reseeded(reason) => ClientCameraTick::Reseeded {
+            identity,
+            sequence: active.sequence,
+            duration_ms,
+            target_sphere_role: active.target_sphere_role,
+            clearance,
+            desired_reach: output.desired_reach,
+            rendered_reach: output.rendered_reach,
+            path: output.path,
+            reason,
+            diagnostics: output.diagnostics.into(),
+            convergence: output.convergence,
+        },
+    })
+}
+
 fn project_camera_failure(
     active: &mut ActiveCamera,
     duration_ms: f64,
@@ -1169,6 +1394,37 @@ fn project_camera_failure(
 ) -> Result<ClientCameraTick> {
     ensure!(duration_ms.is_finite() && duration_ms > 0.0);
     active.sequence = next_camera_sequence(active)?;
+    if let ActiveCameraModeState::Cinematic(cinematic) = &active.mode_state {
+        return Ok(match cinematic.committed_clearance() {
+            Some(clearance) => ClientCameraTick::Held {
+                identity: active.identity,
+                sequence: active.sequence,
+                duration_ms,
+                target_sphere_role: active.target_sphere_role,
+                clearance: ClientCameraClearance {
+                    projection_revision: clearance.revision,
+                    radius: clearance.radius,
+                },
+                desired_reach: cinematic.desired_reach(),
+                rendered_reach: cinematic.rendered_reach(),
+                path: stationary_kinematic_boom_path(cinematic.camera(), cinematic.visual_pivot()),
+                reason,
+                diagnostics: diagnostics.into(),
+                convergence: KinematicBoomConvergence::Converging,
+            },
+            None => ClientCameraTick::Fallback {
+                identity: active.identity,
+                sequence: active.sequence,
+                duration_ms,
+                target_sphere_role: active.target_sphere_role,
+                desired_reach: cinematic.desired_reach(),
+                path: stationary_kinematic_boom_path(cinematic.camera(), cinematic.visual_pivot()),
+                reason,
+                diagnostics: diagnostics.into(),
+                convergence: KinematicBoomConvergence::Converging,
+            },
+        });
+    }
     Ok(match active.controller.committed_clearance() {
         Some(clearance) => held_tick(active, clearance, reason, diagnostics, duration_ms),
         None => fallback_tick(
@@ -1611,6 +1867,7 @@ mod tests {
             cumulative_zoom_displacement: 0.0,
             projection_revision: 1,
             clearance_radius: 0.5,
+            mode: ClientCameraMode::Boom,
         }
     }
 
@@ -1783,6 +2040,7 @@ mod tests {
                 cumulative_zoom_displacement: 0.0,
                 projection_revision: 1,
                 clearance_radius: 0.5,
+                mode: ClientCameraMode::Boom,
             })
             .expect("camera registration should be accepted");
         let tick_duration = Duration::from_millis(30);
@@ -1903,6 +2161,7 @@ mod tests {
                 cumulative_zoom_displacement: 0.0,
                 projection_revision: 1,
                 clearance_radius: 0.5,
+                mode: ClientCameraMode::Boom,
             })
             .unwrap();
 
@@ -2273,5 +2532,91 @@ mod tests {
             );
         };
         assert!(rendered_reach >= request.minimum_reach);
+    }
+
+    #[test]
+    fn mode_switch_boom_to_cinematic_and_back_reseeds_cleanly() {
+        let (client, collision, _) = indoor_camera(INDOOR_PLAYER_POSE);
+        let mut camera = registered_camera(&client.world);
+        let identity = camera.identity().unwrap();
+        let input = ClientCameraSceneInput::capture(&client.world, Some(&collision), None);
+
+        // Start in Boom mode.
+        let initial_boom = camera
+            .advance(&input, Duration::from_millis(16))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(initial_boom, ClientCameraTick::Reseeded { .. }));
+        assert!(!camera.is_cinematic());
+
+        // Switch to Cinematic mode.
+        assert_eq!(
+            camera
+                .set_mode(ClientCameraModeRequest {
+                    camera_generation: identity.camera_generation,
+                    player_guid: identity.player_guid,
+                    entity_generation: identity.entity_generation,
+                    mode: ClientCameraMode::Cinematic,
+                })
+                .unwrap(),
+            ClientCameraUpdateReceipt::Accepted
+        );
+        assert!(camera.is_cinematic());
+        let enter_cinematic = camera
+            .advance(&input, Duration::from_millis(16))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            enter_cinematic,
+            ClientCameraTick::Reseeded {
+                reason: ClientCameraReseedReason::InitialPlacement,
+                ..
+            }
+        ));
+        let hold_cinematic = camera
+            .advance(&input, Duration::from_millis(16))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(hold_cinematic, ClientCameraTick::Advanced { .. }));
+
+        // Switch back to Boom mode: boom path continuity must be invalidated so it reseeds safely.
+        assert_eq!(
+            camera
+                .set_mode(ClientCameraModeRequest {
+                    camera_generation: identity.camera_generation,
+                    player_guid: identity.player_guid,
+                    entity_generation: identity.entity_generation,
+                    mode: ClientCameraMode::Boom,
+                })
+                .unwrap(),
+            ClientCameraUpdateReceipt::Accepted
+        );
+        assert!(!camera.is_cinematic());
+        let exit_cinematic = camera
+            .advance(&input, Duration::from_millis(16))
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(exit_cinematic, ClientCameraTick::Reseeded { .. }),
+            "returning to boom mode must reseed rather than sweeping through intervening walls: {exit_cinematic:?}"
+        );
+    }
+
+    #[test]
+    fn activation_settlement_in_cinematic_mode_converges_immediately() {
+        let (client, collision, _) = indoor_camera(INDOOR_PLAYER_POSE);
+        let mut camera = ClientCameraRuntime::new().unwrap();
+        let generation = u64::from(client.world.player_entity().unwrap().instance_sequence());
+        let mut request = start_request(client.world.player.guid, generation);
+        request.mode = ClientCameraMode::Cinematic;
+        camera.start(request, &client.world).unwrap();
+        assert!(camera.is_cinematic());
+
+        let input = ClientCameraSceneInput::capture(&client.world, Some(&collision), None);
+        let ClientCameraSettlement::Settled(tick) = camera.settle_for_activation(&input).unwrap()
+        else {
+            panic!("cinematic activation should settle immediately");
+        };
+        assert_eq!(tick.convergence(), KinematicBoomConvergence::Settled);
     }
 }

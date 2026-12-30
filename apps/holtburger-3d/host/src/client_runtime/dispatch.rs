@@ -432,6 +432,9 @@ async fn dispatch_motion_and_camera(
         SetClientCameraClearance { request } => {
             unit_result(runtime.set_camera_clearance(request).await).await
         }
+        SetClientCameraMode { request } => {
+            unit_result(runtime.set_camera_mode(request).await).await
+        }
         SetClientPreciseJumpAim { request } => {
             unit_result(runtime.set_precise_jump_aim(request).await).await
         }
@@ -708,6 +711,7 @@ pub async fn dispatch_client(
         | SetClientCameraIntent { .. }
         | SetClientEntityCollisionDisabled { .. }
         | SetClientCameraClearance { .. }
+        | SetClientCameraMode { .. }
         | SetClientPreciseJumpAim { .. }
         | QueryClientEntitySelectionCandidates { .. }
         | CommitClientPreciseJump { .. }

@@ -81,6 +81,7 @@ const CLIENT_LABELS: Readonly<Record<ClientShortcut, string>> = {
 	toggleCommandPalette: "Toggle command palette",
 	toggleConsole: "Toggle console",
 	toggleHud: "Hide / show UI",
+	toggleCinematicCamera: "Toggle cinematic camera",
 
 	selectSelf: "Select self",
 	nextSmartCombat: "Next smart combat target",
@@ -140,6 +141,7 @@ function clientRow(action: ClientShortcut): BindingDefinition {
 		action === "toggleCommandPalette" ||
 		action === "toggleConsole" ||
 		action === "toggleHud" ||
+		action === "toggleCinematicCamera" ||
 		CLIENT_PANEL_SHORTCUT_ACTIONS.some((panelAction) => panelAction === action)
 			? "System panels"
 			: action === "toggleAutoRun" ||

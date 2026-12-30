@@ -853,6 +853,7 @@ const cameraTickSchema = z.discriminatedUnion("kind", [
 				"placed-path",
 				"placement-recovery",
 				"obstructed-path",
+				"cinematic-cut",
 			]),
 			diagnostics: cameraDiagnosticsSchema,
 			convergence: cameraConvergenceSchema,
@@ -1202,6 +1203,9 @@ export type ClientEntitySelectionQueryResult = z.infer<
 	typeof entitySelectionQueryResultSchema
 >;
 
+/** Camera behavior strategy owned by one registered client camera generation. */
+export type ClientCameraMode = "boom" | "cinematic";
+
 /** Complete renderer-authored registration for one authority-owned camera generation. */
 export interface ClientCameraStartRequest {
 	readonly playerGuid: number;
@@ -1214,6 +1218,7 @@ export interface ClientCameraStartRequest {
 	readonly cumulativeZoomDisplacement: number;
 	readonly projectionRevision: number;
 	readonly clearanceRadius: number;
+	readonly mode?: ClientCameraMode;
 }
 
 /** Latest-wins semantic camera input targeted to one accepted generation. */
@@ -1227,6 +1232,11 @@ export interface ClientCameraIntentRequest extends ClientCameraIdentity {
 export interface ClientCameraClearanceRequest extends ClientCameraIdentity {
 	readonly projectionRevision: number;
 	readonly clearanceRadius: number;
+}
+
+/** Latest-wins camera strategy switch targeted to one accepted generation. */
+export interface ClientCameraModeRequest extends ClientCameraIdentity {
+	readonly mode: ClientCameraMode;
 }
 
 /** One replaceable camera ray; launch and capability facts never enter this request. */

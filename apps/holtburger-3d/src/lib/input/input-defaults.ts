@@ -19,6 +19,15 @@ export const DEFAULT_TOGGLE_HUD_BINDING = {
 	meta: false,
 } as const satisfies KeyBinding;
 
+/** Default cinematic camera toggle shortcut (GNOME-safe, remappable). */
+const DEFAULT_TOGGLE_CINEMATIC_CAMERA_BINDING = {
+	key: "m",
+	ctrl: true,
+	shift: true,
+	alt: false,
+	meta: false,
+} as const satisfies KeyBinding;
+
 /** Default input policy. Edit bindings here; controllers consume semantic actions. */
 export function createInputDefaults(platform: InputPlatform) {
 	return {
@@ -99,6 +108,8 @@ export function createInputDefaults(platform: InputPlatform) {
 			toggleConsole: [DEFAULT_CONSOLE_BINDING],
 			/** Hide or reveal the 2D HUD for clean screenshots or immersive viewing. */
 			toggleHud: [DEFAULT_TOGGLE_HUD_BINDING],
+			/** Toggle automated cinematic camera mode for outdoor and indoor spectating. */
+			toggleCinematicCamera: [DEFAULT_TOGGLE_CINEMATIC_CAMERA_BINDING],
 			/** Toggle the independent nearby entity list and alerts window. */
 			toggleNearby: [
 				{ key: "f", shift: false, ctrl: true, alt: false, meta: false },

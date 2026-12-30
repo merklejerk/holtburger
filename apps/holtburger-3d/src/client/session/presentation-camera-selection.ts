@@ -92,7 +92,10 @@ export type CameraViewResolution =
  */
 export class ClientCameraAndSelectionPresenter {
 	readonly camera: ClientGameplayPresentationCameraController;
+	readonly #cameraSession: ClientCameraSession;
 	readonly #canvas: HTMLCanvasElement;
+	#cinematicMode = false;
+	#lastSubmittedCinematicProjectionRevision = 0;
 	#cameraTarget: ClientCameraTarget | null = null;
 	#cameraProjection: ProjectionClearanceRevision | null = null;
 	#cameraSynchronization: Promise<void> = Promise.resolve();
@@ -122,6 +125,7 @@ export class ClientCameraAndSelectionPresenter {
 	}) {
 		this.#canvas = options.canvas;
 		const cameraSession = new ClientCameraSession(options.session);
+		this.#cameraSession = cameraSession;
 		this.camera = new PossessionCameraController({
 			initialLook: {
 				pitchRadians: CLIENT_TUNING.camera.pitchRadians,
@@ -151,6 +155,21 @@ export class ClientCameraAndSelectionPresenter {
 
 	lastCameraResidency(): ClientDiagnosticResidency | null {
 		return this.#lastCameraResidency;
+	}
+
+	/** Toggle automated cinematic camera strategy while preserving generation continuity. */
+	setCinematicMode(enabled: boolean, onError: (error: unknown) => void): void {
+		if (this.#cinematicMode === enabled) return;
+		this.#cinematicMode = enabled;
+		if (enabled) {
+			this.camera.setOrbitHeld(false, performance.now());
+			this.#lastSubmittedCinematicProjectionRevision = 0;
+		}
+		this.#cameraSynchronization = this.#cameraSynchronization
+			.then(() => this.#cameraSession.setMode(enabled ? "cinematic" : "boom"))
+			.catch((error: unknown) => {
+				if (!isAbortError(error)) onError(error);
+			});
 	}
 
 	setSelectedEntityGuid(
@@ -542,30 +561,46 @@ export class ClientCameraAndSelectionPresenter {
 		);
 		const projection = this.#resolveCameraProjection(extent, fieldOfView);
 		this.#ensureCamera(player, projection, onError);
-		// Universal core-owned locomotion signal drives rear-follow recentering for manual,
-		// locally steered, server-directed, and targeted-jump movement alike.
-		this.camera.setTranslationIntent(activity.localLocomotionActive, nowMs);
-		const facingYaw = createEntityFacingCameraYaw(
-			player.placement.pose.rotation,
-		);
-		const playerMovedOrTurned = this.#observePlayerMotion(
-			resolvedOrigin,
-			facingYaw,
-		);
-		const idleBlocked =
-			activity.worldIdleBlocked ||
-			this.#preciseJumpActive ||
-			playerMovedOrTurned ||
-			player.placement.contact !== "grounded" ||
-			this.camera.status().kind !== "active";
-		this.camera.advance(nowMs, facingYaw, { idleBlocked });
-		const submitCamera = this.camera.queueSynchronization(projection);
-		if (submitCamera !== null) {
-			this.#cameraSynchronization = this.#cameraSynchronization
-				.then(() => {
-					if (!isDestroyed()) return submitCamera();
-				})
-				.catch((error: unknown) => onError(error));
+		if (this.#cinematicMode) {
+			// Skip boom orbit/recenter intent IPC while cinematic mode owns the camera, but keep
+			// viewport projection-clearance updates flowing across window resizes and FOV changes.
+			if (
+				projection.revision !== this.#lastSubmittedCinematicProjectionRevision
+			) {
+				this.#lastSubmittedCinematicProjectionRevision = projection.revision;
+				this.#cameraSynchronization = this.#cameraSynchronization
+					.then(() => {
+						if (!isDestroyed())
+							return this.#cameraSession.setClearance(projection);
+					})
+					.catch((error: unknown) => onError(error));
+			}
+		} else {
+			// Universal core-owned locomotion signal drives rear-follow recentering for manual,
+			// locally steered, server-directed, and targeted-jump movement alike.
+			this.camera.setTranslationIntent(activity.localLocomotionActive, nowMs);
+			const facingYaw = createEntityFacingCameraYaw(
+				player.placement.pose.rotation,
+			);
+			const playerMovedOrTurned = this.#observePlayerMotion(
+				resolvedOrigin,
+				facingYaw,
+			);
+			const idleBlocked =
+				activity.worldIdleBlocked ||
+				this.#preciseJumpActive ||
+				playerMovedOrTurned ||
+				player.placement.contact !== "grounded" ||
+				this.camera.status().kind !== "active";
+			this.camera.advance(nowMs, facingYaw, { idleBlocked });
+			const submitCamera = this.camera.queueSynchronization(projection);
+			if (submitCamera !== null) {
+				this.#cameraSynchronization = this.#cameraSynchronization
+					.then(() => {
+						if (!isDestroyed()) return submitCamera();
+					})
+					.catch((error: unknown) => onError(error));
+			}
 		}
 		const presentation = this.camera.presentation(nowMs);
 		if (presentation === null) {
@@ -651,6 +686,7 @@ export class ClientCameraAndSelectionPresenter {
 		runtime: ClientGameplayRuntime,
 		primaryView: PrimaryCameraView,
 		applyAudioListener: boolean,
+		playerOrigin: ResolvedSceneOrigin | null = null,
 	): void {
 		const { camera } = primaryView;
 		if (
@@ -665,7 +701,11 @@ export class ClientCameraAndSelectionPresenter {
 		runtime.setPrimaryView(primaryView);
 		this.#lastPrimaryView = primaryView;
 		if (applyAudioListener) {
-			runtime.setAudioListener(audioListenerFor(camera));
+			runtime.setAudioListener(
+				this.#cinematicMode && playerOrigin !== null
+					? playerAnchoredAudioListener(camera, playerOrigin)
+					: audioListenerFor(camera),
+			);
 		}
 	}
 
@@ -914,6 +954,26 @@ function audioListenerFor(camera: Camera): AudioListenerPlacement {
 			camera.placement.position.y,
 			camera.placement.position.z,
 		]),
+		rotation: new Quat(
+			camera.placement.rotation.w,
+			camera.placement.rotation.x,
+			camera.placement.rotation.y,
+			camera.placement.rotation.z,
+		),
+	};
+}
+
+/** Anchor spatial audio on the player while keeping screen-aligned stereo rotation in cinematic mode. */
+function playerAnchoredAudioListener(
+	camera: Camera,
+	playerOrigin: ResolvedSceneOrigin,
+): AudioListenerPlacement {
+	const worldPos = createLandblockWorldOrigin(playerOrigin.landblockId).add(
+		playerOrigin.landblockOrigin,
+	);
+	return {
+		envCellId: playerOrigin.envCellId,
+		position: sceneVector3([worldPos.x, worldPos.y, worldPos.z]),
 		rotation: new Quat(
 			camera.placement.rotation.w,
 			camera.placement.rotation.x,

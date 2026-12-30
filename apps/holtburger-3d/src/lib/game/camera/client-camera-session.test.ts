@@ -419,6 +419,42 @@ describe("ClientCameraSession", () => {
 		expect(camera.status()).toEqual({ kind: "stopped" });
 		expect(camera.presentation(200)).toBeNull();
 	});
+
+	it("forwards camera mode switches and preserves requested mode across re-registration", async () => {
+		const transport = new FakeTransport();
+		const lifecycle = new ClientLifecycleSession(transport);
+		await lifecycle.start();
+		const camera = new ClientCameraSession(lifecycle);
+		await camera.start(TARGET, DISTANCE, [0, 0, -1], PROJECTION);
+		expect(
+			transport.calls.find((call) => call.command === "start_client_camera")
+				?.args,
+		).toMatchObject({
+			request: { mode: "boom" },
+		});
+
+		await camera.setMode("cinematic");
+		expect(camera.mode).toBe("cinematic");
+		expect(
+			transport.calls.find((call) => call.command === "set_client_camera_mode")
+				?.args,
+		).toEqual({
+			request: { ...IDENTITY, mode: "cinematic" },
+		});
+
+		// Re-registering (e.g. after a portal transition) carries cinematic mode on start.
+		transport.calls.length = 0;
+		await camera.start(TARGET, DISTANCE, [0, 0, -1], PROJECTION);
+		expect(
+			transport.calls.find((call) => call.command === "start_client_camera")
+				?.args,
+		).toMatchObject({
+			request: { mode: "cinematic" },
+		});
+
+		camera.destroy();
+		lifecycle.stop();
+	});
 });
 
 function currentState(): ClientCurrentState {

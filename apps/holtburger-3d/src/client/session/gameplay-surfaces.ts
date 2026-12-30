@@ -112,6 +112,9 @@ export interface ClientGameplayShellSurface {
 	/** Hide the 2D HUD and viewport indicators without changing saved layout settings. */
 	readonly hudHidden: boolean;
 	readonly onHudHiddenChange: (hidden: boolean) => void;
+	/** Automated GTA-style cinematic camera mode (disables camera mouse/wheel gestures). */
+	readonly cinematicCamera: boolean;
+	readonly onCinematicCameraChange: (enabled: boolean) => void;
 	/** Reveal conditional HUD previews without editing chrome. */
 	readonly uiShowcase?: boolean;
 	readonly onHudModeChange: (mode: "runtime" | "layout") => void;

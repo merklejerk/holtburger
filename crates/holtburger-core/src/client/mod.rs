@@ -103,9 +103,9 @@ use camera::ClientCameraSettlement;
 pub use camera::{
     ClientCameraClearance, ClientCameraClearanceRequest, ClientCameraCollisionProof,
     ClientCameraDiagnostics, ClientCameraFailureReason, ClientCameraIdentity,
-    ClientCameraIntentRequest, ClientCameraReseedReason, ClientCameraStartReceipt,
-    ClientCameraStartRequest, ClientCameraTargetSphereRole, ClientCameraTick,
-    ClientCameraUpdateReceipt,
+    ClientCameraIntentRequest, ClientCameraMode, ClientCameraModeRequest, ClientCameraReseedReason,
+    ClientCameraStartReceipt, ClientCameraStartRequest, ClientCameraTargetSphereRole,
+    ClientCameraTick, ClientCameraUpdateReceipt,
 };
 pub use camera_service::ClientCameraInputHandle;
 use camera_service::ClientCameraService;
@@ -995,10 +995,16 @@ impl ClientRuntime {
             && activation.placement_resolved
             && activation.camera_settlement == ClientActivationCameraSettlement::Pending
         {
-            let camera_input = camera::ClientCameraSceneInput::capture(
+            let secondary_interest = self
+                .camera
+                .is_cinematic()
+                .then(|| self.resolve_camera_secondary_interest())
+                .flatten();
+            let camera_input = camera::ClientCameraSceneInput::capture_with_secondary_interest(
                 &self.world,
                 Some(collision_snapshot.as_ref()),
                 None,
+                secondary_interest,
             );
             match self.camera.settle_for_activation(&camera_input)? {
                 ClientCameraSettlement::Pending => {}
@@ -1039,6 +1045,20 @@ impl ClientRuntime {
             self.emit_current_application_snapshot();
         }
         Ok(())
+    }
+
+    pub(in crate::client) fn resolve_camera_secondary_interest(
+        &self,
+    ) -> Option<camera::CameraSecondaryInterest> {
+        camera::resolve_secondary_interest(
+            &self.world,
+            self.combat_engagement
+                .status()
+                .desired
+                .map(|desired| desired.target),
+            self.active_spell_cast_target(),
+            self.conn.published_local_locomotion_active,
+        )
     }
 
     fn player_character_options(&self) -> PlayerCharacterOptions {

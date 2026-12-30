@@ -651,6 +651,9 @@ pub enum ClientHostCommand {
     SetClientCameraClearance {
         request: holtburger_core::ClientCameraClearanceRequest,
     },
+    SetClientCameraMode {
+        request: holtburger_core::ClientCameraModeRequest,
+    },
     SetClientPreciseJumpAim {
         request: ClientPreciseJumpAimRequest,
     },

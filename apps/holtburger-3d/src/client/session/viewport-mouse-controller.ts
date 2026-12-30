@@ -45,6 +45,8 @@ interface ClientViewportMouseOptions {
 	readonly onJump: () => void;
 	/** Maintain unlocked cursor/precise aim without publishing hot Svelte state. */
 	readonly onPosition: (x: number, y: number, aiming: boolean) => void;
+	/** Invoked once per drag when a camera gesture commits while camera control is unavailable. */
+	readonly onCameraBlocked?: () => void;
 }
 
 const LEFT = 1;
@@ -128,6 +130,14 @@ export class ClientViewportMouseController {
 		this.#update();
 	};
 
+	#cameraModeForButtons(movementEnabled: boolean): "orbit" | "steer" | null {
+		return movementEnabled && (this.#buttons & (MIDDLE | RIGHT)) !== 0
+			? "steer"
+			: (this.#buttons & LEFT) !== 0
+				? "orbit"
+				: null;
+	}
+
 	#update(): void {
 		// Pointer unlock can leave Chromium's :active latched; cursor feedback follows owned buttons.
 		this.#options.canvas.toggleAttribute("data-mouse-active", this.active);
@@ -148,13 +158,7 @@ export class ClientViewportMouseController {
 		}
 		const camera = this.#options.camera();
 		const mode =
-			camera === null
-				? null
-				: movementEnabled && (this.#buttons & (MIDDLE | RIGHT)) !== 0
-					? "steer"
-					: (this.#buttons & LEFT) !== 0
-						? "orbit"
-						: null;
+			camera === null ? null : this.#cameraModeForButtons(movementEnabled);
 		if (mode !== this.#mode)
 			camera?.setOrbitHeld(mode === "orbit", performance.now());
 		// A lone right press retains examine until dragging; movement chords commit immediately.
@@ -198,6 +202,7 @@ export class ClientViewportMouseController {
 	#advanceMotion(event: MouseEvent): void {
 		const motion = this.#motion;
 		if (motion === null) return;
+		const wasPending = motion.kind === "pending";
 		const advance = advanceViewportPointerGesture(
 			motion,
 			event.movementX,
@@ -213,9 +218,17 @@ export class ClientViewportMouseController {
 		if (this.#mode === "steer" && this.#click?.kind === "examine")
 			this.#options.camera()?.followRear(performance.now());
 		this.#click = null;
+		if (this.#mode === null) {
+			if (
+				wasPending &&
+				this.#cameraModeForButtons(this.#options.input().mouseMovement) !== null
+			)
+				this.#options.onCameraBlocked?.();
+			return;
+		}
 		if (this.#mode === "steer") {
 			this.#steer(advance.dragDelta.x, advance.dragDelta.y);
-		} else if (this.#mode === "orbit") {
+		} else {
 			const input = this.#options.input();
 			// CameraLook subtracts horizontal deltas; browser-right must increase look yaw.
 			this.#options
@@ -248,6 +261,7 @@ export class ClientViewportMouseController {
 		const click = this.#click;
 		this.#buttons &= event.buttons;
 		this.#click = null;
+		if (!this.active) this.#motion = null;
 		this.#update();
 		if (click?.button !== event.button || !this.#options.gate.allowed) return;
 		if (click.kind === "examine")

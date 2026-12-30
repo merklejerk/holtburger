@@ -115,6 +115,8 @@ export interface ClientGameplayShellSurface {
 	/** Automated GTA-style cinematic camera mode (disables camera mouse/wheel gestures). */
 	readonly cinematicCamera: boolean;
 	readonly onCinematicCameraChange: (enabled: boolean) => void;
+	/** Notify when manual camera drag/wheel input is attempted while cinematic mode is active. */
+	readonly onCinematicCameraBlocked: () => void;
 	/** Reveal conditional HUD previews without editing chrome. */
 	readonly uiShowcase?: boolean;
 	readonly onHudModeChange: (mode: "runtime" | "layout") => void;

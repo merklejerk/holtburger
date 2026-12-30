@@ -488,20 +488,43 @@
 	let hudHidden = $state(false);
 	/** Session-local automated cinematic camera mode (`toggleCinematicCamera` shortcut). */
 	let cinematicCamera = $state(false);
+	/** Cinematic mode owns its contextual Escape exit ahead of the system power menu. */
+	let cinematicEscapeContext: EscapeContextHandle | null = null;
 	/** Temporary HUD visibility; never persisted to layout settings. */
 	let uiShowcase = $state(false);
+	function retireCinematicEscapeContext(): void {
+		cinematicEscapeContext?.release();
+		cinematicEscapeContext = null;
+	}
+	function cinematicCameraExitInstruction(): string {
+		return userSettings.input.client.toggleCinematicCamera.length > 0
+			? `press ${presentClientBinding(userSettings.input, { kind: "client", action: "toggleCinematicCamera" }, startupPlatform).description} or Esc to exit.`
+			: "press Esc to exit.";
+	}
 	function setCinematicCamera(enabled: boolean): void {
 		if (cinematicCamera === enabled) return;
 		cinematicCamera = enabled;
 		gameplayPresentation?.setCinematicMode(enabled);
 		if (enabled) {
 			inputArbiter?.cancelPrecise();
-			const exitHint =
-				userSettings.input.client.toggleCinematicCamera.length > 0
-					? `Cinematic camera enabled — press ${presentClientBinding(userSettings.input, { kind: "client", action: "toggleCinematicCamera" }, startupPlatform).description} or Esc to exit.`
-					: "Cinematic camera enabled — press Esc to exit.";
-			toastCenter.publish({ message: exitHint, tone: "status" });
+			retireCinematicEscapeContext();
+			cinematicEscapeContext = keyboard.bindEscapeContext(() =>
+				setCinematicCamera(false),
+			);
+			toastCenter.publish({
+				message: `Cinematic camera enabled — ${cinematicCameraExitInstruction()}`,
+				tone: "status",
+			});
+		} else {
+			retireCinematicEscapeContext();
 		}
+	}
+	function remindCinematicCameraBlocked(): void {
+		if (!cinematicCamera) return;
+		const message = `Camera locked in cinematic mode — ${cinematicCameraExitInstruction()}`;
+		// Avoid re-popping the toast animation on repeated wheel ticks while already visible.
+		if (toastCenter.snapshot()?.message === message) return;
+		toastCenter.publish({ message, tone: "status" });
 	}
 	function setHudHidden(hidden: boolean): void {
 		if (hudHidden === hidden) return;
@@ -3369,6 +3392,7 @@
 							() => spellState.destroy(),
 							() => equipmentCantrips.destroy(),
 							() => retireCombatEscapeContext(),
+							() => retireCinematicEscapeContext(),
 							() => spellReferences.dispose(),
 							() => retireCharacterSettings(),
 							() => navigationWaypoint.acceptCharacter(null),
@@ -3500,6 +3524,7 @@
 			return cinematicCamera;
 		},
 		onCinematicCameraChange: setCinematicCamera,
+		onCinematicCameraBlocked: remindCinematicCameraBlocked,
 		get uiShowcase() {
 			return uiShowcase;
 		},

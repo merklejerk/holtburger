@@ -957,6 +957,10 @@
 				if (character.preciseJumpActive && aiming)
 					character.onPreciseJumpAim(x, y);
 			},
+			onCameraBlocked: () => {
+				if (shell.cinematicCamera && world.cameraController !== null)
+					shell.onCinematicCameraBlocked();
+			},
 		});
 		viewportMouse = owner;
 		return () => {
@@ -992,13 +996,12 @@
 	}
 
 	function handleWheel(event: WheelEvent): void {
-		if (
-			!inputGate.allowed ||
-			world.cameraController === null ||
-			shell.cinematicCamera
-		)
-			return;
+		if (!inputGate.allowed || world.cameraController === null) return;
 		event.preventDefault();
+		if (shell.cinematicCamera) {
+			shell.onCinematicCameraBlocked();
+			return;
+		}
 		if (character.preciseJumpActive && event.shiftKey) {
 			character.onPreciseJumpPowerAdjust(
 				-Math.sign(event.deltaY === 0 ? event.deltaX : event.deltaY),

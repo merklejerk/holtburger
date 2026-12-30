@@ -1858,6 +1858,7 @@
 		onHudHiddenChange() {},
 		cinematicCamera: false,
 		onCinematicCameraChange() {},
+		onCinematicCameraBlocked() {},
 		uiShowcase: hudShowcaseEnabled,
 		onHudModeChange(mode) {
 			hudMode = mode;

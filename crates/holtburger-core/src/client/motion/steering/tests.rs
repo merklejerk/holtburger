@@ -921,11 +921,10 @@ fn follow_path_halts_immediately_for_newly_replicated_closed_door_without_waitin
     };
     let mut runtime =
         LocalSteeringRuntime::start(41, ControlSource::Automation, req, now, &world).unwrap();
-    let support = DirectedMotionSupport::Physical(
-        holtburger_world::motion::MotionContact::RequiresSupport(
+    let support =
+        DirectedMotionSupport::Physical(holtburger_world::motion::MotionContact::RequiresSupport(
             holtburger_world::spatial::ContactState::Grounded,
-        ),
-    );
+        ));
 
     // 8m away from the closed door: keeps running normally.
     assert!(matches!(

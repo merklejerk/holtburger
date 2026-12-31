@@ -951,7 +951,8 @@ impl MovementSystem {
                         style,
                         ..MotionOrder::default()
                     };
-                    let tick = steering.advance_with_void(now, world, steady_order, support, in_void);
+                    let tick =
+                        steering.advance_with_void(now, world, steady_order, support, in_void);
                     let finished_completion = match tick {
                         LocalSteeringTick::Finished {
                             outcome,

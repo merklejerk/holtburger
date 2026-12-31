@@ -7,7 +7,7 @@
 	"icon": "icon.svg",
 	"entry": "plugin.js",
 	"pluginApi": 1,
-	"liveApi": "^3.0.0",
+	"liveApi": "^3.1.0",
 	"network": [],
 	"actions": [{ "id": "reset-timer", "label": "Reset Sample 5m Buff Timer" }],
 	"primary": { "kind": "surface", "surfaceId": "hud" }

@@ -32,6 +32,180 @@ const DIRECTION_EPSILON: f32 = 1.0e-5;
 const CAMERA_COLLISION_FILTER: PhysicalCollisionFilter =
     PhysicalCollisionFilter::excluding(PhysicalCollisionExclusions::ENTIRELY_WATER_BARRIER);
 
+// --- Centralized director tuning tables (all shot geometry, scoring, and detection constants) ---
+
+/// Range and framing constants for [`resolve_secondary_interest`] and pivot bias.
+const SECONDARY_COMBAT_TARGET_MAX_DISTANCE: f32 = 28.0;
+const SECONDARY_MONSTER_RANGE_COMBAT: f32 = 14.0;
+const SECONDARY_MONSTER_RANGE_PEACE: f32 = 8.0;
+const SECONDARY_IDLE_FOCAL_MAX_DISTANCE: f32 = 6.0;
+const SECONDARY_IDLE_FOCAL_MIN_HORIZONTAL_DISTANCE: f32 = 0.25;
+const SECONDARY_IDLE_FOCAL_CONE_DEGREES: f32 = 45.0;
+const SECONDARY_TARGET_PIVOT_HEIGHT_OFFSET: f32 = 1.1;
+const SECONDARY_COMBAT_LOS_HEIGHT_OFFSET: f32 = 1.2;
+
+/// Locomotion velocity filter and emergency cut-threshold ratios.
+const VELOCITY_EMA_TAU_SECONDS: f32 = 0.18;
+const VELOCITY_TELEPORT_SPIKE_SPEED: f32 = 40.0;
+const TRAVEL_DIRECTION_MIN_SPEED: f32 = 0.35;
+const TELEPORT_COMFORT_MULTIPLIER: f32 = 1.5;
+const CRAMPED_MIN_COMFORT_RATIO: f32 = 0.7;
+const MOVING_SWEEP_SQUEEZE_FRACTION: f32 = 0.6;
+const DEFAULT_UNINITIALIZED_REACH: f32 = 6.0;
+
+/// Relative offset preset for [`CinematicShotArchetype::DampedTracking`].
+#[derive(Clone, Copy)]
+struct TrackingPreset {
+    forward: f32,
+    lateral: f32,
+    elevation: f32,
+    score_bonus: f32,
+}
+
+const INDOOR_TRACKING_PRESETS: &[TrackingPreset] = &[
+    TrackingPreset {
+        forward: -4.2,
+        lateral: 1.8,
+        elevation: 1.5,
+        score_bonus: 1.7,
+    },
+    TrackingPreset {
+        forward: -3.5,
+        lateral: -1.5,
+        elevation: 1.2,
+        score_bonus: 1.5,
+    },
+];
+
+const OUTDOOR_TRACKING_PRESETS: &[TrackingPreset] = &[
+    // High 3/4 helicopter tracking shot.
+    TrackingPreset {
+        forward: -10.5,
+        lateral: 8.5,
+        elevation: 8.5,
+        score_bonus: 3.1,
+    },
+    // Low side-tracking "camera car" shot.
+    TrackingPreset {
+        forward: 2.0,
+        lateral: 6.5,
+        elevation: 1.4,
+        score_bonus: 2.8,
+    },
+    // Elevated front-3/4 leading crane shot.
+    TrackingPreset {
+        forward: 9.0,
+        lateral: -6.5,
+        elevation: 5.5,
+        score_bonus: 2.6,
+    },
+];
+
+/// Framing geometry for [`CinematicShotArchetype::CombatTwoShot`].
+#[derive(Clone, Copy)]
+struct CombatFramePreset {
+    back_distance: f32,
+    lateral_distance: f32,
+    elevation: f32,
+}
+
+const COMBAT_TWO_SHOT_MIN_TARGET_DIST: f32 = 1.5;
+const COMBAT_TWO_SHOT_MAX_TARGET_DIST: f32 = 18.0;
+const COMBAT_TWO_SHOT_INDOOR_FRAME: CombatFramePreset = CombatFramePreset {
+    back_distance: 2.5,
+    lateral_distance: 5.8,
+    elevation: 1.5,
+};
+const COMBAT_TWO_SHOT_OUTDOOR_FRAME: CombatFramePreset = CombatFramePreset {
+    back_distance: 4.5,
+    lateral_distance: 9.5,
+    elevation: 1.9,
+};
+const COMBAT_TWO_SHOT_LATERAL_FACTOR: f32 = 0.85;
+const COMBAT_TWO_SHOT_BACK_FACTOR: f32 = 0.65;
+const COMBAT_TWO_SHOT_DRIFT_MIN_REACH: f32 = 4.2;
+const COMBAT_TWO_SHOT_DRIFT_SPEED: f32 = 0.25;
+const COMBAT_TWO_SHOT_BASE_BONUS: f32 = 3.2;
+const COMBAT_TWO_SHOT_TARGET_LOS_BONUS: f32 = 2.0;
+
+/// Framing geometry for [`CinematicShotArchetype::TripodPassBy`].
+#[derive(Clone, Copy)]
+struct TripodPassByPreset {
+    lead_time_seconds: f32,
+    lead_min: f32,
+    lead_max: f32,
+    lateral_distance: f32,
+    elevation: f32,
+}
+
+const TRIPOD_PASS_BY_MIN_SPEED: f32 = 0.8;
+const TRIPOD_PASS_BY_INDOOR: TripodPassByPreset = TripodPassByPreset {
+    lead_time_seconds: 1.9,
+    lead_min: 3.0,
+    lead_max: 9.0,
+    lateral_distance: 1.4,
+    elevation: 1.3,
+};
+const TRIPOD_PASS_BY_OUTDOOR: TripodPassByPreset = TripodPassByPreset {
+    lead_time_seconds: 2.3,
+    lead_min: 5.5,
+    lead_max: 16.0,
+    lateral_distance: 4.0,
+    elevation: 1.6,
+};
+const TRIPOD_PASS_BY_SCORE_BONUS: f32 = 2.6;
+
+/// Probe fan and scoring constants for [`CinematicShotArchetype::HighCornerMount`].
+const HIGH_CORNER_PROBE_REACH: f32 = 11.0;
+const HIGH_CORNER_AZIMUTH_STEPS: usize = 12;
+const HIGH_CORNER_ELEVATION_RADIANS: [f32; 2] = [0.28, 0.56];
+const HIGH_CORNER_BASE_BONUS: f32 = 2.4;
+const HIGH_CORNER_HEIGHT_CAP: f32 = 3.0;
+const HIGH_CORNER_HEIGHT_WEIGHT: f32 = 0.45;
+const HIGH_CORNER_FORWARD_DOT_WEIGHT: f32 = 0.9;
+
+/// Sweep geometry and scoring for [`CinematicShotArchetype::SlowPartialArc`].
+#[derive(Clone, Copy)]
+struct PartialArcPreset {
+    radius: f32,
+    elevation: f32,
+    idle_bonus: f32,
+    moving_bonus: f32,
+}
+
+const PARTIAL_ARC_IDLE_SPEED_THRESHOLD: f32 = 0.4;
+const PARTIAL_ARC_INDOOR: PartialArcPreset = PartialArcPreset {
+    radius: 4.2,
+    elevation: 1.4,
+    idle_bonus: 1.9,
+    moving_bonus: 1.0,
+};
+const PARTIAL_ARC_OUTDOOR: PartialArcPreset = PartialArcPreset {
+    radius: 11.5,
+    elevation: 4.2,
+    idle_bonus: 2.7,
+    moving_bonus: 2.0,
+};
+const PARTIAL_ARC_AZIMUTH_STEPS: usize = 4;
+const PARTIAL_ARC_MIN_RADIUS: f32 = 2.2;
+const PARTIAL_ARC_SPEED_DEGREES_PER_SEC: f32 = 14.0;
+const PARTIAL_ARC_MAX_SWEEP_DEGREES: f32 = 42.0;
+
+/// Candidate acceptance bounds, scoring weights, and cramped-room fallback geometry.
+const CANDIDATE_MIN_DIST_INDOOR: f32 = 2.0;
+const CANDIDATE_MIN_DIST_OUTDOOR: f32 = 2.8;
+const CANDIDATE_MAX_COMFORT_FRACTION: f32 = 0.85;
+const CANDIDATE_IDEAL_DIST_INDOOR: f32 = 5.5;
+const CANDIDATE_IDEAL_DIST_OUTDOOR: f32 = 11.0;
+const CANDIDATE_DISTANCE_SCORE_PEAK: f32 = 1.5;
+const CANDIDATE_REPEAT_ARCHETYPE_PENALTY: f32 = 1.25;
+const CANDIDATE_NARROW_AZIMUTH_PENALTY: f32 = 2.2;
+const CANDIDATE_WIDE_AZIMUTH_BONUS: f32 = 0.8;
+const CRAMPED_FALLBACK_DIRECTIONS: usize = 8;
+const CRAMPED_FALLBACK_REACH: f32 = 3.5;
+const CRAMPED_FALLBACK_ELEVATION: f32 = 0.8;
+const CRAMPED_FALLBACK_WALL_MARGIN: f32 = 0.10;
+
 /// Resolves an optional secondary framing target for cinematic mode using already-owned
 /// combat and world state (4-tier priority cascade: targeted attack, external spell target,
 /// nearby hostile monster, or nearby facing NPC/vendor/portal/lifestone when idle).
@@ -69,7 +243,7 @@ pub(in crate::client) fn resolve_secondary_interest(
     {
         if world.combat_target_status(target_guid).is_available()
             && let Some(pose) = entity_pose(target_guid)
-            && within_range(pose, 28.0).is_some()
+            && within_range(pose, SECONDARY_COMBAT_TARGET_MAX_DISTANCE).is_some()
         {
             return Some(CameraSecondaryInterest {
                 position: pose,
@@ -80,7 +254,11 @@ pub(in crate::client) fn resolve_secondary_interest(
 
     // Priority 3: nearest live hostile monster within engagement distance.
     let in_combat = world.player_combat_mode() != CombatMode::NonCombat;
-    let monster_range = if in_combat { 14.0 } else { 8.0 };
+    let monster_range = if in_combat {
+        SECONDARY_MONSTER_RANGE_COMBAT
+    } else {
+        SECONDARY_MONSTER_RANGE_PEACE
+    };
     let mut nearest_monster: Option<(f32, WorldPosition)> = None;
     for entity in world.entities.iter() {
         if entity.guid == player_guid || entity.is_dead() {
@@ -110,7 +288,7 @@ pub(in crate::client) fn resolve_secondary_interest(
         return None;
     }
     let forward = heading_from_rotation(player_pose.rotation);
-    let min_cos = 45.0_f32.to_radians().cos();
+    let min_cos = SECONDARY_IDLE_FOCAL_CONE_DEGREES.to_radians().cos();
     let mut nearest_focal: Option<(f32, WorldPosition)> = None;
     for entity in world.entities.iter() {
         if entity.guid == player_guid || entity.is_dead() {
@@ -123,11 +301,11 @@ pub(in crate::client) fn resolve_secondary_interest(
             continue;
         }
         let pose = entity_pose(entity.guid).unwrap_or(entity.position);
-        let Some((dist, delta)) = within_range(pose, 6.0) else {
+        let Some((dist, delta)) = within_range(pose, SECONDARY_IDLE_FOCAL_MAX_DISTANCE) else {
             continue;
         };
         let horiz = delta.x.hypot(delta.y);
-        if horiz <= 0.25 {
+        if horiz <= SECONDARY_IDLE_FOCAL_MIN_HORIZONTAL_DISTANCE {
             continue;
         }
         let cos_angle = (delta.x * forward.x + delta.y * forward.y) / horiz;
@@ -148,6 +326,8 @@ pub(in crate::client) fn resolve_secondary_interest(
 /// Tuned policy for the cinematic camera director.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::client::camera) struct CinematicCameraProfile {
+    /// Minimum hold duration before soft/aesthetic triggers (combat start, doorway exit) may cut.
+    pub min_shot_hold_seconds: f32,
     /// Lower bound of organic shot hold duration in seconds.
     pub target_shot_duration_min: f32,
     /// Upper bound of organic shot hold duration in seconds.
@@ -156,6 +336,10 @@ pub(in crate::client::camera) struct CinematicCameraProfile {
     pub los_grace_seconds: f32,
     /// Continuous wall-squeeze duration on a moving shot before cutting cleanly.
     pub squeeze_grace_seconds: f32,
+    /// Continuous out-of-comfort-range duration before cutting (teleports still cut immediately).
+    pub distance_grace_seconds: f32,
+    /// Continuous absence of combat interest required before re-entry can trigger a fresh cut.
+    pub combat_rearm_cooldown_seconds: f32,
     /// Critically damped spring smooth time for 3-axis `visual_pivot` panning.
     pub pivot_smooth_time: f32,
     /// Maximum distance the smoothed `visual_pivot` may lag behind desired pivot.
@@ -187,10 +371,13 @@ pub(in crate::client::camera) struct CinematicCameraProfile {
 impl Default for CinematicCameraProfile {
     fn default() -> Self {
         Self {
+            min_shot_hold_seconds: 2.5,
             target_shot_duration_min: 6.0,
             target_shot_duration_max: 10.5,
-            los_grace_seconds: 0.35,
-            squeeze_grace_seconds: 0.35,
+            los_grace_seconds: 0.45,
+            squeeze_grace_seconds: 0.45,
+            distance_grace_seconds: 0.45,
+            combat_rearm_cooldown_seconds: 3.0,
             pivot_smooth_time: 0.32,
             max_pivot_lag: 2.2,
             position_smooth_time: 0.55,
@@ -230,8 +417,10 @@ pub(in crate::client::camera) enum CinematicShotArchetype {
 #[derive(Debug, Clone, Copy)]
 struct ActiveShot {
     archetype: CinematicShotArchetype,
-    /// Desired framing distance used for diagnostics and reach reporting.
+    /// Starting framing distance used for diagnostics, reach reporting, and cramped-room clamping.
     desired_reach: f32,
+    /// Whether this shot was framed for an indoor EnvCell context.
+    started_indoor: bool,
     /// Time elapsed since this shot began.
     elapsed_seconds: f32,
     /// Planned voluntary hold duration before rotating to a fresh angle.
@@ -240,6 +429,8 @@ struct ActiveShot {
     occluded_seconds: f32,
     /// Continuous seconds with moving-shot collision squeeze.
     squeezed_seconds: f32,
+    /// Continuous seconds outside the shot's comfort distance band.
+    out_of_range_seconds: f32,
     /// Whether this shot moves each tick or remains locked on a tripod.
     motion: ShotMotion,
 }
@@ -399,11 +590,10 @@ pub(in crate::client::camera) struct CinematicCameraController {
     active_shot: Option<ActiveShot>,
     last_archetype: Option<CinematicShotArchetype>,
     last_azimuth_radians: Option<f32>,
-    last_was_indoor: Option<bool>,
-    last_had_combat_interest: bool,
+    /// Continuous seconds without combat interest; gates re-arming of `combat_started` cuts.
+    combat_absent_seconds: f32,
     smoothed_velocity: Vector3,
     last_player_pivot: Option<WorldPosition>,
-    force_reseed: bool,
     rng_state: u64,
 }
 
@@ -428,11 +618,9 @@ impl CinematicCameraController {
             active_shot: None,
             last_archetype: None,
             last_azimuth_radians: None,
-            last_was_indoor: None,
-            last_had_combat_interest: false,
+            combat_absent_seconds: profile.combat_rearm_cooldown_seconds,
             smoothed_velocity: Vector3::zero(),
             last_player_pivot: Some(initial_pivot),
-            force_reseed: true,
             rng_state: if seed == 0 {
                 0x517c_c1b7_2722_0a95
             } else {
@@ -469,15 +657,16 @@ impl CinematicCameraController {
     pub(in crate::client::camera) fn desired_reach(&self) -> f32 {
         self.active_shot
             .map(|shot| shot.desired_reach)
-            .unwrap_or(6.0)
+            .unwrap_or(DEFAULT_UNINITIALIZED_REACH)
     }
 
     pub(in crate::client::camera) fn rendered_reach(&self) -> f32 {
         placement_distance(self.placement.pose, self.visual_pivot())
     }
 
+    /// Clears locomotion velocity continuity across target pose resets without forcing a cut;
+    /// actual teleports cut through distance, residency, and LOS checks.
     pub(in crate::client::camera) fn invalidate_target_path(&mut self) {
-        self.force_reseed = true;
         self.smoothed_velocity = Vector3::zero();
         self.last_player_pivot = None;
     }
@@ -557,45 +746,72 @@ impl CinematicCameraController {
 
         let has_combat_interest = secondary_interest
             .is_some_and(|interest| interest.kind == CameraSecondaryInterestKind::Combat);
-        let indoor_changed = self.last_was_indoor.is_some_and(|prev| prev != is_indoor);
-        let combat_started = has_combat_interest
-            && !self.last_had_combat_interest
-            && self
-                .active_shot
-                .is_some_and(|shot| shot.archetype != CinematicShotArchetype::CombatTwoShot);
+        let combat_rearmed = if has_combat_interest {
+            let armed = self.combat_absent_seconds >= self.profile.combat_rearm_cooldown_seconds;
+            self.combat_absent_seconds = 0.0;
+            armed
+        } else {
+            self.combat_absent_seconds = (self.combat_absent_seconds + duration_seconds)
+                .min(self.profile.combat_rearm_cooldown_seconds);
+            false
+        };
 
         let needs_initial = self.active_shot.is_none() || self.committed_clearance.is_none();
-        let mut must_cut = self.force_reseed || needs_initial || indoor_changed || combat_started;
-
-        if !must_cut && let Some(shot) = self.active_shot {
-            let cam_coords = reanchor_point(
-                self.placement.pose.coords,
-                landblock_key(self.placement.pose.landblock_id),
-                anchor,
+        if needs_initial {
+            return self.perform_cut(
+                &ctx,
+                ClientCameraReseedReason::InitialPlacement,
+                diagnostics,
             );
-            let dist = (cam_coords - player_pivot).length();
-            let max_comfort = if is_indoor {
-                self.profile.max_indoor_comfort_distance
-            } else {
-                self.profile.max_outdoor_comfort_distance
-            };
-            if dist < self.profile.min_comfort_distance
-                || dist > max_comfort
-                || shot.elapsed_seconds >= shot.target_duration_seconds
-            {
-                must_cut = true;
-            }
         }
+
+        let mut shot = self.active_shot.expect("active shot checked above");
+        let cam_coords = reanchor_point(
+            self.placement.pose.coords,
+            landblock_key(self.placement.pose.landblock_id),
+            anchor,
+        );
+        let dist = (cam_coords - player_pivot).length();
+        let max_comfort = if is_indoor {
+            self.profile.max_indoor_comfort_distance
+        } else {
+            self.profile.max_outdoor_comfort_distance
+        };
+        // Never demand more clearance than a cramped-room shot started with.
+        let effective_min_comfort = self
+            .profile
+            .min_comfort_distance
+            .min(shot.desired_reach * CRAMPED_MIN_COMFORT_RATIO);
+        let hard_residency_invalid = !is_valid_residency(self.placement.cell, is_indoor, anchor);
+        let teleported_out_of_range =
+            !dist.is_finite() || dist > max_comfort * TELEPORT_COMFORT_MULTIPLIER;
+
+        if dist < effective_min_comfort || dist > max_comfort {
+            shot.out_of_range_seconds += duration_seconds;
+        } else {
+            shot.out_of_range_seconds = 0.0;
+        }
+
+        let past_min_hold = shot.elapsed_seconds >= self.profile.min_shot_hold_seconds;
+        let soft_combat_cut = past_min_hold
+            && combat_rearmed
+            && shot.archetype != CinematicShotArchetype::CombatTwoShot;
+        let soft_environment_cut = past_min_hold && shot.started_indoor != is_indoor;
+        let voluntary_cut = shot.elapsed_seconds >= shot.target_duration_seconds;
+
+        let mut must_cut = hard_residency_invalid
+            || teleported_out_of_range
+            || shot.out_of_range_seconds >= self.profile.distance_grace_seconds
+            || soft_combat_cut
+            || soft_environment_cut
+            || voluntary_cut;
 
         // If clearance grew on a stationary shot, re-verify the stationary camera still fits.
         if !must_cut
             && self
                 .committed_clearance
                 .is_some_and(|committed| clearance.radius > committed.radius)
-            && matches!(
-                self.active_shot.map(|s| s.motion),
-                Some(ShotMotion::Stationary)
-            )
+            && matches!(shot.motion, ShotMotion::Stationary)
         {
             match settle_cast_origin(
                 scene,
@@ -612,12 +828,7 @@ impl CinematicCameraController {
         }
 
         if must_cut {
-            let reason = if needs_initial {
-                ClientCameraReseedReason::InitialPlacement
-            } else {
-                ClientCameraReseedReason::CinematicCut
-            };
-            return self.perform_cut(&ctx, reason, diagnostics);
+            return self.perform_cut(&ctx, ClientCameraReseedReason::CinematicCut, diagnostics);
         }
 
         // Advance the currently held shot smoothly.
@@ -626,15 +837,12 @@ impl CinematicCameraController {
             self.step_pivot_spring(anchor, desired_pivot, player_pivot, duration_seconds);
         let final_visual_pivot = world_point_from_anchor(anchor, smoothed_pivot)?;
 
-        let mut shot = self.active_shot.expect("active shot checked above");
         shot.elapsed_seconds += duration_seconds;
 
-        let path_result = match shot.motion {
-            ShotMotion::Stationary => Ok(stationary_pan_path(
-                self.placement,
-                initial_visual_pivot,
-                final_visual_pivot,
-            )),
+        let path = match shot.motion {
+            ShotMotion::Stationary => {
+                stationary_pan_path(self.placement, initial_visual_pivot, final_visual_pivot)
+            }
             ShotMotion::Tracking { offset } => self.advance_moving_camera(
                 &ctx,
                 player_pivot + offset,
@@ -642,7 +850,7 @@ impl CinematicCameraController {
                 (initial_visual_pivot, final_visual_pivot),
                 &mut shot,
                 &mut diagnostics,
-            ),
+            )?,
             ShotMotion::PartialArc {
                 radius,
                 elevation_offset,
@@ -667,7 +875,7 @@ impl CinematicCameraController {
                     (initial_visual_pivot, final_visual_pivot),
                     &mut shot,
                     &mut diagnostics,
-                )
+                )?
             }
             ShotMotion::LateralDrift { velocity } => {
                 let desired_cam =
@@ -679,7 +887,7 @@ impl CinematicCameraController {
                     (initial_visual_pivot, final_visual_pivot),
                     &mut shot,
                     &mut diagnostics,
-                )
+                )?
             }
         };
 
@@ -696,8 +904,7 @@ impl CinematicCameraController {
             shot.occluded_seconds += duration_seconds;
         }
 
-        if path_result.is_err()
-            || shot.occluded_seconds >= self.profile.los_grace_seconds
+        if shot.occluded_seconds >= self.profile.los_grace_seconds
             || shot.squeezed_seconds >= self.profile.squeeze_grace_seconds
         {
             return self.perform_cut(&ctx, ClientCameraReseedReason::CinematicCut, diagnostics);
@@ -705,10 +912,7 @@ impl CinematicCameraController {
 
         self.active_shot = Some(shot);
         self.committed_clearance = Some(clearance);
-        self.last_was_indoor = Some(is_indoor);
-        self.last_had_combat_interest = has_combat_interest;
 
-        let path = path_result.expect("path error handled by cut branch above");
         let rendered_reach = placement_distance(self.placement.pose, final_visual_pivot);
 
         Ok(CinematicTickOutput {
@@ -750,20 +954,17 @@ impl CinematicCameraController {
         self.active_shot = Some(ActiveShot {
             archetype: chosen.archetype,
             desired_reach: chosen.desired_reach,
+            started_indoor: ctx.is_indoor,
             elapsed_seconds: 0.0,
             target_duration_seconds,
             occluded_seconds: 0.0,
             squeezed_seconds: 0.0,
+            out_of_range_seconds: 0.0,
             motion: chosen.motion,
         });
         self.last_archetype = Some(chosen.archetype);
         self.last_azimuth_radians = Some(chosen.azimuth_radians);
-        self.last_was_indoor = Some(ctx.is_indoor);
-        self.last_had_combat_interest = ctx
-            .secondary_interest
-            .is_some_and(|interest| interest.kind == CameraSecondaryInterestKind::Combat);
         self.committed_clearance = Some(ctx.clearance);
-        self.force_reseed = false;
 
         let pivot_world = world_point_from_anchor(ctx.anchor, ctx.desired_pivot)?;
         let rendered_reach = placement_distance(self.placement.pose, pivot_world);
@@ -827,7 +1028,7 @@ impl CinematicCameraController {
             Some(hit) => {
                 let allowed =
                     (step_len * hit.time_of_impact - self.profile.surface_clearance).max(0.0);
-                if allowed < step_len * 0.6 {
+                if allowed < step_len * MOVING_SWEEP_SQUEEZE_FRACTION {
                     shot.squeezed_seconds += duration_seconds;
                 } else {
                     shot.squeezed_seconds = (shot.squeezed_seconds - duration_seconds).max(0.0);
@@ -841,7 +1042,7 @@ impl CinematicCameraController {
         };
 
         let safe_end = start_coords + displacement * (safe_len / step_len);
-        let path = ctx
+        let path = match ctx
             .scene
             .environment()
             .transit_motion_path(PlacedMotionPathRequest {
@@ -854,18 +1055,34 @@ impl CinematicCameraController {
                     end_fraction: 1.0,
                     placement: MotionWaypointPlacement::Traverse,
                 }],
-            })?;
-        ensure!(
-            !path.has_recovery(),
-            "cinematic camera transit required recovery; cut to a fresh shot"
-        );
+            }) {
+            Ok(path) if !path.has_recovery() => path,
+            _ => {
+                // Hold stationary on transient transit recovery instead of cutting on tick 1;
+                // sustained blocks still trigger a clean cut via `squeeze_grace_seconds`.
+                shot.squeezed_seconds += duration_seconds;
+                self.camera_spring
+                    .snap(ctx.anchor, start_coords, Vector3::zero());
+                return Ok(stationary_pan_path(
+                    self.placement,
+                    initial_visual_pivot,
+                    final_visual_pivot,
+                ));
+            }
+        };
 
         let final_point = path.final_point();
         let committed_cell = final_point.placement().committed_cell();
-        ensure!(
-            is_valid_residency(committed_cell, ctx.is_indoor, ctx.anchor),
-            "indoor cinematic camera cannot exit resident EnvCells into void"
-        );
+        if !is_valid_residency(committed_cell, ctx.is_indoor, ctx.anchor) {
+            shot.squeezed_seconds += duration_seconds;
+            self.camera_spring
+                .snap(ctx.anchor, start_coords, Vector3::zero());
+            return Ok(stationary_pan_path(
+                self.placement,
+                initial_visual_pivot,
+                final_visual_pivot,
+            ));
+        }
         let final_pose = pose_from_transit_point(
             ctx.anchor,
             final_point.center(),
@@ -888,7 +1105,7 @@ impl CinematicCameraController {
         diagnostics: &mut KinematicBoomDiagnostics,
     ) -> Result<ShotCandidate> {
         let horizontal_speed = self.smoothed_velocity.x.hypot(self.smoothed_velocity.y);
-        let travel_dir = if horizontal_speed > 0.35 {
+        let travel_dir = if horizontal_speed > TRAVEL_DIRECTION_MIN_SPEED {
             Vector3::new(
                 self.smoothed_velocity.x / horizontal_speed,
                 self.smoothed_velocity.y / horizontal_speed,
@@ -943,28 +1160,31 @@ impl CinematicCameraController {
         );
         let to_target = target_coords - ctx.player_pivot;
         let horiz_dist = to_target.x.hypot(to_target.y);
-        if !(1.5..=18.0).contains(&horiz_dist) {
+        if !(COMBAT_TWO_SHOT_MIN_TARGET_DIST..=COMBAT_TWO_SHOT_MAX_TARGET_DIST)
+            .contains(&horiz_dist)
+        {
             return Ok(());
         }
         let axis = Vector3::new(to_target.x / horiz_dist, to_target.y / horiz_dist, 0.0);
         let perp = Vector3::new(-axis.y, axis.x, 0.0);
-        let (dist_min, dist_max, elev) = if ctx.is_indoor {
-            (2.5, 5.8, 1.5)
+        let frame = if ctx.is_indoor {
+            COMBAT_TWO_SHOT_INDOOR_FRAME
         } else {
-            (4.5, 9.5, 1.9)
+            COMBAT_TWO_SHOT_OUTDOOR_FRAME
         };
         for sign in [basis.side_sign, -basis.side_sign] {
-            let desired = ctx.player_pivot + perp * (sign * dist_max * 0.85)
-                - axis * (dist_min * 0.65)
-                + Vector3::new(0.0, 0.0, elev);
+            let desired = ctx.player_pivot
+                + perp * (sign * frame.lateral_distance * COMBAT_TWO_SHOT_LATERAL_FACTOR)
+                - axis * (frame.back_distance * COMBAT_TWO_SHOT_BACK_FACTOR)
+                + Vector3::new(0.0, 0.0, frame.elevation);
             if let Some(mut candidate) = self.evaluate_candidate(
                 ctx,
                 desired,
                 CinematicShotArchetype::CombatTwoShot,
                 diagnostics,
             )? {
-                let drift_speed = if candidate.desired_reach > 4.2 {
-                    0.25
+                let drift_speed = if candidate.desired_reach > COMBAT_TWO_SHOT_DRIFT_MIN_REACH {
+                    COMBAT_TWO_SHOT_DRIFT_SPEED
                 } else {
                     0.0
                 };
@@ -973,15 +1193,15 @@ impl CinematicCameraController {
                     candidate.motion = ShotMotion::LateralDrift { velocity };
                     candidate.initial_velocity = velocity;
                 }
-                candidate.score += 3.2;
+                candidate.score += COMBAT_TWO_SHOT_BASE_BONUS;
                 if has_static_los(
                     ctx.scene,
                     candidate.placement,
                     ctx.anchor,
-                    target_coords + Vector3::new(0.0, 0.0, 1.2),
+                    target_coords + Vector3::new(0.0, 0.0, SECONDARY_COMBAT_LOS_HEIGHT_OFFSET),
                     diagnostics,
                 ) {
-                    candidate.score += 2.0;
+                    candidate.score += COMBAT_TWO_SHOT_TARGET_LOS_BONUS;
                 }
                 consider_candidate(best, candidate);
             }
@@ -996,26 +1216,28 @@ impl CinematicCameraController {
         diagnostics: &mut KinematicBoomDiagnostics,
         best: &mut Option<ShotCandidate>,
     ) -> Result<()> {
-        if basis.horizontal_speed <= 0.8 {
+        if basis.horizontal_speed <= TRIPOD_PASS_BY_MIN_SPEED {
             return Ok(());
         }
-        let (lead, lat_dist, elev) = if ctx.is_indoor {
-            ((basis.horizontal_speed * 1.9).clamp(3.0, 9.0), 1.4, 1.3)
+        let preset = if ctx.is_indoor {
+            TRIPOD_PASS_BY_INDOOR
         } else {
-            ((basis.horizontal_speed * 2.3).clamp(5.5, 16.0), 4.0, 1.6)
+            TRIPOD_PASS_BY_OUTDOOR
         };
+        let lead = (basis.horizontal_speed * preset.lead_time_seconds)
+            .clamp(preset.lead_min, preset.lead_max);
         for sign in [basis.side_sign, -basis.side_sign] {
             let desired = ctx.player_pivot
                 + basis.travel_dir * lead
-                + basis.lateral * (sign * lat_dist)
-                + Vector3::new(0.0, 0.0, elev);
+                + basis.lateral * (sign * preset.lateral_distance)
+                + Vector3::new(0.0, 0.0, preset.elevation);
             if let Some(mut candidate) = self.evaluate_candidate(
                 ctx,
                 desired,
                 CinematicShotArchetype::TripodPassBy,
                 diagnostics,
             )? {
-                candidate.score += 2.6;
+                candidate.score += TRIPOD_PASS_BY_SCORE_BONUS;
                 consider_candidate(best, candidate);
             }
         }
@@ -1029,14 +1251,14 @@ impl CinematicCameraController {
         diagnostics: &mut KinematicBoomDiagnostics,
         best: &mut Option<ShotCandidate>,
     ) -> Result<()> {
-        let probe_reach = 11.0;
         let base_phase = self.next_unit_f32() * std::f32::consts::TAU;
-        for step in 0..12 {
-            let angle = base_phase + (step as f32) * (std::f32::consts::TAU / 12.0);
-            for elev_angle in [0.28_f32, 0.56_f32] {
+        let step_radians = std::f32::consts::TAU / (HIGH_CORNER_AZIMUTH_STEPS as f32);
+        for step in 0..HIGH_CORNER_AZIMUTH_STEPS {
+            let angle = base_phase + (step as f32) * step_radians;
+            for elev_angle in HIGH_CORNER_ELEVATION_RADIANS {
                 let cos_e = elev_angle.cos();
                 let dir = Vector3::new(angle.cos() * cos_e, angle.sin() * cos_e, elev_angle.sin());
-                let desired = ctx.player_pivot + dir * probe_reach;
+                let desired = ctx.player_pivot + dir * HIGH_CORNER_PROBE_REACH;
                 if let Some(mut candidate) = self.evaluate_candidate(
                     ctx,
                     desired,
@@ -1053,8 +1275,10 @@ impl CinematicCameraController {
                     let forward_dot = (to_cam.x * basis.travel_dir.x
                         + to_cam.y * basis.travel_dir.y)
                         / to_cam.length().max(1.0);
-                    candidate.score +=
-                        2.4 + (height_above.clamp(0.0, 3.0) * 0.45) + forward_dot * 0.9;
+                    candidate.score += HIGH_CORNER_BASE_BONUS
+                        + (height_above.clamp(0.0, HIGH_CORNER_HEIGHT_CAP)
+                            * HIGH_CORNER_HEIGHT_WEIGHT)
+                        + forward_dot * HIGH_CORNER_FORWARD_DOT_WEIGHT;
                     consider_candidate(best, candidate);
                 }
             }
@@ -1069,47 +1293,15 @@ impl CinematicCameraController {
         diagnostics: &mut KinematicBoomDiagnostics,
         best: &mut Option<ShotCandidate>,
     ) -> Result<()> {
-        let presets: &[(Vector3, f32)] = if ctx.is_indoor {
-            &[
-                (
-                    basis.travel_dir * -4.2
-                        + basis.lateral * (basis.side_sign * 1.8)
-                        + Vector3::new(0.0, 0.0, 1.5),
-                    1.7,
-                ),
-                (
-                    basis.travel_dir * -3.5
-                        + basis.lateral * (-basis.side_sign * 1.5)
-                        + Vector3::new(0.0, 0.0, 1.2),
-                    1.5,
-                ),
-            ]
+        let presets = if ctx.is_indoor {
+            INDOOR_TRACKING_PRESETS
         } else {
-            &[
-                // High 3/4 helicopter tracking shot.
-                (
-                    basis.travel_dir * -10.5
-                        + basis.lateral * (basis.side_sign * 8.5)
-                        + Vector3::new(0.0, 0.0, 8.5),
-                    3.1,
-                ),
-                // Low side-tracking "camera car" shot.
-                (
-                    basis.travel_dir * 2.0
-                        + basis.lateral * (basis.side_sign * 6.5)
-                        + Vector3::new(0.0, 0.0, 1.4),
-                    2.8,
-                ),
-                // Elevated front-3/4 leading crane shot.
-                (
-                    basis.travel_dir * 9.0
-                        + basis.lateral * (-basis.side_sign * 6.5)
-                        + Vector3::new(0.0, 0.0, 5.5),
-                    2.6,
-                ),
-            ]
+            OUTDOOR_TRACKING_PRESETS
         };
-        for &(offset, bonus) in presets {
+        for preset in presets {
+            let offset = basis.travel_dir * preset.forward
+                + basis.lateral * (basis.side_sign * preset.lateral)
+                + Vector3::new(0.0, 0.0, preset.elevation);
             if let Some(mut candidate) = self.evaluate_candidate(
                 ctx,
                 ctx.player_pivot + offset,
@@ -1125,7 +1317,7 @@ impl CinematicCameraController {
                     offset: cam_coords - ctx.player_pivot,
                 };
                 candidate.initial_velocity = self.smoothed_velocity;
-                candidate.score += bonus;
+                candidate.score += preset.score_bonus;
                 consider_candidate(best, candidate);
             }
         }
@@ -1139,32 +1331,26 @@ impl CinematicCameraController {
         diagnostics: &mut KinematicBoomDiagnostics,
         best: &mut Option<ShotCandidate>,
     ) -> Result<()> {
-        let (radius, elev, bonus) = if ctx.is_indoor {
-            (
-                4.2,
-                1.4,
-                if basis.horizontal_speed < 0.4 {
-                    1.9
-                } else {
-                    1.0
-                },
-            )
+        let preset = if ctx.is_indoor {
+            PARTIAL_ARC_INDOOR
         } else {
-            (
-                11.5,
-                4.2,
-                if basis.horizontal_speed < 0.4 {
-                    2.7
-                } else {
-                    2.0
-                },
-            )
+            PARTIAL_ARC_OUTDOOR
+        };
+        let bonus = if basis.horizontal_speed < PARTIAL_ARC_IDLE_SPEED_THRESHOLD {
+            preset.idle_bonus
+        } else {
+            preset.moving_bonus
         };
         let base_angle = self.next_unit_f32() * std::f32::consts::TAU;
-        for step in 0..4 {
-            let angle = base_angle + (step as f32) * std::f32::consts::FRAC_PI_2;
-            let desired =
-                ctx.player_pivot + Vector3::new(angle.cos() * radius, angle.sin() * radius, elev);
+        let step_radians = std::f32::consts::TAU / (PARTIAL_ARC_AZIMUTH_STEPS as f32);
+        for step in 0..PARTIAL_ARC_AZIMUTH_STEPS {
+            let angle = base_angle + (step as f32) * step_radians;
+            let desired = ctx.player_pivot
+                + Vector3::new(
+                    angle.cos() * preset.radius,
+                    angle.sin() * preset.radius,
+                    preset.elevation,
+                );
             if let Some(mut candidate) = self.evaluate_candidate(
                 ctx,
                 desired,
@@ -1178,15 +1364,16 @@ impl CinematicCameraController {
                 );
                 let rel = cam_coords - ctx.player_pivot;
                 let actual_radius = rel.x.hypot(rel.y);
-                if actual_radius >= 2.2 {
+                if actual_radius >= PARTIAL_ARC_MIN_RADIUS {
                     let actual_angle = rel.y.atan2(rel.x);
-                    let angular_velocity = basis.side_sign * 14.0_f32.to_radians();
+                    let angular_velocity =
+                        basis.side_sign * PARTIAL_ARC_SPEED_DEGREES_PER_SEC.to_radians();
                     candidate.motion = ShotMotion::PartialArc {
                         radius: actual_radius,
                         elevation_offset: rel.z,
                         current_angle: actual_angle,
                         angular_velocity,
-                        remaining_sweep: 42.0_f32.to_radians(),
+                        remaining_sweep: PARTIAL_ARC_MAX_SWEEP_DEGREES.to_radians(),
                     };
                     candidate.initial_velocity = Vector3::new(
                         -actual_angle.sin() * actual_radius * angular_velocity,
@@ -1217,15 +1404,20 @@ impl CinematicCameraController {
             initial_velocity: Vector3::zero(),
             score: -1.0,
         };
-        for step in 0..8 {
-            let angle = (step as f32) * std::f32::consts::FRAC_PI_4;
-            let desired =
-                ctx.player_pivot + Vector3::new(angle.cos() * 3.5, angle.sin() * 3.5, 0.8);
+        let step_radians = std::f32::consts::TAU / (CRAMPED_FALLBACK_DIRECTIONS as f32);
+        for step in 0..CRAMPED_FALLBACK_DIRECTIONS {
+            let angle = (step as f32) * step_radians;
+            let desired = ctx.player_pivot
+                + Vector3::new(
+                    angle.cos() * CRAMPED_FALLBACK_REACH,
+                    angle.sin() * CRAMPED_FALLBACK_REACH,
+                    CRAMPED_FALLBACK_ELEVATION,
+                );
             if let Some(placement) = cast_candidate_placement(
                 ctx,
                 desired,
                 self.profile.surface_clearance,
-                0.10,
+                CRAMPED_FALLBACK_WALL_MARGIN,
                 diagnostics,
             )? {
                 if !is_valid_residency(placement.cell, ctx.is_indoor, ctx.anchor) {
@@ -1282,11 +1474,15 @@ impl CinematicCameraController {
         );
         let rel = cam_coords - ctx.player_pivot;
         let dist = rel.length();
-        let min_dist = if ctx.is_indoor { 2.0 } else { 2.8 };
-        let max_dist = if ctx.is_indoor {
-            self.profile.max_indoor_comfort_distance * 0.85
+        let min_dist = if ctx.is_indoor {
+            CANDIDATE_MIN_DIST_INDOOR
         } else {
-            self.profile.max_outdoor_comfort_distance * 0.85
+            CANDIDATE_MIN_DIST_OUTDOOR
+        };
+        let max_dist = if ctx.is_indoor {
+            self.profile.max_indoor_comfort_distance * CANDIDATE_MAX_COMFORT_FRACTION
+        } else {
+            self.profile.max_outdoor_comfort_distance * CANDIDATE_MAX_COMFORT_FRACTION
         };
         if dist < min_dist || dist > max_dist {
             return Ok(None);
@@ -1303,17 +1499,22 @@ impl CinematicCameraController {
         }
 
         let azimuth_radians = rel.y.atan2(rel.x);
-        let ideal_dist = if ctx.is_indoor { 5.5 } else { 11.0 };
-        let mut score = 1.5 - ((dist - ideal_dist).abs() / ideal_dist).min(1.5);
+        let ideal_dist = if ctx.is_indoor {
+            CANDIDATE_IDEAL_DIST_INDOOR
+        } else {
+            CANDIDATE_IDEAL_DIST_OUTDOOR
+        };
+        let mut score = CANDIDATE_DISTANCE_SCORE_PEAK
+            - ((dist - ideal_dist).abs() / ideal_dist).min(CANDIDATE_DISTANCE_SCORE_PEAK);
         if self.last_archetype == Some(archetype) {
-            score -= 1.25;
+            score -= CANDIDATE_REPEAT_ARCHETYPE_PENALTY;
         }
         if let Some(prev_az) = self.last_azimuth_radians {
             let delta = shortest_angle_delta(prev_az, azimuth_radians).abs();
             if delta < self.profile.min_azimuth_separation_radians {
-                score -= 2.2;
+                score -= CANDIDATE_NARROW_AZIMUTH_PENALTY;
             } else {
-                score += (delta / std::f32::consts::PI) * 0.8;
+                score += (delta / std::f32::consts::PI) * CANDIDATE_WIDE_AZIMUTH_BONUS;
             }
         }
 
@@ -1338,8 +1539,10 @@ impl CinematicCameraController {
             );
             let raw_vel = (curr_coords - prev_coords) * (1.0 / dt.max(1.0e-4));
             // Ignore teleport-sized spikes so velocity stays representative of locomotion.
-            if raw_vel.length_squared() <= 40.0 * 40.0 {
-                let alpha = 1.0 - (-dt / 0.18).exp();
+            if raw_vel.length_squared()
+                <= VELOCITY_TELEPORT_SPIKE_SPEED * VELOCITY_TELEPORT_SPIKE_SPEED
+            {
+                let alpha = 1.0 - (-dt / VELOCITY_EMA_TAU_SECONDS).exp();
                 self.smoothed_velocity =
                     self.smoothed_velocity + (raw_vel - self.smoothed_velocity) * alpha;
             }
@@ -1360,10 +1563,13 @@ impl CinematicCameraController {
             interest.position.coords,
             landblock_key(interest.position.landblock_id),
             anchor,
-        ) + Vector3::new(0.0, 0.0, 1.1);
+        ) + Vector3::new(0.0, 0.0, SECONDARY_TARGET_PIVOT_HEIGHT_OFFSET);
         let delta = target_coords - player_pivot;
         let dist = delta.length();
-        if !dist.is_finite() || dist <= DIRECTION_EPSILON || dist > 28.0 {
+        if !dist.is_finite()
+            || dist <= DIRECTION_EPSILON
+            || dist > SECONDARY_COMBAT_TARGET_MAX_DISTANCE
+        {
             return player_pivot;
         }
         let weight = match interest.kind {
@@ -1923,14 +2129,165 @@ mod tests {
             },
             kind: CameraSecondaryInterestKind::Combat,
         };
-        director.invalidate_target_path();
-        director
+        let mut close_director = CinematicCameraController::new(
+            profile,
+            sample.visual_pivot,
+            sample.target_seed.placement,
+            clearance,
+        );
+        close_director
             .advance(&scene, 1.0 / 60.0, &[sample], Some(close_combat))
             .unwrap();
         assert_eq!(
-            director.active_archetype(),
+            close_director.active_archetype(),
             Some(CinematicShotArchetype::CombatTwoShot)
         );
+    }
+
+    #[test]
+    fn target_path_invalidation_holds_shot_unless_player_teleports_out_of_frame() {
+        let scene = flat_outdoor_scene(OUTDOOR_OWNER);
+        let sample = target_sample(OUTDOOR_OWNER, Vector3::new(96.0, 96.0, 0.5), None);
+        let clearance = KinematicBoomClearance {
+            revision: 1,
+            radius: 0.25,
+        };
+        let mut director = CinematicCameraController::new(
+            CinematicCameraProfile::default(),
+            sample.visual_pivot,
+            sample.target_seed.placement,
+            clearance,
+        );
+        director
+            .advance(&scene, 1.0 / 60.0, &[sample], None)
+            .unwrap();
+
+        // Repeated small server position corrections must not trigger alternating cuts.
+        for step in 1..=10 {
+            director.invalidate_target_path();
+            let nudged = target_sample(
+                OUTDOOR_OWNER,
+                Vector3::new(96.0 + (step as f32) * 0.08, 96.0, 0.5),
+                None,
+            );
+            let tick = director.advance(&scene, 0.1, &[nudged], None).unwrap();
+            assert_eq!(
+                tick.kind,
+                CinematicTickKind::Advanced,
+                "small target reset should not force a cinematic cut"
+            );
+        }
+
+        // A genuine teleport beyond comfort range still cuts immediately.
+        director.invalidate_target_path();
+        let teleported = target_sample(OUTDOOR_OWNER, Vector3::new(10.0, 10.0, 0.5), None);
+        let cut = director.advance(&scene, 0.1, &[teleported], None).unwrap();
+        assert_eq!(
+            cut.kind,
+            CinematicTickKind::Reseeded(ClientCameraReseedReason::CinematicCut)
+        );
+    }
+
+    #[test]
+    fn combat_interest_boundary_flicker_respects_hold_and_rearm_hysteresis() {
+        let scene = flat_outdoor_scene(OUTDOOR_OWNER);
+        let sample = target_sample(OUTDOOR_OWNER, Vector3::new(96.0, 96.0, 0.5), None);
+        let clearance = KinematicBoomClearance {
+            revision: 1,
+            radius: 0.25,
+        };
+        let profile = CinematicCameraProfile {
+            min_shot_hold_seconds: 2.0,
+            target_shot_duration_min: 20.0,
+            target_shot_duration_max: 20.0,
+            combat_rearm_cooldown_seconds: 3.0,
+            ..CinematicCameraProfile::default()
+        };
+        let mut director = CinematicCameraController::new(
+            profile,
+            sample.visual_pivot,
+            sample.target_seed.placement,
+            clearance,
+        );
+        director.advance(&scene, 0.1, &[sample], None).unwrap();
+
+        let combat = CameraSecondaryInterest {
+            position: WorldPosition {
+                landblock_id: OUTDOOR_OWNER,
+                coords: Vector3::new(104.0, 96.0, 0.5),
+                rotation: Quaternion::identity(),
+            },
+            kind: CameraSecondaryInterestKind::Combat,
+        };
+
+        // Flickering combat interest before min_shot_hold_seconds must not cut.
+        for tick_idx in 0..15 {
+            let interest = (tick_idx % 2 == 0).then_some(combat);
+            let tick = director.advance(&scene, 0.1, &[sample], interest).unwrap();
+            assert_eq!(
+                tick.kind,
+                CinematicTickKind::Advanced,
+                "combat boundary flicker during min_shot_hold must not cut"
+            );
+        }
+
+        // Brief absence (< combat_rearm_cooldown_seconds) followed by re-entry after min_hold
+        // must still not force a cut.
+        for _ in 0..10 {
+            let tick = director.advance(&scene, 0.1, &[sample], None).unwrap();
+            assert_eq!(tick.kind, CinematicTickKind::Advanced);
+        }
+        let tick = director
+            .advance(&scene, 0.1, &[sample], Some(combat))
+            .unwrap();
+        assert_eq!(
+            tick.kind,
+            CinematicTickKind::Advanced,
+            "combat interest re-entering before cooldown must not cut"
+        );
+
+        // Once combat interest stays absent for the full rearm cooldown, re-entry cuts cleanly.
+        for _ in 0..32 {
+            let tick = director.advance(&scene, 0.1, &[sample], None).unwrap();
+            assert_eq!(tick.kind, CinematicTickKind::Advanced);
+        }
+        let cut = director
+            .advance(&scene, 0.1, &[sample], Some(combat))
+            .unwrap();
+        assert_eq!(
+            cut.kind,
+            CinematicTickKind::Reseeded(ClientCameraReseedReason::CinematicCut)
+        );
+    }
+
+    #[test]
+    fn cramped_room_fallback_holds_steadily_without_rapid_cutting() {
+        let scene = indoor_box_scene(1.1, 2.2);
+        let sample = target_sample(INDOOR_CELL, Vector3::new(0.0, 0.0, 0.5), Some(INDOOR_CELL));
+        let clearance = KinematicBoomClearance {
+            revision: 1,
+            radius: 0.20,
+        };
+        let profile = CinematicCameraProfile {
+            target_shot_duration_min: 10.0,
+            target_shot_duration_max: 10.0,
+            ..CinematicCameraProfile::default()
+        };
+        let mut director = CinematicCameraController::new(
+            profile,
+            sample.visual_pivot,
+            sample.target_seed.placement,
+            clearance,
+        );
+        director.advance(&scene, 0.1, &[sample], None).unwrap();
+        for _ in 0..30 {
+            let tick = director.advance(&scene, 0.1, &[sample], None).unwrap();
+            assert_eq!(
+                tick.kind,
+                CinematicTickKind::Advanced,
+                "cramped room fallback closer than min_comfort_distance must not re-cut every tick"
+            );
+        }
     }
 
     #[test]

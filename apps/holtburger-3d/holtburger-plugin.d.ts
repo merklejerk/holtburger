@@ -5,7 +5,7 @@
  * Host contract stamps:
  *   pluginApi:           1
  *   liveApi:             3.0.0
- *   liveApiSchemaHash:   95b6df9129b3bb3d
+ *   liveApiSchemaHash:   28984ed62c3441d8
  *   pluginUiSchemaHash:  94cdc7304d819f42
  *
  * Drop this single file into a TypeScript plugin folder with:
@@ -2708,9 +2708,9 @@ interface ObjectInspectionView {
 interface OutdoorCoordsPreview {
 	/** Equivalent AC outdoor map coordinates (`lat`, `lon`, `alt`, and printed `label`). */
 	outdoorCoords: OutdoorCoordsView;
-	/** Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled from resident terrain when `terrainResident` is `true`, otherwise `0.0`; on `position -> coords`, preserves the caller's `coords.z`). */
+	/** Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled from resident terrain when `terrainResident` is `true`, or from the static terrain catalog when non-resident, falling back to `0.0` only if no terrain source is available; on `position -> coords`, preserves the caller's `coords.z`). */
 	position: WorldPosition;
-	/** `true` when `coords` was resolved against resident terrain and `position.coords.z` was sampled. */
+	/** `true` when `coords` was resolved against resident terrain (`false` when sampled from the static terrain catalog or unavailable). */
 	terrainResident: boolean;
 }
 

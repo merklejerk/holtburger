@@ -39,6 +39,15 @@ impl NavigationProgress {
         self.interval = None;
     }
 
+    /// True while uncommitted linear interpolation is crossing a void (`Outside`) away from
+    /// the last committed valid pose.
+    pub fn is_in_void(&self) -> bool {
+        self.interval.as_ref().is_some_and(|interval| {
+            interval.candidate.landblock_id != interval.committed.landblock_id
+                || interval.candidate.coords != interval.committed.coords
+        })
+    }
+
     /// Uses the already admitted authored tick once. A server travel node supplies direction;
     /// manual/gesture motion keeps its relative root displacement without a second integrator.
     pub fn advance_authored(

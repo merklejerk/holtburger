@@ -4,8 +4,8 @@
  *
  * Host contract stamps:
  *   pluginApi:           1
- *   liveApi:             3.0.0
- *   liveApiSchemaHash:   28984ed62c3441d8
+ *   liveApi:             3.1.0
+ *   liveApiSchemaHash:   5614bb1a65593f71
  *   pluginUiSchemaHash:  94cdc7304d819f42
  *
  * Drop this single file into a TypeScript plugin folder with:
@@ -14,7 +14,7 @@
  */
 
 // ============================================================================
-// Shared Holtburger Live API Types (v3.0.0)
+// Shared Holtburger Live API Types (v3.1.0)
 // ============================================================================
 
 /** The direct stat/property heading affected by a modifier. */
@@ -513,6 +513,8 @@ interface ApiInfo {
 	lifecycle: LifecyclePhase;
 	/** Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause). */
 	lifecycleDetail: LifecyclePhaseView;
+	/** Core movement composition policy (`"physical"` for 3D swept collision/jumps, `"navigation"` for reduced point-containment noclip). */
+	movementPolicy: MovementPolicyView;
 	/** Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route, command, preview, event, or schema field changes. */
 	schemaHash?: string | null;
 	worldGeneration: number;
@@ -2694,6 +2696,9 @@ interface MotionEventFrame {
 	timestampMs: number;
 }
 
+/** Core movement composition policy advertised by `GET /v1/info`. */
+type MovementPolicyView = "physical" | "navigation";
+
 /** Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`. Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places `kind` alongside a single `details` object and enriches `weapon.damageTypes` and `artwork.itemTypes` with decoded kebab-case flag names. */
 interface ObjectInspectionView {
 	description?: string | null;
@@ -3844,7 +3849,7 @@ interface PluginManifest {
 	readonly entry?: string;
 	/** Must exactly match the host's Plugin API integer (1). */
 	readonly pluginApi: 1;
-	/** SemVer range satisfied by host Live API version (3.0.0). */
+	/** SemVer range satisfied by host Live API version (3.1.0). */
 	readonly liveApi: string;
 	/** Outbound HTTPS allowlist entries: exact hostnames (`"api.treestats.net"`), subdomain wildcards (`"*.fandom.com"`), or `"*"` for any public HTTPS host. */
 	readonly network?: readonly string[];

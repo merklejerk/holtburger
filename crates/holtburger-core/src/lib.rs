@@ -59,6 +59,7 @@ pub use client::dynamic_script::{
     PreparedClientDynamicScript,
 };
 pub use client::entity_facts::{ClientEntityDelta, ClientEntitySnapshot};
+pub use client::movement_types::ClientMovementPolicy;
 pub use client::precise_jump::{
     PreciseJumpCandidateRejection, PreciseJumpLaunchCandidate, PreciseJumpLaunchParams,
     PreciseJumpWorldDisplacement, PreciseJumpWorldDisplacementError, SelectedPreciseJumpLaunch,

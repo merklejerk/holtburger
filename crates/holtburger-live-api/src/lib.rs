@@ -68,7 +68,7 @@ pub use types::{
     IncomingCustomOpcodeEnvelope, InspectionSubjectKind, InventoryItemDeltaView, InventoryItemView,
     InventoryPreviewView, InventoryView, ItemUseCompletionView, ItemUseOutcome, JumpToPreview,
     LIVE_API_VERSION, LifecyclePhase, LifecyclePhaseView, MAX_DRIVE_PULSE_MS, MAX_WAIT_TIMEOUT_MS,
-    MotionEventFrame, ObjectInspectionView, OutdoorCoordsView, OutgoingCustomOpcodeEnvelope,
+    MotionEventFrame, MovementPolicyView, ObjectInspectionView, OutdoorCoordsView, OutgoingCustomOpcodeEnvelope,
     PathAvoidZoneSpec, PathFailureReason, PathPreview, PortalTraversalKind, ProjectileSupplyView,
     RaycastPoint, RemovedInventoryItemView, SelfView, SkillDefinitionView, SocialView,
     SpellDefinitionView, UnknownEntityPropertiesView, VendorPreviewView, VendorTradeResultView,

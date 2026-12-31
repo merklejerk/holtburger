@@ -1,5 +1,5 @@
 /*
- * Generated from crates/holtburger-live-api/openapi.json (API v3.0.0).
+ * Generated from crates/holtburger-live-api/openapi.json (API v3.1.0).
  * Do not edit by hand; run `npm run generate:live-api-docs`.
  */
 
@@ -499,6 +499,8 @@ export interface ApiInfo {
 	lifecycle: LifecyclePhase;
 	/** Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause). */
 	lifecycleDetail: LifecyclePhaseView;
+	/** Core movement composition policy (`"physical"` for 3D swept collision/jumps, `"navigation"` for reduced point-containment noclip). */
+	movementPolicy: MovementPolicyView;
 	/** Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route, command, preview, event, or schema field changes. */
 	schemaHash?: string | null;
 	worldGeneration: number;
@@ -2679,6 +2681,9 @@ export interface MotionEventFrame {
 	position: WorldPosition;
 	timestampMs: number;
 }
+
+/** Core movement composition policy advertised by `GET /v1/info`. */
+export type MovementPolicyView = "physical" | "navigation";
 
 /** Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`. Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places `kind` alongside a single `details` object and enriches `weapon.damageTypes` and `artwork.itemTypes` with decoded kebab-case flag names. */
 export interface ObjectInspectionView {

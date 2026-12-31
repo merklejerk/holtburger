@@ -50,7 +50,7 @@ use crate::sheet_views::{
 ///
 /// Whenever the wire contract or `agent_guide.md` changes, run `npm run generate:live-api-docs`
 /// to regenerate `openapi.json`, `API_REFERENCE.md`, `live-api.d.ts`, and the site reference.
-pub const LIVE_API_VERSION: &str = "3.0.0";
+pub const LIVE_API_VERSION: &str = "3.1.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
@@ -143,6 +143,16 @@ impl LifecyclePhaseView {
     }
 }
 
+/// Core movement composition policy advertised by `GET /v1/info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum MovementPolicyView {
+    /// Full 3D swept collision, grounded support, edge protection, and targeted jumps (`h3d`).
+    Physical,
+    /// Point-containment locomotion ignoring walls, doors, entities, and ledges (TUI).
+    Navigation,
+}
+
 /// Top-level metadata returned by `GET /v1/info`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +165,8 @@ pub struct ApiInfo {
     pub schema_hash: Option<String>,
     pub client: String,
     pub capabilities: Vec<String>,
+    /// Core movement composition policy (`"physical"` for 3D swept collision/jumps, `"navigation"` for reduced point-containment noclip).
+    pub movement_policy: MovementPolicyView,
     /// Coarse lifecycle phase string (`"in-world"`, `"portal-space"`, etc.), unified with discovery records.
     pub lifecycle: LifecyclePhase,
     /// Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause).

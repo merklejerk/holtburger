@@ -646,6 +646,7 @@ mod tests {
             schema_hash: Some(openapi_schema_hash().to_string()),
             client: "holtburger-3d".to_string(),
             capabilities: vec!["core.world".into(), "h3d.hud".into()],
+            movement_policy: crate::types::MovementPolicyView::Physical,
             lifecycle: LifecyclePhase::InWorld,
             lifecycle_detail: LifecyclePhaseView::InWorld,
             world_generation: 2,

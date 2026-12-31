@@ -41,10 +41,10 @@ use crate::types::{
     ApiInfo, ApiQuery, CellPortalView, CellTopologyView, CharacterOptionsView,
     CharacterSpellFormulaView, CombatView, ContactStateView, ContainerView, DeathLocationsView,
     EntityDetail, EntityFilter, EntitySummary, EquipmentView, EquippedItemView, HudStatusView,
-    InventoryItemView, InventoryView, LIVE_API_VERSION, SelectionView, SelfView,
-    SkillDefinitionView, SocialView, SpellComponentView, SpellDefinitionView, SpellInclude,
-    SpellListFilter, SpellbookView, TradeView, VendorView, WaypointView, WorldCellsView,
-    to_camel_json,
+    InventoryItemView, InventoryView, LIVE_API_VERSION, MovementPolicyView, SelectionView,
+    SelfView, SkillDefinitionView, SocialView, SpellComponentView, SpellDefinitionView,
+    SpellInclude, SpellListFilter, SpellbookView, TradeView, VendorView, WaypointView,
+    WorldCellsView, to_camel_json,
 };
 
 impl LiveApiEngine {
@@ -104,6 +104,16 @@ impl LiveApiEngine {
             if ctx.collision_scene().is_some() {
                 capabilities.push("world.spatial".into());
             }
+            let movement_policy = match ctx.movement_policy() {
+                holtburger_core::ClientMovementPolicy::Physical => {
+                    capabilities.push("movement.physical".into());
+                    MovementPolicyView::Physical
+                }
+                holtburger_core::ClientMovementPolicy::Navigation => {
+                    capabilities.push("movement.noclip".into());
+                    MovementPolicyView::Navigation
+                }
+            };
             let player_guid = ctx.world().player.guid;
             let character_guid = (!player_guid.is_null()).then_some(player_guid);
             let character_name = ctx
@@ -116,6 +126,7 @@ impl LiveApiEngine {
                 schema_hash,
                 client,
                 capabilities,
+                movement_policy,
                 lifecycle: lifecycle_detail.phase(),
                 lifecycle_detail,
                 world_generation: ctx.world_generation(),

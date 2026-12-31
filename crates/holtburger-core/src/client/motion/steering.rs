@@ -131,6 +131,9 @@ const STUCK_MIN_CLOSING_SPEED_WALK_MPS: f32 = 0.35;
 const STUCK_TURN_PROGRESS_EPSILON_RAD: f32 = 0.02;
 /// Default stuck window for `MoveTo` and `Approach` goals.
 pub const DEFAULT_STUCK_TIMEOUT_MS: u32 = 2_000;
+/// Extended stuck timeout while `PositionOnly` (`Navigation`) steering traverses a solid wall or
+/// dungeon void with `current_pose` frozen on the departure side (~150-180m at max Run speed).
+const VOID_STUCK_TIMEOUT: Duration = Duration::from_secs(15);
 /// Short lookahead distance (meters) checked along actively translating `MoveTo` / `FollowPath`
 /// segments so newly-replicated closed doors halt steering cleanly inside interaction reach
 /// without bumping and waiting out `stuck_timeout`.
@@ -365,6 +368,15 @@ pub enum LocalNavigationOutcome {
     InterruptedByUser,
     InterruptedByServer,
     Teleported,
+}
+
+/// Per-tick inputs evaluated by `LocalSteeringRuntime::update_stuck_progress`.
+struct StuckProgressTick {
+    distance: Option<f32>,
+    translating: bool,
+    repivoted: bool,
+    sliding: bool,
+    timeout: Duration,
 }
 
 /// Coarse obstruction category diagnosed when local steering finishes with `Stuck`.
@@ -870,6 +882,7 @@ impl LocalSteeringRuntime {
         now: Instant,
         current_pose: WorldPosition,
         world: &WorldState,
+        check_doors: bool,
     ) -> Result<(), LocalNavigationOutcome> {
         let LocalSteeringGoal::FollowPath {
             waypoints,
@@ -910,13 +923,14 @@ impl LocalSteeringRuntime {
                 )
                 && (clearance.bend_rad <= FOLLOW_PATH_GENTLE_BEND_MAX_RAD
                     || (advancing_along_outgoing_leg(current_pose, waypoint, next_waypoint)
-                        && world
-                            .find_blocking_door_on_segment(
-                                current_pose,
-                                next_waypoint,
-                                position_distance(current_pose, next_waypoint),
-                            )
-                            .is_none()));
+                        && (!check_doors
+                            || world
+                                .find_blocking_door_on_segment(
+                                    current_pose,
+                                    next_waypoint,
+                                    position_distance(current_pose, next_waypoint),
+                                )
+                                .is_none())));
             if within_radius || crossed_plane {
                 self.waypoint_index += 1;
                 self.leg_start_pose = current_pose;
@@ -942,16 +956,13 @@ impl LocalSteeringRuntime {
     /// Phase-aware stuck detector: tracks angular progress while turning in place and linear
     /// remaining-distance progress while translating. Anti-orbit re-pivots mid-leg preserve
     /// `best_distance` and `last_progress_at` so repeated ledge/wall edge-slides trigger `Stuck`
-    /// promptly on `stuck_timeout`. Sliding on an unwalkable steep slope (`ContactState::Sliding`)
+    /// promptly on `timeout`. Sliding on an unwalkable steep slope (`ContactState::Sliding`)
     /// never resets `last_progress_at`. Returns `true` when stuck.
     fn update_stuck_progress(
         &mut self,
         now: Instant,
         current_pose: WorldPosition,
-        distance: Option<f32>,
-        translating: bool,
-        repivoted: bool,
-        sliding: bool,
+        tick: StuckProgressTick,
     ) -> bool {
         if !matches!(
             self.goal,
@@ -963,32 +974,32 @@ impl LocalSteeringRuntime {
             return false;
         }
         let heading = current_pose.rotation.to_heading();
-        if translating {
+        if tick.translating {
             let resuming_from_repivot = self.repivoting;
             self.repivoting = false;
             if self.travel.is_none() && !resuming_from_repivot {
-                self.best_distance = distance;
+                self.best_distance = tick.distance;
                 self.last_progress_at = now;
-            } else if let Some(dist) = distance {
+            } else if let Some(dist) = tick.distance {
                 let min_progress = self.min_stuck_progress_meters();
-                let improved = !sliding
+                let improved = !tick.sliding
                     && self
                         .best_distance
                         .is_none_or(|best| best - dist >= min_progress);
                 if improved {
                     self.best_distance = Some(dist);
                     self.last_progress_at = now;
-                } else if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
+                } else if now.duration_since(self.last_progress_at) >= tick.timeout {
                     return true;
                 }
             }
             self.last_heading = Some(heading);
-        } else if repivoted || self.repivoting {
+        } else if tick.repivoted || self.repivoting {
             // Re-entering `InitialTurn` mid-leg due to anti-orbit drift must NOT reset linear
             // stuck progress; otherwise ledge/wall edge-sliding can loop for many seconds.
             self.repivoting = true;
             self.last_heading = Some(heading);
-            if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
+            if now.duration_since(self.last_progress_at) >= tick.timeout {
                 return true;
             }
         } else if self.travel.is_some() {
@@ -1002,7 +1013,7 @@ impl LocalSteeringRuntime {
             if turned {
                 self.last_heading = Some(heading);
                 self.last_progress_at = now;
-            } else if now.duration_since(self.last_progress_at) >= self.stuck_timeout {
+            } else if now.duration_since(self.last_progress_at) >= tick.timeout {
                 return true;
             }
         }
@@ -1010,6 +1021,7 @@ impl LocalSteeringRuntime {
     }
 
     /// Evaluates one tick against authoritative poses and support state.
+    #[cfg(test)]
     pub(in crate::client) fn advance(
         &mut self,
         now: Instant,
@@ -1017,6 +1029,27 @@ impl LocalSteeringRuntime {
         steady_order: MotionOrder,
         support: DirectedMotionSupport,
     ) -> LocalSteeringTick {
+        self.advance_with_void(now, world, steady_order, support, false)
+    }
+
+    /// Evaluates one tick against authoritative poses, support state, and whether reduced
+    /// `PositionOnly` navigation is currently traversing uncommitted void (`in_void`).
+    pub(in crate::client) fn advance_with_void(
+        &mut self,
+        now: Instant,
+        world: &WorldState,
+        steady_order: MotionOrder,
+        support: DirectedMotionSupport,
+        in_void: bool,
+    ) -> LocalSteeringTick {
+        let check_doors = !matches!(support, DirectedMotionSupport::PositionOnly);
+        let effective_stuck_timeout =
+            if in_void && matches!(support, DirectedMotionSupport::PositionOnly) {
+                self.stuck_timeout.max(VOID_STUCK_TIMEOUT)
+            } else {
+                self.stuck_timeout
+            };
+
         if let Some(max_duration) = self.max_duration
             && now.duration_since(self.started_at) >= max_duration
         {
@@ -1035,7 +1068,9 @@ impl LocalSteeringRuntime {
             .clamp(1.0 / 240.0, 0.1);
         self.last_tick_at = now;
 
-        if let Err(outcome) = self.advance_follow_path_waypoints(now, current_pose, world) {
+        if let Err(outcome) =
+            self.advance_follow_path_waypoints(now, current_pose, world, check_doors)
+        {
             return LocalSteeringTick::finished(outcome);
         }
 
@@ -1141,13 +1176,17 @@ impl LocalSteeringRuntime {
                         }
                     }
 
-                    // Proactive in-stride closed-door guard: when a closed door replicates into
-                    // PVS across the next ~1.8m of a `MoveTo` / `FollowPath` leg, halt cleanly
-                    // inside interaction reach instead of colliding and waiting out `stuck_timeout`.
-                    if matches!(
-                        self.goal,
-                        LocalSteeringGoal::MoveTo { .. } | LocalSteeringGoal::FollowPath { .. }
-                    ) && let Some(travel) = step.travel
+                    // Proactive in-stride closed-door guard (physical movement only): when a
+                    // closed door replicates into PVS across the next ~1.8m of a `MoveTo` /
+                    // `FollowPath` leg, halt cleanly inside interaction reach instead of
+                    // colliding and waiting out `stuck_timeout`. Reduced `PositionOnly` clients
+                    // do not collide with doors and pass straight through.
+                    if check_doors
+                        && matches!(
+                            self.goal,
+                            LocalSteeringGoal::MoveTo { .. } | LocalSteeringGoal::FollowPath { .. }
+                        )
+                        && let Some(travel) = step.travel
                         && !travel.moving_away
                         && let Some(door) = world.find_blocking_door_on_segment(
                             current_pose,
@@ -1173,10 +1212,13 @@ impl LocalSteeringRuntime {
                     if self.update_stuck_progress(
                         now,
                         current_pose,
-                        distance,
-                        step.travel.is_some(),
-                        repivoted,
-                        sliding,
+                        StuckProgressTick {
+                            distance,
+                            translating: step.travel.is_some(),
+                            repivoted,
+                            sliding,
+                            timeout: effective_stuck_timeout,
+                        },
                     ) {
                         self.travel = None;
                         return LocalSteeringTick::finished(LocalNavigationOutcome::Stuck);
@@ -1189,7 +1231,7 @@ impl LocalSteeringRuntime {
                         step.travel,
                         current_pose,
                         tick_dt,
-                        world,
+                        check_doors.then_some(world),
                     );
                     order = self.modulate_corner_order(order, step.travel, current_pose, distance);
                     let wire_drive = motion_order_to_wire_drive(order, self.goal_gait());
@@ -1260,7 +1302,7 @@ impl LocalSteeringRuntime {
         travel: Option<DirectedMotionTravel>,
         current_pose: WorldPosition,
         tick_dt: f32,
-        world: &WorldState,
+        door_check_world: Option<&WorldState>,
     ) -> (MotionOrder, f32) {
         let LocalSteeringGoal::FollowPath {
             waypoints,
@@ -1282,7 +1324,7 @@ impl LocalSteeringRuntime {
                 self.waypoint_index,
                 *waypoint_radius,
                 travel.target,
-                world,
+                door_check_world,
             );
             let delta = signed_heading_delta(current_pose.rotation.to_heading(), aim_heading);
             if delta.abs() <= FOLLOW_PATH_MOVING_YAW_DEADBAND_RAD {
@@ -1487,7 +1529,7 @@ fn follow_path_aim_heading(
     waypoint_index: usize,
     requested_radius: f32,
     target: WorldPosition,
-    world: &WorldState,
+    door_check_world: Option<&WorldState>,
 ) -> f32 {
     let base_heading = current_pose.heading_to(&target);
     if waypoint_index + 1 >= waypoints.len() {
@@ -1513,14 +1555,16 @@ fn follow_path_aim_heading(
     if dist >= lead_dist || lead_dist <= clearance.effective_radius + 0.05 {
         return base_heading;
     }
-    // Never pre-turn into a leg blocked by a closed door — approach the doorway apex squarely.
-    if world
-        .find_blocking_door_on_segment(
-            current_pose,
-            next_wp,
-            position_distance(current_pose, next_wp).min(STEERING_DOOR_LOOKAHEAD_M + lead_dist),
-        )
-        .is_some()
+    // Never pre-turn into a leg blocked by a closed door (physical movement only) — approach
+    // the doorway apex squarely.
+    if let Some(world) = door_check_world
+        && world
+            .find_blocking_door_on_segment(
+                current_pose,
+                next_wp,
+                position_distance(current_pose, next_wp).min(STEERING_DOOR_LOOKAHEAD_M + lead_dist),
+            )
+            .is_some()
     {
         return base_heading;
     }

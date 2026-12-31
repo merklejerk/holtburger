@@ -131,6 +131,11 @@ impl<'a> ClientReadContext<'a> {
             .is_some_and(|coordinator| coordinator.entity_collision_enabled())
     }
 
+    /// Core-owned movement composition policy (`Physical` for 3D collision/jumps, `Navigation` for reduced point-containment).
+    pub fn movement_policy(&self) -> crate::client::movement_types::ClientMovementPolicy {
+        self.runtime.movement.movement_policy()
+    }
+
     pub fn lifecycle(&self) -> ClientLifecycleState {
         self.runtime.lifecycle()
     }

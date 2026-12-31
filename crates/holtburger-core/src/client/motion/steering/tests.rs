@@ -921,7 +921,11 @@ fn follow_path_halts_immediately_for_newly_replicated_closed_door_without_waitin
     };
     let mut runtime =
         LocalSteeringRuntime::start(41, ControlSource::Automation, req, now, &world).unwrap();
-    let support = DirectedMotionSupport::PositionOnly;
+    let support = DirectedMotionSupport::Physical(
+        holtburger_world::motion::MotionContact::RequiresSupport(
+            holtburger_world::spatial::ContactState::Grounded,
+        ),
+    );
 
     // 8m away from the closed door: keeps running normally.
     assert!(matches!(
@@ -952,6 +956,107 @@ fn follow_path_halts_immediately_for_newly_replicated_closed_door_without_waitin
         }
         other => panic!("expected immediate ClosedDoor Stuck halt, got {other:?}"),
     }
+
+    // Reduced PositionOnly (TUI) steering does not collide with doors and passes straight through.
+    let tui_req = LocalSteeringRequest {
+        goal: LocalSteeringGoal::FollowPath {
+            waypoints: vec![at(0.0, 12.0)],
+            waypoint_radius: 1.0,
+            arrival_distance: 0.7,
+            gait: Gait::Run,
+            final_heading: None,
+        },
+        stuck_timeout_ms: 3_000,
+        max_duration_ms: None,
+    };
+    let mut tui_runtime =
+        LocalSteeringRuntime::start(410, ControlSource::Automation, tui_req, now, &world).unwrap();
+    assert!(matches!(
+        tui_runtime.advance(
+            now,
+            &world,
+            MotionOrder::default(),
+            DirectedMotionSupport::PositionOnly,
+        ),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+    assert!(matches!(
+        tui_runtime.advance(
+            now + Duration::from_millis(50),
+            &world,
+            MotionOrder::default(),
+            DirectedMotionSupport::PositionOnly,
+        ),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+
+    // PositionOnly void crossing extends the effective stuck timeout to VOID_STUCK_TIMEOUT so
+    // crossing solid walls between dungeon rooms does not falsely abort at stuck_timeout_ms,
+    // while infinite voids still abort cleanly once VOID_STUCK_TIMEOUT elapses.
+    let mut void_runtime = LocalSteeringRuntime::start(
+        411,
+        ControlSource::Automation,
+        LocalSteeringRequest {
+            goal: LocalSteeringGoal::MoveTo {
+                destination: at(0.0, 40.0),
+                arrival_distance: 1.0,
+                gait: Gait::Run,
+                final_heading: None,
+            },
+            stuck_timeout_ms: 2_000,
+            max_duration_ms: None,
+        },
+        now,
+        &world,
+    )
+    .unwrap();
+    assert!(matches!(
+        void_runtime.advance_with_void(
+            now,
+            &world,
+            MotionOrder::default(),
+            DirectedMotionSupport::PositionOnly,
+            true,
+        ),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+    // Still active past the normal 2s stuck timeout while traversing a void.
+    assert!(matches!(
+        void_runtime.advance_with_void(
+            now + Duration::from_secs(5),
+            &world,
+            MotionOrder::default(),
+            DirectedMotionSupport::PositionOnly,
+            true,
+        ),
+        LocalSteeringTick::Active {
+            travel: Some(_),
+            ..
+        }
+    ));
+    // Aborts cleanly once VOID_STUCK_TIMEOUT (15s) elapses without re-entering a valid cell.
+    assert_eq!(
+        void_runtime.advance_with_void(
+            now + VOID_STUCK_TIMEOUT,
+            &world,
+            MotionOrder::default(),
+            DirectedMotionSupport::PositionOnly,
+            true,
+        ),
+        LocalSteeringTick::Finished {
+            outcome: LocalNavigationOutcome::Stuck,
+            stuck_detail: None,
+        }
+    );
 
     // Walking *up to* an approach waypoint 2.2m before the door must arrive cleanly without false
     // door interruption.

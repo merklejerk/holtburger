@@ -4,7 +4,7 @@ use std::time::Duration;
 
 /// Core-owned simulation choice selected explicitly at client composition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ClientMovementPolicy {
+pub enum ClientMovementPolicy {
     #[default]
     Physical,
     Navigation,

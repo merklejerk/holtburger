@@ -436,6 +436,15 @@ impl ClientRuntime {
         let _ = self.client_view_event_tx.send(event);
     }
 
+    /// Overrides the synthetic runtime's movement policy for integration tests exercising
+    /// physical vs. navigation Live API behavior.
+    pub fn set_synthetic_movement_policy(
+        &mut self,
+        policy: crate::client::movement_types::ClientMovementPolicy,
+    ) {
+        self.movement = MovementSystem::with_policy(policy);
+    }
+
     pub fn view_event_sender(&self) -> broadcast::Sender<crate::ClientViewEvent> {
         (*self.client_view_event_tx).clone()
     }

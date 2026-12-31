@@ -8118,3 +8118,55 @@ async fn content_skills_normalizes_arcane_lore_and_specialization_upgrade_costs(
         (8, 8)
     );
 }
+
+#[tokio::test]
+async fn info_advertises_movement_policy_and_matching_capability() {
+    // Default synthetic runtime uses Navigation (TUI) movement policy.
+    let mut nav_client = ClientRuntime::synthetic_in_world("tui_acct", Some("ACEmulator".into()));
+    let nav_handle = nav_client.create_handle();
+    let (nav_tx, nav_rx) = oneshot::channel();
+    let nav_task = tokio::spawn(nav_client.run_synthetic(nav_rx));
+    let nav_engine = LiveApiEngine::start(
+        nav_handle,
+        LiveApiEngineConfig {
+            client_kind: "holtburger-cli",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+    let nav_info = nav_engine.info().await.expect("nav info");
+    assert_eq!(
+        nav_info.movement_policy,
+        holtburger_live_api::MovementPolicyView::Navigation
+    );
+    assert!(nav_info.capabilities.contains(&"movement.noclip".into()));
+    assert!(!nav_info.capabilities.contains(&"movement.physical".into()));
+    let _ = nav_tx.send(());
+    let _ = nav_task.await;
+
+    // Physical (h3d) movement policy advertises movement.physical instead.
+    let mut phys_client = ClientRuntime::synthetic_in_world("h3d_acct", Some("Coldeve".into()));
+    phys_client.set_synthetic_movement_policy(holtburger_core::ClientMovementPolicy::Physical);
+    let phys_handle = phys_client.create_handle();
+    let (phys_tx, phys_rx) = oneshot::channel();
+    let phys_task = tokio::spawn(phys_client.run_synthetic(phys_rx));
+    let phys_engine = LiveApiEngine::start(
+        phys_handle,
+        LiveApiEngineConfig {
+            client_kind: "holtburger-3d",
+            catalogs: None,
+            ui: None,
+            hud: None,
+        },
+    );
+    let phys_info = phys_engine.info().await.expect("phys info");
+    assert_eq!(
+        phys_info.movement_policy,
+        holtburger_live_api::MovementPolicyView::Physical
+    );
+    assert!(phys_info.capabilities.contains(&"movement.physical".into()));
+    assert!(!phys_info.capabilities.contains(&"movement.noclip".into()));
+    let _ = phys_tx.send(());
+    let _ = phys_task.await;
+}

@@ -2808,6 +2808,14 @@
             ],
             "description": "Full tagged lifecycle payload carrying phase-specific metadata (e.g. character slots or portal cause)."
           },
+          "movementPolicy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MovementPolicyView"
+              }
+            ],
+            "description": "Core movement composition policy (`\"physical\"` for 3D swept collision/jumps, `\"navigation\"` for reduced point-containment noclip)."
+          },
           "schemaHash": {
             "description": "Deterministic 16-hex-char fingerprint of the canonicalized OpenAPI 3.1 contract\n (matches `GET /v1/openapi.json`'s `ETag`). Changes automatically whenever any route,\n command, preview, event, or schema field changes.",
             "type": [
@@ -2837,6 +2845,7 @@
           "latestEventSeq",
           "lifecycle",
           "lifecycleDetail",
+          "movementPolicy",
           "worldGeneration"
         ],
         "type": "object"
@@ -12443,6 +12452,21 @@
         ],
         "type": "object"
       },
+      "MovementPolicyView": {
+        "description": "Core movement composition policy advertised by `GET /v1/info`.",
+        "oneOf": [
+          {
+            "const": "physical",
+            "description": "Full 3D swept collision, grounded support, edge protection, and targeted jumps (`h3d`).",
+            "type": "string"
+          },
+          {
+            "const": "navigation",
+            "description": "Point-containment locomotion ignoring walls, doors, entities, and ledges (TUI).",
+            "type": "string"
+          }
+        ]
+      },
       "ObjectInspectionView": {
         "description": "Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`.\n\n Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places\n `kind` alongside a single `details` object and enriches `weapon.damageTypes` and\n `artwork.itemTypes` with decoded kebab-case flag names.",
         "properties": {
@@ -17052,7 +17076,7 @@
   "info": {
     "description": "Localhost automation and inspection API for Holtburger clients (h3d and TUI). All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; WebSocket clients connect to `/v1/ws` using the same schemas.",
     "title": "Holtburger Live API",
-    "version": "3.0.0"
+    "version": "3.1.0"
   },
   "openapi": "3.1.0",
   "paths": {

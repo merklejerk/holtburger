@@ -934,6 +934,7 @@ impl MovementSystem {
 
         if !command_sent {
             let support = self.directed_motion_support(world);
+            let in_void = self.navigation_progress.is_in_void();
             match self.active_movement.as_mut() {
                 Some(ActiveMovement::Manual) => events.extend(
                     self.execute_motion_state_at(
@@ -950,7 +951,7 @@ impl MovementSystem {
                         style,
                         ..MotionOrder::default()
                     };
-                    let tick = steering.advance(now, world, steady_order, support);
+                    let tick = steering.advance_with_void(now, world, steady_order, support, in_void);
                     let finished_completion = match tick {
                         LocalSteeringTick::Finished {
                             outcome,

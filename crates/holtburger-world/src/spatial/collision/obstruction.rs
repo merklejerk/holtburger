@@ -18,6 +18,7 @@ use super::{
 use crate::entity::Entity;
 use crate::entity_classification::{EntityClass, classify_entity};
 use crate::entity_facts::EntityStorageLocation;
+use crate::spatial::dynamic_index::TargetObstacleFootprint;
 use crate::spatial::{EntityCollisionSnapshot, SpatialBodyId};
 use crate::{EntityCollisionParticipation, RETAIL_WALKABLE_NORMAL_Z, WorldState};
 
@@ -203,8 +204,9 @@ impl WorldState {
     }
 
     /// Collects currently visible/retained solid non-door world entities into
-    /// [`PathSolidObstacle`] records, attaching exact posed collision AABBs from
-    /// [`EntityCollisionSnapshot`] when available.
+    /// [`PathSolidObstacle`] records, preserving upright circular cylinders for centered non-BSP
+    /// targets (e.g. NPCs, vendors, pillars) and posed collision AABBs for BSP or oblong targets
+    /// from [`EntityCollisionSnapshot`] when available.
     ///
     /// Includes immobile solid props (signposts, lifestones, standing stones, chests, statues,
     /// pedestals) and stationary town creatures (`Npc`, `Vendor`), while excluding closed doors
@@ -224,13 +226,27 @@ impl WorldState {
                 continue;
             }
             let scale = clamped_entity_scale(entity);
-            let bounds = entity_snapshot
-                .as_deref()
-                .and_then(|snap| snap.target_bounds(SpatialBodyId::Entity(entity.guid)));
+            let (radius, height, bounds) = match entity_snapshot.as_deref().and_then(|snap| {
+                snap.target_obstacle_footprint(SpatialBodyId::Entity(entity.guid), entity.position)
+            }) {
+                Some(TargetObstacleFootprint::Cylinder { radius, height }) => {
+                    (radius, height, None)
+                }
+                Some(TargetObstacleFootprint::Bounds(anchor, min, max)) => (
+                    SOLID_ENTITY_FALLBACK_RADIUS_M * scale,
+                    SOLID_ENTITY_FALLBACK_HEIGHT_M * scale,
+                    Some((anchor, min, max)),
+                ),
+                None => (
+                    SOLID_ENTITY_FALLBACK_RADIUS_M * scale,
+                    SOLID_ENTITY_FALLBACK_HEIGHT_M * scale,
+                    None,
+                ),
+            };
             obstacles.push(PathSolidObstacle {
                 position: entity.position,
-                radius: SOLID_ENTITY_FALLBACK_RADIUS_M * scale,
-                height: SOLID_ENTITY_FALLBACK_HEIGHT_M * scale,
+                radius,
+                height,
                 bounds,
             });
         }

@@ -508,14 +508,19 @@ impl ClientRuntime {
         }
 
         // A deletion can retire a missing-object placeholder before a create ever arrives.
-        if let GameMessage::ObjectDelete(data) = &message
-            && self.world.entities.get(data.guid).is_none()
-        {
-            self.character.entity_cue_inbox.remove(data.guid);
+        if let GameMessage::ObjectDelete(data) = &message {
+            self.portal.confirm_inventory_request_item(data.guid);
+            if self.world.entities.get(data.guid).is_none() {
+                self.character.entity_cue_inbox.remove(data.guid);
+            }
         }
 
         if let GameMessage::InventoryRemoveObject(data) = &message {
+            self.portal.confirm_inventory_request_item(data.object_guid);
             self.observe_auto_merge_removal(data.object_guid);
+        }
+        if let GameMessage::SetStackSize(data) = &message {
+            self.portal.confirm_inventory_request_item(data.object_guid);
         }
         if let GameMessage::GameEvent(event) = &message
             && let GameEvent::PlayerDescription(description) = &event.event
@@ -880,6 +885,10 @@ impl ClientRuntime {
                 GameEvent::WieldObject(data) => {
                     self.portal.confirm_inventory_request_item(data.object_guid);
                     self.portal.equipment_set.confirmed_wield(data.object_guid);
+                    Ok(())
+                }
+                GameEvent::InventoryPutObjectIn3D(data) => {
+                    self.portal.confirm_inventory_request_item(data.object_guid);
                     Ok(())
                 }
                 GameEvent::InventoryServerSaveFailed(data) => {

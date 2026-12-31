@@ -2939,6 +2939,92 @@ fn inventory_server_save_failed_projection_preserves_item_guid() {
     assert!(saw_projected_event);
 }
 
+#[tokio::test]
+async fn inventory_remove_and_stack_size_clear_pending_fallback_before_null_save_failure() {
+    use holtburger_protocol::errors::WeenieError;
+    use holtburger_protocol::messages::inventory::types::SetStackSizeData;
+    use holtburger_protocol::messages::{
+        GameEvent, GameEventMessage, GameMessage, InventoryRemoveObjectData,
+        InventoryServerSaveFailedEventData,
+    };
+    use holtburger_protocol::traits::ProtocolPack as _;
+
+    let mut client = builder::build_test_client(ClientState::InWorld);
+    let mut events = client.subscribe_client_view_events();
+    let merged_item = Guid(0x80ea_fd22);
+    let partial_merged_item = Guid(0x80ea_fd23);
+    let pincer_item = Guid(0x80db_237b);
+    let now = Instant::now();
+
+    client
+        .portal
+        .record_inventory_request_item(merged_item, now);
+    client
+        .portal
+        .record_inventory_request_item(partial_merged_item, now);
+    client
+        .portal
+        .record_inventory_request_item(pincer_item, now);
+
+    let pack_msg = |msg: GameMessage| {
+        let mut bytes = Vec::new();
+        msg.pack(&mut bytes);
+        bytes
+    };
+
+    // Full merge removes `merged_item`; partial merge adjusts `partial_merged_item` stack size.
+    client
+        .handle_message(&pack_msg(GameMessage::InventoryRemoveObject(Box::new(
+            InventoryRemoveObjectData {
+                object_guid: merged_item,
+            },
+        ))))
+        .await
+        .unwrap();
+    client
+        .handle_message(&pack_msg(GameMessage::SetStackSize(Box::new(
+            SetStackSizeData {
+                sequence: 1,
+                object_guid: partial_merged_item,
+                stack_size: 25,
+                value: 250,
+            },
+        ))))
+        .await
+        .unwrap();
+
+    // Drain earlier events before sending the `Guid::NULL` quest-timer save failure.
+    while events.try_recv().is_ok() {}
+
+    client
+        .handle_message(&pack_msg(GameMessage::GameEvent(Box::new(
+            GameEventMessage {
+                target: client.world.player.guid,
+                sequence: 2,
+                event: GameEvent::InventoryServerSaveFailed(Box::new(
+                    InventoryServerSaveFailedEventData {
+                        item_guid: Guid::NULL,
+                        error: WeenieError::YouHaveSolvedThisQuestTooRecently,
+                    },
+                )),
+            },
+        ))))
+        .await
+        .unwrap();
+
+    let attributed = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+        ClientViewEvent::ActionResult {
+            source: ActionResultSource::Wire,
+            reason: ActionResultReason::InventoryServerSaveFailed { item_guid, error },
+        } => Some((item_guid, error)),
+        _ => None,
+    });
+    assert_eq!(
+        attributed,
+        Some((pincer_item, WeenieError::YouHaveSolvedThisQuestTooRecently))
+    );
+}
+
 #[test]
 fn entity_vector_updates_project_to_client_view_kinematics() {
     let mut client = builder::build_test_client(ClientState::InWorld);

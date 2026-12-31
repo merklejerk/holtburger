@@ -1664,12 +1664,14 @@ pub struct SphereSweepPreview {
 #[serde(rename_all = "camelCase")]
 pub struct OutdoorCoordsPreview {
     /// Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled
-    /// from resident terrain when `terrainResident` is `true`, otherwise `0.0`; on `position -> coords`,
-    /// preserves the caller's `coords.z`).
+    /// from resident terrain when `terrainResident` is `true`, or from the static terrain catalog
+    /// when non-resident, falling back to `0.0` only if no terrain source is available; on
+    /// `position -> coords`, preserves the caller's `coords.z`).
     pub position: WorldPosition,
     /// Equivalent AC outdoor map coordinates (`lat`, `lon`, `alt`, and printed `label`).
     pub outdoor_coords: OutdoorCoordsView,
-    /// `true` when `coords` was resolved against resident terrain and `position.coords.z` was sampled.
+    /// `true` when `coords` was resolved against resident terrain (`false` when sampled from the
+    /// static terrain catalog or unavailable).
     pub terrain_resident: bool,
 }
 

@@ -25,7 +25,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v3.0.0**). For setu
 
 ### Asheron's Call Mental Model & Gotchas
 
-- **Coordinates & unsigned IDs**: Outdoors use N/S/E/W coords (`outdoorCoords` on `/v1/self`; convert via `preview` `outdoor-coords` — note `z == 0.0` when `terrainResident: false`). Indoors use cell-local `(x, y, z)` (`landblockId` = room `cellId`). Because `landblockId` is unsigned `u32` (high IDs set bit 31), coerce bitwise masks with `>>> 0` in JS/TS. `guid` fields are decimal `u32`.
+- **Coordinates & unsigned IDs**: Outdoors use N/S/E/W coords (`outdoorCoords` on `/v1/self`; convert via `preview` `outdoor-coords`, which samples resident terrain or the static terrain catalog even when `terrainResident: false`). Indoors use cell-local `(x, y, z)` (`landblockId` = room `cellId`). Because `landblockId` is unsigned `u32` (high IDs set bit 31), coerce bitwise masks with `>>> 0` in JS/TS. `guid` fields are decimal `u32`.
 - **Indoor topology (`GET /v1/world/cells`)**: Filter `portal.walkable === true` for walking and steer to `portal.floorCenter` (never mid-doorway `portal.center`). `traversal === "ledge"` (`walkable: false`) marks jumpable indoor chasms (verify with `preview` `jump-to`); `"none"` marks windows/transoms. Outdoor exits have `isOutdoor === true`, `otherCellId: null`, and horizontal unit `inwardNormal` pointing *into* the EnvCell (step inside via `floorCenter + inwardNormal * 2.0`).
 - **Entities vs. inventory**:
   - Pass `worldOnly=true` on `GET /v1/entities` (or WS `filter.worldOnly: true`) to drop carried/wielded gear, monster-held attachments, and projectiles *before* `limit` truncation. Pass `includeFacts=true` to avoid N+1 `entity-detail` calls.
@@ -3754,8 +3754,8 @@ Result of `ApiPreviewRequest::OutdoorCoords`.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `outdoorCoords` | [`OutdoorCoordsView`](#outdoorcoordsview) | Yes | Equivalent AC outdoor map coordinates (`lat`, `lon`, `alt`, and printed `label`). |
-| `position` | [`WorldPosition`](#worldposition) | Yes | Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled from resident terrain when `terrainResident` is `true`, otherwise `0.0`; on `position -> coords`, preserves the caller's `coords.z`). |
-| `terrainResident` | `boolean` | Yes | `true` when `coords` was resolved against resident terrain and `position.coords.z` was sampled. |
+| `position` | [`WorldPosition`](#worldposition) | Yes | Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled from resident terrain when `terrainResident` is `true`, or from the static terrain catalog when non-resident, falling back to `0.0` only if no terrain source is available; on `position -> coords`, preserves the caller's `coords.z`). |
+| `terrainResident` | `boolean` | Yes | `true` when `coords` was resolved against resident terrain (`false` when sampled from the static terrain catalog or unavailable). |
 
 ### OutdoorCoordsView
 

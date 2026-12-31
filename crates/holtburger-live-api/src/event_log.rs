@@ -252,13 +252,34 @@ impl EventLog {
         self.live_tx.subscribe()
     }
 
-    fn clear_entity_caches(&self) {
+    /// Returns the most recently observed normalized entity facts for `guid`, if cached.
+    pub(crate) fn latest_entity_facts(&self, guid: Guid) -> Option<ClientEntityFacts> {
+        self.state
+            .lock()
+            .expect("event log mutex poisoned")
+            .last_facts
+            .get(&guid)
+            .cloned()
+    }
+
+    /// Clears transient entity caches. When `retain_owned` is `true` (same-character teleport),
+    /// carried/equipped entries are preserved in `last_facts` and `live_entities` to match
+    /// `EntityFactsPublication` so post-teleport sibling slot shifts remain suppressed.
+    fn clear_entity_caches(&self, retain_owned: bool) {
         let mut guard = self.state.lock().expect("event log mutex poisoned");
-        guard.last_health.clear();
-        guard.last_facts.clear();
-        guard.live_entities.clear();
-        guard.semantically_removed.clear();
-        guard.recent_inventory_weenie = None;
+        let state = &mut *guard;
+        state.last_health.clear();
+        state.semantically_removed.clear();
+        state.recent_inventory_weenie = None;
+        if retain_owned {
+            state.last_facts.retain(|_, record| record.owned_by_player);
+            state
+                .live_entities
+                .retain(|guid| state.last_facts.contains_key(guid));
+        } else {
+            state.last_facts.clear();
+            state.live_entities.clear();
+        }
     }
 
     fn record_inventory_weenie(
@@ -832,14 +853,23 @@ pub fn ingest_client_view_event(log: &EventLog, event: &ClientViewEvent) {
             log.push_motion(*guid, *pos);
         }
         ClientViewEvent::LifecycleChanged(lifecycle) => {
-            if matches!(
-                lifecycle,
-                ClientLifecycleState::PortalSpace { .. }
-                    | ClientLifecycleState::LoggingOut
-                    | ClientLifecycleState::CharacterSelection { .. }
-                    | ClientLifecycleState::Exiting { .. }
-            ) {
-                log.clear_entity_caches();
+            match lifecycle {
+                ClientLifecycleState::PortalSpace {
+                    cause: holtburger_core::ClientWorldActivationCause::Teleport,
+                    ..
+                } => {
+                    log.clear_entity_caches(true);
+                }
+                ClientLifecycleState::PortalSpace {
+                    cause: holtburger_core::ClientWorldActivationCause::InitialEntry,
+                    ..
+                }
+                | ClientLifecycleState::LoggingOut
+                | ClientLifecycleState::CharacterSelection { .. }
+                | ClientLifecycleState::Exiting { .. } => {
+                    log.clear_entity_caches(false);
+                }
+                _ => {}
             }
             log.push(
                 ApiEventTopic::Lifecycle,
@@ -1985,5 +2015,78 @@ mod tests {
             err_null.2.as_deref(),
             Some("YouHaveSolvedThisQuestTooRecently")
         );
+    }
+
+    #[test]
+    fn portal_space_preserves_owned_last_facts_so_sibling_slot_shift_stays_suppressed() {
+        let log = EventLog::new();
+        let pack = Guid(0x5000_0001);
+        let boots = Guid(0x810b_d960);
+        let world_npc = Guid(0x7000_0001);
+
+        let mut npc_facts = make_contained_facts(world_npc, pack, 0);
+        npc_facts.owned_by_player = false;
+        npc_facts.location = EntityStorageLocation::None;
+
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntityFactsChanged(ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: vec![make_contained_facts(boots, pack, 2), npc_facts.clone()],
+                removed: Vec::new(),
+            }),
+        );
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::LifecycleChanged(ClientLifecycleState::PortalSpace {
+                world_generation: 2,
+                cause: holtburger_core::ClientWorldActivationCause::Teleport,
+            }),
+        );
+        let seq_after_portal = log.latest_seq();
+
+        // Sibling prepend shifts carried boots from slot 2 -> 3 after portal arrival: must be
+        // suppressed as a pure slot-index shift rather than emitting a spurious upsert.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntityFactsChanged(ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: vec![make_contained_facts(boots, pack, 3)],
+                removed: Vec::new(),
+            }),
+        );
+        let events_after_shift = log.read_since(seq_after_portal, None, 10).events;
+        assert!(
+            events_after_shift.is_empty(),
+            "post-portal slot shift on owned item must not emit EntityFactsChanged, got: {events_after_shift:?}"
+        );
+
+        // Non-owned world NPC was cleared on PortalSpace, so re-observing it still emits.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::EntityFactsChanged(ClientEntityDelta {
+                projectile_supply: None,
+                player: None,
+                world_container: None,
+                upserts: vec![npc_facts],
+                removed: Vec::new(),
+            }),
+        );
+        let events_after_npc = log.read_since(seq_after_portal, None, 10).events;
+        assert_eq!(events_after_npc.len(), 1);
+
+        // InitialEntry begins a fresh character session, so owned entries must be cleared.
+        ingest_client_view_event(
+            &log,
+            &ClientViewEvent::LifecycleChanged(ClientLifecycleState::PortalSpace {
+                world_generation: 3,
+                cause: holtburger_core::ClientWorldActivationCause::InitialEntry,
+            }),
+        );
+        assert!(log.latest_entity_facts(boots).is_none());
     }
 }

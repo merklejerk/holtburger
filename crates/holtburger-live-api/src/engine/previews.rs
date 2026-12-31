@@ -532,27 +532,60 @@ impl LiveApiEngine {
                 .await?
             }
             ApiPreviewRequest::OutdoorCoords { coords, position } => {
-                let mut target_pos = parse_outdoor_coords_or_position(
+                let target_pos = parse_outdoor_coords_or_position(
                     coords.as_deref(),
                     position,
                     "outdoor-coords",
                 )?;
                 let sample_terrain = position.is_none();
-                self.read_runtime(move |ctx| -> ApiResult<ApiPreviewResponse> {
-                    let terrain_resident = sample_terrain
-                        && ctx.collision_scene().is_some_and(|scene| {
-                            resolve_outdoor_coords_elevation(&scene, &mut target_pos)
+                let terrain_source = sample_terrain
+                    .then(|| {
+                        self.inner
+                            .catalogs
+                            .as_ref()
+                            .and_then(|catalogs| catalogs.terrain.as_ref())
+                            .map(Arc::clone)
+                    })
+                    .flatten();
+                let (mut target_pos, terrain_resident) = if sample_terrain {
+                    self.read_runtime(move |ctx| {
+                        let mut pos = target_pos;
+                        let terrain_resident = ctx.collision_scene().is_some_and(|scene| {
+                            resolve_outdoor_coords_elevation(&scene, &mut pos)
                         });
-                    let outdoor_coords = project_outdoor_coords(target_pos).ok_or_else(|| {
-                        ApiError::invalid("position could not be converted to outdoor coords")
+                        (pos, terrain_resident)
+                    })
+                    .await?
+                } else {
+                    (target_pos, false)
+                };
+                if sample_terrain
+                    && !terrain_resident
+                    && let Some(source) = terrain_source
+                {
+                    target_pos = tokio::task::spawn_blocking(move || {
+                        let _ = resolve_static_outdoor_coords_elevation(
+                            source.as_ref(),
+                            &mut target_pos,
+                        );
+                        target_pos
+                    })
+                    .await
+                    .map_err(|e| {
+                        ApiError::new(
+                            ApiErrorCode::Internal,
+                            format!("outdoor-coords terrain worker failed: {e}"),
+                        )
                     })?;
-                    Ok(ApiPreviewResponse::OutdoorCoords(OutdoorCoordsPreview {
-                        position: target_pos,
-                        outdoor_coords,
-                        terrain_resident,
-                    }))
-                })
-                .await?
+                }
+                let outdoor_coords = project_outdoor_coords(target_pos).ok_or_else(|| {
+                    ApiError::invalid("position could not be converted to outdoor coords")
+                })?;
+                Ok(ApiPreviewResponse::OutdoorCoords(OutdoorCoordsPreview {
+                    position: target_pos,
+                    outdoor_coords,
+                    terrain_resident,
+                }))
             }
             ApiPreviewRequest::JumpTo {
                 from,
@@ -1143,6 +1176,35 @@ fn resolve_outdoor_coords_elevation(
     false
 }
 
+/// Resolves ground elevation for a non-resident outdoor coordinate directly from the static
+/// terrain catalog so far-field `outdoor-coords` previews report true altitude instead of
+/// placeholder `z = 0.0`.
+fn resolve_static_outdoor_coords_elevation(
+    source: &dyn holtburger_content::StaticTerrainSource,
+    target_pos: &mut WorldPosition,
+) -> bool {
+    let (anchor, _) = spatial_anchor_and_cell(target_pos.landblock_id);
+    let surface = match source.load_terrain_surface(anchor.0) {
+        Ok(Some(surface)) => surface,
+        Ok(None) => return false,
+        Err(err) => {
+            log::warn!(
+                "static terrain elevation lookup failed for landblock {:#010x}: {err}",
+                anchor.0
+            );
+            return false;
+        }
+    };
+    let Some(sample) = surface.sample_local_point(target_pos.coords.x, target_pos.coords.y) else {
+        return false;
+    };
+    if sample.z.is_finite() {
+        target_pos.coords.z = sample.z;
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,6 +1337,53 @@ mod tests {
         assert!(
             (pos.coords.z - 80.0).abs() < 1e-3,
             "dry outdoor coord under mansion roof must resolve to ground terrain (80.0), got {}",
+            pos.coords.z
+        );
+    }
+
+    #[test]
+    fn resolve_static_outdoor_coords_elevation_samples_non_resident_terrain() {
+        use holtburger_content::{
+            LandblockTerrain, StaticTerrainSource, TerrainCellDiagonals, TerrainCollisionSurface,
+        };
+
+        struct PlateauTerrain {
+            owner: u32,
+            z: f32,
+        }
+        impl StaticTerrainSource for PlateauTerrain {
+            fn load_terrain_surface(
+                &self,
+                owner: u32,
+            ) -> anyhow::Result<Option<TerrainCollisionSurface>> {
+                if owner != self.owner {
+                    return Ok(None);
+                }
+                let surface = TerrainCollisionSurface::from_terrain(&LandblockTerrain {
+                    grid_size: 9,
+                    tile_size: 24.0,
+                    height_indices: vec![0; 81],
+                    heights: vec![self.z; 81],
+                    terrain_samples: vec![0; 81],
+                    cell_diagonals: TerrainCellDiagonals::for_landblock(owner & 0xffff_0000),
+                })?;
+                Ok(Some(surface))
+            }
+        }
+
+        let source = PlateauTerrain {
+            owner: 0x709D_FFFF,
+            z: 238.0,
+        };
+        let mut pos = WorldPosition::from_outdoor_frame(
+            Guid(0x709D_000B),
+            Vector3::new(36.0, 60.0, 0.0),
+            Quaternion::identity(),
+        );
+        assert!(resolve_static_outdoor_coords_elevation(&source, &mut pos));
+        assert!(
+            (pos.coords.z - 238.0).abs() < 1e-3,
+            "expected static terrain elevation 238.0, got {}",
             pos.coords.z
         );
     }

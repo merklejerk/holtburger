@@ -12496,10 +12496,10 @@
                 "$ref": "#/components/schemas/WorldPosition"
               }
             ],
-            "description": "Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled\n from resident terrain when `terrainResident` is `true`, otherwise `0.0`; on `position -> coords`,\n preserves the caller's `coords.z`)."
+            "description": "Canonical outdoor `WorldPosition` (on `coords -> position` conversion, `coords.z` is sampled\n from resident terrain when `terrainResident` is `true`, or from the static terrain catalog\n when non-resident, falling back to `0.0` only if no terrain source is available; on\n `position -> coords`, preserves the caller's `coords.z`)."
           },
           "terrainResident": {
-            "description": "`true` when `coords` was resolved against resident terrain and `position.coords.z` was sampled.",
+            "description": "`true` when `coords` was resolved against resident terrain (`false` when sampled from the\n static terrain catalog or unavailable).",
             "type": "boolean"
           }
         },

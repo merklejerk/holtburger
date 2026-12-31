@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use holtburger_common::Guid;
-use holtburger_common::properties::ObjectDescriptionFlag;
+use holtburger_common::properties::{EquipMask, ObjectDescriptionFlag, WorldObjectExt as _};
+use holtburger_core::client::inventory_plan::InventoryTarget;
 use holtburger_core::{BusyOperationKind, ClientCommand, CommandAdmission};
+use holtburger_world::context::WorldContextExt as _;
 use holtburger_world::entity_classification::{EntityClass, classify_entity};
 use holtburger_world::entity_facts::{EntityStorageLocation, StorageCoverage};
 use holtburger_world::progression::{ProgressionTargetState, StatTarget};
-use holtburger_world::state::storage::{PackEntryKind, StorageSlot};
+use holtburger_world::state::storage::{PackEntryKind, StorageLocation, StorageSlot};
 use tokio::sync::broadcast;
 
 use super::projections::{
@@ -61,11 +63,118 @@ enum UseEntityExpectation {
     Door,
 }
 
+/// Slot-index-free item placement shared between `WorldState` and `ClientEntityFacts` snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemPlacement {
+    World,
+    Contained { parent: Guid },
+    Equipped { mask: Option<EquipMask> },
+}
+
+/// Authoritative item placement and stack state captured before/after an `Inventory` command so
+/// unrelated `EntityFactsChanged` upserts (sibling slot shifts, concurrent appraisals, vendor/trade
+/// flag toggles) never settle a command before the server confirms or rejects the requested change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct InventoryItemSnapshot {
+    placement: ItemPlacement,
+    owned_by_player: bool,
+    stack_count: Option<u32>,
+}
+
+impl InventoryItemSnapshot {
+    fn from_world(world: &holtburger_world::WorldState, item: Guid) -> Self {
+        let placement = match world.storage_location(item) {
+            None => ItemPlacement::World,
+            Some(StorageLocation::Contained { parent, .. }) => ItemPlacement::Contained { parent },
+            Some(StorageLocation::Equipped { mask, .. }) => ItemPlacement::Equipped { mask },
+        };
+        Self {
+            placement,
+            owned_by_player: world.is_owned_by_player(item),
+            stack_count: world
+                .entities
+                .get(item)
+                .and_then(|entity| entity.is_stackable().then(|| entity.stack_size())),
+        }
+    }
+
+    fn from_facts(facts: &holtburger_world::entity_facts::ClientEntityFacts) -> Self {
+        let placement = match facts.location {
+            EntityStorageLocation::None => ItemPlacement::World,
+            EntityStorageLocation::Contained { parent_guid, .. } => ItemPlacement::Contained {
+                parent: parent_guid,
+            },
+            EntityStorageLocation::Equipped { mask, .. } => ItemPlacement::Equipped {
+                mask: mask.map(EquipMask::from_bits_truncate),
+            },
+        };
+        let stack_count = match facts.description {
+            holtburger_world::entity_facts::EntityDescription::Known { stack_count, .. } => {
+                stack_count
+            }
+            _ => None,
+        };
+        Self {
+            placement,
+            owned_by_player: facts.owned_by_player,
+            stack_count,
+        }
+    }
+}
+
+fn inventory_target_settled(
+    target: InventoryTarget,
+    before: &InventoryItemSnapshot,
+    after: &InventoryItemSnapshot,
+) -> bool {
+    let stack_changed = before.stack_count != after.stack_count;
+    match target {
+        InventoryTarget::EquipPreferred { .. } => {
+            (matches!(after.placement, ItemPlacement::Equipped { mask: Some(_) })
+                && after.placement != before.placement)
+                || stack_changed
+        }
+        InventoryTarget::Equipment { mask } => {
+            let requested = EquipMask::from_bits_truncate(mask);
+            (matches!(
+                after.placement,
+                ItemPlacement::Equipped { mask: Some(actual) } if actual.intersects(requested)
+            ) && after.placement != before.placement)
+                || stack_changed
+        }
+        InventoryTarget::Unequip => {
+            matches!(after.placement, ItemPlacement::Contained { .. })
+                && after.placement != before.placement
+        }
+        InventoryTarget::Pickup { .. } => {
+            if before.owned_by_player {
+                after.placement != before.placement || stack_changed
+            } else {
+                after.owned_by_player || stack_changed
+            }
+        }
+        InventoryTarget::Container { guid } => {
+            (matches!(after.placement, ItemPlacement::Contained { parent } if parent == guid)
+                && after.placement != before.placement)
+                || stack_changed
+        }
+        InventoryTarget::Item { .. } | InventoryTarget::Pack { .. } => {
+            after.placement != before.placement || stack_changed
+        }
+        InventoryTarget::Stack { .. } | InventoryTarget::Split { .. } => stack_changed,
+        InventoryTarget::Ground => {
+            !after.owned_by_player && after.placement == ItemPlacement::World
+        }
+        InventoryTarget::Give { .. } => !after.owned_by_player || stack_changed,
+    }
+}
+
 /// Pre-dispatch snapshot captured once from the live runtime before a settled command runs.
 #[derive(Default)]
 struct PreSettlementSnapshot {
     pre_existing_pending: HashSet<Guid>,
     before_carried: BTreeMap<Guid, InventoryItemView>,
+    before_inventory_item: Option<InventoryItemSnapshot>,
     split_source_wcid: Option<u32>,
     use_entity_expectation: UseEntityExpectation,
     before_entity_locked: bool,
@@ -141,9 +250,18 @@ impl LiveApiEngine {
                 waiter_kind,
                 Some(
                     SettlementMatcher::ItemUse { .. }
-                        | SettlementMatcher::Inventory { is_split: true, .. }
+                        | SettlementMatcher::Inventory {
+                            target: InventoryTarget::Split { .. },
+                            ..
+                        }
                 )
             );
+        let inventory_item = match waiter_kind {
+            Some(SettlementMatcher::Inventory { item, .. }) if wait.until == WaitUntil::Settled => {
+                Some(item)
+            }
+            _ => None,
+        };
         let needs_carried_diff = needs_spawn_drain
             || (wait.until == WaitUntil::Settled
                 && matches!(waiter_kind, Some(SettlementMatcher::AutoMerge)));
@@ -182,12 +300,13 @@ impl LiveApiEngine {
         let split_source = match waiter_kind {
             Some(SettlementMatcher::Inventory {
                 item,
-                is_split: true,
+                target: InventoryTarget::Split { .. },
                 ..
             }) => Some(item),
             _ => None,
         };
         let pre = if needs_carried_diff
+            || inventory_item.is_some()
             || use_entity_guid.is_some()
             || item_use_vendor_guid.is_some()
             || is_recall
@@ -207,6 +326,8 @@ impl LiveApiEngine {
                     } else {
                         BTreeMap::new()
                     },
+                    before_inventory_item: inventory_item
+                        .map(|guid| InventoryItemSnapshot::from_world(world, guid)),
                     split_source_wcid: split_source
                         .and_then(|guid| world.get_visible_entity(guid))
                         .and_then(|entity| entity.wcid),
@@ -355,6 +476,28 @@ impl LiveApiEngine {
                         }
                         continue;
                     }
+                    if let (
+                        SettlementMatcher::Inventory { item, target, .. },
+                        ApiEvent::EntityFactsChanged { upserted, removed },
+                    ) = (&matcher, &envelope.event)
+                        && upserted.contains(item)
+                        && !removed.contains(item)
+                        && let Some(before) = pre.before_inventory_item
+                    {
+                        let item_guid = *item;
+                        let after = match self.inner.event_log.latest_entity_facts(item_guid) {
+                            Some(facts) => InventoryItemSnapshot::from_facts(&facts),
+                            None => {
+                                self.read_runtime(move |ctx| {
+                                    InventoryItemSnapshot::from_world(ctx.world(), item_guid)
+                                })
+                                .await?
+                            }
+                        };
+                        if !inventory_target_settled(*target, &before, &after) {
+                            continue;
+                        }
+                    }
                     if let Some(mut outcome) =
                         match_settlement(&mut matcher, correlation_id, &envelope)
                     {
@@ -403,7 +546,7 @@ impl LiveApiEngine {
                             (
                                 SettlementMatcher::Inventory {
                                     item,
-                                    is_split: true,
+                                    target: InventoryTarget::Split { .. },
                                     ..
                                 },
                                 CommandOutcome::Inventory(inv),
@@ -429,9 +572,7 @@ impl LiveApiEngine {
                                 inv.created_item = created;
                             }
                             (
-                                SettlementMatcher::Inventory {
-                                    is_split: false, ..
-                                },
+                                SettlementMatcher::Inventory { .. },
                                 CommandOutcome::Inventory(inv),
                             ) if inv.settled_by == "updated" => {
                                 latest_seq = self
@@ -1571,8 +1712,7 @@ pub(super) enum SettlementMatcher {
     },
     Inventory {
         item: Guid,
-        is_split: bool,
-        is_give: bool,
+        target: InventoryTarget,
         examined_deadline: Option<tokio::time::Instant>,
     },
     EquipmentSet {
@@ -1622,9 +1762,8 @@ impl SettlementMatcher {
         if let (
             Self::Inventory {
                 item,
-                is_give: true,
+                target: InventoryTarget::Give { .. },
                 examined_deadline,
-                ..
             },
             ApiEvent::InventoryItemExamined { item: examined },
         ) = (self, event)
@@ -1685,14 +1824,7 @@ pub(super) fn settlement_matcher(command: &ApiCommand) -> Option<SettlementMatch
         }),
         ApiCommand::Inventory(intent) => Some(SettlementMatcher::Inventory {
             item: intent.item,
-            is_split: matches!(
-                intent.target,
-                holtburger_core::client::inventory_plan::InventoryTarget::Split { .. }
-            ),
-            is_give: matches!(
-                intent.target,
-                holtburger_core::client::inventory_plan::InventoryTarget::Give { .. }
-            ),
+            target: intent.target,
             examined_deadline: None,
         }),
         ApiCommand::ApplyEquipmentSet { bindings } => Some(SettlementMatcher::EquipmentSet {
@@ -2417,8 +2549,7 @@ mod tests {
         let item = Guid(0x8000_0042);
         let mut matcher = SettlementMatcher::Inventory {
             item,
-            is_split: false,
-            is_give: false,
+            target: InventoryTarget::Pickup { container: None },
             examined_deadline: None,
         };
         let removed_env = ApiEventEnvelope {
@@ -2840,8 +2971,7 @@ mod tests {
         let other_item = Guid(0x8000_0099);
         let mut matcher = SettlementMatcher::Inventory {
             item,
-            is_split: false,
-            is_give: false,
+            target: InventoryTarget::Pickup { container: None },
             examined_deadline: None,
         };
         let container_close_err = ApiEventEnvelope {
@@ -2874,8 +3004,9 @@ mod tests {
 
         let mut give_matcher = SettlementMatcher::Inventory {
             item,
-            is_split: false,
-            is_give: true,
+            target: InventoryTarget::Give {
+                guid: Guid(0x7000_0001),
+            },
             examined_deadline: None,
         };
         assert!(give_matcher.observe_intermediate(&examined_ev, now));
@@ -2931,14 +3062,12 @@ mod tests {
         let item_b = Guid(0x8000_0002);
         let mut waiter_a = SettlementMatcher::Inventory {
             item: item_a,
-            is_split: false,
-            is_give: false,
+            target: InventoryTarget::Pickup { container: None },
             examined_deadline: None,
         };
         let mut waiter_b = SettlementMatcher::Inventory {
             item: item_b,
-            is_split: false,
-            is_give: false,
+            target: InventoryTarget::Pickup { container: None },
             examined_deadline: None,
         };
 
@@ -3004,5 +3133,142 @@ mod tests {
             }
             other => panic!("expected updated Inventory outcome for item A, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn inventory_target_settled_rejects_sibling_slot_shifts_and_handles_multislot_and_facts() {
+        let pack = Guid(0x5000_0001);
+        let alt_pack = Guid(0x5000_0002);
+        let item_guid = Guid(0x810b_d960);
+
+        let make_facts = |location: EntityStorageLocation, owned: bool| {
+            let mut world = holtburger_world::WorldState::synthetic();
+            world.player.guid = pack;
+            world.entities.insert(holtburger_world::entity::Entity::new(
+                pack,
+                "Hero".into(),
+                holtburger_common::position::WorldPosition::default(),
+            ));
+            world.entities.insert(holtburger_world::entity::Entity::new(
+                item_guid,
+                "Hauberk".into(),
+                holtburger_common::position::WorldPosition::default(),
+            ));
+            let mut facts = world.client_entity_facts(item_guid).unwrap().unwrap();
+            facts.location = location;
+            facts.owned_by_player = owned;
+            facts
+        };
+
+        let before_in_pack = InventoryItemSnapshot::from_facts(&make_facts(
+            EntityStorageLocation::Contained {
+                parent_guid: pack,
+                slot: StorageSlot::Item { index: 2 },
+            },
+            true,
+        ));
+        let after_shifted = InventoryItemSnapshot::from_facts(&make_facts(
+            EntityStorageLocation::Contained {
+                parent_guid: pack,
+                slot: StorageSlot::Item { index: 3 },
+            },
+            true,
+        ));
+        let after_wielded = InventoryItemSnapshot::from_facts(&make_facts(
+            EntityStorageLocation::Equipped {
+                wearer_guid: pack,
+                mask: Some(
+                    (EquipMask::CHEST_ARMOR
+                        | EquipMask::ABDOMEN_ARMOR
+                        | EquipMask::UPPER_ARM_ARMOR)
+                        .bits(),
+                ),
+            },
+            true,
+        ));
+
+        // Same-pack sibling slot shifts are invisible to slot-index-free placement, so they never
+        // prematurely settle EquipPreferred, Equipment, Container, or Item moves.
+        assert_eq!(before_in_pack, after_shifted);
+        assert!(!inventory_target_settled(
+            InventoryTarget::EquipPreferred { alternate: false },
+            &before_in_pack,
+            &after_shifted,
+        ));
+        assert!(!inventory_target_settled(
+            InventoryTarget::Item { guid: alt_pack },
+            &before_in_pack,
+            &after_shifted,
+        ));
+        assert!(inventory_target_settled(
+            InventoryTarget::EquipPreferred { alternate: false },
+            &before_in_pack,
+            &after_wielded,
+        ));
+
+        // Equipment(single slot bit) settles when multi-slot armor equips with a superset mask,
+        // while rejecting unchanged pack items and zero masks.
+        assert!(!inventory_target_settled(
+            InventoryTarget::Equipment {
+                mask: EquipMask::CHEST_ARMOR.bits(),
+            },
+            &before_in_pack,
+            &after_shifted,
+        ));
+        assert!(!inventory_target_settled(
+            InventoryTarget::Equipment { mask: 0 },
+            &before_in_pack,
+            &after_wielded,
+        ));
+        assert!(inventory_target_settled(
+            InventoryTarget::Equipment {
+                mask: EquipMask::CHEST_ARMOR.bits(),
+            },
+            &before_in_pack,
+            &after_wielded,
+        ));
+
+        // Unequip and Ground transitions work cleanly from ClientEntityFacts alone.
+        assert!(inventory_target_settled(
+            InventoryTarget::Unequip,
+            &after_wielded,
+            &before_in_pack,
+        ));
+        let on_ground =
+            InventoryItemSnapshot::from_facts(&make_facts(EntityStorageLocation::None, false));
+        assert!(inventory_target_settled(
+            InventoryTarget::Ground,
+            &before_in_pack,
+            &on_ground,
+        ));
+        assert!(!inventory_target_settled(
+            InventoryTarget::Pickup { container: None },
+            &on_ground,
+            &on_ground,
+        ));
+        assert!(inventory_target_settled(
+            InventoryTarget::Pickup { container: None },
+            &on_ground,
+            &before_in_pack,
+        ));
+
+        // Container transfer must land in the target container, not a sibling shift in the old pack.
+        assert!(!inventory_target_settled(
+            InventoryTarget::Container { guid: alt_pack },
+            &before_in_pack,
+            &after_shifted,
+        ));
+        let after_in_alt = InventoryItemSnapshot::from_facts(&make_facts(
+            EntityStorageLocation::Contained {
+                parent_guid: alt_pack,
+                slot: StorageSlot::Item { index: 0 },
+            },
+            true,
+        ));
+        assert!(inventory_target_settled(
+            InventoryTarget::Container { guid: alt_pack },
+            &before_in_pack,
+            &after_in_alt,
+        ));
     }
 }

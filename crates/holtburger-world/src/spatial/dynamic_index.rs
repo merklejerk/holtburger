@@ -20,6 +20,17 @@ use crate::{
     LocalTargetDemand, PreparedEntityTargetGeometry,
 };
 
+/// Horizontal obstacle footprint derived from a sealed [`EntityCollisionTarget`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum TargetObstacleFootprint {
+    /// Upright circular cylinder centered on the entity (for non-BSP `Cylinder`/`Ball` targets
+    /// such as NPCs, vendors, pillars, and barrels) so diagonal clearance avoids square AABB
+    /// `sqrt(2)` corner inflation.
+    Cylinder { radius: f32, height: f32 },
+    /// Posed landblock-local `(anchor, min, max)` AABB for BSP, elevated, or oblong targets.
+    Bounds(Guid, Vector3, Vector3),
+}
+
 /// Immutable posed entity targets and broad-phase membership shared by camera and prediction queries.
 #[derive(Debug, Clone)]
 pub struct EntityCollisionSnapshot {
@@ -383,31 +394,27 @@ impl EntityCollisionSnapshot {
     /// for `body_id`, if indexed with finite non-empty geometry.
     pub fn target_bounds(&self, body_id: SpatialBodyId) -> Option<(Guid, Vector3, Vector3)> {
         let target = self.target(body_id)?;
-        if target.shapes.is_empty() {
-            return None;
-        }
-        let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-        let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for shape in target.shapes.iter() {
-            let smin = shape.bounds.minimum();
-            let smax = shape.bounds.maximum();
-            min.x = min.x.min(smin.x);
-            min.y = min.y.min(smin.y);
-            min.z = min.z.min(smin.z);
-            max.x = max.x.max(smax.x);
-            max.y = max.y.max(smax.y);
-            max.z = max.z.max(smax.z);
-        }
-        if !min.x.is_finite()
-            || !min.y.is_finite()
-            || !min.z.is_finite()
-            || !max.x.is_finite()
-            || !max.y.is_finite()
-            || !max.z.is_finite()
-        {
-            return None;
-        }
+        let (min, max) = shapes_union_bounds(&target.shapes)?;
         Some((target.anchor, min, max))
+    }
+
+    /// Returns the pathfinding obstacle footprint for `body_id`, preserving upright circular
+    /// cylinders for centered concentric non-BSP `Cylinder`/`Ball` targets and posed AABBs for
+    /// BSP, elevated, or asymmetric targets.
+    pub(crate) fn target_obstacle_footprint(
+        &self,
+        body_id: SpatialBodyId,
+        entity_pos: WorldPosition,
+    ) -> Option<TargetObstacleFootprint> {
+        let target = self.target(body_id)?;
+        let (min, max) = shapes_union_bounds(&target.shapes)?;
+        Some(classify_obstacle_footprint(
+            target.anchor,
+            min,
+            max,
+            &target.shapes,
+            entity_pos,
+        ))
     }
 
     /// Verifies one retained entity surface against this sealed target population.
@@ -770,4 +777,164 @@ pub(crate) fn current_entity_peer_overlap<'a>(
         }
     }
     Ok(false)
+}
+
+/// Computes the finite union `(min, max)` AABB across `shapes`, or `None` when empty/non-finite.
+fn shapes_union_bounds(shapes: &[PlacedCollisionShape]) -> Option<(Vector3, Vector3)> {
+    if shapes.is_empty() {
+        return None;
+    }
+    let mut min = Vector3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut max = Vector3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for shape in shapes {
+        let smin = shape.bounds.minimum();
+        let smax = shape.bounds.maximum();
+        min.x = min.x.min(smin.x);
+        min.y = min.y.min(smin.y);
+        min.z = min.z.min(smin.z);
+        max.x = max.x.max(smax.x);
+        max.y = max.y.max(smax.y);
+        max.z = max.z.max(smax.z);
+    }
+    (min.x.is_finite()
+        && min.y.is_finite()
+        && min.z.is_finite()
+        && max.x.is_finite()
+        && max.y.is_finite()
+        && max.z.is_finite())
+    .then_some((min, max))
+}
+
+/// Classifies a target's posed union bounds and shapes as either a centered concentric upright
+/// cylinder (avoiding square AABB `sqrt(2)` corner inflation on round NPCs/pillars) or a posed
+/// AABB. Every individual shape must be non-BSP and horizontally centered on `entity_pos` so
+/// symmetric 4-corner multi-cylinder props keep their square AABB corners.
+fn classify_obstacle_footprint(
+    anchor: Guid,
+    min: Vector3,
+    max: Vector3,
+    shapes: &[PlacedCollisionShape],
+    entity_pos: WorldPosition,
+) -> TargetObstacleFootprint {
+    const CENTER_AND_ASPECT_TOLERANCE_M: f32 = 0.10;
+    const BASE_Z_TOLERANCE_M: f32 = 0.25;
+
+    if let Ok(reanchored) = entity_pos.reanchor_to_landblock_owner(anchor)
+        && (min.z - reanchored.coords.z).abs() <= BASE_Z_TOLERANCE_M
+        && shapes.iter().all(|s| {
+            if s.shape.as_bsp().is_some() {
+                return false;
+            }
+            let smin = s.bounds.minimum();
+            let smax = s.bounds.maximum();
+            let sdx = smax.x - smin.x;
+            let sdy = smax.y - smin.y;
+            let scx = 0.5 * (smin.x + smax.x);
+            let scy = 0.5 * (smin.y + smax.y);
+            (sdx - sdy).abs() <= CENTER_AND_ASPECT_TOLERANCE_M
+                && (scx - reanchored.coords.x).hypot(scy - reanchored.coords.y)
+                    <= CENTER_AND_ASPECT_TOLERANCE_M
+        })
+    {
+        let dx = max.x - min.x;
+        let dy = max.y - min.y;
+        return TargetObstacleFootprint::Cylinder {
+            radius: 0.5 * dx.max(dy),
+            height: (max.z - reanchored.coords.z).max(0.0),
+        };
+    }
+    TargetObstacleFootprint::Bounds(anchor, min, max)
+}
+
+#[cfg(test)]
+mod tests {
+    use holtburger_common::Quaternion;
+    use holtburger_content::{CollisionCylinder, CollisionShape};
+
+    use super::*;
+
+    #[test]
+    fn target_obstacle_footprint_keeps_centered_cylinders_round_and_elevated_or_offset_as_bounds() {
+        let anchor = Guid(0x7D64_FFFF);
+        let cell = Guid(0x7D64_013E);
+        let pos = WorldPosition {
+            landblock_id: cell,
+            coords: Vector3::new(85.70, 66.45, 12.0),
+            rotation: Quaternion::identity(),
+        };
+        let scale = ColliderScale::from_components(Vector3::new(1.0, 1.0, 1.0)).unwrap();
+
+        // 1. Centered NPC cylinder -> circular Cylinder footprint (no square AABB corner bloat).
+        let npc_shapes = vec![
+            PlacedCollisionShape::new(
+                Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                    low_point: Vector3::new(0.0, 0.0, 0.0),
+                    radius: 0.48,
+                    height: 1.835,
+                })),
+                LandblockPlacement {
+                    origin: pos.coords,
+                    orientation: Quaternion::identity(),
+                },
+                scale,
+            )
+            .unwrap(),
+        ];
+        let (min, max) = shapes_union_bounds(&npc_shapes).unwrap();
+        match classify_obstacle_footprint(anchor, min, max, &npc_shapes, pos) {
+            TargetObstacleFootprint::Cylinder { radius, height } => {
+                assert!((radius - 0.48).abs() < 1e-4, "radius={radius}");
+                assert!((height - 1.835).abs() < 1e-4, "height={height}");
+            }
+            other => panic!("expected Cylinder footprint, got {other:?}"),
+        }
+
+        // 2. Elevated floating cylinder (`min.z` well above `pos.coords.z`) -> preserves Bounds.
+        let float_shapes = vec![
+            PlacedCollisionShape::new(
+                Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                    low_point: Vector3::new(0.0, 0.0, 1.5),
+                    radius: 0.40,
+                    height: 0.80,
+                })),
+                LandblockPlacement {
+                    origin: pos.coords,
+                    orientation: Quaternion::identity(),
+                },
+                scale,
+            )
+            .unwrap(),
+        ];
+        let (fmin, fmax) = shapes_union_bounds(&float_shapes).unwrap();
+        assert!(matches!(
+            classify_obstacle_footprint(anchor, fmin, fmax, &float_shapes, pos),
+            TargetObstacleFootprint::Bounds(..)
+        ));
+
+        // 3. Symmetric 4-corner multi-cylinder square prop -> preserves Bounds (must not clip corners).
+        let square_leg_shapes: Vec<PlacedCollisionShape> =
+            [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
+                .into_iter()
+                .map(|(lx, ly)| {
+                    PlacedCollisionShape::new(
+                        Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                            low_point: Vector3::new(lx, ly, 0.0),
+                            radius: 0.25,
+                            height: 1.0,
+                        })),
+                        LandblockPlacement {
+                            origin: pos.coords,
+                            orientation: Quaternion::identity(),
+                        },
+                        scale,
+                    )
+                    .unwrap()
+                })
+                .collect();
+        let (smin, smax) = shapes_union_bounds(&square_leg_shapes).unwrap();
+        assert!(matches!(
+            classify_obstacle_footprint(anchor, smin, smax, &square_leg_shapes, pos),
+            TargetObstacleFootprint::Bounds(..)
+        ));
+    }
 }

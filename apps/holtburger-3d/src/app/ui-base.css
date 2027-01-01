@@ -368,6 +368,18 @@
 		--ui-entity-category-icon-size: 18px;
 		--ui-minimap-button-size: 20px;
 		--ui-minimap-button-radius: 50%;
+		/* Selected-entity diamond corner reticle on the minimap; SVG silhouette stays asset-owned. */
+		--ui-minimap-selection-color: rgba(255, 244, 128, 0.95);
+		--ui-minimap-selection-outline-color: rgba(14, 10, 8, 0.9);
+		--ui-minimap-selection-stroke-width: 2.2;
+		--ui-minimap-selection-outline-width: 4.6;
+		--ui-minimap-selection-glow-color: rgba(255, 244, 128, 0.55);
+		--ui-minimap-selection-glow-blur: 3px;
+		--ui-minimap-selection-size: 22px;
+		--ui-minimap-selection-icon-size: 28px;
+		--ui-minimap-selection-pulse-scale: 1.14;
+		--ui-minimap-selection-spin-duration: 3.6s;
+		--ui-minimap-selection-pulse-duration: 1.1s;
 		/* Canvas alert markers resolve this CSS color on cold theme changes. */
 		--ui-minimap-alert-color: rgba(110, 240, 255, 0.95);
 		/* In-world alert nameplate star crest and 3D hollow cylinder beacon default to the minimap alert color. */

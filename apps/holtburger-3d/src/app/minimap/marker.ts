@@ -4,8 +4,8 @@ import corpseSvg from "../../assets/icons/minimap-own-corpse.svg?raw";
 import { MAP_BLIP_FILL_COLORS } from "../../lib/game/map/map-appearance";
 import type { MapLandmarkCategory } from "../../lib/game/map/map-blip-category";
 
-/** Canvas size of SVG marker glyphs; also bounds selection feedback. */
-export const MINIMAP_ICON_SIZE = 14;
+/** Canvas size of SVG marker glyphs. */
+const MINIMAP_ICON_SIZE = 14;
 
 /** Icon categories share placement, hit testing, and selection feedback. */
 export type MinimapIconCategory = "alert" | MapLandmarkCategory;

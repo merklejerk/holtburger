@@ -8,6 +8,7 @@ import type { MinimapFrame, MinimapGpuDrawState, MinimapState } from "./frame";
 import {
 	captureMinimapGpuDrawState,
 	closestMinimapSelectionGuid,
+	minimapSelectionReticle,
 	minimapViewDiameter,
 	resizeMinimapBounds,
 	sameMinimapGpuDrawState,
@@ -465,5 +466,74 @@ describe("minimap selection", () => {
 				3,
 			),
 		).toBe(4);
+	});
+
+	it("anchors the selection reticle on blip centers, door midpoints, and wider icon framing", () => {
+		expect(
+			minimapSelectionReticle({
+				guid: 1,
+				name: "Drudge",
+				clipX: 0.25,
+				clipY: -0.5,
+				span: null,
+				appearance: { category: "mob", heightOffsetMeters: 0 },
+			}),
+		).toEqual({ clipX: 0.25, clipY: -0.5, sizing: "standard" });
+
+		expect(
+			minimapSelectionReticle({
+				guid: 2,
+				name: "Self",
+				clipX: 0,
+				clipY: 0,
+				span: null,
+				appearance: { category: "controlled", headingRadians: 1.2 },
+			}),
+		).toEqual({ clipX: 0, clipY: 0, sizing: "standard" });
+
+		expect(
+			minimapSelectionReticle({
+				guid: 3,
+				name: "Alert target",
+				clipX: -0.4,
+				clipY: 0.3,
+				span: null,
+				appearance: { category: "alert" },
+			}),
+		).toEqual({ clipX: -0.4, clipY: 0.3, sizing: "icon" });
+
+		expect(
+			minimapSelectionReticle({
+				guid: 4,
+				name: "Chest",
+				clipX: 0.1,
+				clipY: 0.2,
+				span: null,
+				appearance: { category: "useable" },
+			}),
+		).toEqual({ clipX: 0.1, clipY: 0.2, sizing: "icon" });
+
+		expect(
+			minimapSelectionReticle({
+				guid: 5,
+				name: "Corpse",
+				clipX: -0.2,
+				clipY: -0.1,
+				span: null,
+				appearance: { category: "own-corpse" },
+			}),
+		).toEqual({ clipX: -0.2, clipY: -0.1, sizing: "icon" });
+
+		// Hinged doors place clipX/clipY at the pivot; the reticle centers on the rendered bar.
+		expect(
+			minimapSelectionReticle({
+				guid: 6,
+				name: "Door",
+				clipX: 0.1,
+				clipY: 0.2,
+				span: { startX: 0.1, startY: 0.2, endX: 0.5, endY: 0.6 },
+				appearance: { category: "door", heightOffsetMeters: 0 },
+			}),
+		).toEqual({ clipX: 0.3, clipY: 0.4, sizing: "standard" });
 	});
 });

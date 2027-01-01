@@ -1,7 +1,8 @@
 import type { ResizeEdges } from "../ui/resize-edges";
 import { pointToSegmentDistance2d } from "../../lib/game/math/geometry-utils";
-import type { MapEntity } from "../../lib/game/map/map-blips";
+import type { MapBlip, MapEntity } from "../../lib/game/map/map-blips";
 import type { MapLandmarkCategory } from "../../lib/game/map/map-blip-category";
+import type { MinimapIconCategory } from "./marker";
 import type { MapWaypointDisplay } from "../../lib/game/map/map-waypoint";
 import type { MapTerrainSource } from "../../lib/game/map/map-renderer";
 import {
@@ -267,6 +268,56 @@ export function closestMinimapSelectionGuid(
 			closest = { distance, guid: target.guid };
 	}
 	return closest?.guid ?? null;
+}
+
+/** Projected disc-space placement and framing size for the selected-entity reticle. */
+export interface MinimapSelectionReticle {
+	/** Horizontal position in clip space ([-1, 1], +X right). */
+	readonly clipX: number;
+	/** Vertical position in clip space ([-1, 1], +Y up). */
+	readonly clipY: number;
+	/** Wider framing keeps icon markers unobstructed while standard blips stay tightly framed. */
+	readonly sizing: "standard" | "icon";
+}
+
+/** Icon markers share SVG rendering, hit testing, and wider selection reticle framing. */
+export function isMinimapIconAppearance(
+	appearance: MapBlip["appearance"],
+): appearance is Extract<
+	MapBlip["appearance"],
+	{ readonly category: MinimapIconCategory }
+> {
+	return (
+		appearance.category === "alert" ||
+		appearance.category === "useable" ||
+		appearance.category === "own-corpse"
+	);
+}
+
+/** Resolve one visible selected blip into its reticle anchor and framing size. */
+export function minimapSelectionReticle(
+	blip: MapBlip,
+): MinimapSelectionReticle {
+	if (isMinimapIconAppearance(blip.appearance)) {
+		return {
+			clipX: blip.clipX,
+			clipY: blip.clipY,
+			sizing: "icon",
+		};
+	}
+	if (blip.span !== null && blip.appearance.category !== "controlled") {
+		return {
+			// Center on the visible door bar rather than its hinge-offset entity origin.
+			clipX: (blip.span.startX + blip.span.endX) / 2,
+			clipY: (blip.span.startY + blip.span.endY) / 2,
+			sizing: "standard",
+		};
+	}
+	return {
+		clipX: blip.clipX,
+		clipY: blip.clipY,
+		sizing: "standard",
+	};
 }
 
 /** Shared distance for hover and selection, including the full visible length of a door. */

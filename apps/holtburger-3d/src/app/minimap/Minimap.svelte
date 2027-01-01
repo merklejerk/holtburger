@@ -36,8 +36,6 @@
 	/** Generous pointer target around deliberately small map markers. */
 	const BLIP_HIT_RADIUS = 8;
 	const EMPTY_ALERT_GUIDS: ReadonlySet<number> = new Set();
-	/** Gap between a marker and its selected-identity ring. */
-	const SELECTED_BLIP_RING_GAP = 3;
 	/** Ignore click-scale pointer jitter before detaching the viewed centre. */
 	const MINIMAP_PAN_DRAG_THRESHOLD_PIXELS = 3;
 </script>
@@ -47,13 +45,13 @@
 	import {
 		readMinimapMarkers,
 		drawMinimapMarker,
-		MINIMAP_ICON_SIZE,
 		type MinimapMarker,
 		type MinimapIconCategory,
 	} from "./marker";
 	import ZoomInIcon from "../../assets/icons/hud-add.svg?component";
 	import ZoomOutIcon from "../../assets/icons/minimap-zoom-out.svg?component";
 	import MinimapResetIcon from "../../assets/icons/minimap-reset.svg?component";
+	import MinimapSelectionReticleIcon from "../../assets/icons/minimap-selection-reticle.svg?component";
 	import MapWaypointDirectionIcon from "../../assets/icons/map-waypoint-direction.svg?component";
 	import MapWaypointPinIcon from "../../assets/icons/map-waypoint-pin.svg?component";
 	import { formatWaypointDistance } from "../../lib/game/map/map-waypoint";
@@ -92,6 +90,8 @@
 	import {
 		captureMinimapGpuDrawState,
 		closestMinimapSelectionGuid,
+		isMinimapIconAppearance,
+		minimapSelectionReticle,
 		minimapTargetDistance,
 		resizeMinimapBounds,
 		minimapViewDiameter,
@@ -101,6 +101,7 @@
 		type MinimapFooterExtent,
 		type MinimapGpuDrawState,
 		type MinimapSelectionHitTarget,
+		type MinimapSelectionReticle,
 		type MinimapState,
 		type MinimapGeometry,
 		type MinimapSubject,
@@ -238,6 +239,7 @@
 	let minimapElement: HTMLElement;
 	let markers: Readonly<Record<MinimapIconCategory, MinimapMarker>> | null =
 		null;
+	let selectionReticleElement: HTMLDivElement;
 	let waypointMarker: SVGGElement;
 	let waypointPointer: SVGGElement;
 	let waypointRow: HTMLButtonElement;
@@ -357,7 +359,7 @@
 		readonly landmarkRevision: number | undefined;
 		readonly trailSamples: MinimapBreadcrumbHistory | null;
 		readonly markerRevision: number;
-		readonly size: number;
+		readonly widgetSize: number;
 		readonly scale: number;
 	};
 	let cancelPointerGesture: (() => void) | null = null;
@@ -415,7 +417,7 @@
 			}
 			const parameters = view(frame);
 			const size = discLogicalSize();
-			const canvasState = captureCanvasDrawState(frame, parameters, size);
+			const canvasState = captureCanvasDrawState(frame, parameters);
 			const redrawCanvas =
 				frame.presentedEntitiesRevision === undefined ||
 				frame.landmarkRevision === undefined ||
@@ -467,11 +469,10 @@
 		return Math.max(1, Math.round(viewState.size * (1 - 2 * RIM_FRACTION)));
 	}
 
-	/** Capture only values that can alter Canvas2D blips, trail, or camera cone. */
+	/** Capture only values that can alter Canvas2D blips, trail, camera cone, or reticle placement. */
 	function captureCanvasDrawState(
 		frame: MinimapFrame,
 		parameters: MapViewParameters | null,
-		size: number,
 	): MinimapCanvasDrawState {
 		const anchor = parameters?.anchor;
 		return {
@@ -497,7 +498,7 @@
 			trailSamples:
 				breadcrumbTrail.kind === "tracking" ? breadcrumbTrail.samples : null,
 			markerRevision,
-			size,
+			widgetSize: viewState.size,
 			scale: drawingScale,
 		};
 	}
@@ -528,7 +529,7 @@
 			left.landmarkRevision === right.landmarkRevision &&
 			left.trailSamples === right.trailSamples &&
 			left.markerRevision === right.markerRevision &&
-			left.size === right.size &&
+			left.widgetSize === right.widgetSize &&
 			left.scale === right.scale
 		);
 	}
@@ -601,9 +602,32 @@
 	function clearOverlayCanvas(): void {
 		blipHitTargets = [];
 		reconcileBlipHover();
+		drawSelectionReticle(null);
 		const context = overlayCanvas?.getContext("2d");
 		if (overlayCanvas) {
 			context?.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+		}
+	}
+
+	/**
+	 * Position the compositor-animated selection reticle without routing hot coordinates through
+	 * Svelte or invalidating the dirty-checked 2D blip canvas on every animation frame.
+	 */
+	function drawSelectionReticle(reticle: MinimapSelectionReticle | null): void {
+		const hidden = reticle === null;
+		if (selectionReticleElement.hidden !== hidden) {
+			selectionReticleElement.hidden = hidden;
+		}
+		if (reticle === null) return;
+		const exactDiscSize = viewState.size * (1 - 2 * RIM_FRACTION);
+		const x = ((reticle.clipX + 1) / 2) * exactDiscSize;
+		const y = ((1 - reticle.clipY) / 2) * exactDiscSize;
+		const transform = `translate3d(${x}px, ${y}px, 0)`;
+		if (selectionReticleElement.style.transform !== transform) {
+			selectionReticleElement.style.transform = transform;
+		}
+		if (selectionReticleElement.dataset.sizing !== reticle.sizing) {
+			selectionReticleElement.dataset.sizing = reticle.sizing;
 		}
 	}
 
@@ -620,18 +644,25 @@
 		projectedSubject: ProjectedMinimapSubject | null,
 	): void {
 		const canvas = overlayCanvas;
-		if (!canvas) return;
+		if (!canvas) {
+			drawSelectionReticle(null);
+			return;
+		}
 		const pixels = Math.max(1, Math.round(size * drawingScale));
 		if (canvas.width !== pixels || canvas.height !== pixels) {
 			canvas.width = pixels;
 			canvas.height = pixels;
 		}
 		const context = canvas.getContext("2d");
-		if (!context) return;
+		if (!context) {
+			drawSelectionReticle(null);
+			return;
+		}
 		context.setTransform(pixels / size, 0, 0, pixels / size, 0, 0);
 		context.clearRect(0, 0, size, size);
 		drawMinimapBreadcrumbTrail(context, breadcrumbTrail, overlay, size);
 		const hitTargets: BlipHitTarget[] = [];
+		let selectedReticle: MinimapSelectionReticle | null = null;
 		const environment = mapEnvironment(overlay.view.anchor);
 		for (const blip of selectMapBlips(
 			frame.presentedEntities(),
@@ -640,26 +671,17 @@
 			frame.trackedGuids ?? EMPTY_ALERT_GUIDS,
 			frame.landmarkCategory,
 		)) {
+			if (frame.selectedGuid === blip.guid) {
+				selectedReticle = minimapSelectionReticle(blip);
+			}
 			// Clip space is [-1, 1] with +Y up; canvas pixels run down from the top-left.
 			const x = ((blip.clipX + 1) / 2) * size;
 			const y = ((1 - blip.clipY) / 2) * size;
-			if (
-				blip.appearance.category === "alert" ||
-				blip.appearance.category === "useable" ||
-				blip.appearance.category === "own-corpse"
-			) {
+			if (isMinimapIconAppearance(blip.appearance)) {
 				if (markers === null)
 					throw new Error("Minimap markers are not initialized.");
 				drawMinimapMarker(context, markers[blip.appearance.category], x, y);
 				hitTargets.push({ guid: blip.guid, name: blip.name, x, y });
-				drawSelectedBlipRing(
-					context,
-					frame,
-					blip.guid,
-					x,
-					y,
-					MINIMAP_ICON_SIZE / 2,
-				);
 				continue;
 			}
 			if (blip.span !== null && blip.appearance.category !== "controlled") {
@@ -679,12 +701,6 @@
 				context.beginPath();
 				context.moveTo(startX, startY);
 				context.lineTo(endX, endY);
-				if (frame.selectedGuid === blip.guid) {
-					context.lineWidth =
-						MAP_DOOR_THICKNESS_PIXELS + SELECTED_BLIP_RING_GAP * 2 + 2;
-					context.strokeStyle = "rgba(255, 244, 128, 0.95)";
-					context.stroke();
-				}
 				context.lineWidth = MAP_DOOR_THICKNESS_PIXELS + 2;
 				context.strokeStyle = "rgba(0, 0, 0, 0.65)";
 				context.stroke();
@@ -701,7 +717,6 @@
 			hitTargets.push({ guid: blip.guid, name: blip.name, x, y });
 			if (blip.appearance.category === "controlled") {
 				drawControlledArrow(context, x, y, blip.appearance.headingRadians);
-				drawSelectedBlipRing(context, frame, blip.guid, x, y);
 				continue;
 			}
 			context.beginPath();
@@ -724,9 +739,9 @@
 			context.lineWidth = 1;
 			context.strokeStyle = "rgba(0, 0, 0, 0.65)";
 			context.stroke();
-			drawSelectedBlipRing(context, frame, blip.guid, x, y);
 		}
 		drawCameraCone(context, projectedSubject, frame.cameraFovRadians, size);
+		drawSelectionReticle(selectedReticle);
 		blipHitTargets = hitTargets;
 		reconcileBlipHover();
 	}
@@ -751,22 +766,6 @@
 		context.closePath();
 		context.fillStyle = CAMERA_CONE_FILL;
 		context.fill();
-	}
-
-	function drawSelectedBlipRing(
-		context: CanvasRenderingContext2D,
-		frame: MinimapFrame,
-		guid: number,
-		x: number,
-		y: number,
-		radius = Math.max(CONTROLLED_ARROW_HALF_WIDTH, MAP_BLIP_RADIUS_PIXELS),
-	): void {
-		if (frame.selectedGuid !== guid) return;
-		context.beginPath();
-		context.arc(x, y, radius + SELECTED_BLIP_RING_GAP, 0, Math.PI * 2);
-		context.lineWidth = 2;
-		context.strokeStyle = "rgba(255, 244, 128, 0.95)";
-		context.stroke();
 	}
 
 	/** Draw the controlled character as an arrowhead pointing along its map-relative heading. */
@@ -1179,6 +1178,18 @@
 				onlostpointercapture={cancelMinimapPointer}
 				onpointerleave={clearBlipTooltip}
 			></canvas>
+			<div
+				bind:this={selectionReticleElement}
+				class="minimap-selection-reticle"
+				hidden
+				aria-hidden="true"
+			>
+				<div class="minimap-selection-reticle-pulse">
+					<div class="minimap-selection-reticle-spin">
+						<MinimapSelectionReticleIcon />
+					</div>
+				</div>
+			</div>
 		</div>
 		<!-- Optional theme-owned north crest shares the compass rotation via CSS background. -->
 		<div
@@ -1376,6 +1387,61 @@
 			inset: 0;
 			width: 100%;
 			height: 100%;
+		}
+
+		.minimap-selection-reticle {
+			--_reticle-size: var(--ui-minimap-selection-size);
+			position: absolute;
+			top: 0;
+			left: 0;
+			width: 0;
+			height: 0;
+			pointer-events: none;
+		}
+		.minimap-selection-reticle:global([data-sizing="icon"]) {
+			--_reticle-size: var(--ui-minimap-selection-icon-size);
+		}
+		.minimap-selection-reticle-pulse {
+			position: absolute;
+			top: 0;
+			left: 0;
+			width: 0;
+			height: 0;
+			animation: minimap-selection-pulse
+				var(--ui-minimap-selection-pulse-duration) ease-in-out infinite;
+		}
+		.minimap-selection-reticle-spin {
+			position: absolute;
+			top: calc(var(--_reticle-size) / -2);
+			left: calc(var(--_reticle-size) / -2);
+			width: var(--_reticle-size);
+			height: var(--_reticle-size);
+			filter: drop-shadow(
+				0 0 var(--ui-minimap-selection-glow-blur)
+					var(--ui-minimap-selection-glow-color)
+			);
+			animation: minimap-selection-spin
+				var(--ui-minimap-selection-spin-duration) linear infinite;
+		}
+		@keyframes minimap-selection-spin {
+			to {
+				transform: rotate(360deg);
+			}
+		}
+		@keyframes minimap-selection-pulse {
+			0%,
+			100% {
+				transform: scale(1);
+			}
+			50% {
+				transform: scale(var(--ui-minimap-selection-pulse-scale));
+			}
+		}
+		@media (prefers-reduced-motion: reduce) {
+			.minimap-selection-reticle-pulse,
+			.minimap-selection-reticle-spin {
+				animation: none;
+			}
 		}
 
 		.minimap-compass {

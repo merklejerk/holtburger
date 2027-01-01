@@ -29,10 +29,10 @@ use crate::types::{
     AllegianceMemberView, AllegianceProfileView, AllegianceView, AttackHeightSpec,
     AttackProfileSpec, CombatModeSpec, ContactStateView, EntityFactsView, EntityPropertiesView,
     EntitySummary, EquipmentBindingSpec, FellowshipMemberView, FellowshipView, FriendView,
-    InventoryItemView, ItemUseCapabilityView, OutdoorCoordsView, SpellCastReadinessView,
-    SpellDefinitionView, SpellFormulaPreview, SpellIngredientView, SpellInspectionPreview,
-    SquelchCharacterView, SquelchGlobalView, SquelchView, UnknownEntityPropertiesView,
-    WeaponProfileView,
+    InventoryItemView, InventorySlotKind, ItemUseCapabilityView, OutdoorCoordsView,
+    SpellCastReadinessView, SpellDefinitionView, SpellFormulaPreview, SpellIngredientView,
+    SpellInspectionPreview, SquelchCharacterView, SquelchGlobalView, SquelchView,
+    UnknownEntityPropertiesView, WeaponProfileView,
 };
 
 pub(crate) fn format_combat_mode(mode: CombatMode) -> &'static str {
@@ -265,6 +265,21 @@ fn project_use_capability(facts: Option<&ClientEntityFacts>) -> ItemUseCapabilit
     }
 }
 
+fn project_slot_kind(slot: StorageSlot) -> InventorySlotKind {
+    match slot {
+        StorageSlot::Item { .. } => InventorySlotKind::Item,
+        StorageSlot::Pack {
+            kind: PackEntryKind::Container,
+            ..
+        } => InventorySlotKind::Container,
+        StorageSlot::Pack {
+            kind: PackEntryKind::Foci,
+            ..
+        } => InventorySlotKind::Foci,
+        StorageSlot::Pending => InventorySlotKind::Pending,
+    }
+}
+
 pub(super) fn build_inventory_item_view(
     entity: &Entity,
     container: Guid,
@@ -278,11 +293,16 @@ pub(super) fn build_inventory_item_view(
             EntityDescription::Pending => None,
         })
         .or_else(|| entity.is_stackable().then(|| entity.stack_size()));
+    let slot_kind = match facts.map(|f| f.location) {
+        Some(EntityStorageLocation::Contained { slot, .. }) => project_slot_kind(slot),
+        _ => InventorySlotKind::Pending,
+    };
     InventoryItemView {
         guid: entity.guid,
         name: entity.name().to_string(),
         wcid: entity.wcid,
         container,
+        slot_kind,
         category,
         stack_count,
         max_stack_size: entity.max_stack_size(),
@@ -652,6 +672,32 @@ mod tests {
         assert_eq!(
             normalize_chat_text("Plain ASCII 123".into()),
             "Plain ASCII 123"
+        );
+    }
+
+    #[test]
+    fn project_slot_kind_distinguishes_item_container_foci_and_pending() {
+        assert_eq!(
+            project_slot_kind(StorageSlot::Item { index: 0 }),
+            InventorySlotKind::Item
+        );
+        assert_eq!(
+            project_slot_kind(StorageSlot::Pack {
+                index: 0,
+                kind: PackEntryKind::Container,
+            }),
+            InventorySlotKind::Container
+        );
+        assert_eq!(
+            project_slot_kind(StorageSlot::Pack {
+                index: 1,
+                kind: PackEntryKind::Foci,
+            }),
+            InventorySlotKind::Foci
+        );
+        assert_eq!(
+            project_slot_kind(StorageSlot::Pending),
+            InventorySlotKind::Pending
         );
     }
 }

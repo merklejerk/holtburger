@@ -2,7 +2,7 @@
 
 # Holtburger Live API Reference
 
-Generated from the authoritative OpenAPI 3.1 contract (**API v3.1.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
+Generated from the authoritative OpenAPI 3.1 contract (**API v3.2.0**). For setup, `/api` chat controls, and AI agent onboarding, see the [crate architecture](./ARCHITECTURE.md). Machine-readable schema: [`openapi.json`](./openapi.json) · [`live-api.d.ts`](./live-api.d.ts).
 
 ## Mental model and interaction rhythm
 
@@ -30,7 +30,7 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v3.1.0**). For setu
 - **Entities vs. inventory**:
   - Pass `worldOnly=true` on `GET /v1/entities` (or WS `filter.worldOnly: true`) to drop carried/wielded gear, monster-held attachments, and projectiles *before* `limit` truncation. Pass `includeFacts=true` to avoid N+1 `entity-detail` calls.
   - `position` is server-authoritative; `bodyPosition` is client-simulated (contained/equipped items have `distanceToSelf: null` and `bodyPosition: null`).
-  - `GET /v1/inventory` returns all carried containers/items plus any currently open chest/corpse — skip `container.guid === openWorldContainer` when checking owned items.
+  - `GET /v1/inventory` returns all carried containers/items plus any currently open chest/corpse — skip `container.guid === openWorldContainer` when checking owned items. `ContainerView.usedItemSlots` / `usedPackSlots` and `InventoryItemView.slotKind` (`"item"`, `"container"`, `"foci"`, `"pending"`) expose `itemCapacity` vs. `packCapacity` occupancy directly.
   - Rare drops have `isRare: true` on `EntitySummary` and `InventoryItemView` pre-appraisal and emit a `system` chat line `"<Killer> has discovered the <Item>!"`.
   - Appraisal-backed fields on `GET /v1/entities/{guid}` are point-in-time snapshots: `ItemCurMana` / `inspection.details.mana` are only sent by the server on appraisal (not after Mana Stone recharges or periodic mana burn, so re-`examine` to refresh), and `EnchantedValue.unbuffed` is populated only where the wire protocol provides a separate base value (weapon damage/speed/attack and armor protections — never item `armor` AL, defense modifiers, or mana conversion).
 - **Crafting, item use & pickup busy window**: `preview` `item-use-target` checks client bitmasks/ownership/lockpick chance only — recipes are server-authoritative, so `eligible: true` does not prove a recipe exists. Settled `use-item`, `inventory` `split`, and `auto-merge-container` return carried-item diffs (`spawnedItems`/`updatedItems`/`removedItems`/`createdItem`). Server pickup animations can keep the character briefly busy after `pickup` settles; if the next `give`/`inventory` returns `settledBy: "rejected"` with a busy error (`"You're too busy!"`), wait ~400 ms and retry.
@@ -55,10 +55,10 @@ Generated from the authoritative OpenAPI 3.1 contract (**API v3.1.0**). For setu
 
 ### Navigation, Jumps & Combat
 
-- **Movement policies (`movementPolicy` / `movement.physical` vs. `movement.noclip`)**: Check `GET /v1/info` `movementPolicy` (`"physical"` vs. `"navigation"`) and capabilities (`"movement.physical"` vs. `"movement.noclip"`). Physical clients (`h3d`) run 3D swept collision, closed-door blocking, edge protection, and `jump-to`. Navigation clients (TUI) use point-containment linear 3D interpolation that passes straight through walls, closed/locked doors, entities, slopes, and ledges without gravity, committing poses to the server only when inside a valid EnvCell or outdoor landblock (extended 15s void stuck window). Target valid floor/entity points directly with `steer` `move-to` (sampling outdoor terrain Z via `preview` `outdoor-coords` on &gt;300 m legs and sidestepping stray portals), while remembering ACE still enforces locked chests, entity interaction range/valid-cell placement, and combat LoS through walls and closed doors (`raycast` with `includeDynamicDoors: true`).
+- **Movement policies (`movementPolicy` / `movement.physical` vs. `movement.noclip`)**: Check `GET /v1/info` `movementPolicy` (`"physical"` vs. `"navigation"`) and capabilities (`"movement.physical"` vs. `"movement.noclip"`). Physical clients (`h3d`) run 3D swept collision, closed-door blocking, edge protection, and `jump-to`. Navigation clients (TUI) use point-containment linear 3D interpolation that passes straight through walls, closed/locked doors, entities, slopes, and ledges without gravity, committing poses to the server only when inside a valid EnvCell or outdoor landblock (extended 15s void stuck window; stalls populate `navigationDetail` with `inVoid`, `unavailableOwner`, and `candidatePosition` on `LocalNavigationFinished`). Target valid floor/entity points directly with `steer` `move-to` (sampling outdoor terrain Z via `preview` `outdoor-coords` on &gt;300 m legs and sidestepping stray portals), while remembering ACE still enforces locked chests, entity interaction range/valid-cell placement, and combat LoS through walls and closed doors (`raycast` with `includeDynamicDoors: true`).
 - **Targeted jumps & walkable ledges**: Preview with `preview` `jump-to` (accepts optional `from` for hypothetical multi-hop chain verification before leaping; `landedPosition` is first impact — character may coast slightly further) and execute with `command` `jump-to` (`until: "settled"` settles on `jump-finished`). Omitting `power` auto-solves the lowest ceiling-safe arc (including safe `>= 1.2 m` downward drops) and returns `accepted: false` (`rejected-unreachable` or `rejected-airborne`) without interrupting an in-flight jump. Check `airborne` / `jump` on `GET /v1/self`. For vertical jumping puzzles or elevated wall tops, call `preview` `walkable-surfaces` (scoped by `cellIds` or `center` + `radius`/`minZOffset`/`maxZOffset`, with optional `checkJumpReachable: true` + `from`) to extract exact clearance-verified landing pads (`position`, `normal`, `area`, `boundsMin`, `boundsMax`) straight from the 3D collision mesh without blind raycast grids.
 - **Unified pathing (`path`)**: Call `preview` `path` for indoor, outdoor, cross-domain (`outdoor <-> indoor`), and cross-landblock routing (up to 8.2 km outdoors via `content.macro-terrain`), and pass `waypoints` to `steer` `follow-path`. Prefer `CellTopologyView.floorPoint` over `origin` when targeting indoor cells from `GET /v1/world/cells`, and pass `arrivalRadius` (e.g. `2.0–3.0`) for solid chests, pedestals, or behind-counter vendors/NPCs (plus `allowWindowReach: true` when an outdoor caller can interact with an indoor vendor/NPC through an exterior service window). Automatically routes around static geometry, PVS-visible solid props, stationary NPCs/vendors, and non-target outdoor portals (`avoidPortals: true` default, exempting `to`); with `includeDynamicDoors: true` (default), it routes around solid closed doors or returns `reachable: false`, `blockedByDoor`, and smoothed approach `waypoints` leading up to the blocking door. When `reachedGoal: false` with `reachable: true`, follow the resident frontier carrot and re-query with the same `to` as landblocks stream in. When `maxDropHeight > 0.0` (defaults to `0.0`, walkable-only) uses a drop, `dropWaypointIndices` marks pre-drop lips (`follow-path` to lip, then `jump-to` next waypoint). Physical (`h3d`) clients enforce edge protection on drops `>= 1.2 m` (require `jump-to`); `holtburger-cli` steps straight down. When `reachable: false`, branch on `failureReason` (`start-off-mesh`, `goal-off-mesh`, `blocked-by-door`, `node-budget-exceeded`, `goal-unreachable`). Pass `avoidPositions` / `avoidCellIds` / `corridorCellIds` to constrain routes, and `minSlopeNormalZ: 0.72` for extra cliff margin (physical edge protection triggers at `normal.z < 0.664`). Because `coords.z` is feet elevation, pass `heightOffset` (e.g. `0.9`) on `sphere-sweep`. Outdoor `move-to` checks range/progress/arrival in XY. On `outcome: "stuck"`, branch on `stuckDetail.reason` (`steep-slope`, `closed-door`, `entity`, `water`, `static-obstacle`, `edge-drop`). Subscribe to `audio` on `/v1/events` for server `sound-cue` events (e.g. pressure-plate `TriggerActivated` triggers when doors are out of PVS).
-- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS (rays cross indoor cell portals and building doorways automatically when `from.coords` starts inside `from.landblockId`, and hits return normalized `position`); restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
+- **Combat & LoS**: Use `GET /v1/combat` `recentAttackers` and `EntitySummary.isTargetingSelf` for defensive combat without pulling idle adjacent rooms. Targeted `cast-spell` takes `aim: { kind: "normal", selection: <guid> }` (omitting `selection` falls back to active `set-selection`). `self.navigation.settled` briefly flips `true` between waypoints — don't trigger stationary combat during inter-hop gaps while racing timed doors. Batch chest-height `raycast` (`includeDynamicDoors: true`) for spell/missile LoS (rays cross indoor cell portals and building doorways automatically when `from.coords` starts inside `from.landblockId`, hits return normalized `position`, `from: null` clamps below low ceilings/walls, and `resolvedOrigin` is populated whenever the ray's start was clamped or fell out of `from.landblockId`); restrict mobile casts while running to forward targets so casting does not turn the runner around. Verify required corpse loot (excluding `openWorldContainer`) before taking one-way portals.
 
 ## Endpoints
 
@@ -2346,6 +2346,8 @@ Carried container and its direct contents.
 | `name` | `string` \| `null` | No | — |
 | `packCapacity` | `integer` (uint32) \| `null` | No | — |
 | `pendingItemCount` | `integer` (uint) | Yes | Number of server-announced items inside this container whose `CreateObject` descriptions have not materialized yet (`0` once all container contents are populated). |
+| `usedItemSlots` | `integer` (uint) | Yes | Occupied ordinary-item slots (`slotKind: "item"`), matching `itemCapacity` (e.g. `102` in `Pack0`), including any announced items whose `CreateObject` has not arrived yet. |
+| `usedPackSlots` | `integer` (uint) | Yes | Occupied pack slots (`slotKind: "container"` or `"foci"`, i.e. side packs and Spell Foci), matching `packCapacity` (e.g. `7` in `Pack0`). |
 
 ### ContractContact
 
@@ -3412,6 +3414,7 @@ Agent-friendly summary of one carried item inside a container (`ContainerView.it
 | `isRare` | `boolean` | Yes | True when server-authored item properties mark this item as a rare drop (purple rare icon underlay `0x06005B0C` in `CreateObject`, or positive `RareId`). |
 | `maxStackSize` | `integer` (uint32) \| `null` | No | — |
 | `name` | `string` | Yes | — |
+| `slotKind` | [`InventorySlotKind`](#inventoryslotkind) | Yes | Server-classified slot domain (`item`, `container`, `foci`, or `pending`). |
 | `stackCount` | `integer` (uint32) \| `null` | No | — |
 | `useCapability` | [`ItemUseCapability`](#itemusecapability) | Yes | — |
 | `wcid` | `integer` (uint32) \| `null` | No | — |
@@ -3445,6 +3448,17 @@ Result of `ApiPreviewRequest::Inventory` (normalized from core's `InventoryPrevi
 - `swap`: Pack swap exchanging two carried container positions.
 - `rejected`: Current state or rules prohibit this inventory intent.
   Fields: `reason`: `string`
+
+### InventorySlotKind
+
+Server-classified inventory slot domain occupied by a contained item.
+ Distinguishes ordinary items (`item`) from pack-slot occupants (`container` and `foci`)
+ so clients compute `Pack0` item vs pack capacity without guessing from item names.
+
+- `"item"` — Ordinary inventory slot (counts toward `itemCapacity`, e.g. 102 in `Pack0`).
+- `"container"` — Carried side-pack container (counts toward `packCapacity`, e.g. 7 in `Pack0`).
+- `"foci"` — Spell focus occupying a backpack slot (counts toward `packCapacity`, not `itemCapacity`).
+- `"pending"` — Containment is known, but ordered slot classification has not arrived yet.
 
 ### InventoryTarget
 
@@ -3594,6 +3608,7 @@ Event payload published when local steering concludes.
 | Field | Type | Required | Description |
 | ----- | ---- | -------- | ----------- |
 | `correlationId` | `integer` (uint64) | Yes | — |
+| `navigationDetail` | [`NavigationStallDetail`](#navigationstalldetail) \| `null` | No | Cold-path `navigation`-policy stall diagnosis populated when `outcome` is `stuck` or `timed-out` under reduced point-containment movement; omitted otherwise. |
 | `outcome` | [`LocalNavigationOutcome`](#localnavigationoutcome) | Yes | — |
 | `stuckDetail` | [`LocalNavigationStuckDetail`](#localnavigationstuckdetail) \| `null` | No | Cold-path obstruction diagnosis populated when `outcome` is `stuck` and a collision scene is available; omitted for all other outcomes. |
 
@@ -3738,6 +3753,17 @@ Core movement composition policy advertised by `GET /v1/info`.
 
 - `"physical"` — Full 3D swept collision, grounded support, edge protection, and targeted jumps (`h3d`).
 - `"navigation"` — Point-containment locomotion ignoring walls, doors, entities, and ledges (TUI).
+
+### NavigationStallDetail
+
+Cold-path stall diagnosis attached to `LocalNavigationFinished` when `navigation`-policy
+ steering ends in `Stuck` or `TimedOut`.
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `candidatePosition` | [`WorldPosition`](#worldposition) \| `null` | No | Last uncommitted interpolation sample when different from the last committed pose. |
+| `inVoid` | `boolean` | Yes | True while uncommitted interpolation remained outside any valid cell volume. |
+| `unavailableOwner` | [`Guid`](#guid) \| `null` | No | Missing landblock owner when unloaded collision coverage blocked progress. |
 
 ### ObjectInspectionView
 
@@ -3951,6 +3977,7 @@ One ray result within `RaycastPreview`.
 | `hit` | `boolean` | Yes | `true` when the ray intersected static geometry or a blocking dynamic door before reaching `to`. |
 | `normal` | [`Vector3`](#vector3) \| `null` | No | Unit surface normal at the hit point in AC coordinates (`+Z` up), or `null` on miss. |
 | `position` | [`WorldPosition`](#worldposition) \| `null` | No | Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or outdoor cell, ready to pass into markers/pathing), or `null` on miss. |
+| `resolvedOrigin` | [`WorldPosition`](#worldposition) \| `null` | No | Actual starting pose when it differed from the caller's request — either because `from: null` was clamped below a low ceiling/lintel/sloped wall, or because an explicit indoor `from` fell outside `from.landblockId` into outdoors or another cell. Omitted on normal rays. |
 | `uncovered` | `boolean` | Yes | `true` when part of the ray crossed an unloaded/uncovered landblock. |
 
 ### RaycastPoint

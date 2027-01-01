@@ -1,7 +1,7 @@
 //! Point containment independent of portal history, body shapes, and contact solving.
 
 use holtburger_common::{Guid, position::WorldPosition};
-use holtburger_content::LandblockCollisionAsset;
+use holtburger_content::{CellCollisionPortalTarget, LandblockCollisionAsset};
 
 use super::{
     CollisionQueryError, CollisionScene, SphereSweep, anchor_to_landblock, landblock_key,
@@ -73,6 +73,28 @@ impl CollisionScene {
         } else {
             PointPlacement::Unique(reanchored)
         })
+    }
+
+    /// Returns whether `from_cell` has a resident portal leading directly to `to_cell`.
+    pub fn cell_has_portal_to(&self, from_cell: Guid, to_cell: Guid) -> bool {
+        if (from_cell.0 & 0xffff_0000) != (to_cell.0 & 0xffff_0000)
+            || !WorldPosition::is_indoor_cell_id(from_cell)
+            || !WorldPosition::is_indoor_cell_id(to_cell)
+        {
+            return false;
+        }
+        let from_selector = (from_cell.0 & 0xffff) as u16;
+        let to_selector = (to_cell.0 & 0xffff) as u16;
+        let Some(asset) = self.landblock_asset(landblock_key(from_cell)) else {
+            return false;
+        };
+        let Some(volume) = asset.static_geometry.cell_volume(from_selector) else {
+            return false;
+        };
+        volume
+            .portals
+            .iter()
+            .any(|portal| portal.target == CellCollisionPortalTarget::EnvCell(to_selector))
     }
 }
 

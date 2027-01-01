@@ -1382,6 +1382,7 @@ async fn localhost_server_guards_openapi_long_poll_ws_and_discovery() {
                 correlation_id: 99,
                 outcome: LocalNavigationOutcome::Arrived,
                 stuck_detail: None,
+                navigation_detail: None,
             },
         ));
     let pushed = tokio::time::timeout(Duration::from_secs(2), ws.next())
@@ -3139,6 +3140,12 @@ async fn crafting_dx_fixes_inventory_previews_outcomes_and_settlement() {
     assert_eq!(turpeth_item.name, "Turpeth");
     assert_eq!(turpeth_item.wcid, Some(762));
     assert_eq!(turpeth_item.container, player_guid);
+    assert_eq!(
+        turpeth_item.slot_kind,
+        holtburger_live_api::InventorySlotKind::Item
+    );
+    assert!(main_pack.used_item_slots >= 1);
+    assert_eq!(main_pack.used_pack_slots, 0);
     assert_eq!(turpeth_item.stack_count, Some(5));
     assert_eq!(turpeth_item.max_stack_size, Some(100));
     assert_eq!(

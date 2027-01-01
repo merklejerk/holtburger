@@ -1,14 +1,14 @@
 # Holtburger 3D Plugin API Reference
 
-Generated from the authoritative Zod plugin schemas (**Plugin API v1** · **Live API v3.1.0**). For architecture, sandboxing, TSX setup, and developer workflow, see the [3D plugin development guide](./PLUGINS.md). Machine-readable contract: [Download `holtburger-plugin.d.ts`](./holtburger-plugin.d.ts) · [Download `plugin-api-schema.json`](./plugin-api-schema.json).
+Generated from the authoritative Zod plugin schemas (**Plugin API v1** · **Live API v3.2.0**). For architecture, sandboxing, TSX setup, and developer workflow, see the [3D plugin development guide](./PLUGINS.md). Machine-readable contract: [Download `holtburger-plugin.d.ts`](./holtburger-plugin.d.ts) · [Download `plugin-api-schema.json`](./plugin-api-schema.json).
 
 ## Contract versions and limits
 
 | Parameter | Value |
 | --------- | ----- |
 | `HOST_PLUGIN_API` | `1` (exact integer match required) |
-| Host Live API version | `3.1.0` (SemVer range checked) |
-| `liveApiSchemaHash` | `5614bb1a65593f71` (64-bit FNV-1a over `openapi.json`) |
+| Host Live API version | `3.2.0` (SemVer range checked) |
+| `liveApiSchemaHash` | `043021698536f3a8` (64-bit FNV-1a over `openapi.json`) |
 | `pluginUiSchemaHash` | `94cdc7304d819f42` (64-bit FNV-1a over UI schema + caps) |
 | Max archive size / entries | 20 MiB uncompressed · 128 files |
 | Max entrypoint / static asset | 8 MiB `plugin.js` · 4 MiB per `data/` asset |

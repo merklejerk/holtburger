@@ -1509,4 +1509,87 @@ mod tests {
             Err(CollisionQueryError::NonFiniteCenter)
         );
     }
+
+    #[test]
+    fn dungeon_only_ray_origin_outside_cell_volume_does_not_demote_to_outdoor() {
+        // Reproduces Tusker Barracks LVL -2 (0x5A480126): a dungeon-only landblock with negative
+        // Y coordinates (which touch neighboring outdoor key 0x5A47FFFF if demoted to Outdoor).
+        let owner = Guid(0x5A48_FFFF);
+        let cell_id = Guid(0x5A48_0126);
+        let floor_collider = PlacedCollider::new(
+            Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                low_point: Vector3::new(80.0, -10.0, -13.0),
+                radius: 10.0,
+                height: 1.0,
+            })),
+            LandblockPlacement {
+                origin: Vector3::zero(),
+                orientation: Quaternion::identity(),
+            },
+            ColliderScale::uniform(1.0).unwrap(),
+            StaticColliderPlacement::EnvCellShell { cell_id: cell_id.0 },
+        )
+        .unwrap();
+        // Cell volume sits in x >= 77.2; origin at x = 77.047 is outside the volume.
+        let mut cell_volume = volume(0x0126, Vec::new());
+        cell_volume.planes = vec![
+            Plane {
+                normal: Vector3::new(1.0, 0.0, 0.0),
+                d: -77.2,
+            },
+            Plane {
+                normal: Vector3::new(-1.0, 0.0, 0.0),
+                d: 85.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, 1.0, 0.0),
+                d: 15.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, -1.0, 0.0),
+                d: -5.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, 0.0, 1.0),
+                d: 12.0,
+            },
+            Plane {
+                normal: Vector3::new(0.0, 0.0, -1.0),
+                d: -7.0,
+            },
+        ];
+        let mut scene = CollisionScene::new();
+        scene
+            .insert(asset(
+                owner,
+                TerrainCollisionSurface::empty(),
+                vec![floor_collider],
+                vec![cell_volume],
+            ))
+            .unwrap();
+
+        let query = scene
+            .cast_static_surface_ray_with_policy(
+                StaticSurfaceRayRequest {
+                    anchor: owner,
+                    start: Vector3::new(77.047, -7.064, -10.726),
+                    direction: Vector3::new(0.0, 0.0, -1.0),
+                    maximum_distance: 5.0,
+                    previous_cell: Some(cell_id),
+                    filter: PhysicalCollisionFilter::ALL,
+                },
+                CollisionQueryPolicy::AllowUncoveredQuery,
+            )
+            .unwrap();
+
+        assert_eq!(
+            query.unavailable_owner, None,
+            "dungeon-only ray must not probe unloaded outdoor neighbor 0x5A47FFFF"
+        );
+        let hit = query
+            .value
+            .expect("downward ray in dungeon cell must still hit floor shell");
+        assert!((hit.point.z - (-12.0)).abs() < 1e-3);
+        assert_eq!(hit.placement.committed_cell(), Some(cell_id));
+    }
 }

@@ -464,9 +464,23 @@ impl MovementSystem {
         self.pending_manual_playback_stop = false;
     }
 
+    fn navigation_stall_detail(
+        &self,
+        outcome: LocalNavigationOutcome,
+    ) -> Option<crate::client::steering::NavigationStallDetail> {
+        (self.movement_policy == ClientMovementPolicy::Navigation
+            && matches!(
+                outcome,
+                LocalNavigationOutcome::Stuck | LocalNavigationOutcome::TimedOut
+            ))
+        .then(|| self.navigation_progress.stall_detail())
+        .flatten()
+    }
+
     fn finish_local_steering(&mut self, outcome: LocalNavigationOutcome) -> bool {
         if let Some(ActiveMovement::LocalSteered(steering)) = &self.active_movement {
-            let event = steering.finish_event(outcome);
+            let mut event = steering.finish_event(outcome);
+            event.navigation_detail = self.navigation_stall_detail(outcome);
             self.navigation_completions
                 .push(PendingNavigationCompletion::plain(event));
             self.retire_active_movement();
@@ -492,6 +506,7 @@ impl MovementSystem {
                             correlation_id,
                             outcome,
                             stuck_detail: None,
+                            navigation_detail: None,
                         },
                     ));
             } else {
@@ -962,8 +977,11 @@ impl MovementSystem {
                                 && stuck_detail.is_none())
                             .then(|| steering.attempted_heading(world))
                             .flatten();
+                            let mut event =
+                                steering.finish_event_with_detail(outcome, stuck_detail);
+                            event.navigation_detail = self.navigation_stall_detail(outcome);
                             Some(PendingNavigationCompletion {
-                                event: steering.finish_event_with_detail(outcome, stuck_detail),
+                                event,
                                 stuck_heading,
                             })
                         }
@@ -1174,6 +1192,7 @@ impl MovementSystem {
                                         correlation_id,
                                         outcome: LocalNavigationOutcome::TargetLost,
                                         stuck_detail: None,
+                                        navigation_detail: None,
                                     },
                                 ));
                         }

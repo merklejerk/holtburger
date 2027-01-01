@@ -41,7 +41,7 @@ Zip extraction rejects `..`, absolute paths, symlinks, archives exceeding 20 MiB
 	},
 	"entry": "plugin.js",
 	"pluginApi": 1,
-	"liveApi": "^3.1.0",
+	"liveApi": "^3.2.0",
 	"network": ["raw.githubusercontent.com"],
 	"commands": [
 		{
@@ -81,7 +81,7 @@ Plugins may bundle standalone `.svg` files (up to **32 KiB** each, must declare 
 Holtburger does not ship backwards-compatibility shims for older plugin API versions:
 
 1. `pluginApi` must exactly equal the host's monotonic integer (`1`).
-2. `liveApi` must be a valid SemVer range satisfied by the host's Live API version (`3.1.0`).
+2. `liveApi` must be a valid SemVer range satisfied by the host's Live API version (`3.2.0`).
 
 Plugins that fail either check are marked `incompatible` before any Worker is spawned. A per-plugin **Force load (unsafe)** override is available on the incompatible banner for porting work, and optional `devSchemaHashes` warns when generated schemas drift.
 

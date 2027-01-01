@@ -13,6 +13,7 @@ use holtburger_core::client::spell_inspection::SpellFormulaResult;
 use holtburger_core::{ClientLifecycleState, CommandRejection};
 use holtburger_world::entity_facts::{EntityStorageLocation, StorageCoverage};
 use holtburger_world::inspection::{InspectionContext, ObjectInspection};
+use holtburger_world::state::storage::StorageSlot;
 use holtburger_world::stats::VitalType;
 use serde_json::Value;
 
@@ -455,15 +456,26 @@ impl LiveApiEngine {
                         });
                     let mut items = container_items.remove(&guid).unwrap_or_default();
                     items.sort_by_key(|item| item.guid);
-                    let pending_item_count = world
-                        .container_contents(guid)
-                        .filter(|(item_guid, _)| world.get_visible_entity(*item_guid).is_none())
-                        .count();
+                    let mut used_item_slots = 0usize;
+                    let mut used_pack_slots = 0usize;
+                    let mut pending_item_count = 0usize;
+                    for (item_guid, slot) in world.container_contents(guid) {
+                        match slot {
+                            StorageSlot::Item { .. } => used_item_slots += 1,
+                            StorageSlot::Pack { .. } => used_pack_slots += 1,
+                            StorageSlot::Pending => {}
+                        }
+                        if world.get_visible_entity(item_guid).is_none() {
+                            pending_item_count += 1;
+                        }
+                    }
                     ContainerView {
                         guid,
                         name: entity.map(|e| e.name().to_string()),
                         item_capacity,
                         pack_capacity,
+                        used_item_slots,
+                        used_pack_slots,
                         items,
                         pending_item_count,
                     }

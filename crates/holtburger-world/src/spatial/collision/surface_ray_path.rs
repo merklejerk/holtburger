@@ -6,7 +6,7 @@ use super::static_surface_ray::{ray_sweep, validate_ray};
 use super::{
     CollisionQueryError, CollisionQueryPolicy, CollisionScene, PlacementMotionSegment,
     PortalTraversalPolicy, SpatialMembership, StaticSurfaceRayRequest, UncoveredCollisionQuery,
-    touched_landblocks,
+    landblock_key, touched_landblocks,
 };
 
 /// A nearest candidate placed back into the original ray frame.
@@ -50,8 +50,23 @@ impl CollisionScene {
             request.previous_cell,
             true,
         )?;
-        let mut current_cell = initial.committed_cell();
-        let mut reached = initial;
+        // Dungeon-only landblocks have no outdoor domain (`terrain.cells.is_empty()`). Never
+        // demote an interior ray origin outside a sloped/corner cell volume into `Outdoor`,
+        // which would skip interior shells and mark unloaded neighboring landblocks uncovered.
+        let dungeon_only_fallback = initial
+            .committed_cell()
+            .is_none()
+            .then_some(request.previous_cell)
+            .flatten()
+            .filter(|prev| {
+                self.landblock_asset(landblock_key(*prev))
+                    .is_some_and(|asset| asset.terrain.cells.is_empty())
+            });
+        let mut current_cell = initial.committed_cell().or(dungeon_only_fallback);
+        let mut reached = match dungeon_only_fallback {
+            Some(prev) => SpatialMembership::interior(prev),
+            None => initial,
+        };
         let mut distance = 0.0;
         let mut unavailable_owner = None;
         for _ in 0..=self.motion_transition_limit {

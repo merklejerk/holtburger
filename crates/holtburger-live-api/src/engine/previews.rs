@@ -291,9 +291,10 @@ impl LiveApiEngine {
                     let Some(scene) = ctx.collision_scene() else {
                         return Err(ApiError::unsupported("world.spatial"));
                     };
-                    let default_origin = local_player_pose(ctx.world()).map(|mut p| {
-                        p.coords.z += 1.5;
-                        p
+                    let default_origin = local_player_pose(ctx.world()).map(|p| {
+                        let (origin, clamped) = resolve_default_ray_origin(&scene, p);
+                        let resolved = detect_ray_origin_override(&scene, origin, clamped);
+                        (origin, resolved)
                     });
                     let entity_snapshot = if include_dynamic_doors {
                         ctx.world().scene.entity_collision_snapshot().ok()
@@ -309,14 +310,18 @@ impl LiveApiEngine {
                     let fallback_doors = door_partition.fallback;
                     let mut results = Vec::with_capacity(rays.len());
                     for RaycastSpec { from, to } in rays {
-                        let origin = from
-                            .map(crate::types::RaycastPoint::to_world_position)
-                            .or(default_origin)
-                            .ok_or_else(|| {
+                        let (origin, resolved_origin) = match from {
+                            Some(point) => {
+                                let origin = point.to_world_position();
+                                let resolved = detect_ray_origin_override(&scene, origin, false);
+                                (origin, resolved)
+                            }
+                            None => default_origin.ok_or_else(|| {
                                 ApiError::invalid(
                                     "raycast `from` omitted and local player position is unavailable",
                                 )
-                            })?;
+                            })?,
+                        };
                         let to = to.to_world_position();
                         if origin.landblock_id.is_null() || to.landblock_id.is_null() {
                             return Err(ApiError::invalid(
@@ -331,7 +336,9 @@ impl LiveApiEngine {
                         }
                         let (anchor, previous_cell) = spatial_anchor_and_cell(origin.landblock_id);
                         if distance <= 1e-5 {
-                            results.push(raycast_miss(false));
+                            let mut entry = raycast_miss(false);
+                            entry.resolved_origin = resolved_origin;
+                            results.push(entry);
                             continue;
                         }
                         let direction = displacement * (1.0 / distance);
@@ -447,6 +454,7 @@ impl LiveApiEngine {
                                 );
                             }
                         }
+                        entry.resolved_origin = resolved_origin;
                         results.push(entry);
                     }
                     Ok(ApiPreviewResponse::Raycast(RaycastPreview { results }))
@@ -1067,6 +1075,77 @@ struct WalkableSurfacesQuery {
     from: Option<WorldPosition>,
 }
 
+/// Default eye-height lift applied when a `raycast` preview omits `from`.
+const DEFAULT_RAYCAST_EYE_HEIGHT_M: f32 = 1.5;
+/// Clearance retained below a low ceiling, lintel, or sloped wall when clamping `from: null`.
+const DEFAULT_RAYCAST_CEILING_CLEARANCE_M: f32 = 0.05;
+
+/// Elevates the local player's foot pose to eye height (`+1.5m`) without punching through a
+/// low ceiling, window lintel, or inward-sloping wall directly above the player.
+/// Returns `(origin, clamped)`.
+fn resolve_default_ray_origin(
+    scene: &holtburger_world::CollisionScene,
+    foot_pose: WorldPosition,
+) -> (WorldPosition, bool) {
+    if foot_pose.landblock_id.is_null() {
+        return (foot_pose, false);
+    }
+    let (anchor, previous_cell) = spatial_anchor_and_cell(foot_pose.landblock_id);
+    let upward = holtburger_world::StaticSurfaceRayRequest {
+        anchor,
+        start: foot_pose.coords,
+        direction: Vector3::new(0.0, 0.0, 1.0),
+        maximum_distance: DEFAULT_RAYCAST_EYE_HEIGHT_M,
+        previous_cell,
+        filter: holtburger_world::PhysicalCollisionFilter::ALL,
+    };
+    let (offset, clamped) = match scene.cast_static_surface_ray_with_policy(
+        upward,
+        holtburger_world::CollisionQueryPolicy::AllowUncoveredQuery,
+    ) {
+        Ok(query) => match query.value {
+            Some(hit) => (
+                (hit.distance - DEFAULT_RAYCAST_CEILING_CLEARANCE_M).max(0.0),
+                true,
+            ),
+            None => (DEFAULT_RAYCAST_EYE_HEIGHT_M, false),
+        },
+        Err(_) => (DEFAULT_RAYCAST_EYE_HEIGHT_M, false),
+    };
+    let mut origin = foot_pose;
+    origin.coords.z += offset;
+    (origin, clamped)
+}
+
+/// Returns a `resolvedOrigin` override when a ray's actual starting pose or spatial domain
+/// differs from the caller's request (either clamped default eye height or an indoor origin
+/// that fell outside its requested `landblockId` into outdoors or another cell).
+fn detect_ray_origin_override(
+    scene: &holtburger_world::CollisionScene,
+    origin: WorldPosition,
+    clamped: bool,
+) -> Option<WorldPosition> {
+    let (_, previous_cell) = spatial_anchor_and_cell(origin.landblock_id);
+    if let Some(req_cell) = previous_cell {
+        match scene.point_placement(origin) {
+            Ok(holtburger_world::PointPlacement::Unique(resolved))
+                if resolved.landblock_id != req_cell =>
+            {
+                return Some(resolved);
+            }
+            Ok(holtburger_world::PointPlacement::Overlapping { candidates })
+                if !candidates.iter().any(|c| c.landblock_id == req_cell) =>
+            {
+                if let Some(first) = candidates.first().copied() {
+                    return Some(first);
+                }
+            }
+            _ => {}
+        }
+    }
+    clamped.then_some(origin)
+}
+
 fn raycast_miss(uncovered: bool) -> RaycastHitView {
     RaycastHitView {
         hit: false,
@@ -1075,6 +1154,7 @@ fn raycast_miss(uncovered: bool) -> RaycastHitView {
         normal: None,
         entity_guid: None,
         uncovered,
+        resolved_origin: None,
     }
 }
 
@@ -1111,6 +1191,7 @@ fn raycast_hit(
         normal: Some(normal),
         entity_guid,
         uncovered,
+        resolved_origin: None,
     }
 }
 
@@ -1386,5 +1467,130 @@ mod tests {
             "expected static terrain elevation 238.0, got {}",
             pos.coords.z
         );
+    }
+
+    #[test]
+    fn resolve_default_ray_origin_clamps_below_low_ceiling() {
+        use std::sync::Arc;
+
+        use holtburger_common::Plane;
+        use holtburger_content::{
+            CellVisibility, CellVolume, ColliderScale, CollisionCylinder, CollisionShape,
+            LandblockColliders, LandblockCollisionAsset, LandblockPlacement, PlacedCollider,
+            StaticColliderPlacement, TerrainCollisionSurface,
+        };
+
+        let owner = 0xDA74_FFFF;
+        let cell_id = Guid(0xDA74_0102);
+        let ceiling_z = 20.8;
+        let identity = LandblockPlacement {
+            origin: Vector3::zero(),
+            orientation: Quaternion::identity(),
+        };
+        let ceiling_collider = PlacedCollider::new(
+            Arc::new(CollisionShape::Cylinder(CollisionCylinder {
+                low_point: Vector3::new(180.0, 60.0, ceiling_z),
+                radius: 10.0,
+                height: 0.2,
+            })),
+            identity,
+            ColliderScale::uniform(1.0).unwrap(),
+            StaticColliderPlacement::EnvCellShell { cell_id: cell_id.0 },
+        )
+        .unwrap();
+        let room_volume = |selector: u16, min_z: f32, max_z: f32| CellVolume {
+            visibility: CellVisibility {
+                visible_cell_selectors: Vec::new(),
+                seen_outside: false,
+            },
+            cell_selector: selector,
+            placement: identity,
+            planes: vec![
+                Plane {
+                    normal: Vector3::new(1.0, 0.0, 0.0),
+                    d: -175.0,
+                },
+                Plane {
+                    normal: Vector3::new(-1.0, 0.0, 0.0),
+                    d: 185.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 1.0, 0.0),
+                    d: -55.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, -1.0, 0.0),
+                    d: 65.0,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, 1.0),
+                    d: -min_z,
+                },
+                Plane {
+                    normal: Vector3::new(0.0, 0.0, -1.0),
+                    d: max_z,
+                },
+            ],
+            portals: Vec::new(),
+        };
+        let room = room_volume(0x0102, 18.0, ceiling_z);
+        let mut scene = holtburger_world::CollisionScene::new();
+        scene
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain: TerrainCollisionSurface::empty(),
+                static_geometry: LandblockColliders::new(
+                    vec![ceiling_collider.clone()],
+                    vec![room.clone()],
+                ),
+            })
+            .unwrap();
+
+        // Foot pose 1.058m below the 20.8m ceiling: unclamped +1.5m would punch through to 21.242.
+        let foot = WorldPosition {
+            landblock_id: cell_id,
+            coords: Vector3::new(179.91, 59.70, 19.742),
+            rotation: Quaternion::identity(),
+        };
+        let (origin, clamped) = resolve_default_ray_origin(&scene, foot);
+        assert!(clamped, "low ceiling must mark default ray origin clamped");
+        assert_eq!(origin.landblock_id, cell_id);
+        assert!(
+            origin.coords.z < ceiling_z && origin.coords.z > foot.coords.z + 0.9,
+            "default ray origin must clamp just below ceiling ({ceiling_z}), got z={}",
+            origin.coords.z
+        );
+        assert_eq!(
+            detect_ray_origin_override(&scene, origin, clamped),
+            Some(origin)
+        );
+        assert_eq!(
+            detect_ray_origin_override(&scene, foot, false),
+            None,
+            "unclamped in-cell origin must omit resolvedOrigin"
+        );
+
+        // Explicit origin punching into a second room above the ceiling reports the fallback cell.
+        let upper_cell = Guid(0xDA74_0104);
+        let upper_room = room_volume(0x0104, 21.0, 24.0);
+        let mut two_story = holtburger_world::CollisionScene::new();
+        two_story
+            .insert(LandblockCollisionAsset {
+                landblock_id: owner,
+                terrain: TerrainCollisionSurface::empty(),
+                static_geometry: LandblockColliders::new(
+                    vec![ceiling_collider],
+                    vec![room, upper_room],
+                ),
+            })
+            .unwrap();
+        let punched = WorldPosition {
+            landblock_id: cell_id,
+            coords: Vector3::new(179.91, 59.70, 21.242),
+            rotation: Quaternion::identity(),
+        };
+        let override_origin = detect_ray_origin_override(&two_story, punched, false)
+            .expect("explicit origin landing in upper room must report resolvedOrigin");
+        assert_eq!(override_origin.landblock_id, upper_cell);
     }
 }

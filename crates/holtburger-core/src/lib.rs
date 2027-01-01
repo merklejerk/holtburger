@@ -81,7 +81,7 @@ pub use client::steering::{
     DEFAULT_STEERING_ARRIVAL_DISTANCE_M, DEFAULT_STUCK_TIMEOUT_MS, LocalNavigationFinished,
     LocalNavigationOutcome, LocalNavigationStuckDetail, LocalNavigationStuckReason,
     LocalSteeringGoal, LocalSteeringRequest, LocalSteeringStatus, MAX_FOLLOW_PATH_WAYPOINTS,
-    MAX_STEERING_TARGET_DISTANCE_M,
+    MAX_STEERING_TARGET_DISTANCE_M, NavigationStallDetail,
 };
 pub use client::targeted_jump::{
     ActiveTargetedJumpSnapshot, TARGETED_JUMP_MAXIMUM_TICKS, TargetedJumpFinished,

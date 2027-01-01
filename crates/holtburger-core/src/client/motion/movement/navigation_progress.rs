@@ -1,5 +1,6 @@
 //! Intent-owned interpolation; only a containing endpoint may become a canonical world pose.
 
+use crate::client::steering::NavigationStallDetail;
 use anyhow::{Result, ensure};
 use holtburger_common::{Guid, Quaternion, RigidTransform, Vector3, position::WorldPosition};
 use holtburger_world::motion::DirectedMotionTravel;
@@ -10,6 +11,15 @@ use holtburger_world::{CollisionScene, PointPlacement};
 #[derive(Default)]
 pub(super) struct NavigationProgress {
     interval: Option<NavigationInterval>,
+    /// Last missing landblock owner and uncommitted sample that blocked advancing past
+    /// `PointPlacement::Unavailable`.
+    unavailable_block: Option<NavigationUnavailableBlock>,
+}
+
+#[derive(Clone, Copy)]
+struct NavigationUnavailableBlock {
+    owner: Guid,
+    candidate: WorldPosition,
 }
 
 struct NavigationInterval {
@@ -37,6 +47,7 @@ enum NavigationDisplacement {
 impl NavigationProgress {
     pub fn reset(&mut self) {
         self.interval = None;
+        self.unavailable_block = None;
     }
 
     /// True while uncommitted linear interpolation is crossing a void (`Outside`) away from
@@ -45,6 +56,25 @@ impl NavigationProgress {
         self.interval.as_ref().is_some_and(|interval| {
             interval.candidate.landblock_id != interval.committed.landblock_id
                 || interval.candidate.coords != interval.committed.coords
+        })
+    }
+
+    /// Snapshot of why uncommitted `Navigation` progress has not settled, when stalled in void or
+    /// blocked on missing landblock coverage.
+    pub fn stall_detail(&self) -> Option<NavigationStallDetail> {
+        let in_void = self.is_in_void();
+        if !in_void && self.unavailable_block.is_none() {
+            return None;
+        }
+        let unavailable_owner = self.unavailable_block.map(|block| block.owner);
+        let candidate_position = self
+            .unavailable_block
+            .map(|block| block.candidate)
+            .or_else(|| self.interval.as_ref().map(|interval| interval.candidate));
+        Some(NavigationStallDetail {
+            in_void,
+            unavailable_owner,
+            candidate_position,
         })
     }
 
@@ -117,6 +147,7 @@ impl NavigationProgress {
         {
             interval.committed = committed;
             interval.candidate = committed;
+            self.unavailable_block = None;
         }
         let mut next = interval.candidate;
         next.rotation = rotation;
@@ -164,13 +195,21 @@ impl NavigationProgress {
             NavigationPlacementResolution::Accepted(pose) => {
                 interval.committed = pose;
                 interval.candidate = pose;
+                self.unavailable_block = None;
                 Some(pose)
             }
             NavigationPlacementResolution::Outside => {
                 interval.candidate = next;
+                self.unavailable_block = None;
                 None
             }
-            NavigationPlacementResolution::Unavailable => None,
+            NavigationPlacementResolution::Unavailable(owner) => {
+                self.unavailable_block = Some(NavigationUnavailableBlock {
+                    owner,
+                    candidate: next,
+                });
+                None
+            }
         };
         Ok(accepted)
     }
@@ -179,24 +218,32 @@ impl NavigationProgress {
 enum NavigationPlacementResolution {
     Accepted(WorldPosition),
     Outside,
-    Unavailable,
+    Unavailable(Guid),
 }
 
-/// True for an actual interior EnvCell ID (excludes both outdoor cells and `0xFFFF` owner frames).
-fn is_indoor_cell(landblock_id: Guid) -> bool {
-    let low = landblock_id.0 & 0xffff;
-    low >= 0x0100 && low != 0xffff
+impl NavigationPlacementResolution {
+    const fn accepted(&self) -> Option<WorldPosition> {
+        match *self {
+            Self::Accepted(pose) => Some(pose),
+            Self::Outside | Self::Unavailable(_) => None,
+        }
+    }
 }
 
 fn select_point_placement(
+    scene: &CollisionScene,
     placement: PointPlacement,
     committed: WorldPosition,
     target_hint: Option<WorldPosition>,
-) -> (Option<WorldPosition>, bool) {
+) -> NavigationPlacementResolution {
     match placement {
-        PointPlacement::Unique(pose) => (Some(pose), false),
-        PointPlacement::Overlapping { candidates } => (
-            target_hint
+        PointPlacement::Unique(pose) => NavigationPlacementResolution::Accepted(pose),
+        PointPlacement::Overlapping { candidates } => {
+            // Multiple resident cells contain this point (for example an intermediate hallway
+            // cell overlapping an unrelated stacked/adjacent cell volume). Prefer target, then
+            // current cell, then direct portal adjacency from current or to target, and finally
+            // a deterministic candidate rather than treating resident overlap as Unavailable.
+            let selected = target_hint
                 .and_then(|target| {
                     candidates
                         .iter()
@@ -207,18 +254,36 @@ fn select_point_placement(
                         .iter()
                         .find(|pose| pose.landblock_id == committed.landblock_id)
                 })
-                .copied(),
-            false,
-        ),
-        PointPlacement::Outside => (None, true),
-        PointPlacement::Unavailable { .. } => (None, false),
+                .or_else(|| {
+                    candidates.iter().find(|pose| {
+                        scene.cell_has_portal_to(committed.landblock_id, pose.landblock_id)
+                    })
+                })
+                .or_else(|| {
+                    target_hint.and_then(|target| {
+                        candidates.iter().find(|pose| {
+                            scene.cell_has_portal_to(pose.landblock_id, target.landblock_id)
+                        })
+                    })
+                })
+                .or_else(|| candidates.first())
+                .copied();
+            selected.map_or(
+                NavigationPlacementResolution::Outside,
+                NavigationPlacementResolution::Accepted,
+            )
+        }
+        PointPlacement::Outside => NavigationPlacementResolution::Outside,
+        PointPlacement::Unavailable { owner } => NavigationPlacementResolution::Unavailable(owner),
     }
 }
 
 /// Resolves a navigation step against resident cell volumes:
-/// - Prefers `target_hint` over `committed` on overlapping cell boundaries.
+/// - Prefers `target_hint`, `committed`, and portal-adjacent cells on overlapping boundaries.
 /// - Enters an indoor target cell once XY enters its horizontal footprint even if linear 3D
 ///   interpolation is still slightly below the indoor floor plane.
+/// - Lifts a buried/sub-floor indoor start (`committed` outside cell containment) onto valid
+///   indoor containment at `target.coords.z` rather than swimming underground through void.
 /// - Retains the committed indoor elevation when linear 3D interpolation toward a slightly
 ///   sunk or elevated indoor target (e.g. a portal authored below the floor plane) exits the
 ///   containing cell volume before horizontal travel finishes.
@@ -228,21 +293,35 @@ fn resolve_navigation_placement(
     next: WorldPosition,
     target_hint: Option<WorldPosition>,
 ) -> Result<NavigationPlacementResolution> {
-    let (resolved, was_outside) =
-        select_point_placement(scene.point_placement(next)?, committed, target_hint);
+    let initial =
+        select_point_placement(scene, scene.point_placement(next)?, committed, target_hint);
+    let was_outside = matches!(initial, NavigationPlacementResolution::Outside);
+    let indoor_target = target_hint.filter(|t| t.is_indoors());
 
     // When approaching an indoor cell from outdoors (or across an elevation step), linear 3D
     // interpolation often stops below the room's floor plane and falls back to an outdoor cell
     // inside the building foundation. Once XY enters the target cell's volume at target Z, step
     // cleanly onto the indoor cell elevation.
-    let resolved = if let Some(target) = target_hint.filter(|t| is_indoor_cell(t.landblock_id))
-        && resolved.is_none_or(|pose| !is_indoor_cell(pose.landblock_id))
+    let mut resolved = initial.accepted();
+    if let Some(target) = indoor_target
+        && resolved.is_none_or(|pose| !pose.is_indoors())
         && let Some(indoor) = probe_indoor_target_entry(scene, next, target)?
     {
-        Some(indoor)
-    } else {
-        resolved
-    };
+        resolved = Some(indoor);
+    }
+
+    // If the starting pose itself lies outside valid containment (for example sunk below a room
+    // floor plane), linear 3D interpolation toward a target at floor elevation can stay below
+    // every room's floor plane for the entire trip. Probe at `target.coords.z` to re-enter valid
+    // indoor space immediately rather than traversing void underground.
+    if resolved.is_none()
+        && was_outside
+        && let Some(target) = indoor_target
+        && matches!(scene.point_placement(committed)?, PointPlacement::Outside)
+        && let Some(lifted) = probe_indoor_elevation_recovery(scene, committed, next, target)?
+    {
+        resolved = Some(lifted);
+    }
 
     // Indoor targets (notably portals) are frequently authored slightly below the EnvCell floor
     // plane (e.g. z = -0.063 on a z = 0.0 floor). Linear 3D interpolation dips below the floor
@@ -251,10 +330,10 @@ fn resolve_navigation_placement(
     // while that horizontal step remains inside a valid containing cell.
     let moved_horizontally =
         next.coords.x != committed.coords.x || next.coords.y != committed.coords.y;
-    let fell_out_of_indoor_domain = is_indoor_cell(committed.landblock_id)
-        && target_hint.is_some_and(|target| is_indoor_cell(target.landblock_id))
-        && resolved.is_none_or(|pose| !is_indoor_cell(pose.landblock_id));
-    let resolved = if moved_horizontally
+    let fell_out_of_indoor_domain = committed.is_indoors()
+        && indoor_target.is_some()
+        && resolved.is_none_or(|pose| !pose.is_indoors());
+    if moved_horizontally
         && next.coords.z != committed.coords.z
         && ((resolved.is_none() && was_outside) || fell_out_of_indoor_domain)
     {
@@ -262,23 +341,28 @@ fn resolve_navigation_placement(
             coords: Vector3::new(next.coords.x, next.coords.y, committed.coords.z),
             ..next
         };
-        let (fallback, _) =
-            select_point_placement(scene.point_placement(horizontal)?, committed, target_hint);
-        match fallback {
-            Some(pose) if !fell_out_of_indoor_domain || is_indoor_cell(pose.landblock_id) => {
-                Some(pose)
-            }
-            _ => resolved,
+        if let Some(pose) = select_point_placement(
+            scene,
+            scene.point_placement(horizontal)?,
+            committed,
+            target_hint,
+        )
+        .accepted()
+            && (!fell_out_of_indoor_domain || pose.is_indoors())
+        {
+            resolved = Some(pose);
         }
-    } else {
-        resolved
-    };
+    }
 
-    Ok(match resolved {
-        Some(pose) => NavigationPlacementResolution::Accepted(pose),
-        None if was_outside => NavigationPlacementResolution::Outside,
-        None => NavigationPlacementResolution::Unavailable,
-    })
+    Ok(resolved.map_or(initial, NavigationPlacementResolution::Accepted))
+}
+
+fn reanchor_at_target_z(next: WorldPosition, target: WorldPosition) -> Option<WorldPosition> {
+    let target_owner = Guid((target.landblock_id.0 & 0xffff_0000) | 0xffff);
+    let mut probe = next.reanchor_to_landblock_owner(target_owner).ok()?;
+    probe.coords.z = target.coords.z;
+    probe.rotation = next.rotation;
+    Some(probe)
 }
 
 fn probe_indoor_target_entry(
@@ -286,12 +370,9 @@ fn probe_indoor_target_entry(
     next: WorldPosition,
     target: WorldPosition,
 ) -> Result<Option<WorldPosition>> {
-    let target_owner = Guid((target.landblock_id.0 & 0xffff_0000) | 0xffff);
-    let Ok(mut probe) = next.reanchor_to_landblock_owner(target_owner) else {
+    let Some(probe) = reanchor_at_target_z(next, target) else {
         return Ok(None);
     };
-    probe.coords.z = target.coords.z;
-    probe.rotation = next.rotation;
     match scene.point_placement(probe)? {
         PointPlacement::Unique(pose) if pose.landblock_id == target.landblock_id => Ok(Some(pose)),
         PointPlacement::Overlapping { candidates } => Ok(candidates
@@ -299,6 +380,25 @@ fn probe_indoor_target_entry(
             .find(|pose| pose.landblock_id == target.landblock_id)),
         _ => Ok(None),
     }
+}
+
+fn probe_indoor_elevation_recovery(
+    scene: &CollisionScene,
+    committed: WorldPosition,
+    next: WorldPosition,
+    target: WorldPosition,
+) -> Result<Option<WorldPosition>> {
+    let Some(probe) = reanchor_at_target_z(next, target) else {
+        return Ok(None);
+    };
+    let candidate = select_point_placement(
+        scene,
+        scene.point_placement(probe)?,
+        committed,
+        Some(target),
+    )
+    .accepted();
+    Ok(candidate.filter(WorldPosition::is_indoors))
 }
 
 #[cfg(test)]

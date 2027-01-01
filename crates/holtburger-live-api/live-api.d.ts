@@ -1,5 +1,5 @@
 /*
- * Generated from crates/holtburger-live-api/openapi.json (API v3.1.0).
+ * Generated from crates/holtburger-live-api/openapi.json (API v3.2.0).
  * Do not edit by hand; run `npm run generate:live-api-docs`.
  */
 
@@ -1273,6 +1273,10 @@ export interface ContainerView {
 	packCapacity?: number | null;
 	/** Number of server-announced items inside this container whose `CreateObject` descriptions have not materialized yet (`0` once all container contents are populated). */
 	pendingItemCount: number;
+	/** Occupied ordinary-item slots (`slotKind: "item"`), matching `itemCapacity` (e.g. `102` in `Pack0`), including any announced items whose `CreateObject` has not arrived yet. */
+	usedItemSlots: number;
+	/** Occupied pack slots (`slotKind: "container"` or `"foci"`, i.e. side packs and Spell Foci), matching `packCapacity` (e.g. `7` in `Pack0`). */
+	usedPackSlots: number;
 }
 
 /** Selected contact and destination kept together. */
@@ -2345,6 +2349,8 @@ export interface InventoryItemView {
 	isRare: boolean;
 	maxStackSize?: number | null;
 	name: string;
+	/** Server-classified slot domain (`item`, `container`, `foci`, or `pending`). */
+	slotKind: InventorySlotKind;
 	stackCount?: number | null;
 	useCapability: ItemUseCapability;
 	wcid?: number | null;
@@ -2386,6 +2392,9 @@ export type InventoryPreviewView = {
 	kind: "rejected";
 	reason: string;
 };
+
+/** Server-classified inventory slot domain occupied by a contained item. Distinguishes ordinary items (`item`) from pack-slot occupants (`container` and `foci`) so clients compute `Pack0` item vs pack capacity without guessing from item names. */
+export type InventorySlotKind = "item" | "container" | "foci" | "pending";
 
 /** Identity-based destination; no frontend array positions cross this boundary. */
 export type InventoryTarget = {
@@ -2537,6 +2546,8 @@ export type LifecyclePhaseView = {
 /** Event payload published when local steering concludes. */
 export interface LocalNavigationFinished {
 	correlationId: number;
+	/** Cold-path `navigation`-policy stall diagnosis populated when `outcome` is `stuck` or `timed-out` under reduced point-containment movement; omitted otherwise. */
+	navigationDetail?: NavigationStallDetail | null;
 	outcome: LocalNavigationOutcome;
 	/** Cold-path obstruction diagnosis populated when `outcome` is `stuck` and a collision scene is available; omitted for all other outcomes. */
 	stuckDetail?: LocalNavigationStuckDetail | null;
@@ -2684,6 +2695,16 @@ export interface MotionEventFrame {
 
 /** Core movement composition policy advertised by `GET /v1/info`. */
 export type MovementPolicyView = "physical" | "navigation";
+
+/** Cold-path stall diagnosis attached to `LocalNavigationFinished` when `navigation`-policy steering ends in `Stuck` or `TimedOut`. */
+export interface NavigationStallDetail {
+	/** Last uncommitted interpolation sample when different from the last committed pose. */
+	candidatePosition?: WorldPosition | null;
+	/** True while uncommitted interpolation remained outside any valid cell volume. */
+	inVoid: boolean;
+	/** Missing landblock owner when unloaded collision coverage blocked progress. */
+	unavailableOwner?: Guid | null;
+}
 
 /** Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`. Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places `kind` alongside a single `details` object and enriches `weapon.damageTypes` and `artwork.itemTypes` with decoded kebab-case flag names. */
 export interface ObjectInspectionView {
@@ -2898,6 +2919,8 @@ export interface RaycastHitView {
 	normal?: Vector3 | null;
 	/** Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or outdoor cell, ready to pass into markers/pathing), or `null` on miss. */
 	position?: WorldPosition | null;
+	/** Actual starting pose when it differed from the caller's request — either because `from: null` was clamped below a low ceiling/lintel/sloped wall, or because an explicit indoor `from` fell outside `from.landblockId` into outdoors or another cell. Omitted on normal rays. */
+	resolvedOrigin?: WorldPosition | null;
 	/** `true` when part of the ray crossed an unloaded/uncovered landblock. */
 	uncovered: boolean;
 }

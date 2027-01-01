@@ -6659,12 +6659,26 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          },
+          "usedItemSlots": {
+            "description": "Occupied ordinary-item slots (`slotKind: \"item\"`), matching `itemCapacity` (e.g. `102`\n in `Pack0`), including any announced items whose `CreateObject` has not arrived yet.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usedPackSlots": {
+            "description": "Occupied pack slots (`slotKind: \"container\"` or `\"foci\"`, i.e. side packs and Spell Foci),\n matching `packCapacity` (e.g. `7` in `Pack0`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "guid",
           "items",
-          "pendingItemCount"
+          "pendingItemCount",
+          "usedItemSlots",
+          "usedPackSlots"
         ],
         "type": "object"
       },
@@ -10858,6 +10872,14 @@
           "name": {
             "type": "string"
           },
+          "slotKind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InventorySlotKind"
+              }
+            ],
+            "description": "Server-classified slot domain (`item`, `container`, `foci`, or `pending`)."
+          },
           "stackCount": {
             "format": "uint32",
             "minimum": 0,
@@ -10884,6 +10906,7 @@
           "guid",
           "isRare",
           "name",
+          "slotKind",
           "useCapability"
         ],
         "type": "object"
@@ -11073,6 +11096,31 @@
               "reason"
             ],
             "type": "object"
+          }
+        ]
+      },
+      "InventorySlotKind": {
+        "description": "Server-classified inventory slot domain occupied by a contained item.\n Distinguishes ordinary items (`item`) from pack-slot occupants (`container` and `foci`)\n so clients compute `Pack0` item vs pack capacity without guessing from item names.",
+        "oneOf": [
+          {
+            "const": "item",
+            "description": "Ordinary inventory slot (counts toward `itemCapacity`, e.g. 102 in `Pack0`).",
+            "type": "string"
+          },
+          {
+            "const": "container",
+            "description": "Carried side-pack container (counts toward `packCapacity`, e.g. 7 in `Pack0`).",
+            "type": "string"
+          },
+          {
+            "const": "foci",
+            "description": "Spell focus occupying a backpack slot (counts toward `packCapacity`, not `itemCapacity`).",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "Containment is known, but ordered slot classification has not arrived yet.",
+            "type": "string"
           }
         ]
       },
@@ -11800,6 +11848,17 @@
             "minimum": 0,
             "type": "integer"
           },
+          "navigationDetail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NavigationStallDetail"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cold-path `navigation`-policy stall diagnosis populated when `outcome` is `stuck` or\n `timed-out` under reduced point-containment movement; omitted otherwise."
+          },
           "outcome": {
             "$ref": "#/components/schemas/LocalNavigationOutcome"
           },
@@ -12466,6 +12525,41 @@
             "type": "string"
           }
         ]
+      },
+      "NavigationStallDetail": {
+        "description": "Cold-path stall diagnosis attached to `LocalNavigationFinished` when `navigation`-policy\n steering ends in `Stuck` or `TimedOut`.",
+        "properties": {
+          "candidatePosition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Last uncommitted interpolation sample when different from the last committed pose."
+          },
+          "inVoid": {
+            "description": "True while uncommitted interpolation remained outside any valid cell volume.",
+            "type": "boolean"
+          },
+          "unavailableOwner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Guid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Missing landblock owner when unloaded collision coverage blocked progress."
+          }
+        },
+        "required": [
+          "inVoid"
+        ],
+        "type": "object"
       },
       "ObjectInspectionView": {
         "description": "Flattened object appraisal payload returned on `request-appraisal` / `AppraisalCompleted`.\n\n Unlike internal `ObjectInspection` (which double-nests `details.details`), this surface places\n `kind` alongside a single `details` object and enriches `weapon.damageTypes` and\n `artwork.itemTypes` with decoded kebab-case flag names.",
@@ -13399,6 +13493,17 @@
               }
             ],
             "description": "Normalized world position of the first hit (`landblockId` set to the hit indoor EnvCell or\n outdoor cell, ready to pass into markers/pathing), or `null` on miss."
+          },
+          "resolvedOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorldPosition"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Actual starting pose when it differed from the caller's request — either because `from: null`\n was clamped below a low ceiling/lintel/sloped wall, or because an explicit indoor `from`\n fell outside `from.landblockId` into outdoors or another cell. Omitted on normal rays."
           },
           "uncovered": {
             "description": "`true` when part of the ray crossed an unloaded/uncovered landblock.",
@@ -17076,7 +17181,7 @@
   "info": {
     "description": "Localhost automation and inspection API for Holtburger clients (h3d and TUI). All mutating actions use `POST /v1/command` with a tagged `ApiCommand` union; WebSocket clients connect to `/v1/ws` using the same schemas.",
     "title": "Holtburger Live API",
-    "version": "3.1.0"
+    "version": "3.2.0"
   },
   "openapi": "3.1.0",
   "paths": {

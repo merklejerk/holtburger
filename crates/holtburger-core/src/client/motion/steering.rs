@@ -407,6 +407,22 @@ impl From<ForwardObstruction> for LocalNavigationStuckDetail {
     }
 }
 
+/// Cold-path stall diagnosis attached to `LocalNavigationFinished` when `navigation`-policy
+/// steering ends in `Stuck` or `TimedOut`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct NavigationStallDetail {
+    /// True while uncommitted interpolation remained outside any valid cell volume.
+    pub in_void: bool,
+    /// Missing landblock owner when unloaded collision coverage blocked progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_owner: Option<Guid>,
+    /// Last uncommitted interpolation sample when different from the last committed pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_position: Option<WorldPosition>,
+}
+
 /// Event payload published when local steering concludes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -418,6 +434,10 @@ pub struct LocalNavigationFinished {
     /// is available; omitted for all other outcomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck_detail: Option<LocalNavigationStuckDetail>,
+    /// Cold-path `navigation`-policy stall diagnosis populated when `outcome` is `stuck` or
+    /// `timed-out` under reduced point-containment movement; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_detail: Option<NavigationStallDetail>,
 }
 
 /// Read-only snapshot of the currently active local steering operation.
@@ -672,6 +692,7 @@ impl LocalSteeringRuntime {
             correlation_id: self.correlation_id,
             outcome,
             stuck_detail,
+            navigation_detail: None,
         }
     }
 

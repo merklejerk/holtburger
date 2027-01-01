@@ -65,6 +65,7 @@ fn follow_action_delegates_to_core_local_steering_and_cancel_stops_it() {
                 correlation_id: 1,
                 outcome: holtburger_core::client::steering::LocalNavigationOutcome::Arrived,
                 stuck_detail: None,
+                navigation_detail: None,
             },
         ));
     assert!(
@@ -119,6 +120,7 @@ fn local_navigation_finished_event_clears_steering_interaction() {
             correlation_id: 1,
             outcome: LocalNavigationOutcome::Arrived,
             stuck_detail: None,
+            navigation_detail: None,
         },
     ));
     assert_eq!(state.view.active_interaction, None);

@@ -7,7 +7,7 @@
 	"icon": "icon.svg",
 	"entry": "plugin.js",
 	"pluginApi": 1,
-	"liveApi": "^3.1.0",
+	"liveApi": "^3.2.0",
 	"network": [],
 	"commands": [
 		{

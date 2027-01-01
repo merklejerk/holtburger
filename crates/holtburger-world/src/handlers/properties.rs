@@ -1,7 +1,40 @@
 use crate::WorldEvent;
 use crate::state::WorldState;
 use holtburger_common::properties::{PropertyInstanceId, PropertyInt, PropertyUpdate};
-use holtburger_protocol::messages::GameMessage;
+use holtburger_protocol::messages::{GameMessage, UpdatePropertyInstanceId};
+
+fn handle_instance_id_update<const PUBLIC: bool>(
+    state: &mut WorldState,
+    data: &UpdatePropertyInstanceId<PUBLIC>,
+    events: &mut Vec<WorldEvent>,
+) -> bool {
+    let prop = PropertyInstanceId::from_repr(data.property);
+    let target_guid = state.resolve_property_target_guid(data.guid);
+    if matches!(
+        prop,
+        Some(PropertyInstanceId::Container | PropertyInstanceId::Wielder)
+    ) && state.storage.owned_by(target_guid, state.player.guid)
+    {
+        // Retail behavior is to ignore Container/Wielder IID updates on player-owned items;
+        // authoritative inventory/equipment events own those transitions. This prevents an eager
+        // pre-drop Container=NULL update from ghosting an item when the server later rejects the
+        // drop with InventoryServerSaveFailed.
+        return true;
+    }
+    let update = PropertyUpdate::try_from_raw_iid(data.property, data.value);
+    let target_guid = state.apply_property_update_to_target(target_guid, &update);
+    if !PUBLIC && target_guid == state.player.guid {
+        state.player.property_retention.observe(&update);
+    }
+    if let Some(prop) = prop {
+        state.apply_instance_id_side_effect(target_guid, prop, data.value, events);
+    }
+    events.push(WorldEvent::PropertiesUpdated {
+        guid: target_guid,
+        updates: vec![update],
+    });
+    true
+}
 
 pub(crate) fn handle_message(
     state: &mut WorldState,
@@ -170,33 +203,10 @@ pub(crate) fn handle_message(
             true
         }
         GameMessage::PrivateUpdatePropertyInstanceId(data) => {
-            let prop = PropertyInstanceId::from_repr(data.property);
-            let update = PropertyUpdate::try_from_raw_iid(data.property, data.value);
-            let target_guid = state.apply_property_update_to_target(data.guid, &update);
-            if target_guid == state.player.guid {
-                state.player.property_retention.observe(&update);
-            }
-            if let Some(prop) = prop {
-                state.apply_instance_id_side_effect(target_guid, prop, data.value, events);
-            }
-            events.push(WorldEvent::PropertiesUpdated {
-                guid: target_guid,
-                updates: vec![update],
-            });
-            true
+            handle_instance_id_update(state, data, events)
         }
         GameMessage::PublicUpdatePropertyInstanceId(data) => {
-            let prop = PropertyInstanceId::from_repr(data.property);
-            let update = PropertyUpdate::try_from_raw_iid(data.property, data.value);
-            let target_guid = state.apply_property_update_to_target(data.guid, &update);
-            if let Some(prop) = prop {
-                state.apply_instance_id_side_effect(target_guid, prop, data.value, events);
-            }
-            events.push(WorldEvent::PropertiesUpdated {
-                guid: target_guid,
-                updates: vec![update],
-            });
-            true
+            handle_instance_id_update(state, data, events)
         }
         _ => false,
     }

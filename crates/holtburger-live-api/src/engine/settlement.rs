@@ -2511,6 +2511,7 @@ mod tests {
             name: name.into(),
             wcid: Some(wcid),
             container: pack,
+            slot_kind: crate::types::InventorySlotKind::Item,
             category: "item".into(),
             stack_count: stack,
             max_stack_size: stack.map(|_| 100),

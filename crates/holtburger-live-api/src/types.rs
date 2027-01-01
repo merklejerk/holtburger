@@ -50,7 +50,7 @@ use crate::sheet_views::{
 ///
 /// Whenever the wire contract or `agent_guide.md` changes, run `npm run generate:live-api-docs`
 /// to regenerate `openapi.json`, `API_REFERENCE.md`, `live-api.d.ts`, and the site reference.
-pub const LIVE_API_VERSION: &str = "3.1.0";
+pub const LIVE_API_VERSION: &str = "3.2.0";
 /// Hard upper bound for automation `drive-pulse` commands (5 seconds).
 pub const MAX_DRIVE_PULSE_MS: u32 = 5_000;
 /// Default wait timeout for `wait: settled` commands when `timeoutMs` is omitted (10 seconds).
@@ -487,6 +487,22 @@ pub struct EntityDetail {
     pub properties: Option<EntityPropertiesView>,
 }
 
+/// Server-classified inventory slot domain occupied by a contained item.
+/// Distinguishes ordinary items (`item`) from pack-slot occupants (`container` and `foci`)
+/// so clients compute `Pack0` item vs pack capacity without guessing from item names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum InventorySlotKind {
+    /// Ordinary inventory slot (counts toward `itemCapacity`, e.g. 102 in `Pack0`).
+    Item,
+    /// Carried side-pack container (counts toward `packCapacity`, e.g. 7 in `Pack0`).
+    Container,
+    /// Spell focus occupying a backpack slot (counts toward `packCapacity`, not `itemCapacity`).
+    Foci,
+    /// Containment is known, but ordered slot classification has not arrived yet.
+    Pending,
+}
+
 /// Agent-friendly summary of one carried item inside a container (`ContainerView.items`),
 /// spawned by crafting (`ItemUseOutcome.spawnedItems`), or created by splitting (`InventoryOutcome.createdItem`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -497,6 +513,8 @@ pub struct InventoryItemView {
     pub wcid: Option<u32>,
     /// Direct containing inventory/pack GUID.
     pub container: Guid,
+    /// Server-classified slot domain (`item`, `container`, `foci`, or `pending`).
+    pub slot_kind: InventorySlotKind,
     pub category: String,
     pub stack_count: Option<u32>,
     pub max_stack_size: Option<u32>,
@@ -537,6 +555,12 @@ pub struct ContainerView {
     pub name: Option<String>,
     pub item_capacity: Option<u32>,
     pub pack_capacity: Option<u32>,
+    /// Occupied ordinary-item slots (`slotKind: "item"`), matching `itemCapacity` (e.g. `102`
+    /// in `Pack0`), including any announced items whose `CreateObject` has not arrived yet.
+    pub used_item_slots: usize,
+    /// Occupied pack slots (`slotKind: "container"` or `"foci"`, i.e. side packs and Spell Foci),
+    /// matching `packCapacity` (e.g. `7` in `Pack0`).
+    pub used_pack_slots: usize,
     pub items: Vec<InventoryItemView>,
     /// Number of server-announced items inside this container whose `CreateObject` descriptions
     /// have not materialized yet (`0` once all container contents are populated).
@@ -1650,6 +1674,11 @@ pub struct RaycastHitView {
     pub entity_guid: Option<Guid>,
     /// `true` when part of the ray crossed an unloaded/uncovered landblock.
     pub uncovered: bool,
+    /// Actual starting pose when it differed from the caller's request — either because `from: null`
+    /// was clamped below a low ceiling/lintel/sloped wall, or because an explicit indoor `from`
+    /// fell outside `from.landblockId` into outdoors or another cell. Omitted on normal rays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_origin: Option<WorldPosition>,
 }
 
 /// Result of `ApiPreviewRequest::Raycast`.

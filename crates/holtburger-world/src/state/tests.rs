@@ -3078,6 +3078,70 @@ fn test_container_iid_update_tracks_player_inventory_and_clears_deadline() {
 }
 
 #[test]
+fn test_container_iid_clear_ignored_for_player_owned_item_on_failed_drop() {
+    let mut state = WorldState::synthetic();
+    let player_guid = Guid(0x50000001);
+    let item_guid = Guid(0x80A5CA27);
+
+    state.player.guid = player_guid;
+    state.entities.insert(Entity::new(
+        player_guid,
+        "Player".to_string(),
+        WorldPosition::default(),
+    ));
+    let mut item = off_world_entity(item_guid, "Large Kite Shield");
+    item.set_iid_prop(PropertyInstanceId::Container, player_guid);
+    state.entities.insert(item);
+    state.storage.place(
+        item_guid,
+        player_guid,
+        crate::state::storage::StorageSlot::Item { index: 0 },
+    );
+
+    // Servers can eagerly send PublicUpdatePropertyInstanceId(Container, NULL) before
+    // validating a drop; when the drop fails, the item rolls back into Pack0 with
+    // InventoryServerSaveFailed and no InventoryPutObjectIn3D or InventoryPutObjInContainer.
+    let iid_clear =
+        GameMessage::PublicUpdatePropertyInstanceId(Box::new(UpdatePropertyInstanceId {
+            sequence: 1,
+            guid: item_guid,
+            property: PropertyInstanceId::Container as u32,
+            value: Guid::NULL,
+        }));
+    let iid_events = state.handle_message(&iid_clear);
+    assert!(
+        iid_events.is_empty(),
+        "speculative Container=NULL IID on player-owned item must not emit PropertiesUpdated"
+    );
+    assert!(
+        state.storage.owned_by(item_guid, player_guid),
+        "player-owned item must stay in storage until an authoritative move/remove event arrives"
+    );
+    assert_eq!(
+        state.entities.get(item_guid).unwrap().container_id(),
+        Some(player_guid)
+    );
+    assert!(
+        state.entity_lifecycle_state(item_guid).is_none(),
+        "item must not be scheduled for unretained pruning"
+    );
+
+    // Authoritative drop completion (InventoryPutObjectIn3D) still removes it cleanly.
+    let drop_ok = GameMessage::GameEvent(Box::new(GameEventMessage {
+        target: player_guid,
+        sequence: 2,
+        event: GameEvent::InventoryPutObjectIn3D(Box::new(
+            holtburger_protocol::messages::InventoryPutObjectIn3DEventData {
+                object_guid: item_guid,
+            },
+        )),
+    }));
+    let _ = state.handle_message(&drop_ok);
+    assert!(!state.storage.owned_by(item_guid, player_guid));
+    assert_eq!(state.entities.get(item_guid).unwrap().container_id(), None);
+}
+
+#[test]
 fn test_pickup_event_marks_unretained_entity_for_sweep() {
     let mut state = WorldState::synthetic();
     let guid = Guid(0x90000004);

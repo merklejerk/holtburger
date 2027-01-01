@@ -60,6 +60,8 @@
 	import {
 		COMBAT_BREAKPOINTS,
 		COMBAT_HEIGHTS,
+		resolveCombatBarProfile,
+		withCombatProfileValue,
 	} from "../../client/combat/combat-bar-state";
 	import { runClientHelpCommand } from "../../client/session/command-help";
 	import { runClientCopyEntityCommand } from "../../client/session/copy-entity-command";
@@ -358,6 +360,15 @@
 			refill: { elapsedMs: 350, durationMs: 1000 },
 		};
 	}
+	const defaultCombatControls =
+		createDefaultClientCharacterSettings().combatControls;
+	const combatProfile = $derived(
+		resolveCombatBarProfile(
+			spellCombatMode,
+			characterSettings?.combatControls ?? defaultCombatControls,
+			combatStatus,
+		),
+	);
 	let combatProfileSelectionRevision = $state(0);
 	function updateCombatProfile(profile: ClientAttackProfile): void {
 		if (characterSettings === null) return;
@@ -385,36 +396,17 @@
 		combatStatus = { ...combatStatus, desired: { target: 7, profile } };
 	}
 	function selectCombatBreakpoint(index: CombatBreakpointIndex): void {
-		if (characterSettings === null) return;
-		const value = COMBAT_BREAKPOINTS[index];
-		if (spellCombatMode === "melee")
-			selectCombatProfile({
-				kind: "melee",
-				...characterSettings.combatControls.melee,
-				power: value,
-			});
-		else if (spellCombatMode === "missile")
-			selectCombatProfile({
-				kind: "missile",
-				...characterSettings.combatControls.missile,
-				accuracy: value,
-			});
+		if (characterSettings === null || combatProfile === null) return;
+		selectCombatProfile(
+			withCombatProfileValue(combatProfile, COMBAT_BREAKPOINTS[index]),
+		);
 	}
 	function selectCombatHeight(index: CombatHeightIndex): void {
-		if (characterSettings === null) return;
-		const height = COMBAT_HEIGHTS[index];
-		if (spellCombatMode === "melee")
-			selectCombatProfile({
-				kind: "melee",
-				...characterSettings.combatControls.melee,
-				height,
-			});
-		else if (spellCombatMode === "missile")
-			selectCombatProfile({
-				kind: "missile",
-				...characterSettings.combatControls.missile,
-				height,
-			});
+		if (characterSettings === null || combatProfile === null) return;
+		selectCombatProfile({
+			...combatProfile,
+			height: COMBAT_HEIGHTS[index],
+		});
 	}
 
 	const worldMapFixture = createWorldMapFixture();
@@ -2135,13 +2127,8 @@
 		get combatStatus() {
 			return combatStatus;
 		},
-		get combatControls() {
-			return (
-				characterSettings?.combatControls ?? {
-					melee: { height: "medium", power: 0.5 },
-					missile: { height: "medium", accuracy: 0.5 },
-				}
-			);
+		get combatProfile() {
+			return combatProfile;
 		},
 		get combatProfileSelectionRevision() {
 			return combatProfileSelectionRevision;

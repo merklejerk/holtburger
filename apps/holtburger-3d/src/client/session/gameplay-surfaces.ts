@@ -75,7 +75,6 @@ import type { ClientSelectedEntityDisplay } from "../world/selected-entity-track
 import type {
 	ClientAudioSettings,
 	ClientCameraSettings,
-	ClientCharacterSettings,
 	ClientChatChannelFilters,
 	ClientChatSuppressionSettings,
 	ClientGraphicsSettings,
@@ -321,7 +320,8 @@ export interface ClientGameplayCombatMagicSurface {
 	/** Server-confirmed stance for the dock, independent of open panels. */
 	readonly combatMode: ClientCombatMode;
 	readonly combatStatus: ClientCombatStatus;
-	readonly combatControls: ClientCharacterSettings["combatControls"];
+	/** Active engagement profile when engaged in the current physical stance, else saved defaults. */
+	readonly combatProfile: ClientAttackProfile | null;
 	/** Accepted setting interactions used to replay combat-HUD feedback. */
 	readonly combatProfileSelectionRevision: number;
 	readonly onCombatProfileSelect: (profile: ClientAttackProfile) => void;

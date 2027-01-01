@@ -33,6 +33,7 @@
 		COMBAT_GAUGE_SIZE,
 		COMBAT_HEIGHTS,
 		RECKLESSNESS_RANGE,
+		withCombatProfileValue,
 	} from "./combat-bar-state";
 
 	const gaugeId = $props.id();
@@ -434,12 +435,6 @@
 		};
 	}
 
-	function profileWithValue(next: number): ClientAttackProfile {
-		return profile.kind === "melee"
-			? { ...profile, power: next }
-			: { ...profile, accuracy: next };
-	}
-
 	function powerAtPointer(event: PointerEvent): number {
 		const bounds = powerControl?.ownerSVGElement?.getBoundingClientRect();
 		if (bounds === undefined || bounds.width === 0) return displayedValue;
@@ -475,7 +470,7 @@
 		powerControl.releasePointerCapture(event.pointerId);
 		activePointer = null;
 		dragValue = null;
-		onProfileSelect(profileWithValue(next));
+		onProfileSelect(withCombatProfileValue(profile, next));
 	}
 
 	function cancelPowerDrag(event: PointerEvent): void {
@@ -508,7 +503,10 @@
 		event.preventDefault();
 		// Keyboard steps land on the percentage grid; floating drift must not cross ACE's endpoints.
 		onProfileSelect(
-			profileWithValue(clampPower(Math.round(next / POWER_STEP) * POWER_STEP)),
+			withCombatProfileValue(
+				profile,
+				clampPower(Math.round(next / POWER_STEP) * POWER_STEP),
+			),
 		);
 	}
 </script>

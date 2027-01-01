@@ -1238,7 +1238,7 @@
 				onExamineSpell={world.onExamineSpell}
 			/>
 		{/if}
-		{#if combatMagic.combatMode === "melee" || combatMagic.combatMode === "missile"}
+		{#if combatMagic.combatProfile !== null}
 			<ClientCombatBar
 				characterSheet={character.characterSheet}
 				showHelpLabels={settings.ui.showHelpLabels}
@@ -1250,9 +1250,7 @@
 				{viewport}
 				status={combatMagic.combatStatus}
 				selectionRevision={combatMagic.combatProfileSelectionRevision}
-				profile={combatMagic.combatMode === "melee"
-					? { kind: "melee", ...combatMagic.combatControls.melee }
-					: { kind: "missile", ...combatMagic.combatControls.missile }}
+				profile={combatMagic.combatProfile}
 				enabled={combatMagic.combatEnabled && shell.hudMode === "runtime"}
 				onPlacementChange={(placement) =>
 					changeHudPlacement("combatBar", placement)}

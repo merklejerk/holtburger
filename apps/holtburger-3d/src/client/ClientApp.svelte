@@ -125,6 +125,8 @@
 	import {
 		COMBAT_BREAKPOINTS,
 		COMBAT_HEIGHTS,
+		resolveCombatBarProfile,
+		withCombatProfileValue,
 	} from "./combat/combat-bar-state";
 	import { SpellReferences } from "./magic/spell-references";
 	import { ClientSpellState, type ClientSpellServices } from "./magic/spells";
@@ -305,7 +307,10 @@
 	} from "./settings/environment-settings";
 	import type { ClientWeatherPreset } from "./settings/environment";
 	import type { ClientHudLayout, ClientHudPlacement } from "./hud/hud-layout";
-	import type { ClientFontFamily } from "./settings/settings-defaults";
+	import {
+		createDefaultClientCharacterSettings,
+		type ClientFontFamily,
+	} from "./settings/settings-defaults";
 	import {
 		clientSceneInterestRadii,
 		frameSettingsWithGraphics,
@@ -627,14 +632,15 @@
 	let lockFeedbackWakeRevision = $state(0);
 	/** Accepted profile selections, including repeated selections of the current value. */
 	let combatProfileSelectionRevision = $state(0);
-	const defaultCombatControls: ClientCharacterSettings["combatControls"] = {
-		melee: { height: "medium", power: 0.5 },
-		missile: { height: "medium", accuracy: 0.5 },
-	};
+	const defaultCombatControls =
+		createDefaultClientCharacterSettings().combatControls;
 	const combatControls = $derived(
 		characterSettings.kind === "ready"
 			? characterSettings.settings.combatControls
 			: defaultCombatControls,
+	);
+	const combatProfile = $derived(
+		resolveCombatBarProfile(combatMode, combatControls, combatStatus),
 	);
 	function persistCombatProfile(profile: ClientAttackProfile): boolean {
 		if (characterSettings.kind !== "ready") return false;
@@ -663,34 +669,17 @@
 		beginCombatEngagement(profile);
 	}
 	function selectCombatBreakpoint(index: CombatBreakpointIndex): void {
-		const value = COMBAT_BREAKPOINTS[index];
-		if (combatMode === "melee")
-			selectCombatProfile({
-				kind: "melee",
-				...combatControls.melee,
-				power: value,
-			});
-		else if (combatMode === "missile")
-			selectCombatProfile({
-				kind: "missile",
-				...combatControls.missile,
-				accuracy: value,
-			});
+		if (combatProfile === null) return;
+		selectCombatProfile(
+			withCombatProfileValue(combatProfile, COMBAT_BREAKPOINTS[index]),
+		);
 	}
 	function selectCombatHeight(index: CombatHeightIndex): void {
-		const height = COMBAT_HEIGHTS[index];
-		if (combatMode === "melee")
-			selectCombatProfile({
-				kind: "melee",
-				...combatControls.melee,
-				height,
-			});
-		else if (combatMode === "missile")
-			selectCombatProfile({
-				kind: "missile",
-				...combatControls.missile,
-				height,
-			});
+		if (combatProfile === null) return;
+		selectCombatProfile({
+			...combatProfile,
+			height: COMBAT_HEIGHTS[index],
+		});
 	}
 	function beginCombatEngagement(profile: ClientAttackProfile): void {
 		const currentSession = session;
@@ -3838,8 +3827,8 @@
 		get combatStatus() {
 			return combatStatus;
 		},
-		get combatControls() {
-			return combatControls;
+		get combatProfile() {
+			return combatProfile;
 		},
 		get combatProfileSelectionRevision() {
 			return combatProfileSelectionRevision;

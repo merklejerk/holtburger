@@ -1,16 +1,16 @@
 ## In this beta
 
-- Cinematic camera shots transition more steadily, reducing rapid changes in focus.
-- Navigation routes better around round obstacles and across connected areas, improving movement in both clients.
-- Inventory actions and Live API waits now respond more reliably to the requested item change, with clearer attribution for rejected actions.
-- Outdoor coordinate previews can include terrain elevation even when the area is not loaded.
+- Navigation handles overlapping interior spaces and routes more reliably, reducing stalls in both clients.
+- The 3D minimap adds an animated reticle for the selected entity, and the combat HUD reflects the active attack profile.
+- Live API 3.2 reports movement policy, navigation stall details, inventory slot usage, and adjusted raycast origins.
+- Carried items no longer disappear from inventory when a server rejects a drop.
 
 ## Known issues
 
 - IPv6-only servers cannot be reached; connect using an address or hostname that resolves to IPv4.
 - Windows and macOS may warn that the clients are unsigned; download from the official releases and follow the platform quickstart to open them.
 - Some window managers limit the 3D client's requested window size; resize within supported limits.
-- The 3D runtime console retains only recent messages and clears on restart; copy needed logs before they scroll away or you restart.
+- The 3D runtime console keeps only recent messages and clears on restart; copy needed logs before they scroll away or you restart.
 - Terminal movement does not simulate jumping, falling, gravity, or stairs, and prediction ignores furniture and other players; use the 3D client for movement that accounts for terrain and obstacles.
 
 ## Updating
